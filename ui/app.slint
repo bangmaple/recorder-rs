@@ -60,7 +60,14 @@ export component App inherits Window {
     out property <Pt> editor-at: { x: editor.absolute-position.x + editor.width / 2, y: editor.absolute-position.y + editor.height / 2 };
     out property <[Pt]> tile-at: home.tile-at;
     out property <[Pt]> tab-at: home.tab-at;
-    out property <Pt> status-at: { x: status-area.absolute-position.x + status-area.width / 2, y: status-area.absolute-position.y + status-area.height / 2 };
+    out property <Pt> status-at: { x: status-text.absolute-position.x + status-text.width / 2, y: status-text.absolute-position.y + status-text.height / 2 };
+    out property <length> status-row-height: status-area.height;
+    out property <length> status-row-bottom: status-area.absolute-position.y + status-area.height;
+    out property <length> status-text-bottom: status-text.absolute-position.y + status-text.height;
+    out property <length> status-text-width: status-text.width;
+    out property <length> content-bottom: content.absolute-position.y + content.height;
+    out property <length> grid-bottom: home.grid-bottom;
+    out property <length> caption-bottom: home.caption-bottom;
     out property <Pt> tip-edge: { x: tip.right, y: tip.bottom };
 
     // Settings are locked while recording or while a start/stop is in flight; navigation only while busy.
@@ -158,13 +165,16 @@ export component App inherits Window {
                 x: 20px;
                 y: (parent.height - self.height) / 2;
                 text: root.summary;
+                // a very long summary elides instead of squeezing the status text out
+                width: min(self.preferred-width, parent.width * 0.45);
+                overflow: elide;
                 font-size: Tokens.typography-body-sm-size;
                 color: Tokens.color-muted-foreground;
             }
             status-text := Text {
                 x: summary-text.x + summary-text.width + 16px;
                 y: (parent.height - self.height) / 2;
-                width: parent.width - self.x - 20px;
+                width: max(parent.width - self.x - 20px, 0px);
                 height: min(self.preferred-height, parent.height - 16px);
                 horizontal-alignment: right;
                 vertical-alignment: top;
@@ -201,7 +211,7 @@ export component App inherits Window {
                 NavRow { icon: Icons.info; text: "About"; selected: root.page == 5; enabled: !root.busy; clicked => { root.page = 5; } }
             }
             Separator { orientation: SeparatorOrientation.vertical; }
-            Rectangle {
+            content := Rectangle {
                 horizontal-stretch: 1;
                 // hidden, not removed, so the tile positions stay readable for the tests
                 home := HomePage { visible: root.page == 0; enabled: !root.busy; tab <=> root.home-tab; record-mode <=> root.record-mode; }

@@ -215,6 +215,13 @@ fn locked_toggles_have_a_tooltip_and_unbuilt_ones_keep_theirs() {
     hover_at(f.ui.get_mic_at());
     assert_eq!(tip(), (true, "Locked while recording".to_string()));
     hover(&f.win, 1.0, 1.0);
+    f.ui.set_recording(false);
+    f.ui.set_busy(true);
+    f.shot();
+    hover_at(f.ui.get_speaker_at());
+    assert_eq!(tip(), (true, "Locked while working".to_string()));
+    f.ui.set_busy(false);
+    hover(&f.win, 1.0, 1.0);
     f.shot();
     hover_at(f.ui.get_hdmi_at());
     assert_eq!(tip(), (true, "Not available yet".to_string()));
@@ -229,15 +236,22 @@ fn long_status_has_full_text_tooltip() {
         f.ui.set_summary("Fullscreen · 3840×2160 · 60 fps · HEVC".into());
         f.ui.set_status("Ready — F12 to record".into());
         f.shot();
+        assert_eq!(f.ui.get_status_row_height(), 40.0, "short status must keep the compact row");
         let p = f.ui.get_status_at();
         hover(&f.win, p.x, p.y);
         f.shot();
         assert!(!f.ui.global::<NotYetState>().get_visible(), "short status must not show a tooltip");
         hover(&f.win, 1.0, h as f32 - 1.0);
 
+        f.ui.set_summary("summary ".repeat(25).trim_end().into()); // 200 chars must not squeeze the status out
         f.ui.set_status(long.as_str().into());
         f.ui.set_recording(true);
         f.shot();
+        let (row, text_bottom, row_bottom) = (f.ui.get_status_row_height(), f.ui.get_status_text_bottom(), f.ui.get_status_row_bottom());
+        assert!(row > 40.0 && row <= 72.0, "{w}x{h}: status row {row}px did not grow within 40..72");
+        assert!(text_bottom <= row_bottom, "{w}x{h}: status text ({text_bottom}) overflows its row ({row_bottom})");
+        assert!(row_bottom <= h as f32, "{w}x{h}: status row leaves the window");
+        assert!(f.ui.get_status_text_width() >= 150.0, "{w}x{h}: status text squeezed to {}px", f.ui.get_status_text_width());
         let p = f.ui.get_status_at();
         hover(&f.win, p.x, p.y);
         f.shot();
@@ -247,5 +261,21 @@ fn long_status_has_full_text_tooltip() {
         let edge = f.ui.get_tip_edge();
         assert!(edge.x <= w as f32 && edge.y <= h as f32, "{w}x{h}: tooltip leaves the window ({}, {})", edge.x, edge.y);
         assert!(edge.x > 0.0 && edge.y > 0.0);
+    }
+}
+
+#[test]
+fn home_fits_at_minimum_size() {
+    let long: String = "error text that keeps on going ".repeat(10).chars().take(300).collect();
+    for (name, force) in [("light", 1), ("dark", 2)] {
+        let f = Fixture::sized(force, 640, 480);
+        f.ui.set_summary("summary ".repeat(25).trim_end().into());
+        f.ui.set_status(long.as_str().into());
+        f.ui.set_recording(true);
+        let shot = f.shot();
+        let (content, grid, caption) = (f.ui.get_content_bottom(), f.ui.get_grid_bottom(), f.ui.get_caption_bottom());
+        assert!(grid <= content, "{name}: tile grid bottom {grid} clipped by content area bottom {content}");
+        assert!(caption <= content, "{name}: caption bottom {caption} clipped by content area bottom {content}");
+        shot.save_png(&format!("shell-get-started-640x480-{name}"));
     }
 }

@@ -27,6 +27,10 @@ export component HomePage inherits Rectangle {
         { x: tabs.item-x(3), y: tabs.absolute-position.y + tabs.height / 2 },
     ];
 
+    // bottoms in window coordinates, for the min-size fit test
+    out property <length> grid-bottom: grid.absolute-position.y + grid.height;
+    out property <length> caption-bottom: caption.absolute-position.y + caption.height;
+
     VerticalLayout {
         spacing: 14px;
         HorizontalLayout {
@@ -42,7 +46,7 @@ export component HomePage inherits Rectangle {
         VerticalLayout {
             visible: root.tab == 0;
             spacing: 14px;
-            GridLayout {
+            grid := GridLayout {
                 spacing: 10px;
                 Row {
                     t0 := Tile { icon: Icons.square-dashed; text: "Rectangle area"; index: 1; faded: true; NotYet { } }
@@ -55,7 +59,7 @@ export component HomePage inherits Rectangle {
                     t5 := Tile { icon: Icons.audio-lines; text: "Audio only"; index: 6; faded: true; NotYet { } }
                 }
             }
-            Text {
+            caption := Text {
                 text: "Select the recording mode you want to use.";
                 horizontal-alignment: center;
                 font-size: Tokens.typography-body-sm-size;
