@@ -149,8 +149,12 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
 
     let stdin = Arc::new(Mutex::new(child.stdin.take()));
     let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(5)));
+    // ffmpeg starts each input at t=0 by itself: audio t=0 is our first byte, video t=0 is ddagrab's first frame, which
+    // comes ~0.3 s later (input/encoder init). Without a gate that is a constant 0.3 s lag of sound behind picture.
+    // ffmpeg prints "Stream mapping:" right before it starts pulling frames, so audio is dropped until then.
+    let started = Arc::new(AtomicBool::new(false));
     let stderr_thread = child.stderr.take().map(|e| {
-        let tail = stderr_tail.clone();
+        let (tail, started) = (stderr_tail.clone(), started.clone());
         std::thread::spawn(move || {
             let mut r = BufReader::new(e);
             let mut buf = Vec::new();
@@ -159,6 +163,9 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
                 buf.clear();
                 if line.is_empty() {
                     continue;
+                }
+                if line.starts_with("Stream mapping:") {
+                    started.store(true, Ordering::SeqCst);
                 }
                 if let Ok(mut t) = tail.lock() {
                     if t.len() == 5 {
@@ -172,7 +179,12 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
 
     let audio = if with_audio {
         let pipe = stdin.clone();
+        let spawned = Instant::now();
         let sink = Box::new(move |samples: &[f32]| {
+            // shortcut: if the marker line never shows (different ffmpeg wording), fall back to ungated audio after 5 s.
+            if !started.load(Ordering::SeqCst) && spawned.elapsed() < AUDIO_GATE_FALLBACK {
+                return;
+            }
             let bytes: Vec<u8> = samples.iter().flat_map(|f| f.to_le_bytes()).collect();
             if let Ok(mut g) = pipe.lock() {
                 // ffmpeg died: drop silently, stop() reports its exit status.
@@ -196,6 +208,7 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
     Ok(FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, info: info_text(s.codec, enc, s.fps) })
 }
 
+const AUDIO_GATE_FALLBACK: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Runs `steps` (which may block on a wedged child, e.g. a full stdin pipe) then waits for exit.
