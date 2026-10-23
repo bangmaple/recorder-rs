@@ -121,7 +121,9 @@ impl Writer {
             a.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1).map_err(e("disable throttling"))?;
             a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).map_err(e("enable hardware transforms"))?;
             a.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &mgr).map_err(e("set D3D manager"))?;
-            a.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4).map_err(e("set container"))?;
+            // shortcut: the fragmented sink rejects HEVC at BeginWriting (0xC00D36B4), so native HEVC stays a plain MP4 (not crash-safe).
+            let container = if f.codec == Codec::H264 { MFTranscodeContainerType_FMPEG4 } else { MFTranscodeContainerType_MPEG4 };
+            a.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &container).map_err(e("set container"))?;
         }
         let url: Vec<u16> = out.as_os_str().to_string_lossy().encode_utf16().chain([0]).collect();
         let sw = unsafe { MFCreateSinkWriterFromURL(PCWSTR(url.as_ptr()), None, &a) }.map_err(e("create MP4 writer"))?;
