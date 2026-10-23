@@ -133,7 +133,11 @@ fn colortemperature_filter(a: &Adjustments) -> Option<String> {
 }
 
 fn colorbalance_filter(a: &Adjustments) -> Option<String> {
-    (a.tint != 0).then(|| format!("colorbalance=gm={:.3}", f64::from(a.tint) / 100.0 * 0.3))
+    // ffmpeg weights `gm` toward dark pixels (no effect above ~50% brightness), so set shadows, mids and highlights together.
+    (a.tint != 0).then(|| {
+        let v = f64::from(a.tint) / 100.0 * 0.2;
+        format!("colorbalance=gs={v:.3}:gm={v:.3}:gh={v:.3}")
+    })
 }
 
 fn vibrance_filter(a: &Adjustments) -> Option<String> {
@@ -271,7 +275,7 @@ mod tests {
             tint: 100,
             ..Default::default()
         };
-        assert_eq!(w(&a).as_deref(), Some("colorbalance=gm=0.300"));
+        assert_eq!(w(&a).as_deref(), Some("colorbalance=gs=0.200:gm=0.200:gh=0.200"));
     }
 
     #[test]
