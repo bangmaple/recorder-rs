@@ -31,9 +31,23 @@ pub fn encoder_name(codec: Codec, enc: Encoder) -> &'static str {
     }
 }
 
+/// Per-encoder video codec tail shared by recording and editor export.
+pub fn video_codec_args(codec: Codec, quality: Quality, enc: Encoder) -> Vec<String> {
+    let qv = quality_value(codec, quality).to_string();
+    let tail: &[&str] = match enc {
+        Encoder::Nvenc => &["-rc", "vbr", "-cq", &qv, "-b:v", "0"],
+        Encoder::Amf => &["-rc", "cqp", "-qp_i", &qv, "-qp_p", &qv],
+        Encoder::Software => &["-crf", &qv, "-pix_fmt", "yuv420p"],
+    };
+    ["-c:v", encoder_name(codec, enc)]
+        .iter()
+        .chain(tail)
+        .map(|x| x.to_string())
+        .collect()
+}
+
 pub fn build_args(s: &Settings, enc: Encoder, with_audio: bool, out: &Path) -> Vec<String> {
     let video_in = format!("ddagrab=output_idx=0:framerate={}", s.fps);
-    let qv = quality_value(s.codec, s.quality).to_string();
     let out = out.to_string_lossy();
     let mut a = vec!["-y", "-f", "lavfi", "-i", video_in.as_str()];
     if with_audio {
@@ -47,12 +61,8 @@ pub fn build_args(s: &Settings, enc: Encoder, with_audio: bool, out: &Path) -> V
     if enc == Encoder::Software {
         a.extend(["-vf", "hwdownload,format=bgra"]);
     }
-    a.extend(["-c:v", encoder_name(s.codec, enc)]);
-    match enc {
-        Encoder::Nvenc => a.extend(["-rc", "vbr", "-cq", qv.as_str(), "-b:v", "0"]),
-        Encoder::Amf => a.extend(["-rc", "cqp", "-qp_i", qv.as_str(), "-qp_p", qv.as_str()]),
-        Encoder::Software => a.extend(["-crf", qv.as_str(), "-pix_fmt", "yuv420p"]),
-    }
+    let codec_args = video_codec_args(s.codec, s.quality, enc);
+    a.extend(codec_args.iter().map(String::as_str));
     // h264_nvenc emits B-frames by default; with an audio pipe attached that stalls the whole pipeline (4 s recording -> 0.8 s).
     a.extend(["-bf", "0"]);
     if with_audio {

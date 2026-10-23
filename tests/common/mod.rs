@@ -1,1 +1,188 @@
+//! Helpers for the editor behavior suite: generated media, export, and signalstats / pixel measurements.
+#![allow(dead_code)]
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
+
+use recorder::editor::adjust::Adjustments;
+use recorder::editor::export::export;
+use recorder::editor::probe::probe;
+use recorder::editor::project::{Clip, EditProject, Output, SubtitleMode};
+use recorder::settings::{Codec, Quality};
+
+pub fn scratch(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("editor-behavior-{}", std::process::id())).join(tag);
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(std::fs::create_dir_all(&d).is_ok(), "cannot create {d:?}");
+    d
+}
+
+/// Removes the whole per-process scratch tree (rm may be denied in the shell, so tests do it themselves).
+pub fn cleanup(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Runs ffmpeg, panics with stderr on failure, returns stdout.
+pub fn ffmpeg(args: &[&str]) -> Vec<u8> {
+    let o = Command::new("ffmpeg")
+        .args(["-y", "-hide_banner", "-v", "error"])
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap_or_else(|e| panic!("ffmpeg not found on PATH or failed to start: {e}"));
+    assert!(o.status.success(), "ffmpeg {args:?} failed: {}", String::from_utf8_lossy(&o.stderr));
+    o.stdout
+}
+
+#[derive(Clone, Copy)]
+pub struct Spec {
+    pub w: u32,
+    pub h: u32,
+    pub fps: u32,
+    pub secs: u32,
+    pub audio: bool,
+    /// Keyframe interval in frames; `None` = x264 default (250).
+    pub gop: Option<u32>,
+}
+
+impl Spec {
+    pub fn new(w: u32, h: u32, fps: u32, secs: u32) -> Self {
+        Spec { w, h, fps, secs, audio: true, gop: Some(fps) }
+    }
+}
+
+/// `testsrc2` video (+ 440 Hz sine) as h264/aac mp4.
+pub fn gen(dir: &Path, name: &str, s: Spec) -> PathBuf {
+    let out = dir.join(name);
+    let v = format!("testsrc2=s={}x{}:r={}:d={}", s.w, s.h, s.fps, s.secs);
+    let a = format!("sine=frequency=440:duration={}", s.secs);
+    let g = s.gop.map(|g| g.to_string());
+    let mut args: Vec<&str> = vec!["-f", "lavfi", "-i", &v];
+    if s.audio {
+        args.extend(["-f", "lavfi", "-i", &a]);
+    }
+    args.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p"]);
+    if let Some(g) = &g {
+        args.extend(["-g", g]);
+    }
+    if s.audio {
+        args.extend(["-c:a", "aac"]);
+    }
+    let o = out.to_string_lossy().into_owned();
+    args.push(&o);
+    ffmpeg(&args);
+    out
+}
+
+/// Flat mid-gray frames plus temporal noise (`noise=alls=20:allf=t`), near-lossless, so frame std dev measures noise only.
+pub fn gen_noisy_gray(dir: &Path, name: &str, w: u32, h: u32, fps: u32, secs: u32) -> PathBuf {
+    let out = dir.join(name);
+    let v = format!("color=c=gray:s={w}x{h}:r={fps}:d={secs},noise=alls=20:allf=t,format=yuv420p");
+    let o = out.to_string_lossy().into_owned();
+    ffmpeg(&["-f", "lavfi", "-i", &v, "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", &o]);
+    out
+}
+
+pub fn out_defaults() -> Output {
+    Output { fps: None, smooth_fps: false, scale: None, codec: Codec::Hevc, quality: Quality::Balanced, subtitles: SubtitleMode::None }
+}
+
+pub fn project(paths: &[&Path], adjust: Adjustments) -> EditProject {
+    let clips = paths
+        .iter()
+        .map(|p| {
+            let info = probe(p).unwrap_or_else(|e| panic!("probe {p:?}: {e}"));
+            Clip { path: p.to_path_buf(), info, segments: vec![] }
+        })
+        .collect();
+    EditProject { clips, adjust, output: out_defaults() }
+}
+
+/// Real `export()` path (real encoder probe); returns the output file.
+pub fn run(p: &EditProject) -> PathBuf {
+    export(p, &mut |_| {}, &AtomicBool::new(false)).unwrap_or_else(|e| panic!("export: {e}"))
+}
+
+/// Pixel-neutral re-encode (scale to the source size), so adjusted and baseline outputs share the same encoder path.
+pub fn export_with(src: &Path, adjust: Adjustments) -> PathBuf {
+    let mut p = project(&[src], adjust);
+    p.output.scale = Some((p.clips[0].info.width, p.clips[0].info.height));
+    run(&p)
+}
+
+pub fn baseline(src: &Path) -> PathBuf {
+    export_with(src, Adjustments::default())
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Stats {
+    pub yavg: f64,
+    pub ylow: f64,
+    pub yhigh: f64,
+    pub uavg: f64,
+    pub vavg: f64,
+    pub satavg: f64,
+}
+
+/// `signalstats` of the frame at `t` seconds.
+pub fn stats(path: &Path, t: f64) -> Stats {
+    let (ts, p) = (format!("{t:.3}"), path.to_string_lossy().into_owned());
+    let out = ffmpeg(&["-ss", &ts, "-i", &p, "-frames:v", "1", "-vf", "signalstats,metadata=print:file=-", "-f", "null", "-"]);
+    let text = String::from_utf8_lossy(&out);
+    let m: HashMap<&str, f64> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("lavfi.signalstats.")?.split_once('='))
+        .filter_map(|(k, v)| Some((k, v.trim().parse().ok()?)))
+        .collect();
+    let g = |k: &str| *m.get(k).unwrap_or_else(|| panic!("no {k} in signalstats output for {path:?}: {text}"));
+    Stats { yavg: g("YAVG"), ylow: g("YLOW"), yhigh: g("YHIGH"), uavg: g("UAVG"), vavg: g("VAVG"), satavg: g("SATAVG") }
+}
+
+/// Raw pixels of the frame at `t` as `pix_fmt`, `bytes_per_px` per pixel.
+fn raw_frame(path: &Path, t: f64, pix_fmt: &str) -> Vec<u8> {
+    let (ts, p) = (format!("{t:.3}"), path.to_string_lossy().into_owned());
+    ffmpeg(&["-ss", &ts, "-i", &p, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"])
+}
+
+/// Mean (R, G, B), 0-255, of the frame at `t`.
+pub fn rgb_means(path: &Path, t: f64) -> (f64, f64, f64) {
+    let raw = raw_frame(path, t, "rgb24");
+    assert!(!raw.is_empty() && raw.len() % 3 == 0, "bad rgb frame from {path:?}");
+    let n = (raw.len() / 3) as f64;
+    let mut sum = [0f64; 3];
+    for px in raw.chunks_exact(3) {
+        for (s, &v) in sum.iter_mut().zip(px) {
+            *s += f64::from(v);
+        }
+    }
+    (sum[0] / n, sum[1] / n, sum[2] / n)
+}
+
+/// Mean and standard deviation of the luma (gray) plane of the frame at `t`.
+pub fn gray_mean_std(path: &Path, t: f64) -> (f64, f64) {
+    let raw = raw_frame(path, t, "gray");
+    assert!(!raw.is_empty(), "empty gray frame from {path:?}");
+    let n = raw.len() as f64;
+    let mean = raw.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
+    let var = raw.iter().map(|&v| (f64::from(v) - mean).powi(2)).sum::<f64>() / n;
+    (mean, var.sqrt())
+}
+
+/// PNG bytes of the frame at `t` (full size).
+pub fn frame_png(path: &Path, t: f64) -> Vec<u8> {
+    let (ts, p) = (format!("{t:.3}"), path.to_string_lossy().into_owned());
+    ffmpeg(&["-ss", &ts, "-i", &p, "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"])
+}
+
+/// Like `gray_mean_std`, after scaling the frame to `width` px wide (default bicubic, same as `preview::load_frame`).
+pub fn gray_mean_std_scaled(path: &Path, t: f64, width: u32) -> (f64, f64) {
+    let (ts, p, vf) = (format!("{t:.3}"), path.to_string_lossy().into_owned(), format!("scale={width}:-2"));
+    let raw = ffmpeg(&["-ss", &ts, "-i", &p, "-frames:v", "1", "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "gray", "-"]);
+    assert!(!raw.is_empty(), "empty gray frame from {path:?}");
+    let n = raw.len() as f64;
+    let mean = raw.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
+    (mean, (raw.iter().map(|&v| (f64::from(v) - mean).powi(2)).sum::<f64>() / n).sqrt())
+}
+
 pub mod ui;

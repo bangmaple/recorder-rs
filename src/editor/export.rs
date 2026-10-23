@@ -1,0 +1,243 @@
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use super::cmd::command;
+use super::project::{build_export_args, export_kind, total_duration_s, validate, EditProject, ExportKind};
+use crate::engine::ffmpeg_args::{encoder_name, Encoder};
+use crate::settings::Codec;
+
+const NOT_FOUND: &str = "ffmpeg not found on PATH";
+const CANCEL_POLL: Duration = Duration::from_millis(100);
+
+/// `<dir>/<stem>_edited.mp4`, then `_edited_2.mp4`, `_edited_3.mp4`... the first that does not exist.
+pub fn unique_output_path(source: &Path) -> PathBuf {
+    let dir = source.parent().unwrap_or_else(|| Path::new(""));
+    let stem = source.file_stem().map_or_else(|| "output".into(), |s| s.to_string_lossy());
+    let first = dir.join(format!("{stem}_edited.mp4"));
+    if !first.exists() {
+        return first;
+    }
+    (2u32..)
+        .map(|n| dir.join(format!("{stem}_edited_{n}.mp4")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
+}
+
+/// `out_time_us=1234567` gives `Some(1234567)`; `N/A`, negative values, other keys and garbage give `None`.
+pub fn parse_progress_us(line: &str) -> Option<u64> {
+    line.trim().strip_prefix("out_time_us=")?.parse().ok()
+}
+
+/// Runs ffmpeg with `args` (no program name; `-progress pipe:1 -nostats -loglevel error` is added after `-hide_banner`).
+/// Reports `0.0..=1.0` through `on_progress` and polls `cancel` at least every 100 ms. On cancel or failure `out` is deleted.
+pub fn run_export(
+    mut args: Vec<String>,
+    total_duration_s: f64,
+    out: &Path,
+    on_progress: &mut dyn FnMut(f64),
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    // Failure cleanup deletes `out`, so never start on a file that is not ours.
+    if out.exists() {
+        return Err(format!("output file already exists: {}", out.display()));
+    }
+    let at = args.iter().position(|a| a == "-hide_banner").map_or(0, |i| i + 1);
+    args.splice(at..at, ["-progress", "pipe:1", "-nostats", "-loglevel", "error"].map(String::from));
+
+    let mut child = command("ffmpeg")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                NOT_FOUND.to_string()
+            } else {
+                format!("failed to start ffmpeg: {e}")
+            }
+        })?;
+
+    let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(5)));
+    let stderr_thread = child.stderr.take().map(|e| {
+        let tail = stderr_tail.clone();
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(e);
+            let mut buf = Vec::new();
+            while matches!(r.read_until(b'\n', &mut buf), Ok(n) if n > 0) {
+                let line = String::from_utf8_lossy(&buf).trim_end().to_string();
+                buf.clear();
+                if line.is_empty() {
+                    continue;
+                }
+                if let Ok(mut t) = tail.lock() {
+                    if t.len() == 5 {
+                        t.pop_front();
+                    }
+                    t.push_back(line);
+                }
+            }
+        })
+    });
+    // Lines come over a channel so the cancel flag is still polled while ffmpeg is quiet.
+    let (tx, rx) = mpsc::channel::<String>();
+    let stdout_thread = child.stdout.take().map(|o| {
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(o);
+            let mut buf = Vec::new();
+            while matches!(r.read_until(b'\n', &mut buf), Ok(n) if n > 0) {
+                let line = String::from_utf8_lossy(&buf).trim_end().to_string();
+                buf.clear();
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        })
+    });
+    let join_readers = |a: Option<std::thread::JoinHandle<()>>, b: Option<std::thread::JoinHandle<()>>| {
+        for t in [a, b].into_iter().flatten() {
+            let _ = t.join();
+        }
+    };
+
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            drop(rx);
+            join_readers(stdout_thread, stderr_thread);
+            let _ = std::fs::remove_file(out);
+            return Err("export cancelled".into());
+        }
+        match rx.recv_timeout(CANCEL_POLL) {
+            Ok(line) => {
+                if let (Some(us), true) = (parse_progress_us(&line), total_duration_s > 0.0) {
+                    // 1.0 is reserved for the single success call below.
+                    on_progress((us as f64 / 1_000_000.0 / total_duration_s).clamp(0.0, 0.999));
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    let status = child.wait().map_err(|e| format!("waiting for ffmpeg: {e}"));
+    join_readers(stdout_thread, stderr_thread);
+    let status = match status {
+        Ok(st) => st,
+        Err(e) => {
+            let _ = std::fs::remove_file(out);
+            return Err(e);
+        }
+    };
+    if !status.success() {
+        let _ = std::fs::remove_file(out);
+        let tail = stderr_tail.lock().map(|t| t.iter().cloned().collect::<Vec<_>>().join(" | ")).unwrap_or_default();
+        return Err(format!("ffmpeg exited with {status}: {tail}"));
+    }
+    if !std::fs::metadata(out).is_ok_and(|m| m.len() > 0) {
+        let _ = std::fs::remove_file(out);
+        return Err("ffmpeg finished but produced no output".into());
+    }
+    on_progress(1.0);
+    Ok(())
+}
+
+/// True when `enc` encodes one synthetic frame within 20 s. Unlike the recorder's probe this needs no desktop:
+/// `ddagrab` blocks forever in a session without a display, which would hang every export.
+fn encoder_works(codec: Codec, enc: Encoder) -> bool {
+    let Ok(mut child) = command("ffmpeg")
+        .args(["-hide_banner", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=1:d=1", "-frames:v", "1", "-c:v", encoder_name(codec, enc), "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => return st.success(),
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+/// First working of NVENC, AMF, software. A hardware hit is cached per codec for the process.
+fn pick_encoder(codec: Codec) -> Encoder {
+    static HEVC: OnceLock<Encoder> = OnceLock::new();
+    static H264: OnceLock<Encoder> = OnceLock::new();
+    let cell = if codec == Codec::Hevc { &HEVC } else { &H264 };
+    if let Some(e) = cell.get() {
+        return *e;
+    }
+    for enc in [Encoder::Nvenc, Encoder::Amf] {
+        if encoder_works(codec, enc) {
+            let _ = cell.set(enc);
+            return enc;
+        }
+    }
+    Encoder::Software
+}
+
+/// Validates, picks the encoder (re-encode only), names the output next to the first clip and runs ffmpeg.
+pub fn export(p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<PathBuf, String> {
+    validate(p)?;
+    let enc = match export_kind(p) {
+        ExportKind::Reencode => pick_encoder(p.output.codec),
+        ExportKind::Copy => Encoder::Software, // ignored by the stream-copy args
+    };
+    let out = unique_output_path(&p.clips[0].path);
+    run_export(build_export_args(p, enc, &out), total_duration_s(p), &out, on_progress, cancel)?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("editor_export_unit_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(std::fs::create_dir_all(&d).is_ok());
+        d
+    }
+
+    #[test]
+    fn unique_name_plain_when_free() {
+        let d = temp_dir("free");
+        assert_eq!(unique_output_path(&d.join("a.mkv")), d.join("a_edited.mp4"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn unique_name_skips_existing() {
+        let d = temp_dir("taken");
+        for n in ["a_edited.mp4", "a_edited_2.mp4"] {
+            assert!(std::fs::write(d.join(n), b"x").is_ok());
+        }
+        assert_eq!(unique_output_path(&d.join("a.mp4")), d.join("a_edited_3.mp4"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn parses_progress_lines() {
+        assert_eq!(parse_progress_us("out_time_us=1234567"), Some(1_234_567));
+        assert_eq!(parse_progress_us("out_time_us=N/A"), None);
+        assert_eq!(parse_progress_us("out_time_us=-9223372036854775807"), None);
+        assert_eq!(parse_progress_us("out_time_ms=1234567"), None);
+        assert_eq!(parse_progress_us("progress=continue"), None);
+        assert_eq!(parse_progress_us("garbage"), None);
+    }
+}
