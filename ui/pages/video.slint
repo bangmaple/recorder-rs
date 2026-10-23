@@ -1,0 +1,94 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Select } from "../components/select.slint";
+import { SettingRow } from "../components/setting-row.slint";
+import { NotYet } from "../components/not-yet.slint";
+import { PageTitle } from "page-title.slint";
+
+// Video: engine, codec, quality, fps (selects) and the encoder chosen by the last start.
+// `changed()` fires once per user pick; Rust pushing an index does not fire it.
+export component VideoPage inherits Rectangle {
+    in-out property <int> engine-index;
+    in-out property <int> codec-index;
+    in-out property <int> quality-index;
+    in-out property <int> fps-index;
+    in property <string> encoder-line;
+    in property <bool> locked;
+    in property <string> lock-text: "Locked while recording";
+    callback changed();
+
+    out property <Pt> engine-at: { x: engine.absolute-position.x + engine.width / 2, y: engine.absolute-position.y + 18px };
+    out property <Pt> codec-at: { x: codec.absolute-position.x + codec.width / 2, y: codec.absolute-position.y + 18px };
+    out property <Pt> quality-at: { x: quality.absolute-position.x + quality.width / 2, y: quality.absolute-position.y + 18px };
+    out property <Pt> fps-at: { x: fps.absolute-position.x + fps.width / 2, y: fps.absolute-position.y + 18px };
+
+    // bottom of the laid-out content in window coordinates, for the minimum-size test
+    out property <length> bottom: col.absolute-position.y + col.preferred-height;
+
+    col := VerticalLayout {
+        alignment: start;
+        spacing: 16px;
+        PageTitle { text: "Video"; }
+        SettingRow {
+            label: "Engine";
+            HorizontalLayout {
+                alignment: start;
+                engine := Select {
+                    items: [{ value: "ffmpeg", label: "ffmpeg" }, { value: "native", label: "native" }];
+                    selected-index <=> root.engine-index;
+                    enabled: !root.locked;
+                    changed(i) => { root.changed(); }
+                    NotYet { active: root.locked; text: root.lock-text; }
+                }
+            }
+        }
+        SettingRow {
+            label: "Codec";
+            HorizontalLayout {
+                alignment: start;
+                codec := Select {
+                    items: [{ value: "hevc", label: "HEVC (smaller)" }, { value: "h264", label: "H.264 (compatible)" }];
+                    selected-index <=> root.codec-index;
+                    enabled: !root.locked;
+                    changed(i) => { root.changed(); }
+                    NotYet { active: root.locked; text: root.lock-text; }
+                }
+            }
+        }
+        SettingRow {
+            label: "Quality";
+            HorizontalLayout {
+                alignment: start;
+                quality := Select {
+                    items: [{ value: "small", label: "Small" }, { value: "balanced", label: "Balanced" }, { value: "high", label: "High" }];
+                    selected-index <=> root.quality-index;
+                    enabled: !root.locked;
+                    changed(i) => { root.changed(); }
+                    NotYet { active: root.locked; text: root.lock-text; }
+                }
+            }
+        }
+        SettingRow {
+            label: "Frame rate";
+            HorizontalLayout {
+                alignment: start;
+                fps := Select {
+                    items: [{ value: "30", label: "30" }, { value: "60", label: "60" }];
+                    selected-index <=> root.fps-index;
+                    enabled: !root.locked;
+                    changed(i) => { root.changed(); }
+                    NotYet { active: root.locked; text: root.lock-text; }
+                }
+            }
+        }
+        SettingRow {
+            label: "Encoder";
+            Text {
+                text: root.encoder-line != "" ? root.encoder-line : "Chosen when recording starts";
+                wrap: word-wrap;
+                font-size: Tokens.typography-body-sm-size;
+                color: Tokens.color-muted-foreground;
+            }
+        }
+    }
+}

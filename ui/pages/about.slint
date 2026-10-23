@@ -1,0 +1,35 @@
+import { Tokens } from "../theme/tokens.slint";
+import { SettingRow } from "../components/setting-row.slint";
+import { PageTitle } from "page-title.slint";
+
+export component AboutPage inherits Rectangle {
+    in property <string> app-version;
+    in property <string> ffmpeg-version;
+
+    // bottom of the laid-out content in window coordinates, for the minimum-size test
+    out property <length> bottom: col.absolute-position.y + col.preferred-height;
+
+    col := VerticalLayout {
+        alignment: start;
+        spacing: 16px;
+        PageTitle { text: "About"; }
+        SettingRow {
+            label: "Application";
+            Text { text: "recorder-rs"; font-size: Tokens.typography-body-size; font-weight: Tokens.typography-weight-medium; color: Tokens.color-foreground; }
+        }
+        SettingRow {
+            label: "Version";
+            Text { text: root.app-version; font-size: Tokens.typography-body-size; color: Tokens.color-foreground; }
+        }
+        SettingRow {
+            label: "ffmpeg";
+            Text { text: root.ffmpeg-version != "" ? root.ffmpeg-version : "Checking…"; wrap: word-wrap; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
+        }
+        Text {
+            text: "Clean-room recorder; contains no third-party recorder code.";
+            wrap: word-wrap;
+            font-size: Tokens.typography-body-sm-size;
+            color: Tokens.color-muted-foreground;
+        }
+    }
+}

@@ -9,6 +9,10 @@ import { NavRow } from "components/nav-row.slint";
 import { RecButton } from "components/rec-button.slint";
 import { NotYet, NotYetTip } from "components/not-yet.slint";
 import { HomePage } from "pages/home.slint";
+import { GeneralPage } from "pages/general.slint";
+import { VideoPage } from "pages/video.slint";
+import { AudioPage } from "pages/audio.slint";
+import { AboutPage } from "pages/about.slint";
 import { PagePlaceholder } from "pages/placeholder.slint";
 
 export { Pt }
@@ -43,6 +47,7 @@ export component App inherits Window {
     in property <string> summary;
     in property <string> encoder-line;
     in property <string> ffmpeg-version;
+    in property <string> app-version;
     callback browse-folder();
 
     // Only Screen / Fullscreen exist so far; the other modes are faded and cannot change these.
@@ -68,10 +73,20 @@ export component App inherits Window {
     out property <length> content-bottom: content.absolute-position.y + content.height;
     out property <length> grid-bottom: home.grid-bottom;
     out property <length> caption-bottom: home.caption-bottom;
+    out property <Pt> dir-at: general-page.dir-at;
+    out property <Pt> auto-play-at: general-page.auto-play-at;
+    out property <Pt> browse-at: general-page.browse-at;
+    out property <Pt> engine-at: video-page.engine-at;
+    out property <Pt> codec-at: video-page.codec-at;
+    out property <Pt> quality-at: video-page.quality-at;
+    out property <Pt> fps-at: video-page.fps-at;
+    out property <Pt> source-at: audio-page.source-at;
+    out property <length> page-bottom: root.page == 1 ? general-page.bottom : root.page == 2 ? video-page.bottom : root.page == 3 ? audio-page.bottom : about-page.bottom;
     out property <Pt> tip-edge: { x: tip.right, y: tip.bottom };
 
     // Settings are locked while recording or while a start/stop is in flight; navigation only while busy.
     property <bool> settings-locked: root.recording || root.busy;
+    property <string> lock-text: root.recording ? "Locked while recording" : "Locked while working";
 
     VerticalLayout {
         // title row
@@ -126,7 +141,7 @@ export component App inherits Window {
                             root.audio-index = root.audio-index + (mod(root.audio-index, 2) == 0 ? 1 : -1);
                             root.settings-changed();
                         }
-                        NotYet { active: root.settings-locked; text: root.recording ? "Locked while recording" : "Locked while working"; }
+                        NotYet { active: root.settings-locked; text: root.lock-text; }
                     }
                 }
                 VerticalLayout {
@@ -139,7 +154,7 @@ export component App inherits Window {
                             root.audio-index = root.audio-index + (root.audio-index < 2 ? 2 : -2);
                             root.settings-changed();
                         }
-                        NotYet { active: root.settings-locked; text: root.recording ? "Locked while recording" : "Locked while working"; }
+                        NotYet { active: root.settings-locked; text: root.lock-text; }
                     }
                 }
                 VerticalLayout { alignment: center; IconToggle { icon: Icons.mouse-pointer-click; enabled: false; NotYet { } } }
@@ -215,11 +230,39 @@ export component App inherits Window {
                 horizontal-stretch: 1;
                 // hidden, not removed, so the tile positions stay readable for the tests
                 home := HomePage { visible: root.page == 0; enabled: !root.busy; tab <=> root.home-tab; record-mode <=> root.record-mode; }
-                if root.page == 1: PagePlaceholder { title: "General"; }
-                if root.page == 2: PagePlaceholder { title: "Video"; detail: root.encoder-line; }
-                if root.page == 3: PagePlaceholder { title: "Audio"; }
+                // settings pages: written through two-way bindings, `changed` is emitted by user edits only
+                general-page := GeneralPage {
+                    visible: root.page == 1;
+                    out-dir <=> root.out-dir;
+                    auto-play <=> root.auto-play;
+                    locked: root.settings-locked;
+                    lock-text: root.lock-text;
+                    changed => { root.settings-changed(); }
+                }
+                video-page := VideoPage {
+                    visible: root.page == 2;
+                    engine-index <=> root.engine-index;
+                    codec-index <=> root.codec-index;
+                    quality-index <=> root.quality-index;
+                    fps-index <=> root.fps-index;
+                    encoder-line: root.encoder-line;
+                    locked: root.settings-locked;
+                    lock-text: root.lock-text;
+                    changed => { root.settings-changed(); }
+                }
+                audio-page := AudioPage {
+                    visible: root.page == 3;
+                    audio-index <=> root.audio-index;
+                    locked: root.settings-locked;
+                    lock-text: root.lock-text;
+                    changed => { root.settings-changed(); }
+                }
                 if root.page == 4: PagePlaceholder { title: "Editor"; }
-                if root.page == 5: PagePlaceholder { title: "About"; detail: root.ffmpeg-version; }
+                about-page := AboutPage {
+                    visible: root.page == 5;
+                    app-version: root.app-version;
+                    ffmpeg-version: root.ffmpeg-version;
+                }
             }
         }
     }

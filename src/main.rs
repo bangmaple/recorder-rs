@@ -146,6 +146,7 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>)
                 ui.set_file_size("0.0".into());
                 ui.set_recording(true);
                 set_status(&ui, format!("Recording {} · {info}", path.display()));
+                ui.set_encoder_line(info.into());
             }
             Err(e) => set_status(&ui, e),
         }
@@ -212,6 +213,7 @@ fn tick(ui: &App, c: &Ctx) {
 
 fn main() -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
+    ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     let settings_path = Settings::default_path();
     apply_settings(&ui, &Settings::load(&settings_path));
     // After App::new so the process is already DPI aware; fixed for the session.

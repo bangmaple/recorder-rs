@@ -146,3 +146,11 @@ pub fn render(scheme: Option<Scheme>) -> Shot {
     ui.hide().expect("hide");
     shot
 }
+
+/// Presses and releases one key (text is the key text, e.g. "a", "\n" or a slint Key).
+pub fn key(win: &MinimalSoftwareWindow, text: impl Into<slint::SharedString>) {
+    use slint::platform::WindowEvent;
+    let text = text.into();
+    win.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    win.dispatch_event(WindowEvent::KeyReleased { text });
+}

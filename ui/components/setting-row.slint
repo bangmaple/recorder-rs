@@ -1,0 +1,22 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Label } from "label.slint";
+
+// One settings line: fixed-width label on the left, the control (children) filling the rest.
+export component SettingRow inherits Rectangle {
+    in property <string> label;
+    min-height: Tokens.density-control;
+
+    HorizontalLayout {
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            width: 120px;
+            Label { text: root.label; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            @children
+        }
+    }
+}

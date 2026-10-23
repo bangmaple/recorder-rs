@@ -1,0 +1,90 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Icons } from "../icons.slint";
+import { Button, ButtonVariant } from "../components/button.slint";
+import { Input } from "../components/input.slint";
+import { Switch } from "../components/switch.slint";
+import { SettingRow } from "../components/setting-row.slint";
+import { NotYet } from "../components/not-yet.slint";
+import { PageTitle } from "page-title.slint";
+
+// General: output folder, auto-play, hotkey. Controls write the two-way properties, then `changed()`
+// fires once per user edit (never for values pushed in from Rust).
+export component GeneralPage inherits Rectangle {
+    in-out property <string> out-dir;
+    in-out property <bool> auto-play;
+    in property <bool> locked;
+    in property <string> lock-text: "Locked while recording";
+    callback changed();
+
+    // centres for the offscreen tests
+    out property <Pt> dir-at: { x: dir.absolute-position.x + dir.width / 2, y: dir.absolute-position.y + dir.height / 2 };
+    out property <Pt> auto-play-at: { x: auto-play-switch.absolute-position.x + 18px, y: auto-play-switch.absolute-position.y + auto-play-switch.height / 2 };
+    out property <Pt> browse-at: { x: browse.absolute-position.x + browse.width / 2, y: browse.absolute-position.y + browse.height / 2 };
+
+    // bottom of the laid-out content in window coordinates, for the minimum-size test
+    out property <length> bottom: col.absolute-position.y + col.preferred-height;
+
+    col := VerticalLayout {
+        alignment: start;
+        spacing: 16px;
+        PageTitle { text: "General"; }
+        SettingRow {
+            label: "Output folder";
+            HorizontalLayout {
+                spacing: 8px;
+                dir := Input {
+                    text <=> root.out-dir;
+                    enabled: !root.locked;
+                    placeholder: "Default recordings folder";
+                    edited(t) => { root.changed(); }
+                    NotYet { active: root.locked; text: root.lock-text; }
+                }
+                // No native folder picker is available yet: faded, the text field stays editable.
+                browse := Button {
+                    variant: ButtonVariant.outline;
+                    icon: Icons.folder-open;
+                    text: "Browse";
+                    enabled: false;
+                    opacity: 0.4;
+                    NotYet { }
+                }
+            }
+        }
+        SettingRow {
+            label: "Auto-play";
+            HorizontalLayout {
+                alignment: start;
+                auto-play-switch := Switch {
+                    checked <=> root.auto-play;
+                    enabled: !root.locked;
+                    label: "Open the video when recording stops";
+                    toggled(on) => { root.changed(); }
+                    NotYet { active: root.locked; text: root.lock-text; }
+                }
+            }
+        }
+        SettingRow {
+            label: "Hotkey";
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                Rectangle {
+                    width: key.preferred-width + 20px;
+                    height: 26px;
+                    background: Tokens.color-surface-1;
+                    border-width: 1px;
+                    border-color: Tokens.color-border-hairline-strong;
+                    border-radius: Tokens.radius-sm;
+                    key := Text {
+                        text: "F12";
+                        font-size: Tokens.typography-body-sm-size;
+                        font-weight: Tokens.typography-weight-medium;
+                        color: Tokens.color-foreground;
+                    }
+                }
+                Text { text: "starts and stops recording"; vertical-alignment: center; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
+            }
+        }
+    }
+}
