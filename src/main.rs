@@ -87,14 +87,16 @@ fn toggle(ui: &App, c: &Ctx) {
         }
         None => {
             set_status(ui, "Starting…");
-            let s = read_settings(ui);
+            let mut s = read_settings(ui);
+            s.output_dir = effective_dir(s.output_dir);
             let path = s.output_dir.join(file_name(SystemTime::now()));
             std::thread::spawn(move || {
                 let res = ensure_output_dir(&s.output_dir)
                     .and_then(|_| engine::start(&s, &path))
                     .map(|r| {
+                        let info = r.info();
                         *lock(&c.rec) = Some(r);
-                        path
+                        (path, info)
                     });
                 c.working.store(false, SeqCst);
                 finish_start(weak, c, res);
@@ -103,17 +105,17 @@ fn toggle(ui: &App, c: &Ctx) {
     }
 }
 
-fn finish_start(weak: Weak<App>, c: Ctx, res: Result<PathBuf, String>) {
+fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>) {
     let _ = weak.upgrade_in_event_loop(move |ui| {
         c.busy.store(false, SeqCst);
         ui.set_busy(false);
         match res {
-            Ok(path) => {
+            Ok((path, info)) => {
                 *lock(&c.session) = Some((Instant::now(), path.clone()));
                 ui.set_elapsed("00:00:00".into());
                 ui.set_file_size("0.0".into());
                 ui.set_recording(true);
-                set_status(&ui, format!("Recording {}", path.display()));
+                set_status(&ui, format!("Recording {} · {info}", path.display()));
             }
             Err(e) => set_status(&ui, e),
         }
@@ -127,29 +129,49 @@ fn open_default(path: &std::path::Path) -> Result<(), String> {
     if r.0 as usize > 32 { Ok(()) } else { Err(format!("auto-play failed (ShellExecute code {})", r.0 as usize)) }
 }
 
+/// Blank folder field -> default folder; otherwise `create_dir_all("")` and `join` would target the working directory.
+fn effective_dir(dir: PathBuf) -> PathBuf {
+    if dir.to_string_lossy().trim().is_empty() { Settings::default().output_dir } else { dir }
+}
+
+/// `file_len` is None when the file is missing. A failed stop with a non-empty file is still a usable recording.
+fn stop_status(res: &Result<(), String>, path: &std::path::Path, file_len: Option<u64>) -> String {
+    let mb = file_len.unwrap_or(0) as f64 / 1e6;
+    match (res, file_len) {
+        (Ok(()), _) => format!("Saved {} ({mb:.1} MB)", path.display()),
+        (Err(e), Some(n)) if n > 0 => format!("Saved {} (ended early: {e})", path.display()),
+        (Err(e), _) => e.clone(),
+    }
+}
+
 fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
     let _ = weak.upgrade_in_event_loop(move |ui| {
         c.busy.store(false, SeqCst);
         ui.set_busy(false);
         ui.set_recording(false);
         let session = lock(&c.session).take();
-        match (res, session) {
-            (Ok(()), Some((_, path))) => {
-                let mb = std::fs::metadata(&path).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0);
-                set_status(&ui, format!("Saved {} ({mb:.1} MB)", path.display()));
-                if ui.get_auto_play() {
-                    if let Err(e) = open_default(&path) {
-                        set_status(&ui, format!("Saved {} ({mb:.1} MB); {e}", path.display()));
-                    }
-                }
+        let Some((_, path)) = session else {
+            if let Err(e) = res {
+                set_status(&ui, e);
             }
-            (Err(e), _) => set_status(&ui, e),
-            (Ok(()), None) => {}
+            return;
+        };
+        let len = std::fs::metadata(&path).ok().map(|m| m.len());
+        set_status(&ui, stop_status(&res, &path, len));
+        if res.is_ok() && ui.get_auto_play() {
+            if let Err(e) = open_default(&path) {
+                set_status(&ui, format!("{}; {e}", stop_status(&res, &path, len)));
+            }
         }
     });
 }
 
 fn tick(ui: &App, c: &Ctx) {
+    // Capture died by itself (ffmpeg exited, native worker ended): take the normal stop path so the reason is shown.
+    if lock(&c.rec).as_ref().is_some_and(|r| !r.alive()) {
+        toggle(ui, c);
+        return;
+    }
     if let Some((start, path)) = lock(&c.session).as_ref() {
         let s = start.elapsed().as_secs();
         ui.set_elapsed(format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60).into());
@@ -226,4 +248,27 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = rec.stop();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn blank_output_dir_falls_back_to_default() {
+        assert_eq!(effective_dir(PathBuf::from("  ")), Settings::default().output_dir);
+        assert_eq!(effective_dir(PathBuf::new()), Settings::default().output_dir);
+        assert_eq!(effective_dir(PathBuf::from("D:/x")), PathBuf::from("D:/x"));
+    }
+
+    #[test]
+    fn stop_status_cases() {
+        let p = Path::new("a.mp4");
+        assert_eq!(stop_status(&Ok(()), p, Some(2_000_000)), "Saved a.mp4 (2.0 MB)");
+        let err: Result<(), String> = Err("ffmpeg exited with 1".into());
+        assert_eq!(stop_status(&err, p, Some(10)), "Saved a.mp4 (ended early: ffmpeg exited with 1)");
+        assert_eq!(stop_status(&err, p, Some(0)), "ffmpeg exited with 1");
+        assert_eq!(stop_status(&err, p, None), "ffmpeg exited with 1");
+    }
 }

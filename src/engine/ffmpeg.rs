@@ -45,22 +45,46 @@ fn probe_one(codec: Codec, enc: Encoder) -> Result<bool, String> {
     Ok(status.success())
 }
 
-pub fn probe_encoder(codec: Codec) -> Result<Encoder, String> {
-    static HEVC: OnceLock<Result<Encoder, String>> = OnceLock::new();
-    static H264: OnceLock<Result<Encoder, String>> = OnceLock::new();
-    let cell = match codec {
-        Codec::Hevc => &HEVC,
-        Codec::H264 => &H264,
-    };
-    cell.get_or_init(|| {
-        for enc in [Encoder::Nvenc, Encoder::Amf, Encoder::Software] {
-            if probe_one(codec, enc)? {
-                return Ok(enc);
+/// Only a hardware result is cached for the process: an Err or a Software fallback may be a transient
+/// failure (driver busy, GPU resetting), so those are probed again on the next start.
+fn probe_cached(
+    cell: &OnceLock<Encoder>,
+    label: &str,
+    mut probe: impl FnMut(Encoder) -> Result<bool, String>,
+) -> Result<Encoder, String> {
+    if let Some(e) = cell.get() {
+        return Ok(*e);
+    }
+    for enc in [Encoder::Nvenc, Encoder::Amf, Encoder::Software] {
+        if probe(enc)? {
+            if enc != Encoder::Software {
+                let _ = cell.set(enc);
             }
+            return Ok(enc);
         }
-        Err(format!("no working encoder for {}", if codec == Codec::Hevc { "hevc" } else { "h264" }))
-    })
-    .clone()
+    }
+    Err(format!("no working encoder for {label}"))
+}
+
+pub fn probe_encoder(codec: Codec) -> Result<Encoder, String> {
+    static HEVC: OnceLock<Encoder> = OnceLock::new();
+    static H264: OnceLock<Encoder> = OnceLock::new();
+    match codec {
+        Codec::Hevc => probe_cached(&HEVC, "hevc", |e| probe_one(codec, e)),
+        Codec::H264 => probe_cached(&H264, "h264", |e| probe_one(codec, e)),
+    }
+}
+
+fn info_text(codec: Codec, enc: Encoder, fps: u32) -> String {
+    let mut t = format!("ffmpeg · {} · {fps} fps", encoder_name(codec, enc));
+    if enc == Encoder::Software {
+        t.push_str(" · software encoder — may drop frames at 4K");
+    }
+    t
+}
+
+fn child_alive(child: &Mutex<Child>) -> bool {
+    child.lock().is_ok_and(|mut c| matches!(c.try_wait(), Ok(None)))
 }
 
 pub struct FfmpegRecorder {
@@ -69,6 +93,7 @@ pub struct FfmpegRecorder {
     audio: Option<AudioPipeline>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     stderr_thread: Option<JoinHandle<()>>,
+    info: String,
 }
 
 pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
@@ -133,7 +158,7 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
         None
     };
 
-    Ok(FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread })
+    Ok(FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, info: info_text(s.codec, enc, s.fps) })
 }
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -180,6 +205,14 @@ fn finish(child: &Arc<Mutex<Child>>, timeout: Duration, steps: impl FnOnce()) ->
 }
 
 impl Recorder for FfmpegRecorder {
+    fn alive(&self) -> bool {
+        child_alive(&self.child)
+    }
+
+    fn info(&self) -> String {
+        self.info.clone()
+    }
+
     fn stop(mut self: Box<Self>) -> Result<(), String> {
         let had_audio = self.audio.is_some();
         let audio = self.audio.take();
@@ -215,6 +248,42 @@ mod tests {
     fn missing_ffmpeg_is_clear_error() {
         let r = start_with("ffmpeg-does-not-exist", Encoder::Software, &Settings::default(), Path::new("x.mp4"));
         assert!(matches!(r, Err(e) if e.contains("ffmpeg not found on PATH")));
+    }
+
+    #[test]
+    fn child_alive_flips_when_process_exits() {
+        let child = command("ping").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().expect("spawn ping");
+        let child = Arc::new(Mutex::new(child));
+        assert!(child_alive(&child));
+        child.lock().expect("lock").kill().expect("kill");
+        let t = Instant::now();
+        while child_alive(&child) {
+            assert!(t.elapsed() < Duration::from_secs(2), "still alive after kill");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn probe_caches_hardware_but_reprobes_software_and_errors() {
+        let cell = OnceLock::new();
+        // Transient failure: hardware probes fail, software works -> Software, not cached.
+        let r = probe_cached(&cell, "hevc", |e| Ok(e == Encoder::Software));
+        assert_eq!(r, Ok(Encoder::Software));
+        assert!(cell.get().is_none());
+        // Error is not cached either.
+        let r = probe_cached(&cell, "hevc", |_| Err("boom".to_string()));
+        assert_eq!(r, Err("boom".to_string()));
+        assert!(cell.get().is_none());
+        // Hardware works now -> cached; later probes never run.
+        assert_eq!(probe_cached(&cell, "hevc", |e| Ok(e == Encoder::Nvenc)), Ok(Encoder::Nvenc));
+        assert_eq!(probe_cached(&cell, "hevc", |_| panic!("must use cache")), Ok(Encoder::Nvenc));
+    }
+
+    #[test]
+    fn info_names_encoder_and_warns_for_software() {
+        assert_eq!(info_text(Codec::Hevc, Encoder::Nvenc, 60), "ffmpeg · hevc_nvenc · 60 fps");
+        let sw = info_text(Codec::H264, Encoder::Software, 30);
+        assert!(sw.contains("libx264") && sw.contains("software encoder — may drop frames at 4K"), "{sw}");
     }
 
     #[test]

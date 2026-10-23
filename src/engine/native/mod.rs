@@ -3,7 +3,7 @@ mod writer;
 
 use super::Recorder;
 use crate::audio::capture::AudioPipeline;
-use crate::settings::{AudioSource, Settings};
+use crate::settings::{AudioSource, Codec, Settings};
 use capture::Capture;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,12 +21,22 @@ pub struct NativeRecorder {
     stop: Arc<AtomicBool>,
     done: mpsc::Receiver<Result<(), String>>,
     thread: JoinHandle<()>,
+    info: String,
+}
+
+fn info_text(codec: Codec, fps: u32) -> String {
+    match codec {
+        // MF's FMPEG4 sink rejects HEVC, so a killed native-HEVC file has no moov.
+        Codec::Hevc => format!("native · HEVC (hardware) · {fps} fps · native HEVC is not crash-safe"),
+        Codec::H264 => format!("native · H.264 (hardware) · {fps} fps"),
+    }
 }
 
 pub fn start_native(s: &Settings, out: &Path) -> Result<NativeRecorder, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let (ready_tx, ready_rx) = mpsc::channel();
     let (done_tx, done) = mpsc::channel();
+    let info = info_text(s.codec, s.fps);
     let (s, out, flag) = (s.clone(), out.to_path_buf(), stop.clone());
     let thread = std::thread::Builder::new()
         .name("native-recorder".into())
@@ -39,7 +49,7 @@ pub fn start_native(s: &Settings, out: &Path) -> Result<NativeRecorder, String> 
         })
         .map_err(|e| format!("cannot spawn native recorder thread: {e}"))?;
     match ready_rx.recv() {
-        Ok(Ok(())) => Ok(NativeRecorder { stop, done, thread }),
+        Ok(Ok(())) => Ok(NativeRecorder { stop, done, thread, info }),
         Ok(Err(e)) => {
             let _ = thread.join();
             Err(e)
@@ -49,6 +59,14 @@ pub fn start_native(s: &Settings, out: &Path) -> Result<NativeRecorder, String> 
 }
 
 impl Recorder for NativeRecorder {
+    fn alive(&self) -> bool {
+        !self.thread.is_finished()
+    }
+
+    fn info(&self) -> String {
+        self.info.clone()
+    }
+
     fn stop(self: Box<Self>) -> Result<(), String> {
         self.stop.store(true, Ordering::SeqCst);
         match self.done.recv_timeout(STOP_TIMEOUT) {
@@ -138,4 +156,15 @@ fn capture_loop(cap: &mut Capture, w: &Mutex<Writer>, fps: u32, start: Instant, 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hevc_info_warns_not_crash_safe_h264_does_not() {
+        assert!(info_text(Codec::Hevc, 60).ends_with("native HEVC is not crash-safe"));
+        assert!(!info_text(Codec::H264, 60).contains("crash-safe"));
+    }
 }

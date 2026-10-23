@@ -124,3 +124,37 @@ fn native_h264_uses_high_profile() {
         .expect("run ffprobe");
     assert_eq!(String::from_utf8_lossy(&p.stdout).trim(), "h264,High");
 }
+
+#[test]
+#[ignore = "needs a display and GPU encoder"]
+fn ffmpeg_dying_at_start_flips_alive_within_2s() {
+    // Output folder does not exist, so ffmpeg exits right away.
+    let out = std::env::temp_dir().join("recorder-no-such-dir").join("x.mp4");
+    let s = Settings { audio: recorder::settings::AudioSource::None, ..Settings::default() };
+    let rec = engine::start(&s, &out).expect("start");
+    let t = Instant::now();
+    while rec.alive() {
+        assert!(t.elapsed() < Duration::from_secs(2), "still alive");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let err = rec.stop().expect_err("ffmpeg exited with an error");
+    println!("{err}");
+}
+
+#[test]
+#[ignore = "needs a display and GPU encoder; skips when the host has a microphone"]
+fn failed_start_leaves_no_file() {
+    for engine_kind in [recorder::settings::Engine::Ffmpeg, recorder::settings::Engine::Native] {
+        let out = out_path(&format!("recorder_failed_start_{engine_kind:?}.mp4"));
+        let s = Settings { audio: recorder::settings::AudioSource::Mic, engine: engine_kind, ..Settings::default() };
+        match engine::start(&s, &out) {
+            Err(e) => {
+                println!("{engine_kind:?}: {e}");
+                assert!(!out.exists(), "{engine_kind:?} left {}", out.display());
+            }
+            Ok(rec) => {
+                let _ = rec.stop();
+            }
+        }
+    }
+}
