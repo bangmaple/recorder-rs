@@ -1,4 +1,4 @@
-// Vendored from slintcn 0.35.0 (MIT, see ../theme/LICENSE-slintcn). Owned code. Local changes: none.
+// Vendored from slintcn 0.35.0 (MIT, see ../theme/LICENSE-slintcn). Owned code. Local changes: `focus-lost()` callback.
 import { Tokens } from "../theme/tokens.slint";
 import { FocusRing } from "focus-ring.slint";
 
@@ -19,6 +19,8 @@ export component Input inherits Rectangle {
     callback edited(string);
     // Fired on Enter with the current text.
     callback accepted(string);
+    // Fired when the field loses keyboard focus.
+    callback focus-lost();
 
     // True while focus arrived from a pointer press — suppresses the ring so it
     // is keyboard-only (focus-visible emulation). Set on pointer down, cleared
@@ -72,6 +74,7 @@ export component Input inherits Rectangle {
         vertical-alignment: center;
         edited => { root.edited(self.text); }
         accepted => { root.accepted(self.text); }
+        changed has-focus => { if (!self.has-focus) { root.focus-lost(); } }
         init => { if (root.auto-focus) { self.focus(); } }
     }
 

@@ -139,16 +139,36 @@ fn general_input_switch_and_browse() {
     f.ui.on_browse_folder(move || b.set(b.get() + 1));
     f.ui.set_out_dir("D:/clips".into());
     f.click(|ui| ui.get_dir_at());
-    key(&f.win, "x");
+    for c in ["x", "y", "z", "1", "2"] {
+        key(&f.win, c);
+    }
     f.shot();
-    assert!(f.ui.get_out_dir().ends_with('x'), "typed text did not reach out-dir: {}", f.ui.get_out_dir());
-    assert_eq!(changed.get(), 1, "one keystroke, one settings-changed");
+    assert!(f.ui.get_out_dir().ends_with("xyz12"), "typed text did not reach out-dir: {}", f.ui.get_out_dir());
+    assert_eq!(changed.get(), 0, "typing alone must not save");
+    key(&f.win, "
+");
+    f.shot();
+    assert_eq!(changed.get(), 1, "Enter commits once");
+    key(&f.win, "
+");
+    assert_eq!(changed.get(), 1, "Enter without edits commits nothing");
+    // focus loss commits too (Tab moves focus away)
+    key(&f.win, "q");
+    f.shot();
+    assert_eq!(changed.get(), 1);
+    key(&f.win, "	");
+    f.shot();
+    assert_eq!(changed.get(), 2, "focus loss commits once");
+    key(&f.win, "	");
+    f.shot();
+    assert_eq!(changed.get(), 2, "no edits, no commit");
+    changed.set(0);
     f.click(|ui| ui.get_auto_play_at());
     assert!(f.ui.get_auto_play());
-    assert_eq!(changed.get(), 2);
+    assert_eq!(changed.get(), 1);
     f.click(|ui| ui.get_auto_play_at());
     assert!(!f.ui.get_auto_play());
-    assert_eq!(changed.get(), 3);
+    assert_eq!(changed.get(), 2);
     // Browse is faded until a folder picker exists
     f.click(|ui| ui.get_browse_at());
     assert_eq!(browsed.get(), 0, "faded Browse fired");
@@ -201,6 +221,60 @@ fn settings_disabled_while_recording_or_busy() {
         f.pick(|ui| ui.get_source_at(), 1);
         assert_eq!((f.ui.get_audio_index(), changed.get()), (1, 1));
     }
+}
+
+/// y of dropdown row `i` (rows start 44px below the trigger top; the hook sits 18px inside it)
+fn row_at(p: Pt, i: usize) -> Pt {
+    Pt { x: p.x, y: p.y + 41.0 + 30.0 * i as f32 }
+}
+
+#[test]
+fn open_select_is_locked_when_recording_starts() {
+    let f = Fixture::new(1, 2);
+    let changed = counter(&f.ui);
+    let closed = Fixture::new(1, 2);
+    closed.ui.set_recording(true);
+    hover(&closed.win, 1.0, 1.0);
+    let baseline = closed.shot();
+    for use_enter in [false, true] {
+        f.ui.set_recording(false);
+        f.ui.set_engine_index(0);
+        f.click(|ui| ui.get_engine_at());
+        assert_ne!(f.shot().rgba, closed.shot().rgba, "dropdown did not open");
+        f.ui.set_recording(true); // F12 pressed while the list is open
+        f.shot();
+        if use_enter {
+            key(&f.win, Key::DownArrow);
+            key(&f.win, "
+");
+        } else {
+            let p = row_at(f.ui.get_engine_at(), 1);
+            click(&f.win, p.x, p.y);
+        }
+        hover(&f.win, 1.0, 1.0);
+        let shot = f.shot();
+        assert_eq!(f.ui.get_engine_index(), 0, "locked select changed (enter: {use_enter})");
+        assert_eq!(changed.get(), 0, "locked select emitted settings-changed (enter: {use_enter})");
+        assert_eq!(shot.rgba, baseline.rgba, "dropdown still open after the lock (enter: {use_enter})");
+    }
+}
+
+#[test]
+fn picking_the_current_value_emits_nothing() {
+    let f = Fixture::new(1, 2);
+    let changed = counter(&f.ui);
+    f.pick(|ui| ui.get_codec_at(), 0); // Enter on the unchanged highlight
+    assert_eq!((f.ui.get_codec_index(), changed.get()), (0, 0));
+    f.click(|ui| ui.get_codec_at());
+    let p = row_at(f.ui.get_codec_at(), 0); // click on the already selected row
+    click(&f.win, p.x, p.y);
+    f.shot();
+    assert_eq!((f.ui.get_codec_index(), changed.get()), (0, 0));
+    f.click(|ui| ui.get_codec_at());
+    let p = row_at(f.ui.get_codec_at(), 1);
+    click(&f.win, p.x, p.y);
+    f.shot();
+    assert_eq!((f.ui.get_codec_index(), changed.get()), (1, 1));
 }
 
 #[test]

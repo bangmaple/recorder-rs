@@ -73,7 +73,15 @@ impl Settings {
                 .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))
+        // Write beside the target, then rename over it: a crash mid-write leaves the old file intact.
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        std::fs::write(&tmp, json).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("cannot write {}: {e}", path.display())
+        })
     }
 
     pub fn default_path() -> PathBuf {
@@ -122,6 +130,22 @@ mod tests {
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_is_atomic_and_overwrites() {
+        let dir = temp_dir("atomic");
+        let path = dir.join("settings.json");
+        let tmp = dir.join("settings.json.tmp");
+        let mut s = Settings { fps: 30, ..Settings::default() };
+        s.save(&path).unwrap();
+        // a stale temp file from an earlier crash must not break the next save
+        std::fs::write(&tmp, "half written").unwrap();
+        s.fps = 60;
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), s);
+        assert!(!tmp.exists(), "temp file left behind");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -17,6 +17,14 @@ export component GeneralPage inherits Rectangle {
     in property <string> lock-text: "Locked while recording";
     callback changed();
 
+    property <bool> dir-dirty: false;
+    function commit-dir() {
+        if (root.dir-dirty) {
+            root.dir-dirty = false;
+            root.changed();
+        }
+    }
+
     // centres for the offscreen tests
     out property <Pt> dir-at: { x: dir.absolute-position.x + dir.width / 2, y: dir.absolute-position.y + dir.height / 2 };
     out property <Pt> auto-play-at: { x: auto-play-switch.absolute-position.x + 18px, y: auto-play-switch.absolute-position.y + auto-play-switch.height / 2 };
@@ -37,7 +45,10 @@ export component GeneralPage inherits Rectangle {
                     text <=> root.out-dir;
                     enabled: !root.locked;
                     placeholder: "Default recordings folder";
-                    edited(t) => { root.changed(); }
+                    // live text feeds REC at once; settings.json is written on Enter or focus loss only
+                    edited(t) => { root.dir-dirty = true; }
+                    accepted(t) => { root.commit-dir(); }
+                    focus-lost => { root.commit-dir(); }
                     NotYet { active: root.locked; text: root.lock-text; }
                 }
                 // No native folder picker is available yet: faded, the text field stays editable.

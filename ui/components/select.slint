@@ -1,4 +1,4 @@
-// Vendored from slintcn 0.35.0 (MIT, see ../theme/LICENSE-slintcn). Owned code. Local changes: `enabled` instead of `disabled`; chevron is `Icons.chevron-down` (no Icon/LucidePaths files); no check mark in the list (the selected row is highlighted); `forward-focus` also set on the PopupWindow itself, otherwise the arrow/Enter keys never reach the popup (found by the offscreen test).
+// Vendored from slintcn 0.35.0 (MIT, see ../theme/LICENSE-slintcn). Owned code. Local changes: `enabled` instead of `disabled`; chevron is `Icons.chevron-down` (no Icon/LucidePaths files); no check mark in the list (the selected row is highlighted); `forward-focus` also set on the PopupWindow itself, otherwise the arrow/Enter keys never reach the popup (found by the offscreen test); no `changed` for an unchanged pick; a pick is ignored and the popup closes when `enabled` turns false.
 // slintcn Select — PopupWindow-backed dropdown.
 //
 // Usage:
@@ -58,6 +58,9 @@ export component Select inherits Rectangle {
     preferred-width:  220px;
     min-height:        36px;
     preferred-height:  36px;
+
+    // A lock that starts while the list is open closes it.
+    changed enabled => { if (!root.enabled) { popup.close(); } }
 
     function open-dropdown() {
         root.highlighted-index = root.selected-index >= 0
@@ -205,8 +208,11 @@ export component Select inherits Rectangle {
                     row-touch := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
-                            root.selected-index = idx;
-                            root.changed(idx);
+                            // the lock can start while the popup is already open
+                            if (root.enabled && idx != root.selected-index) {
+                                root.selected-index = idx;
+                                root.changed(idx);
+                            }
                             popup.close();
                         }
                     }
@@ -225,7 +231,7 @@ export component Select inherits Rectangle {
                         return accept;
                     }
                     if (event.text == "\n") {
-                        if (root.items.length > 0) {
+                        if (root.enabled && root.items.length > 0 && root.highlighted-index != root.selected-index) {
                             root.selected-index = root.highlighted-index;
                             root.changed(root.selected-index);
                         }
