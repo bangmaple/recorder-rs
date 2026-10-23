@@ -1,52 +1,95 @@
-import { Button, ComboBox, CheckBox, LineEdit, SpinBox } from "std-widgets.slint";
+import { Button, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
 
 export component App inherits Window {
     title: "recorder-rs";
-    preferred-width: 420px;
-    in-out property <int> mode;
-    in-out property <int> fps: 30;
-    in-out property <bool> mic;
-    in-out property <string> window-title;
+    preferred-width: 380px;
+    in-out property <int> engine-index;
+    in-out property <int> audio-index;
+    in-out property <int> codec-index;
+    in-out property <int> quality-index;
+    in-out property <int> fps-index;
     in-out property <string> out-dir;
+    in-out property <bool> auto-play;
     in property <bool> recording;
+    in property <bool> busy;
+    in property <string> elapsed: "00:00:00";
+    in property <string> file-size: "0.0";
     in property <string> status;
     callback toggle-record();
-    callback screenshot();
+    callback settings-changed();
 
     VerticalLayout {
         padding: 12px;
         spacing: 8px;
-        ComboBox {
-            model: ["Screen (full)", "Window", "Audio only"];
-            current-index <=> root.mode;
-            enabled: !root.recording;
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Engine"; vertical-alignment: center; horizontal-stretch: 0; min-width: 60px; }
+            ComboBox {
+                model: ["ffmpeg", "native"];
+                current-index <=> root.engine-index;
+                enabled: !root.recording && !root.busy;
+                selected => { root.settings-changed(); }
+            }
         }
-        LineEdit {
-            placeholder-text: "Window title (Window mode)";
-            text <=> root.window-title;
-            enabled: root.mode == 1 && !root.recording;
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Audio"; vertical-alignment: center; horizontal-stretch: 0; min-width: 60px; }
+            ComboBox {
+                model: ["None", "System sound", "Microphone", "Both"];
+                current-index <=> root.audio-index;
+                enabled: !root.recording && !root.busy;
+                selected => { root.settings-changed(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Codec"; vertical-alignment: center; horizontal-stretch: 0; min-width: 60px; }
+            ComboBox {
+                model: ["HEVC (smaller)", "H.264 (compatible)"];
+                current-index <=> root.codec-index;
+                enabled: !root.recording && !root.busy;
+                selected => { root.settings-changed(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Quality"; vertical-alignment: center; horizontal-stretch: 0; min-width: 60px; }
+            ComboBox {
+                model: ["Small", "Balanced", "High"];
+                current-index <=> root.quality-index;
+                enabled: !root.recording && !root.busy;
+                selected => { root.settings-changed(); }
+            }
+            Text { text: "FPS"; vertical-alignment: center; horizontal-stretch: 0; }
+            ComboBox {
+                model: ["30", "60"];
+                current-index <=> root.fps-index;
+                enabled: !root.recording && !root.busy;
+                selected => { root.settings-changed(); }
+            }
         }
         LineEdit {
             placeholder-text: "Output folder";
             text <=> root.out-dir;
-            enabled: !root.recording;
+            enabled: !root.recording && !root.busy;
+            edited => { root.settings-changed(); }
         }
-        HorizontalLayout {
-            spacing: 8px;
-            Text { text: "FPS"; vertical-alignment: center; }
-            SpinBox { minimum: 5; maximum: 144; value <=> root.fps; enabled: !root.recording; }
-            CheckBox { text: "Microphone"; checked <=> root.mic; enabled: !root.recording; }
+        CheckBox {
+            text: "Open file when saved";
+            checked <=> root.auto-play;
+            enabled: !root.recording && !root.busy;
+            toggled => { root.settings-changed(); }
         }
         HorizontalLayout {
             spacing: 8px;
             Button {
-                text: root.recording ? "Stop" : "Record";
+                text: root.recording ? "Stop (F12)" : "Record (F12)";
+                enabled: !root.busy;
                 clicked => { root.toggle-record(); }
             }
-            Button {
-                text: "Screenshot";
-                enabled: root.mode != 2;
-                clicked => { root.screenshot(); }
+            Text {
+                text: root.recording ? root.elapsed + "  " + root.file-size + " MB" : "";
+                vertical-alignment: center;
             }
         }
         Text { text: root.status; wrap: word-wrap; }

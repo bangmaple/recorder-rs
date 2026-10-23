@@ -25,6 +25,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_System_Variant",
 ] }
+global-hotkey = "0.9"
 
 [build-dependencies]
 slint-build = "1"
