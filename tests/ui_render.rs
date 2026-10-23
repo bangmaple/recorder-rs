@@ -63,23 +63,49 @@ fn no_slint_file_assigns_palette_color_scheme() {
                     && (before.is_empty() || before.ends_with(['{', '}', ';'])))
         })
     }
-    let scheme = |t: &str| assigns(t, "color-scheme", true);
-    let mode = |t: &str| assigns(t, "Theme.mode", false);
+    // drop `//` and `/* */` comments (a comment line must not hide a binding); no strings hold them here
+    fn strip_comments(t: &str) -> String {
+        let (mut out, mut it) = (String::new(), t.chars().peekable());
+        while let Some(c) = it.next() {
+            match (c, it.peek()) {
+                ('/', Some('/')) => while it.next_if(|n| *n != '\n').is_some() {},
+                ('/', Some('*')) => {
+                    it.next();
+                    while let Some(n) = it.next() {
+                        if n == '*' && it.next_if_eq(&'/').is_some() {
+                            break;
+                        }
+                    }
+                    out.push(' ');
+                }
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+    let scheme = |t: &str| assigns(&strip_comments(t), "color-scheme", true);
+    let mode = |t: &str| assigns(&strip_comments(t), "Theme.mode", false);
     assert!(scheme("Palette.color-scheme = x;") && scheme("StdPalette.color-scheme=ColorScheme.dark;"));
     assert!(scheme("property <ColorScheme> s <=> StdPalette.color-scheme;") && scheme("x { color-scheme: dark; }"));
     assert!(!scheme("a.color-scheme == b") && !scheme("c ? StdPalette.color-scheme : y"));
     assert!(!scheme("t: StdPalette.color-scheme == ColorScheme.light ? 1 : 2;"));
+    assert!(scheme("x {\n    // a comment\n    color-scheme: dark;\n}") && scheme("/* c */ color-scheme: dark;"));
+    assert!(!scheme("// Palette.color-scheme = x;\n/* color-scheme: dark; */") && !mode("// Theme.mode = x;"));
     assert!(mode("Theme.mode = ThemeMode.light;") && mode("current <=> Theme.mode;") && mode("Theme.mode <=> x;"));
     assert!(!mode("Theme.mode == ThemeMode.light ? a : b") && !mode("x: Theme.mode != ThemeMode.dark;"));
     let mut files = vec![];
     walk(std::path::Path::new("ui"), &mut files);
-    // only the exact path ui/gallery.slint is exempt; tokens.slint may declare Theme.mode's default
+    // only the exact path ui/gallery.slint is exempt from the color-scheme rule
     for f in files.iter().filter(|f| **f != std::path::Path::new("ui").join("gallery.slint")) {
         let text = std::fs::read_to_string(f).expect("read slint");
         assert!(!scheme(&text), "{} assigns color-scheme", f.display());
-        let is_tokens = f.file_name().is_some_and(|n| n == "tokens.slint");
-        assert!(is_tokens || !mode(&text), "{} assigns Theme.mode", f.display());
+        assert!(!mode(&text), "{} assigns Theme.mode", f.display());
     }
+    // tokens.slint declares Theme.mode's default exactly once, bound to the platform color scheme
+    let tokens = strip_comments(&std::fs::read_to_string("ui/theme/tokens.slint").expect("read tokens"));
+    let defaults: Vec<&str> = tokens.match_indices("<ThemeMode> mode:").map(|(i, m)| tokens[i + m.len()..].trim_start()).collect();
+    assert_eq!(defaults.len(), 1, "tokens.slint must declare exactly one Theme.mode default");
+    assert!(defaults[0].starts_with("Palette.color-scheme") || defaults[0].starts_with("StdPalette.color-scheme"));
 }
 
 #[test]
@@ -105,7 +131,7 @@ fn icons_recolor() {
 
 #[test]
 fn unselected_seg_item_label_is_visible() {
-    for scheme in [Scheme::Light, Scheme::Dark] {
+    for (name, scheme) in [("light", Scheme::Light), ("dark", Scheme::Dark)] {
         let s = render(Some(scheme));
         let (x, y, w, h) = s.seg_box;
         let bg = s.pixel(x + 1, y + 1);
@@ -113,6 +139,6 @@ fn unselected_seg_item_label_is_visible() {
             .flat_map(|py| (x..x + w).map(move |px| (px, py)))
             .map(|(px, py)| (luma(&s.pixel(px, py)) - luma(&bg)).abs())
             .fold(0.0, f64::max);
-        assert!(worst > 60.0, "unselected SegItem label contrast {worst}");
+        assert!(worst > 60.0, "{name}: unselected SegItem label contrast {worst}");
     }
 }

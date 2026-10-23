@@ -41,7 +41,7 @@ pub struct Shot {
     /// Centre of the REC button and box of the icon-only test button, in pixels.
     pub rec: (u32, u32),
     pub icon_box: (u32, u32, u32, u32),
-    /// Box of the unselected, labelled SegItem.
+    /// Box of the unselected, text-only SegItem (no icon: only the label can produce contrast).
     pub seg_box: (u32, u32, u32, u32),
 }
 

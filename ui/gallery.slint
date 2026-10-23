@@ -129,7 +129,8 @@ export component Gallery inherits Window {
                     Button { text: "Sort"; icon: Icons.arrow-down-wide-narrow; variant: ButtonVariant.outline; size: ButtonSize.sm; }
                     Button { text: "More"; icon: Icons.chevron-down; variant: ButtonVariant.ghost; size: ButtonSize.sm; }
                     Button { text: "Disabled"; enabled: false; }
-                    seg := SegItem { icon: Icons.monitor; text: "Unselected"; width: 130px; height: 32px; }
+                    // text only on purpose: the unselected label must be visible by itself (tests/ui_render.rs)
+                    seg := SegItem { text: "Unselected"; width: 130px; height: 32px; }
                 }
             }
         }
