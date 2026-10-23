@@ -3612,6 +3612,7 @@ dependencies = [
  "slint",
  "slint-build",
  "wasapi",
+ "windows",
 ]
 
 [[package]]

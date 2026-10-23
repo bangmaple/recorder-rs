@@ -61,3 +61,34 @@ fn ffmpeg_short_recording_stops_cleanly() {
     assert!(t.elapsed() < Duration::from_secs(10));
     assert!(out.exists());
 }
+
+fn native_settings() -> Settings {
+    Settings { engine: recorder::settings::Engine::Native, ..Settings::default() }
+}
+
+#[test]
+#[ignore = "needs a display, GPU encoder and render device"]
+fn native_records_5s_with_system_audio() {
+    let out = out_path("recorder_native_5s.mp4");
+    let rec = engine::start(&native_settings(), &out).expect("start");
+    std::thread::sleep(Duration::from_secs(5));
+    rec.stop().expect("stop");
+    let (v, a, dur, fps) = probe(&out);
+    println!("vcodec={v} acodec={a:?} duration={dur} fps={fps}");
+    assert_eq!(v, "hevc");
+    assert_eq!(a.as_deref(), Some("aac"));
+    assert!((dur - 5.0).abs() <= 0.5, "duration {dur}");
+    assert!(fps >= 54.0, "fps {fps}");
+}
+
+#[test]
+#[ignore = "needs a display, GPU encoder and render device"]
+fn native_short_recording_stops_cleanly() {
+    let out = out_path("recorder_native_1s.mp4");
+    let rec = engine::start(&native_settings(), &out).expect("start");
+    std::thread::sleep(Duration::from_secs(1));
+    let t = Instant::now();
+    rec.stop().expect("stop");
+    assert!(t.elapsed() < Duration::from_secs(10));
+    assert!(out.exists());
+}
