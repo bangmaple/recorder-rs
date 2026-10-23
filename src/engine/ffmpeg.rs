@@ -6,8 +6,9 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -63,7 +64,7 @@ pub fn probe_encoder(codec: Codec) -> Result<Encoder, String> {
 }
 
 pub struct FfmpegRecorder {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     audio: Option<AudioPipeline>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
@@ -132,34 +133,68 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
         None
     };
 
-    Ok(FfmpegRecorder { child, stdin, audio, stderr_tail, stderr_thread })
+    Ok(FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread })
+}
+
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Runs `steps` (which may block on a wedged child, e.g. a full stdin pipe) then waits for exit.
+/// A watchdog kills the child if the whole thing exceeds `timeout`, which unblocks `steps`.
+fn finish(child: &Arc<Mutex<Child>>, timeout: Duration, steps: impl FnOnce()) -> Result<ExitStatus, String> {
+    let killed = Arc::new(AtomicBool::new(false));
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let dog = {
+        let (child, killed) = (child.clone(), killed.clone());
+        std::thread::spawn(move || {
+            if done_rx.recv_timeout(timeout) == Err(mpsc::RecvTimeoutError::Timeout) {
+                killed.store(true, Ordering::SeqCst);
+                if let Ok(mut c) = child.lock() {
+                    let _ = c.kill();
+                }
+            }
+        })
+    };
+    steps();
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        let polled = child.lock().map_err(|_| "ffmpeg handle poisoned".to_string())?.try_wait();
+        match polled.map_err(|e| format!("waiting for ffmpeg: {e}"))? {
+            Some(st) => break st,
+            None if Instant::now() >= deadline => {
+                if let Ok(mut c) = child.lock() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                killed.store(true, Ordering::SeqCst);
+                break ExitStatus::default();
+            }
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    drop(done_tx);
+    let _ = dog.join();
+    if killed.load(Ordering::SeqCst) {
+        return Err("ffmpeg did not exit; killed".into());
+    }
+    Ok(status)
 }
 
 impl Recorder for FfmpegRecorder {
     fn stop(mut self: Box<Self>) -> Result<(), String> {
         let had_audio = self.audio.is_some();
-        if let Some(a) = self.audio.take() {
-            a.stop();
-        }
-        if let Ok(mut g) = self.stdin.lock() {
-            if let (false, Some(w)) = (had_audio, g.as_mut()) {
-                let _ = w.write_all(b"q");
+        let audio = self.audio.take();
+        let stdin = self.stdin.clone();
+        let status = finish(&self.child, STOP_TIMEOUT, move || {
+            if let Some(a) = audio {
+                a.stop();
             }
-            *g = None;
-        }
-
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let status = loop {
-            match self.child.try_wait().map_err(|e| format!("waiting for ffmpeg: {e}"))? {
-                Some(st) => break st,
-                None if Instant::now() >= deadline => {
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
-                    return Err("ffmpeg did not exit; killed".into());
+            if let Ok(mut g) = stdin.lock() {
+                if let (false, Some(w)) = (had_audio, g.as_mut()) {
+                    let _ = w.write_all(b"q");
                 }
-                None => std::thread::sleep(Duration::from_millis(50)),
+                *g = None;
             }
-        };
+        })?;
         if let Some(t) = self.stderr_thread.take() {
             let _ = t.join();
         }
@@ -180,5 +215,26 @@ mod tests {
     fn missing_ffmpeg_is_clear_error() {
         let r = start_with("ffmpeg-does-not-exist", Encoder::Software, &Settings::default(), Path::new("x.mp4"));
         assert!(matches!(r, Err(e) if e.contains("ffmpeg not found on PATH")));
+    }
+
+    #[test]
+    fn wedged_child_is_killed_even_if_steps_block() {
+        let child = command("ping").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().expect("spawn ping");
+        let child = Arc::new(Mutex::new(child));
+        let c2 = child.clone();
+        let t = Instant::now();
+        // Simulates AudioPipeline::stop blocked on a full stdin pipe until the child dies.
+        let r = finish(&child, Duration::from_millis(300), move || loop {
+            match c2.lock() {
+                Ok(mut c) => match c.try_wait() {
+                    Ok(Some(_)) => break,
+                    _ => {}
+                },
+                _ => {}
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        });
+        assert_eq!(r.err().as_deref(), Some("ffmpeg did not exit; killed"));
+        assert!(t.elapsed() < Duration::from_secs(5));
     }
 }
