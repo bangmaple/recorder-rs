@@ -3,11 +3,13 @@ use recorder::settings::{ensure_output_dir, file_name, AudioSource, Codec, Engin
 use slint::{SharedString, Timer, TimerMode, Weak};
 use std::cell::Cell;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
+use windows::core::{w, PCWSTR};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F12};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 slint::include_modules!();
 
@@ -118,6 +120,13 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<PathBuf, String>) {
     });
 }
 
+fn open_default(path: &std::path::Path) -> Result<(), String> {
+    let file: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain([0]).collect();
+    // ShellExecuteW returns a value > 32 on success.
+    let r = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(file.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    if r.0 as usize > 32 { Ok(()) } else { Err(format!("auto-play failed (ShellExecute code {})", r.0 as usize)) }
+}
+
 fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
     let _ = weak.upgrade_in_event_loop(move |ui| {
         c.busy.store(false, SeqCst);
@@ -129,7 +138,9 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
                 let mb = std::fs::metadata(&path).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0);
                 set_status(&ui, format!("Saved {} ({mb:.1} MB)", path.display()));
                 if ui.get_auto_play() {
-                    let _ = Command::new("explorer").arg(&path).spawn();
+                    if let Err(e) = open_default(&path) {
+                        set_status(&ui, format!("Saved {} ({mb:.1} MB); {e}", path.display()));
+                    }
                 }
             }
             (Err(e), _) => set_status(&ui, e),
