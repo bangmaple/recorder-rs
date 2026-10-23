@@ -3,12 +3,13 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use super::cmd::command;
 use super::project::{build_export_args, export_kind, total_duration_s, validate, EditProject, ExportKind};
-use crate::engine::ffmpeg_args::Encoder;
+use crate::engine::ffmpeg_args::{encoder_name, Encoder};
+use crate::settings::Codec;
 
 const NOT_FOUND: &str = "ffmpeg not found on PATH";
 const CANCEL_POLL: Duration = Duration::from_millis(100);
@@ -147,11 +148,54 @@ pub fn run_export(
     Ok(())
 }
 
+/// True when `enc` encodes one synthetic frame within 20 s. Unlike the recorder's probe this needs no desktop:
+/// `ddagrab` blocks forever in a session without a display, which would hang every export.
+fn encoder_works(codec: Codec, enc: Encoder) -> bool {
+    let Ok(mut child) = command("ffmpeg")
+        .args(["-hide_banner", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=1:d=1", "-frames:v", "1", "-c:v", encoder_name(codec, enc), "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => return st.success(),
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+/// First working of NVENC, AMF, software. A hardware hit is cached per codec for the process.
+fn pick_encoder(codec: Codec) -> Encoder {
+    static HEVC: OnceLock<Encoder> = OnceLock::new();
+    static H264: OnceLock<Encoder> = OnceLock::new();
+    let cell = if codec == Codec::Hevc { &HEVC } else { &H264 };
+    if let Some(e) = cell.get() {
+        return *e;
+    }
+    for enc in [Encoder::Nvenc, Encoder::Amf] {
+        if encoder_works(codec, enc) {
+            let _ = cell.set(enc);
+            return enc;
+        }
+    }
+    Encoder::Software
+}
+
 /// Validates, picks the encoder (re-encode only), names the output next to the first clip and runs ffmpeg.
 pub fn export(p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<PathBuf, String> {
     validate(p)?;
     let enc = match export_kind(p) {
-        ExportKind::Reencode => crate::engine::ffmpeg::probe_encoder(p.output.codec)?,
+        ExportKind::Reencode => pick_encoder(p.output.codec),
         ExportKind::Copy => Encoder::Software, // ignored by the stream-copy args
     };
     let out = unique_output_path(&p.clips[0].path);
