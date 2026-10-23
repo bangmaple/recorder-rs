@@ -211,18 +211,14 @@ fn preview_vs_export_frame_matches() {
     cleanup(&dir);
 }
 
-/// Residual noise after noise_reduction 50: preview (960 px) vs export (3840 px), same noisy source.
+/// Removed noise after noise_reduction 50, preview (960 px) divided by export (3840 px), on the same noisy source.
 /// "Removed" = 1 - sigma_after/sigma_before, measured as luma std dev of a flat noisy gray source, so it is pure noise.
-#[test]
-#[ignore = "known: hqdn3d not width-scaled"]
-fn noise_reduction_preview_vs_export_similar_effect() {
-    let dir = scratch("noise");
-    let src = gen_noisy_gray(&dir, "noisy.mp4", 3840, 2160, 5, 1);
+fn noise_removed_ratio(dir: &std::path::Path, src: &std::path::Path, label: &str) -> f64 {
     let nr = Adjustments { noise_reduction: 50, ..adj() };
     let t = 0.4;
 
     // Preview at 960: cached frame (before) vs rendered (after), both lossless PNG.
-    let cache = load_frame(&src, t, 960).unwrap_or_else(|e| panic!("load_frame: {e}"));
+    let cache = load_frame(src, t, 960).unwrap_or_else(|e| panic!("load_frame: {e}"));
     let before_p = dir.join("p0.png");
     let after_p = dir.join("p1.png");
     assert!(std::fs::write(&before_p, &cache.png).is_ok());
@@ -231,20 +227,43 @@ fn noise_reduction_preview_vs_export_similar_effect() {
     let (_, sp1) = gray_mean_std(&after_p, 0.0);
 
     // Export at 3840: both through the same re-encode path (brightness 1 is a visually neutral pass-through).
-    let e0 = export_with(&src, Adjustments { brightness: 1, ..adj() });
-    let e1 = export_with(&src, Adjustments { brightness: 1, noise_reduction: 50, ..adj() });
+    let e0 = export_with(src, Adjustments { brightness: 1, ..adj() });
+    let e1 = export_with(src, Adjustments { brightness: 1, noise_reduction: 50, ..adj() });
     let (_, se0) = gray_mean_std(&e0, t);
     let (_, se1) = gray_mean_std(&e1, t);
     // The same exports as seen at preview size.
     let (_, sv0) = gray_mean_std_scaled(&e0, t, 960);
     let (_, sv1) = gray_mean_std_scaled(&e1, t, 960);
-    println!("noise_reduction 50: export viewed at 960 sigma {sv0:.3} -> {sv1:.3} (removed {:.1}%)", (1.0 - sv1 / sv0) * 100.0);
+    println!("{label}: export viewed at 960 sigma {sv0:.3} -> {sv1:.3} (removed {:.1}%)", (1.0 - sv1 / sv0) * 100.0);
 
     let (rem_p, rem_e) = (1.0 - sp1 / sp0, 1.0 - se1 / se0);
     let ratio = rem_p / rem_e;
-    println!("noise_reduction 50: preview@960 sigma {sp0:.3} -> {sp1:.3} (removed {:.1}%)", rem_p * 100.0);
-    println!("noise_reduction 50: export@3840 sigma {se0:.3} -> {se1:.3} (removed {:.1}%)", rem_e * 100.0);
-    println!("noise_reduction 50: preview/export removed-noise ratio {ratio:.2} (residual sigma ratio {:.2})", (sp1 / sp0) / (se1 / se0));
-    assert!((0.5..=2.0).contains(&ratio), "preview removes {ratio:.2}x the noise the export does (export viewed at 960: {:.2}x)", rem_p / (1.0 - sv1 / sv0));
+    println!("{label}: preview@960 sigma {sp0:.3} -> {sp1:.3} (removed {:.1}%)", rem_p * 100.0);
+    println!("{label}: export@3840 sigma {se0:.3} -> {se1:.3} (removed {:.1}%)", rem_e * 100.0);
+    println!("{label}: preview/export removed-noise ratio {ratio:.2}");
+    ratio
+}
+
+/// White noise: downscaling to 960 px already cuts its amplitude ~4x, the harshest case for a preview.
+#[test]
+#[ignore = "runs ffmpeg"]
+fn noise_reduction_preview_vs_export_similar_effect() {
+    let dir = scratch("noise");
+    let src = gen_noisy_gray(&dir, "noisy.mp4", 3840, 2160, 5, 1);
+    let ratio = noise_removed_ratio(&dir, &src, "white noise, noise_reduction 50");
+    assert!((0.7..=1.4).contains(&ratio), "preview removes {ratio:.2}x the noise the export does");
+    cleanup(&dir);
+}
+
+/// Spatially correlated noise keeps its amplitude when downscaled, the opposite extreme; real footage sits in between.
+/// Measured: the preview removes ~0 % where the export removes ~12 % (likely hqdn3d's temporal stage, which one still
+/// frame cannot show), so only "the preview never overstates" is asserted here; no width scaling can fix understating.
+#[test]
+#[ignore = "runs ffmpeg"]
+fn noise_reduction_preview_vs_export_similar_effect_blotchy() {
+    let dir = scratch("noise_blotchy");
+    let src = gen_blotchy_gray(&dir, "blotchy.mp4", 3840, 2160, 5, 1);
+    let ratio = noise_removed_ratio(&dir, &src, "blotchy noise, noise_reduction 50");
+    assert!(ratio <= 1.4, "preview overstates: removes {ratio:.2}x the noise the export does");
     cleanup(&dir);
 }

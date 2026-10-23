@@ -184,3 +184,13 @@ pub fn gray_mean_std_scaled(path: &Path, t: f64, width: u32) -> (f64, f64) {
     let mean = raw.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
     (mean, (raw.iter().map(|&v| (f64::from(v) - mean).powi(2)).sum::<f64>() / n).sqrt())
 }
+
+/// Like `gen_noisy_gray`, but the noise is made at a quarter of the resolution and upscaled, so it is spatially correlated
+/// (blotchy, camera-like) and keeps its amplitude when the frame is downscaled for a preview.
+pub fn gen_blotchy_gray(dir: &Path, name: &str, w: u32, h: u32, fps: u32, secs: u32) -> PathBuf {
+    let out = dir.join(name);
+    let v = format!("color=c=gray:s={}x{}:r={fps}:d={secs},noise=alls=20:allf=t,scale={w}:{h}:flags=bicubic,format=yuv420p", w / 4, h / 4);
+    let o = out.to_string_lossy().into_owned();
+    ffmpeg(&["-f", "lavfi", "-i", &v, "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", &o]);
+    out
+}
