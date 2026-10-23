@@ -53,13 +53,12 @@ pub fn build_args(s: &Settings, enc: Encoder, with_audio: bool, out: &Path) -> V
         Encoder::Amf => a.extend(["-rc", "cqp", "-qp_i", qv.as_str(), "-qp_p", qv.as_str()]),
         Encoder::Software => a.extend(["-crf", qv.as_str(), "-pix_fmt", "yuv420p"]),
     }
-    // 1 s GOP: fragments only close on keyframes, so this bounds the data lost on a crash.
-    let gop = s.fps.to_string();
-    a.extend(["-g", gop.as_str()]);
+    // h264_nvenc emits B-frames by default; with an audio pipe attached that stalls the whole pipeline (4 s recording -> 0.8 s).
+    a.extend(["-bf", "0"]);
     if with_audio {
         a.extend(["-c:a", "aac", "-b:a", "160k", "-shortest"]);
     }
-    a.extend(["-movflags", "+frag_keyframe+empty_moov+default_base_moof"]);
+    a.extend(["-frag_duration", "1000000", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"]);
     a.push(&out);
     a.into_iter().map(String::from).collect()
 }
@@ -109,10 +108,10 @@ mod tests {
                 "-f f32le -ar 48000 -ac 2 -i pipe:0",
                 "-map 0:v -map 1:a",
                 "-c:v hevc_nvenc -rc vbr -cq 28 -b:v 0",
-                "-g 60",
+                "-bf 0",
                 "-c:a aac -b:a 160k",
                 "-shortest",
-                "-movflags +frag_keyframe+empty_moov+default_base_moof",
+                "-frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof",
                 "out.mp4",
             ]
         ), "{a:?}");

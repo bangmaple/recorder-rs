@@ -52,6 +52,22 @@ fn ffmpeg_records_5s_with_system_audio() {
 
 #[test]
 #[ignore = "needs a display, GPU encoder and render device"]
+fn ffmpeg_h264_with_system_audio_keeps_full_duration() {
+    let out = out_path("recorder_ffmpeg_h264_5s.mp4");
+    let s = Settings { codec: recorder::settings::Codec::H264, ..Settings::default() };
+    let rec = engine::start(&s, &out).expect("start");
+    std::thread::sleep(Duration::from_secs(5));
+    rec.stop().expect("stop");
+    let (v, a, dur, fps) = probe(&out);
+    println!("vcodec={v} acodec={a:?} duration={dur} fps={fps}");
+    assert_eq!(v, "h264");
+    assert_eq!(a.as_deref(), Some("aac"));
+    assert!((dur - 5.0).abs() <= 0.5, "duration {dur}");
+    assert!(fps >= 54.0, "fps {fps}");
+}
+
+#[test]
+#[ignore = "needs a display, GPU encoder and render device"]
 fn ffmpeg_short_recording_stops_cleanly() {
     let out = out_path("recorder_ffmpeg_1s.mp4");
     let rec = engine::start(&Settings::default(), &out).expect("start");
