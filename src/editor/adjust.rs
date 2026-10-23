@@ -162,11 +162,12 @@ fn unsharp_filter(a: &Adjustments, frame_width: u32) -> Option<String> {
     if a.definition == 0 {
         return None;
     }
-    let mut m = (23.0 * f64::from(frame_width) / 3840.0).round() as u32;
+    // ffmpeg 9 rejects (lx/2+ly/2)*2 > 25, so a square matrix tops out at 13.
+    let mut m = (13.0 * f64::from(frame_width) / 3840.0).round() as u32;
     if m % 2 == 0 {
         m += 1;
     }
-    let m = m.clamp(3, 23);
+    let m = m.clamp(3, 13);
     Some(format!(
         "unsharp=luma_msize_x={m}:luma_msize_y={m}:luma_amount={:.3}:chroma_amount=0",
         f64::from(a.definition) / 100.0
@@ -207,6 +208,15 @@ mod tests {
     }
 
     #[test]
+    fn black_only_exposure() {
+        let a = Adjustments {
+            black_point: 100,
+            ..Default::default()
+        };
+        assert_eq!(w(&a).as_deref(), Some("exposure=black=0.100"));
+    }
+
+    #[test]
     fn eq_only_non_neutral() {
         let a = Adjustments {
             brightness: 50,
@@ -235,6 +245,15 @@ mod tests {
             w(&b).as_deref(),
             Some("curves=all='0/0 0.25/0.400 0.75/0.600 1/1'")
         );
+    }
+
+    #[test]
+    fn highlights_only_curves() {
+        let a = Adjustments {
+            highlights: 100,
+            ..Default::default()
+        };
+        assert_eq!(w(&a).as_deref(), Some("curves=all='0/0 0.75/0.900 1/1'"));
     }
 
     #[test]
@@ -309,15 +328,15 @@ mod tests {
         };
         assert_eq!(
             filter_chain(&a, 3840, false).as_deref(),
-            Some("unsharp=luma_msize_x=23:luma_msize_y=23:luma_amount=1.000:chroma_amount=0")
-        );
-        assert_eq!(
-            filter_chain(&a, 1920, false).as_deref(),
             Some("unsharp=luma_msize_x=13:luma_msize_y=13:luma_amount=1.000:chroma_amount=0")
         );
         assert_eq!(
-            filter_chain(&a, 960, false).as_deref(),
+            filter_chain(&a, 1920, false).as_deref(),
             Some("unsharp=luma_msize_x=7:luma_msize_y=7:luma_amount=1.000:chroma_amount=0")
+        );
+        assert_eq!(
+            filter_chain(&a, 960, false).as_deref(),
+            Some("unsharp=luma_msize_x=3:luma_msize_y=3:luma_amount=1.000:chroma_amount=0")
         );
     }
 
@@ -364,5 +383,62 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(w(&neg), None);
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg"]
+    fn full_chain_is_accepted_by_ffmpeg() {
+        use std::process::Command;
+
+        let adj = Adjustments {
+            exposure: 40,
+            highlights: 40,
+            shadows: 40,
+            contrast: 40,
+            brightness: 40,
+            black_point: 40,
+            saturation: 40,
+            vibrance: 40,
+            warmth: 40,
+            tint: 40,
+            sharpness: 100,
+            definition: 100,
+            noise_reduction: 100,
+            vignette: 100,
+        };
+        for frame_width in [3840, 1920, 960] {
+            for for_preview in [true, false] {
+                let Some(chain) = filter_chain(&adj, frame_width, for_preview) else {
+                    panic!("full adjustments produced no filter chain");
+                };
+                let mut cmd = Command::new("ffmpeg");
+                cmd.args([
+                    "-hide_banner",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=s=640x360:d=0.2:r=10",
+                    "-vf",
+                ])
+                .arg(&chain)
+                .args(["-frames:v", "2", "-f", "null", "-"]);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                }
+                let out = match cmd.output() {
+                    Ok(out) => out,
+                    Err(e) => panic!("ffmpeg not found on PATH or failed to start: {e}"),
+                };
+                assert!(
+                    out.status.success(),
+                    "ffmpeg rejected chain (width {frame_width}, for_preview {for_preview}): {chain}\n{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+        }
     }
 }
