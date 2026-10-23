@@ -1,7 +1,8 @@
 use recorder::engine::{self, Recorder};
 use recorder::settings::{ensure_output_dir, file_name, AudioSource, Codec, Engine, Quality, Settings};
-use slint::{SharedString, Timer, TimerMode, Weak};
-use std::cell::Cell;
+use recorder::videos::{self, SortBy, VideoEntry};
+use slint::{ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
+use std::cell::{Cell, RefCell};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -142,6 +143,7 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>)
         match res {
             Ok((path, info)) => {
                 *lock(&c.session) = Some((Instant::now(), path.clone()));
+                ui.set_recording_name(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into());
                 ui.set_elapsed("00:00:00".into());
                 ui.set_file_size("0.0".into());
                 ui.set_recording(true);
@@ -153,11 +155,139 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>)
     });
 }
 
-fn open_default(path: &std::path::Path) -> Result<(), String> {
+/// Opens a file with its default app, or a folder in Explorer; Err carries the ShellExecute code.
+fn shell_open(path: &std::path::Path) -> Result<(), usize> {
     let file: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain([0]).collect();
     // ShellExecuteW returns a value > 32 on success.
     let r = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(file.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
-    if r.0 as usize > 32 { Ok(()) } else { Err(format!("auto-play failed (ShellExecute code {})", r.0 as usize)) }
+    if r.0 as usize > 32 { Ok(()) } else { Err(r.0 as usize) }
+}
+
+fn open_default(path: &std::path::Path) -> Result<(), String> {
+    shell_open(path).map_err(|code| format!("auto-play failed (ShellExecute code {code})"))
+}
+
+const SORTS: [SortBy; 3] = [SortBy::Date, SortBy::Name, SortBy::Size];
+
+/// UI-thread state of the Videos page: the listed entries (in display order) and the selected file.
+#[derive(Default)]
+struct VideosState {
+    entries: Vec<VideoEntry>,
+    selected: Option<PathBuf>,
+    /// File to select (and re-probe) when the next scan lands, e.g. the recording that just stopped.
+    pending_select: Option<PathBuf>,
+    /// Bumped per scan; a result from an older scan is dropped.
+    generation: u64,
+}
+
+thread_local! {
+    static VIDEOS: RefCell<VideosState> = RefCell::new(VideosState::default());
+}
+
+fn sort_by(ui: &App) -> SortBy {
+    pick(&SORTS, ui.get_sort_index())
+}
+
+fn videos_dir(ui: &App) -> PathBuf {
+    effective_dir(PathBuf::from(ui.get_out_dir().as_str()))
+}
+
+fn rows_model(entries: &[VideoEntry]) -> ModelRc<VideoRow> {
+    let rows: Vec<VideoRow> = entries
+        .iter()
+        .map(|e| {
+            let (name, size, date) = videos::row_strings(e);
+            VideoRow { name: name.into(), size: size.into(), date: date.into() }
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
+}
+
+fn strings_model(v: Vec<String>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(v.into_iter().map(SharedString::from).collect::<Vec<_>>()))
+}
+
+/// Rescans the output folder on a worker thread; `select` (if any) is selected when the result lands.
+fn refresh_videos(ui: &App, select: Option<PathBuf>) {
+    let dir = videos_dir(ui);
+    ui.set_videos_dir(dir.to_string_lossy().as_ref().into());
+    let generation = VIDEOS.with(|v| {
+        let mut v = v.borrow_mut();
+        if select.is_some() {
+            v.pending_select = select;
+        }
+        v.generation += 1;
+        v.generation
+    });
+    let weak = ui.as_weak();
+    let _ = std::thread::Builder::new().name("scan".into()).spawn(move || {
+        let list = videos::scan(&dir);
+        let _ = weak.upgrade_in_event_loop(move |ui| apply_scan(&ui, generation, list));
+    });
+}
+
+/// The model is replaced only when the entries changed, so selection and scroll position stay put.
+fn apply_scan(ui: &App, generation: u64, mut list: Vec<VideoEntry>) {
+    videos::sort(&mut list, sort_by(ui));
+    let update = VIDEOS.with(|v| {
+        let mut v = v.borrow_mut();
+        if generation != v.generation {
+            return None;
+        }
+        let forced = v.pending_select.take();
+        if forced.is_some() {
+            v.selected = None; // re-select and re-probe even if it is the same file
+        }
+        let want = forced.or_else(|| v.selected.clone());
+        let model = (list != v.entries).then(|| {
+            v.entries = list;
+            rows_model(&v.entries)
+        });
+        Some((model, want))
+    });
+    let Some((model, want)) = update else { return };
+    if let Some(m) = model {
+        ui.set_videos(m);
+    }
+    select_path(ui, want);
+}
+
+/// Points the list selection at `want` (-1 when it is gone) and starts the details probe if the file changed.
+fn select_path(ui: &App, want: Option<PathBuf>) {
+    let found = VIDEOS.with(|v| {
+        let v = v.borrow();
+        want.and_then(|p| v.entries.iter().position(|e| e.path == p))
+    });
+    ui.set_selected_video(found.map_or(-1, |i| i as i32));
+    let path = found.and_then(|i| VIDEOS.with(|v| v.borrow().entries.get(i).map(|e| e.path.clone())));
+    set_selected(ui, path);
+}
+
+fn set_selected(ui: &App, path: Option<PathBuf>) {
+    let changed = VIDEOS.with(|v| {
+        let mut v = v.borrow_mut();
+        let changed = v.selected != path;
+        v.selected = path.clone();
+        changed
+    });
+    if !changed {
+        return;
+    }
+    ui.set_selected_details(strings_model(Vec::new()));
+    let Some(path) = path else { return };
+    let weak = ui.as_weak();
+    videos::probe_badges_async(path, move |path, badges| {
+        let Some(badges) = badges else { return };
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if VIDEOS.with(|v| videos::keep_result(v.borrow().selected.as_deref(), &path)) {
+                ui.set_selected_details(strings_model(badges));
+            }
+        });
+    });
+}
+
+fn entry_at(i: i32) -> Option<VideoEntry> {
+    VIDEOS.with(|v| usize::try_from(i).ok().and_then(|i| v.borrow().entries.get(i).cloned()))
 }
 
 /// Blank folder field -> default folder; otherwise `create_dir_all("")` and `join` would target the working directory.
@@ -180,6 +310,7 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
         c.busy.store(false, SeqCst);
         ui.set_busy(false);
         ui.set_recording(false);
+        ui.set_recording_name("".into());
         let session = lock(&c.session).take();
         let Some((_, path)) = session else {
             if let Err(e) = res {
@@ -189,6 +320,9 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
         };
         let len = std::fs::metadata(&path).ok().map(|m| m.len());
         set_status(&ui, stop_status(&res, &path, len));
+        if len.is_some_and(|n| n > 0) {
+            refresh_videos(&ui, Some(path.clone()));
+        }
         if res.is_ok() && ui.get_auto_play() {
             if let Err(e) = open_default(&path) {
                 set_status(&ui, format!("{}; {e}", stop_status(&res, &path, len)));
@@ -254,7 +388,100 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    {
+        let weak = ui.as_weak();
+        ui.on_sort_changed(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let by = sort_by(&ui);
+            let (model, selected) = VIDEOS.with(|v| {
+                let mut v = v.borrow_mut();
+                videos::sort(&mut v.entries, by);
+                (rows_model(&v.entries), v.selected.clone())
+            });
+            ui.set_videos(model);
+            select_path(&ui, selected);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_selection_changed(move |i| {
+            if let Some(ui) = weak.upgrade() {
+                set_selected(&ui, entry_at(i).map(|e| e.path));
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_play_video(move |i| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(e) = entry_at(i) else { return };
+            if ui.get_busy() {
+                return;
+            }
+            if let Err(code) = shell_open(&e.path) {
+                set_status(&ui, format!("cannot open {} (ShellExecute code {code})", e.name));
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_open_folder(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let dir = videos_dir(&ui);
+            let opened = ensure_output_dir(&dir).and_then(|_| {
+                shell_open(&dir).map_err(|code| format!("cannot open {} (ShellExecute code {code})", dir.display()))
+            });
+            if let Err(e) = opened {
+                set_status(&ui, e);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let ctx = ctx.clone();
+        ui.on_delete_video(move |i| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(e) = entry_at(i) else { return };
+            if ui.get_busy() {
+                return;
+            }
+            if lock(&ctx.session).as_ref().is_some_and(|(_, p)| *p == e.path) {
+                set_status(&ui, format!("{} is being recorded", e.name));
+                return;
+            }
+            let weak = ui.as_weak();
+            let (name, path) = (e.name, e.path);
+            let _ = std::thread::Builder::new().name("trash".into()).spawn(move || {
+                let res = videos::delete_to_trash(&path);
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    match res {
+                        Ok(()) => set_status(&ui, format!("Moved {name} to the Recycle Bin")),
+                        Err(e) => set_status(&ui, e),
+                    }
+                    refresh_videos(&ui, None);
+                });
+            });
+        });
+    }
+
     set_status(&ui, "Ready — F12 to record");
+    refresh_videos(&ui, None);
+
+    // While Home > Videos is visible: rescan at once when it opens, then every 2 s (cheap; the model only changes if entries do).
+    let videos_timer = Timer::default();
+    {
+        let weak = ui.as_weak();
+        let last_scan = Cell::new(None::<Instant>);
+        videos_timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_page() != 0 || ui.get_home_tab() != 1 {
+                last_scan.set(None);
+            } else if last_scan.get().is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                last_scan.set(Some(Instant::now()));
+                refresh_videos(&ui, None);
+            }
+        });
+    }
 
     let timer = Timer::default();
     {

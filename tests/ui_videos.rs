@@ -1,0 +1,421 @@
+//! Offscreen tests of Home > Videos (list, sort, details, actions, delete confirmation) in the real `ui/app.slint`.
+mod common;
+use common::ui::{capture, click, hover, install_platform, key, window, Shot};
+use recorder::videos::{self, SortBy};
+use slint::platform::Key;
+use slint::{Model, ModelRc, VecModel};
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, SystemTime};
+
+slint::slint! {
+    import { Palette } from "std-widgets.slint";
+    import { App, Pt, VideoRow } from "../ui/app.slint";
+    import { NotYetState } from "../ui/components/not-yet.slint";
+    export { App, Pt, Palette, NotYetState, VideoRow }
+}
+
+const W: u32 = 720;
+const H: u32 = 520;
+
+struct Fixture {
+    ui: App,
+    size: (u32, u32),
+    win: Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+}
+
+impl Fixture {
+    fn new(light: bool) -> Fixture {
+        Fixture::sized(light, W, H)
+    }
+    fn sized(light: bool, w: u32, h: u32) -> Fixture {
+        install_platform();
+        let ui = App::new().expect("app");
+        ui.show().expect("show");
+        let win = window(w, h);
+        ui.global::<Palette>().set_color_scheme(if light { slint::language::ColorScheme::Light } else { slint::language::ColorScheme::Dark });
+        ui.set_page(0);
+        ui.set_home_tab(1);
+        Fixture { ui, size: (w, h), win }
+    }
+    fn shot(&self) -> Shot {
+        capture(self.ui.window(), &self.win, self.size.0, self.size.1)
+    }
+    fn click_at(&self, p: Pt) {
+        self.shot();
+        click(&self.win, p.x, p.y);
+        self.shot();
+    }
+    fn click_row(&self, i: i32) {
+        self.shot();
+        self.click_at(self.ui.invoke_video_row_at(i));
+    }
+    fn tip(&self) -> (bool, String) {
+        let s = self.ui.global::<NotYetState>();
+        (s.get_visible(), s.get_text().to_string())
+    }
+}
+
+fn row(name: &str) -> VideoRow {
+    VideoRow { name: name.into(), size: "1.0 MB".into(), date: "2026-10-24 03:31".into() }
+}
+
+fn rows(names: &[&str]) -> ModelRc<VideoRow> {
+    ModelRc::new(VecModel::from(names.iter().map(|n| row(n)).collect::<Vec<_>>()))
+}
+
+/// Same mapping as `src/main.rs`.
+fn to_rows(entries: &[videos::VideoEntry]) -> ModelRc<VideoRow> {
+    let v: Vec<VideoRow> = entries
+        .iter()
+        .map(|e| {
+            let (name, size, date) = videos::row_strings(e);
+            VideoRow { name: name.into(), size: size.into(), date: date.into() }
+        })
+        .collect();
+    ModelRc::new(VecModel::from(v))
+}
+
+fn scratch(tag: &str) -> PathBuf {
+    common::scratch(&format!("ui-videos-{tag}"))
+}
+
+fn make(dir: &Path, name: &str, bytes: usize, age: Duration) {
+    let p = dir.join(name);
+    assert!(std::fs::write(&p, vec![0u8; bytes]).is_ok(), "write {p:?}");
+    let f = std::fs::OpenOptions::new().write(true).open(&p).expect("open for mtime");
+    f.set_modified(SystemTime::now() - age).expect("set mtime");
+}
+
+fn counter<A: 'static>(register: impl FnOnce(Box<dyn Fn(A)>)) -> Rc<RefCell<Vec<A>>> {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let l = log.clone();
+    register(Box::new(move |a| l.borrow_mut().push(a)));
+    log
+}
+
+fn counter0(register: impl FnOnce(Box<dyn Fn()>)) -> Rc<Cell<u32>> {
+    let n = Rc::new(Cell::new(0));
+    let c = n.clone();
+    register(Box::new(move || c.set(c.get() + 1)));
+    n
+}
+
+#[test]
+fn rows_sorted_and_formatted() {
+    let dir = scratch("rows");
+    make(&dir, "a-old.mp4", 100, Duration::from_secs(3 * 3600));
+    make(&dir, "b-mid.mp4", 2048, Duration::from_secs(3600));
+    make(&dir, "c-new.mp4", 3_000_000, Duration::from_secs(60));
+    let mut entries = videos::scan(&dir);
+    videos::sort(&mut entries, SortBy::Date);
+    let f = Fixture::new(true);
+    f.ui.set_videos(to_rows(&entries));
+    f.shot();
+
+    let m = f.ui.get_videos();
+    assert_eq!(m.row_count(), 3);
+    let names: Vec<String> = m.iter().map(|r| r.name.to_string()).collect();
+    assert_eq!(names, ["c-new.mp4", "b-mid.mp4", "a-old.mp4"]);
+    let sizes: Vec<String> = m.iter().map(|r| r.size.to_string()).collect();
+    assert_eq!(sizes, ["2.9 MB", "2.0 KB", "100 B"]);
+    for (r, e) in m.iter().zip(&entries) {
+        assert_eq!(r.date.to_string(), videos::format_date(e.modified));
+        assert_eq!(r.size.to_string(), videos::format_size(e.size_bytes));
+        assert_eq!(r.date.len(), 16);
+    }
+    // by name and by size the same files come back in the other orders
+    videos::sort(&mut entries, SortBy::Name);
+    assert_eq!(entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["a-old.mp4", "b-mid.mp4", "c-new.mp4"]);
+    videos::sort(&mut entries, SortBy::Size);
+    assert_eq!(entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["c-new.mp4", "b-mid.mp4", "a-old.mp4"]);
+
+    // all three rows are inside the list frame
+    let (top, bottom) = (f.ui.get_vid_list_top(), f.ui.get_vid_list_bottom());
+    for i in 0..3 {
+        let p = f.ui.invoke_video_row_at(i);
+        assert!(p.y > top && p.y < bottom, "row {i} at {} outside list {top}..{bottom}", p.y);
+    }
+    assert_eq!(f.ui.get_empty_text().as_str(), "");
+    common::cleanup(&dir);
+}
+
+#[test]
+fn empty_folder_message() {
+    let dir = scratch("empty");
+    let f = Fixture::new(true);
+    f.ui.set_videos_dir(dir.to_string_lossy().as_ref().into());
+    f.ui.set_videos(to_rows(&videos::scan(&dir)));
+    let with_msg = f.shot();
+    assert_eq!(f.ui.get_empty_text().to_string(), format!("No recordings in {}", dir.display()));
+    // a missing folder reads the same
+    let gone = dir.join("missing");
+    f.ui.set_videos_dir(gone.to_string_lossy().as_ref().into());
+    f.ui.set_videos(to_rows(&videos::scan(&gone)));
+    f.shot();
+    assert_eq!(f.ui.get_empty_text().to_string(), format!("No recordings in {}", gone.display()));
+    // the message is drawn inside the list frame: it differs from an empty frame of the same size
+    f.ui.set_videos_dir("".into());
+    let blank = f.shot();
+    let (l, r, t, b) = (f.ui.get_vid_list_left() as u32, f.ui.get_vid_list_right() as u32, f.ui.get_vid_list_top() as u32, f.ui.get_vid_list_bottom() as u32);
+    let differs = (t + 2..b - 2).any(|y| (l + 2..r - 2).any(|x| with_msg.pixel(x, y) != blank.pixel(x, y)));
+    assert!(differs, "empty-folder message not drawn");
+    // with files the message is gone
+    f.ui.set_videos(rows(&["a.mp4"]));
+    f.shot();
+    assert_eq!(f.ui.get_empty_text().as_str(), "");
+    common::cleanup(&dir);
+}
+
+#[test]
+fn delete_requires_confirmation() {
+    let f = Fixture::new(true);
+    f.ui.set_videos(rows(&["a.mp4", "b.mp4"]));
+    let deleted = counter(|cb| f.ui.on_delete_video(move |i| cb(i)));
+    let selected = counter(|cb| f.ui.on_selection_changed(move |i| cb(i)));
+    f.shot();
+
+    // nothing selected: the Delete button does nothing
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(!f.ui.get_confirm_open());
+
+    f.click_row(1);
+    assert_eq!(f.ui.get_selected_video(), 1);
+    assert_eq!(*selected.borrow(), [1]);
+
+    // Delete only opens the dialog
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(f.ui.get_confirm_open());
+    assert_eq!(f.ui.get_confirm_message().as_str(), "Move b.mp4 to the Recycle Bin?");
+    assert!(deleted.borrow().is_empty());
+
+    // Cancel
+    f.click_at(f.ui.get_vid_cancel_at());
+    assert!(!f.ui.get_confirm_open());
+    assert!(deleted.borrow().is_empty());
+
+    // Escape
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(f.ui.get_confirm_open());
+    key(&f.win, Key::Escape);
+    f.shot();
+    assert!(!f.ui.get_confirm_open(), "Escape did not close the dialog");
+    assert!(deleted.borrow().is_empty());
+
+    // click on the dimmed backdrop cancels too
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(f.ui.get_confirm_open());
+    f.click_at(Pt { x: 5.0, y: 5.0 });
+    assert!(!f.ui.get_confirm_open());
+    assert!(deleted.borrow().is_empty());
+
+    // the list behind the open dialog does not react
+    f.click_at(f.ui.get_vid_delete_at());
+    f.click_row(0);
+    assert_eq!(f.ui.get_selected_video(), 1, "modal dialog let a click through to the list");
+
+    // Confirm emits once, for the selected index, and closes
+    f.click_at(f.ui.get_vid_confirm_at());
+    assert!(!f.ui.get_confirm_open());
+    assert_eq!(*deleted.borrow(), [1]);
+
+    // the model changing under an open dialog (rescan) closes it instead of deleting another file
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(f.ui.get_confirm_open());
+    f.ui.set_videos(rows(&["b.mp4"]));
+    f.shot();
+    assert!(!f.ui.get_confirm_open());
+    assert_eq!(deleted.borrow().len(), 1);
+}
+
+#[test]
+fn delete_blocked_for_active_recording_and_busy() {
+    let f = Fixture::new(true);
+    f.ui.set_videos(rows(&["a.mp4", "b.mp4"]));
+    f.ui.set_recording_name("a.mp4".into());
+    let deleted = counter(|cb| f.ui.on_delete_video(move |i| cb(i)));
+    let played = counter(|cb| f.ui.on_play_video(move |i| cb(i)));
+    f.shot();
+
+    f.click_row(0);
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(!f.ui.get_confirm_open(), "file being recorded can be deleted");
+    let d = f.ui.get_vid_delete_at();
+    hover(&f.win, d.x, d.y);
+    f.shot();
+    assert_eq!(f.tip(), (true, "Being recorded".to_string()));
+    // Play is still allowed while recording
+    f.click_at(f.ui.get_vid_play_at());
+    assert_eq!(*played.borrow(), [0]);
+
+    // another file can be deleted
+    f.click_row(1);
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(f.ui.get_confirm_open());
+    f.click_at(f.ui.get_vid_cancel_at());
+
+    // busy blocks Play and Delete
+    f.ui.set_busy(true);
+    f.shot();
+    f.click_at(f.ui.get_vid_play_at());
+    f.click_at(f.ui.get_vid_delete_at());
+    assert_eq!(played.borrow().len(), 1);
+    assert!(!f.ui.get_confirm_open());
+    assert!(deleted.borrow().is_empty());
+}
+
+#[test]
+fn actions_sort_and_faded_edit() {
+    let f = Fixture::new(true);
+    f.ui.set_videos(rows(&["a.mp4", "b.mp4"]));
+    let played = counter(|cb| f.ui.on_play_video(move |i| cb(i)));
+    let edited = counter(|cb| f.ui.on_edit_video(move |i| cb(i)));
+    let folder = counter0(|cb| f.ui.on_open_folder(move || cb()));
+    let sorted = counter0(|cb| f.ui.on_sort_changed(move || cb()));
+    f.shot();
+
+    // nothing selected: Play and Edit do nothing, Open folder works
+    f.click_at(f.ui.get_vid_play_at());
+    f.click_at(f.ui.get_vid_edit_at());
+    assert!(played.borrow().is_empty() && edited.borrow().is_empty());
+    f.click_at(f.ui.get_vid_folder_at());
+    assert_eq!(folder.get(), 1);
+    f.click_at(f.ui.get_vid_link_at());
+    assert_eq!(folder.get(), 2, "folder path line is not clickable");
+
+    f.click_row(0);
+    f.click_at(f.ui.get_vid_play_at());
+    assert_eq!(*played.borrow(), [0]);
+    // Edit stays faded with its hint
+    f.click_at(f.ui.get_vid_edit_at());
+    assert!(edited.borrow().is_empty());
+    let e = f.ui.get_vid_edit_at();
+    hover(&f.win, e.x, e.y);
+    f.shot();
+    assert_eq!(f.tip(), (true, "Not available yet".to_string()));
+
+    // sort menu: Date -> Name
+    assert_eq!(f.ui.get_sort_index(), 0);
+    f.click_at(f.ui.get_vid_sort_at());
+    key(&f.win, Key::DownArrow);
+    f.shot();
+    key(&f.win, "\n");
+    f.shot();
+    assert_eq!((f.ui.get_sort_index(), sorted.get()), (1, 1));
+}
+
+#[test]
+fn long_name_elides() {
+    let long: String = format!("{}.mp4", "x".repeat(86));
+    assert_eq!(long.len(), 90);
+    let render = |first: &str| {
+        let f = Fixture::new(true);
+        f.ui.set_videos(rows(&[first, "b.mp4"]));
+        let s = f.shot();
+        let y = f.ui.invoke_video_row_at(0).y as u32;
+        let g = (
+            f.ui.get_vid_list_left() as u32,
+            f.ui.get_vid_list_right() as u32,
+            f.ui.get_vid_list_top() as u32,
+            f.ui.get_vid_list_bottom() as u32,
+        );
+        (s, y, g)
+    };
+    let (long_shot, y, (l, r, _, _)) = render(&long);
+    let (short_shot, _, _) = render("short.mp4");
+
+    // 1. nothing is painted outside the list frame, in the row band
+    let band = y - 14..y + 14;
+    let outside_bg = long_shot.pixel(r + 6, y);
+    for yy in band.clone() {
+        for x in r + 1..W {
+            assert_eq!(long_shot.pixel(x, yy), outside_bg, "overflow at ({x},{yy}) right of the list (right edge {r})");
+        }
+    }
+    // 2. the long name stays out of the size and date columns (identical to the short-name render)
+    let (size_x, _) = (r - 12 - 120 - 12 - 70, 0);
+    for yy in band {
+        for x in size_x..r - 1 {
+            assert_eq!(long_shot.pixel(x, yy), short_shot.pixel(x, yy), "long name reaches size/date columns at ({x},{yy})");
+        }
+    }
+    // 3. the name column is filled and ends in an ellipsis: near the last ink the glyphs are dots
+    //    (a few pixel rows), whereas a merely clipped run of x would be a full x-height tall
+    let name_zone_end = size_x - 12;
+    let bg = long_shot.pixel(l + 6, y);
+    let ink_at = |x: u32| (y - 10..y + 10).filter(|&yy| long_shot.pixel(x, yy) != bg).count();
+    let last = (l + 4..name_zone_end).rev().find(|&x| ink_at(x) > 0).expect("no name text drawn");
+    assert!(last + 14 > name_zone_end, "name does not fill its column (ink ends at {last}, column ends at {name_zone_end})");
+    let rows_with_ink = (y - 10..y + 10).filter(|&yy| (last - 5..=last).any(|x| long_shot.pixel(x, yy) != bg)).count();
+    assert!(rows_with_ink <= 4, "name ends in {rows_with_ink} ink rows: clipped, not elided with an ellipsis");
+}
+
+#[test]
+fn videos_snapshot_light_dark() {
+    for (light, name) in [(true, "videos-light"), (false, "videos-dark")] {
+        let f = Fixture::new(light);
+        f.ui.set_videos_dir(r"C:\Users\Administrator\Videos".into());
+        let names = ["rec_2026-10-24_03-31-26.mp4", "rec_2026-10-24_03-29-39.mp4", "rec_2026-10-24_02-55-10.mp4", "rec_2026-10-23_21-12-04.mp4"];
+        f.ui.set_videos(rows(&names));
+        f.ui.set_selected_video(0);
+        f.ui.set_selected_details(ModelRc::new(VecModel::from(
+            ["3840×2160", "60 fps", "hevc", "aac", "0:00:07", "3.4 Mbps"].map(slint::SharedString::from).to_vec(),
+        )));
+        let s = f.shot();
+        s.save_png(name);
+        // list, badges and buttons are drawn: the page is not blank
+        assert!(s.mean_luma() > 1.0);
+        let page_luma = common::ui::luma(&s.pixel(W - 6, H / 2));
+        assert_eq!(page_luma < 128.0, !light, "scheme not applied");
+
+        // the confirmation dialog over the page, with a long name that has to wrap or elide inside the card
+        f.ui.set_videos(rows(&["rec_2026-10-24_03-31-26_with_a_very_long_descriptive_name_that_goes_on_and_on.mp4", "b.mp4"]));
+        f.ui.set_selected_video(0);
+        f.click_at(f.ui.get_vid_delete_at());
+        let d = f.shot();
+        d.save_png(&format!("{name}-confirm"));
+        assert!(f.ui.get_confirm_open());
+        let (cx, cy) = (f.ui.get_vid_confirm_at(), f.ui.get_vid_cancel_at());
+        assert!(cx.x < W as f32 - 8.0 && cy.x > 8.0 && cx.y < H as f32 - 8.0, "dialog buttons outside the window");
+        assert!(d.mean_luma() != s.mean_luma(), "dialog not drawn");
+    }
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe on PATH"]
+fn details_badges_from_probe() {
+    // Needs ffmpeg + ffprobe on PATH; libx264 only (no hardware encoder).
+    let dir = scratch("badges");
+    let clip = common::gen(&dir, "clip.mp4", common::Spec::new(640, 360, 30, 2));
+    let (tx, rx) = std::sync::mpsc::channel();
+    videos::probe_badges_async(clip.clone(), move |p, b| {
+        let _ = tx.send((p, b));
+    });
+    let (p, badges) = rx.recv_timeout(Duration::from_secs(3)).expect("probe result within 3 s");
+    assert_eq!(p, clip);
+    let badges = badges.expect("probe succeeded");
+    assert_eq!(badges[..5], ["640×360", "30 fps", "h264", "aac", "0:00:02"]);
+    assert!(badges.get(5).is_some_and(|b| b.ends_with(" Mbps")), "{badges:?}");
+    common::cleanup(&dir);
+}
+
+#[test]
+fn videos_fit_at_minimum_size() {
+    for light in [true, false] {
+        let f = Fixture::sized(light, 640, 480);
+        f.ui.set_videos(rows(&["a.mp4", "b.mp4", "c.mp4", "d.mp4", "e.mp4", "f.mp4"]));
+        f.ui.set_selected_video(0);
+        f.ui.set_selected_details(ModelRc::new(VecModel::from(
+            ["3840×2160", "60 fps", "hevc", "aac", "0:00:07", "3.4 Mbps"].map(slint::SharedString::from).to_vec(),
+        )));
+        let s = f.shot();
+        s.save_png(if light { "videos-640x480-light" } else { "videos-640x480-dark" });
+        let bottom = f.ui.get_content_bottom();
+        let del = f.ui.get_vid_delete_at();
+        assert!(del.y + 18.0 <= bottom + 0.5, "buttons ({}) below the content area ({bottom})", del.y + 18.0);
+        let list_h = f.ui.get_vid_list_bottom() - f.ui.get_vid_list_top();
+        assert!(list_h >= 72.0, "list only {list_h}px tall");
+        assert!(f.ui.get_vid_list_right() <= 640.0 - 12.0 + 0.5, "list sticks out right: {}", f.ui.get_vid_list_right());
+    }
+}

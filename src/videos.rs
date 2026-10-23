@@ -1,3 +1,4 @@
+use crate::editor::probe::{probe, MediaInfo};
 use chrono::{DateTime, Local};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -80,6 +81,39 @@ pub fn format_date(t: SystemTime) -> String {
 
 pub fn delete_to_trash(path: &Path) -> Result<(), String> {
     trash::delete(path).map_err(|e| format!("cannot move {} to the trash: {e}", path.display()))
+}
+
+/// `(name, size, date)` strings of a list row.
+pub fn row_strings(e: &VideoEntry) -> (String, String, String) {
+    (e.name.clone(), format_size(e.size_bytes), format_date(e.modified))
+}
+
+fn format_fps(fps: f64) -> String {
+    if (fps - fps.round()).abs() < 0.005 { format!("{}", fps.round()) } else { format!("{fps:.2}") }
+}
+
+/// Details badges of the selected video: size, fps, video codec, audio codec (if any), `h:mm:ss`, `x.x Mbps` (if known).
+pub fn details_badges(i: &MediaInfo) -> Vec<String> {
+    let secs = i.duration_s.max(0.0).round() as u64;
+    let mut v = vec![format!("{}\u{d7}{}", i.width, i.height), format!("{} fps", format_fps(i.fps)), i.vcodec.clone()];
+    v.extend(i.acodec.clone());
+    v.push(format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60));
+    v.extend(i.bit_rate.map(|b| format!("{:.1} Mbps", b as f64 / 1e6)));
+    v
+}
+
+/// A probe result may only be shown while its file is still the selected one.
+pub fn keep_result(selected: Option<&Path>, done: &Path) -> bool {
+    selected == Some(done)
+}
+
+/// Probes `path` on a worker thread and calls `done(path, badges)` there; `None` when the probe failed (no badges shown).
+pub fn probe_badges_async(path: PathBuf, done: impl FnOnce(PathBuf, Option<Vec<String>>) + Send + 'static) {
+    // a failed spawn drops `done`: the details just stay empty
+    let _ = std::thread::Builder::new().name("probe".into()).spawn(move || {
+        let badges = probe(&path).ok().map(|i| details_badges(&i));
+        done(path, badges);
+    });
 }
 
 #[cfg(test)]
@@ -218,5 +252,36 @@ mod tests {
             }
             Err(e) => panic!("delete_to_trash failed on Windows: {e}"),
         }
+    }
+
+    fn info(fps: f64, acodec: Option<&str>, bit_rate: Option<u64>) -> MediaInfo {
+        MediaInfo { duration_s: 7.0, width: 3840, height: 2160, fps, vcodec: "hevc".into(), acodec: acodec.map(str::to_string), bit_rate, size_bytes: 0 }
+    }
+
+    #[test]
+    fn badges_format_and_omit_missing_parts() {
+        assert_eq!(
+            details_badges(&info(60.0, Some("aac"), Some(3_361_576))),
+            ["3840×2160", "60 fps", "hevc", "aac", "0:00:07", "3.4 Mbps"]
+        );
+        assert_eq!(details_badges(&info(30_000.0 / 1001.0, None, None)), ["3840×2160", "29.97 fps", "hevc", "0:00:07"]);
+        let mut long = info(24.0, Some("aac"), None);
+        long.duration_s = 3725.4;
+        assert_eq!(details_badges(&long)[4], "1:02:05");
+    }
+
+    #[test]
+    fn row_strings_come_from_the_formatters() {
+        let e = VideoEntry { path: PathBuf::from("C:/v/a.mp4"), name: "a.mp4".into(), size_bytes: 2048, modified: SystemTime::UNIX_EPOCH };
+        assert_eq!(row_strings(&e), ("a.mp4".to_string(), "2.0 KB".to_string(), format_date(SystemTime::UNIX_EPOCH)));
+    }
+
+    #[test]
+    fn late_probe_result_is_ignored_after_selection_change() {
+        let a = PathBuf::from("a.mp4");
+        let b = PathBuf::from("b.mp4");
+        assert!(keep_result(Some(&a), &a));
+        assert!(!keep_result(Some(&b), &a), "result for a must not show while b is selected");
+        assert!(!keep_result(None, &a), "result must not show with nothing selected");
     }
 }

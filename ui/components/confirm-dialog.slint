@@ -1,0 +1,74 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Button, ButtonVariant } from "button.slint";
+
+// Modal confirmation. Put it as the last child of the Window so it covers everything; it stays in the
+// tree while closed (hidden) so the button positions can be read by tests. Escape or a click on the
+// dimmed backdrop cancels; the card absorbs clicks so nothing reaches the page behind.
+export component ConfirmDialog inherits Rectangle {
+    in property <bool> open;
+    in property <string> title;
+    in property <string> message;
+    in property <string> confirm-text: "OK";
+    in property <string> cancel-text: "Cancel";
+    callback confirmed();
+    callback cancelled();
+
+    out property <Pt> confirm-at: { x: confirm.absolute-position.x + confirm.width / 2, y: confirm.absolute-position.y + confirm.height / 2 };
+    out property <Pt> cancel-at: { x: cancel.absolute-position.x + cancel.width / 2, y: cancel.absolute-position.y + cancel.height / 2 };
+
+    visible: root.open;
+
+    Rectangle {
+        background: Tokens.color-scrim-2;
+        TouchArea { clicked => { root.cancelled(); } }
+    }
+    // keyboard focus while open
+    if root.open: FocusScope {
+        width: 0px;
+        height: 0px;
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancelled();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    Rectangle {
+        width: min(400px, parent.width - 32px);
+        height: col.preferred-height + 40px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Tokens.color-card;
+        border-width: 1px;
+        border-color: Tokens.color-border-hairline-strong;
+        border-radius: Tokens.radius-lg;
+        drop-shadow-blur: Tokens.shadow-e3-blur;
+        drop-shadow-offset-y: Tokens.shadow-e3-offset-y;
+        drop-shadow-color: Tokens.shadow-e3-color;
+
+        TouchArea { }
+        col := VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            Text { text: root.title; font-size: Tokens.typography-title-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-card-foreground; }
+            Text {
+                text: root.message;
+                wrap: word-wrap;
+                overflow: elide;
+                max-height: 64px;
+                font-size: Tokens.typography-body-size;
+                color: Tokens.color-muted-foreground;
+            }
+            HorizontalLayout {
+                padding-top: 12px;
+                alignment: end;
+                spacing: 8px;
+                cancel := Button { variant: ButtonVariant.outline; text: root.cancel-text; clicked => { root.cancelled(); } }
+                confirm := Button { variant: ButtonVariant.destructive; text: root.confirm-text; clicked => { root.confirmed(); } }
+            }
+        }
+    }
+}

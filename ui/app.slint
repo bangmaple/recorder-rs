@@ -14,8 +14,10 @@ import { VideoPage } from "pages/video.slint";
 import { AudioPage } from "pages/audio.slint";
 import { AboutPage } from "pages/about.slint";
 import { PagePlaceholder } from "pages/placeholder.slint";
+import { VideosPage, VideoRow } from "pages/videos.slint";
+import { ConfirmDialog } from "components/confirm-dialog.slint";
 
-export { Pt }
+export { Pt, VideoRow }
 
 export component App inherits Window {
     title: "recorder-rs";
@@ -50,6 +52,28 @@ export component App inherits Window {
     in property <string> app-version;
     callback browse-folder();
 
+    // Videos page: `selected-video` is -1 for none; `sort-index` 0 date, 1 name, 2 size.
+    in property <[VideoRow]> videos;
+    in property <string> videos-dir;
+    in-out property <int> selected-video: -1;
+    in property <[string]> selected-details;
+    in-out property <int> sort-index: 0;
+    // file name of the recording in progress ("" when idle)
+    in property <string> recording-name;
+    callback play-video(int);
+    callback edit-video(int);
+    callback open-folder();
+    callback delete-video(int);
+    callback sort-changed();
+    // the selection changed, by the user or by Rust (details are probed off the UI thread)
+    callback selection-changed(int);
+    in-out property <bool> confirm-open: false;
+    property <int> confirm-index: -1;
+    out property <string> confirm-message: root.confirm-index >= 0 && root.confirm-index < root.videos.length ? "Move " + root.videos[root.confirm-index].name + " to the Recycle Bin?" : "";
+    // a rescan under an open dialog must not delete a different file
+    changed videos => { root.confirm-open = false; }
+    changed selected-video => { root.selection-changed(root.selected-video); }
+
     // Only Screen / Fullscreen exist so far; the other modes are faded and cannot change these.
     in-out property <int> capture-mode: 0;
     in-out property <int> record-mode: 1;
@@ -82,6 +106,20 @@ export component App inherits Window {
     out property <Pt> fps-at: video-page.fps-at;
     out property <Pt> source-at: audio-page.source-at;
     out property <length> page-bottom: root.page == 1 ? general-page.bottom : root.page == 2 ? video-page.bottom : root.page == 3 ? audio-page.bottom : about-page.bottom;
+    out property <string> empty-text: videos-page.empty-text;
+    out property <Pt> vid-play-at: videos-page.play-at;
+    out property <Pt> vid-edit-at: videos-page.edit-at;
+    out property <Pt> vid-folder-at: videos-page.folder-at;
+    out property <Pt> vid-delete-at: videos-page.delete-at;
+    out property <Pt> vid-link-at: videos-page.link-at;
+    out property <Pt> vid-sort-at: videos-page.sort-at;
+    out property <Pt> vid-confirm-at: confirm.confirm-at;
+    out property <Pt> vid-cancel-at: confirm.cancel-at;
+    out property <length> vid-list-left: videos-page.list-left;
+    out property <length> vid-list-right: videos-page.list-right;
+    out property <length> vid-list-top: videos-page.list-top;
+    out property <length> vid-list-bottom: videos-page.list-bottom;
+    public pure function video-row-at(i: int) -> Pt { return videos-page.row-at(i); }
     out property <Pt> tip-edge: { x: tip.right, y: tip.bottom };
 
     // Settings are locked while recording or while a start/stop is in flight; navigation only while busy.
@@ -230,6 +268,23 @@ export component App inherits Window {
                 horizontal-stretch: 1;
                 // hidden, not removed, so the tile positions stay readable for the tests
                 home := HomePage { visible: root.page == 0; enabled: !root.busy; tab <=> root.home-tab; record-mode <=> root.record-mode; }
+                videos-page := VideosPage {
+                    visible: root.page == 0 && root.home-tab == 1;
+                    y: home.body-y;
+                    height: parent.height - self.y;
+                    videos: root.videos;
+                    dir: root.videos-dir;
+                    selected <=> root.selected-video;
+                    details: root.selected-details;
+                    sort-index <=> root.sort-index;
+                    busy: root.busy;
+                    recording-name: root.recording-name;
+                    play => { root.play-video(root.selected-video); }
+                    edit => { root.edit-video(root.selected-video); }
+                    open-folder => { root.open-folder(); }
+                    delete-clicked => { root.confirm-index = root.selected-video; root.confirm-open = true; }
+                    sort-changed => { root.sort-changed(); }
+                }
                 // settings pages: written through two-way bindings, `changed` is emitted by user edits only
                 general-page := GeneralPage {
                     visible: root.page == 1;
@@ -268,4 +323,16 @@ export component App inherits Window {
     }
 
     tip := NotYetTip { }
+
+    // modal: last, so it covers the page and the hint bubble
+    confirm := ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        open: root.confirm-open;
+        title: "Delete recording";
+        message: root.confirm-message;
+        confirm-text: "Move to Recycle Bin";
+        confirmed => { root.confirm-open = false; root.delete-video(root.confirm-index); }
+        cancelled => { root.confirm-open = false; }
+    }
 }

@@ -1,0 +1,53 @@
+import { Tokens } from "../theme/tokens.slint";
+
+// One recording in the Videos list: name (elided), size (right-aligned), date.
+export component VideoRowItem inherits Rectangle {
+    in property <string> name;
+    in property <string> size;
+    in property <string> date;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 36px;
+    background: root.selected ? Tokens.color-accent : touch.has-hover ? Tokens.color-surface-1 : transparent;
+    animate background { duration: Tokens.motion-fast; easing: Tokens.motion-easing-standard; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        Text {
+            text: root.name;
+            overflow: elide;
+            min-width: 0px;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            font-size: Tokens.typography-body-size;
+            font-weight: root.selected ? Tokens.typography-weight-semibold : 400;
+            color: Tokens.color-foreground;
+        }
+        Text {
+            text: root.size;
+            width: 70px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            font-size: Tokens.typography-body-sm-size;
+            color: Tokens.color-muted-foreground;
+        }
+        Text {
+            text: root.date;
+            width: 120px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            font-size: Tokens.typography-body-sm-size;
+            color: Tokens.color-muted-foreground;
+        }
+    }
+    // row separator
+    Rectangle { y: parent.height - 1px; height: 1px; background: Tokens.color-border-hairline; }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
