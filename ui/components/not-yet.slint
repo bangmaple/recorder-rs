@@ -1,33 +1,62 @@
 import { Tokens } from "../theme/tokens.slint";
 
-// Hover hint for faded (visible, not built yet) controls. Put `NotYet {}` as the last child of the
-// faded control (it absorbs clicks and reports hover); put one `NotYetTip {}` last in the window.
+// Hover hint. Put `NotYet {}` as the last child of the control (it reports hover and, while
+// `active`, absorbs clicks); put one `NotYetTip {}` last in the window. Default text marks a
+// faded (visible, not built yet) control; other texts ("Locked while recording", a full status
+// line) reuse the same bubble.
 export global NotYetState {
     in-out property <bool> visible;
+    in-out property <string> text;
     in-out property <length> x;
     in-out property <length> y;
 }
 
 export component NotYet inherits TouchArea {
-    mouse-cursor: not-allowed;
+    in property <string> text: "Not available yet";
+    // Inactive: no hover, clicks pass through to the control underneath.
+    in property <bool> active: true;
+
+    enabled: root.active;
+    mouse-cursor: root.active ? MouseCursor.not-allowed : MouseCursor.default;
     changed has-hover => {
-        NotYetState.visible = self.has-hover;
-        NotYetState.x = self.absolute-position.x;
-        NotYetState.y = self.absolute-position.y + self.height + 4px;
+        if (root.active && root.has-hover) {
+            root.show();
+        } else {
+            NotYetState.visible = false;
+        }
+    }
+    // text or activity changed while the pointer rests on it
+    changed text => { if (root.active && root.has-hover) { root.show(); } }
+    changed active => { if (root.has-hover) { if (root.active) { root.show(); } else { NotYetState.visible = false; } } }
+
+    function show() {
+        NotYetState.text = root.text;
+        NotYetState.x = root.absolute-position.x;
+        NotYetState.y = root.absolute-position.y + root.height + 4px;
+        NotYetState.visible = true;
     }
 }
 
 export component NotYetTip inherits Rectangle {
-    if NotYetState.visible: Rectangle {
-        width: label.preferred-width + 20px;
-        height: 26px;
-        // keep the bubble inside the window
-        x: min(NotYetState.x, root.width - self.width - 4px);
-        y: NotYetState.y;
+    // bubble edges, so tests can check it stays inside the window
+    out property <length> right: bubble.x + bubble.width;
+    out property <length> bottom: bubble.y + bubble.height;
+
+    bubble := Rectangle {
+        visible: NotYetState.visible && NotYetState.text != "";
+        width: min(measure.preferred-width + 20px, min(420px, root.width - 8px));
+        height: label.preferred-height + 12px;
+        x: max(4px, min(NotYetState.x, root.width - self.width - 4px));
+        y: max(4px, min(NotYetState.y, root.height - self.height - 4px));
         background: Tokens.color-foreground;
         border-radius: Tokens.radius-sm;
+        measure := Text { visible: false; text: NotYetState.text; font-size: 12px; }
         label := Text {
-            text: "Not available yet";
+            x: 10px;
+            y: 6px;
+            width: parent.width - 20px;
+            text: NotYetState.text;
+            wrap: word-wrap;
             font-size: 12px;
             color: Tokens.color-background;
         }

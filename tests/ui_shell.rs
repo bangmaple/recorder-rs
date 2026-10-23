@@ -8,7 +8,8 @@ use std::rc::Rc;
 slint::slint! {
     import { Palette } from "std-widgets.slint";
     import { App, Pt } from "../ui/app.slint";
-    export { App, Pt, Palette }
+    import { NotYetState } from "../ui/components/not-yet.slint";
+    export { App, Pt, Palette, NotYetState }
 }
 
 const W: u32 = 720;
@@ -16,21 +17,25 @@ const H: u32 = 520;
 
 struct Fixture {
     ui: App,
+    size: (u32, u32),
     win: Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
 }
 
 impl Fixture {
     fn new(force: i32) -> Fixture {
+        Fixture::sized(force, W, H)
+    }
+    fn sized(force: i32, w: u32, h: u32) -> Fixture {
         install_platform();
         let ui = App::new().expect("app");
         ui.show().expect("show");
-        let win = window(W, H);
+        let win = window(w, h);
         // 1 = light, 2 = dark; the only place the color scheme is forced
         ui.global::<Palette>().set_color_scheme(if force == 1 { slint::language::ColorScheme::Light } else { slint::language::ColorScheme::Dark });
-        Fixture { ui, win }
+        Fixture { ui, size: (w, h), win }
     }
     fn shot(&self) -> Shot {
-        capture(self.ui.window(), &self.win, W, H)
+        capture(self.ui.window(), &self.win, self.size.0, self.size.1)
     }
     /// Lays out (so the `*-at` positions are valid), then clicks the element centre.
     fn click(&self, at: impl Fn(&App) -> Pt) {
@@ -153,7 +158,8 @@ fn controls_disabled_while_busy_or_recording() {
     f.click(|ui| ui.get_rec_at());
     f.click(|ui| ui.get_mic_at());
     f.click(|ui| ui.get_general_at());
-    assert_eq!((toggles.get(), f.ui.get_audio_index(), f.ui.get_page()), (2, 1, 0));
+    f.click(|ui| ui.get_tab_at().row_data(1).expect("tab"));
+    assert_eq!((toggles.get(), f.ui.get_audio_index(), f.ui.get_page(), f.ui.get_home_tab()), (2, 1, 0, 0));
 
     // idle again
     f.ui.set_busy(false);
@@ -169,5 +175,77 @@ fn get_started_snapshot_light_dark() {
         f.ui.set_status("Ready — F12 to record".into());
         f.ui.set_audio_index(1);
         f.shot().save_png(&format!("shell-get-started-{name}"));
+    }
+}
+
+#[test]
+fn tabs_switch_and_faded_tabs_stay() {
+    let f = Fixture::new(1);
+    let bg = f.shot().pixel(700, 500);
+    let tile = |f: &Fixture| {
+        let p = f.ui.get_tile_at().row_data(1).expect("tile");
+        f.shot().pixel(p.x as u32, p.y as u32 - 20) // inside the Fullscreen tile, above its label
+    };
+    assert_ne!(tile(&f), bg, "Get Started tiles not drawn");
+    f.click(|ui| ui.get_tab_at().row_data(1).expect("tab"));
+    assert_eq!(f.ui.get_home_tab(), 1);
+    assert_eq!(tile(&f), bg, "Videos tab still shows the tiles");
+    for faded in [2, 3] {
+        f.click(move |ui| ui.get_tab_at().row_data(faded).expect("tab"));
+        assert_eq!(f.ui.get_home_tab(), 1, "faded tab {faded} was selected");
+    }
+    f.click(|ui| ui.get_tab_at().row_data(0).expect("tab"));
+    assert_eq!(f.ui.get_home_tab(), 0);
+}
+
+#[test]
+fn locked_toggles_have_a_tooltip_and_unbuilt_ones_keep_theirs() {
+    let f = Fixture::new(1);
+    f.shot();
+    let tip = || (f.ui.global::<NotYetState>().get_visible(), f.ui.global::<NotYetState>().get_text().to_string());
+    let hover_at = |p: Pt| {
+        hover(&f.win, p.x, p.y);
+        f.shot();
+    };
+    hover_at(f.ui.get_mic_at());
+    assert!(!tip().0, "idle mic toggle must not show a tooltip");
+    f.ui.set_recording(true);
+    f.shot();
+    hover(&f.win, 1.0, 1.0);
+    hover_at(f.ui.get_mic_at());
+    assert_eq!(tip(), (true, "Locked while recording".to_string()));
+    hover(&f.win, 1.0, 1.0);
+    f.shot();
+    hover_at(f.ui.get_hdmi_at());
+    assert_eq!(tip(), (true, "Not available yet".to_string()));
+}
+
+#[test]
+fn long_status_has_full_text_tooltip() {
+    let long: String = "error text that keeps on going ".repeat(10).chars().take(300).collect();
+    assert_eq!(long.chars().count(), 300);
+    for (w, h) in [(720, 520), (640, 480)] {
+        let f = Fixture::sized(1, w, h);
+        f.ui.set_summary("Fullscreen · 3840×2160 · 60 fps · HEVC".into());
+        f.ui.set_status("Ready — F12 to record".into());
+        f.shot();
+        let p = f.ui.get_status_at();
+        hover(&f.win, p.x, p.y);
+        f.shot();
+        assert!(!f.ui.global::<NotYetState>().get_visible(), "short status must not show a tooltip");
+        hover(&f.win, 1.0, h as f32 - 1.0);
+
+        f.ui.set_status(long.as_str().into());
+        f.ui.set_recording(true);
+        f.shot();
+        let p = f.ui.get_status_at();
+        hover(&f.win, p.x, p.y);
+        f.shot();
+        let state = f.ui.global::<NotYetState>();
+        assert!(state.get_visible(), "{w}x{h}: no tooltip over a truncated status");
+        assert_eq!(state.get_text().as_str(), long, "{w}x{h}: tooltip is not the full status");
+        let edge = f.ui.get_tip_edge();
+        assert!(edge.x <= w as f32 && edge.y <= h as f32, "{w}x{h}: tooltip leaves the window ({}, {})", edge.x, edge.y);
+        assert!(edge.x > 0.0 && edge.y > 0.0);
     }
 }

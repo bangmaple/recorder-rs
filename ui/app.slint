@@ -48,9 +48,9 @@ export component App inherits Window {
     // Only Screen / Fullscreen exist so far; the other modes are faded and cannot change these.
     in-out property <int> capture-mode: 0;
     in-out property <int> record-mode: 1;
-    out property <string> rec-label: rec.label;
 
-    // Control centres, read by the offscreen tests (tests/ui_shell.rs) to click them.
+    // Test hooks (tests/ui_shell.rs): `rec-label`, control centres (`*-at`) and tooltip edges; nothing in the app reads them.
+    out property <string> rec-label: rec.label;
     out property <Pt> hdmi-at: { x: hdmi.absolute-position.x + hdmi.width / 2, y: hdmi.absolute-position.y + hdmi.height / 2 };
     out property <Pt> game-at: { x: game.absolute-position.x + game.width / 2, y: game.absolute-position.y + game.height / 2 };
     out property <Pt> speaker-at: { x: speaker.absolute-position.x + speaker.width / 2, y: speaker.absolute-position.y + speaker.height / 2 };
@@ -59,6 +59,9 @@ export component App inherits Window {
     out property <Pt> general-at: { x: general.absolute-position.x + general.width / 2, y: general.absolute-position.y + general.height / 2 };
     out property <Pt> editor-at: { x: editor.absolute-position.x + editor.width / 2, y: editor.absolute-position.y + editor.height / 2 };
     out property <[Pt]> tile-at: home.tile-at;
+    out property <[Pt]> tab-at: home.tab-at;
+    out property <Pt> status-at: { x: status-area.absolute-position.x + status-area.width / 2, y: status-area.absolute-position.y + status-area.height / 2 };
+    out property <Pt> tip-edge: { x: tip.right, y: tip.bottom };
 
     // Settings are locked while recording or while a start/stop is in flight; navigation only while busy.
     property <bool> settings-locked: root.recording || root.busy;
@@ -103,7 +106,7 @@ export component App inherits Window {
                 }
                 VerticalLayout {
                     alignment: center;
-                    Separator { orientation: SeparatorOrientation.vertical; max-height: 28px; }
+                    Separator { orientation: SeparatorOrientation.vertical; min-height: 24px; max-height: 24px; }
                 }
                 VerticalLayout { alignment: center; IconToggle { icon: Icons.webcam; enabled: false; NotYet { } } }
                 VerticalLayout {
@@ -116,6 +119,7 @@ export component App inherits Window {
                             root.audio-index = root.audio-index + (mod(root.audio-index, 2) == 0 ? 1 : -1);
                             root.settings-changed();
                         }
+                        NotYet { active: root.settings-locked; text: root.recording ? "Locked while recording" : "Locked while working"; }
                     }
                 }
                 VerticalLayout {
@@ -128,6 +132,7 @@ export component App inherits Window {
                             root.audio-index = root.audio-index + (root.audio-index < 2 ? 2 : -2);
                             root.settings-changed();
                         }
+                        NotYet { active: root.settings-locked; text: root.recording ? "Locked while recording" : "Locked while working"; }
                     }
                 }
                 VerticalLayout { alignment: center; IconToggle { icon: Icons.mouse-pointer-click; enabled: false; NotYet { } } }
@@ -146,24 +151,35 @@ export component App inherits Window {
             }
         }
 
-        // status line
-        Rectangle {
-            height: 40px;
-            HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 20px;
-                spacing: 16px;
-                Text { text: root.summary; vertical-alignment: center; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
-                Text {
-                    horizontal-stretch: 1;
-                    horizontal-alignment: right;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                    overflow: elide;
-                    font-size: Tokens.typography-body-sm-size;
-                    color: Tokens.color-muted-foreground;
-                    text: root.recording ? root.elapsed + "  " + root.file-size + " MB  ·  " + root.status : root.status;
-                }
+        // status line: up to 3 lines (row grows to 72px), hover shows the complete text when it does not fit
+        status-area := Rectangle {
+            height: min(max(40px, status-text.preferred-height + 16px), 72px);
+            summary-text := Text {
+                x: 20px;
+                y: (parent.height - self.height) / 2;
+                text: root.summary;
+                font-size: Tokens.typography-body-sm-size;
+                color: Tokens.color-muted-foreground;
+            }
+            status-text := Text {
+                x: summary-text.x + summary-text.width + 16px;
+                y: (parent.height - self.height) / 2;
+                width: parent.width - self.x - 20px;
+                height: min(self.preferred-height, parent.height - 16px);
+                horizontal-alignment: right;
+                vertical-alignment: top;
+                wrap: word-wrap;
+                overflow: elide;
+                font-size: Tokens.typography-body-sm-size;
+                color: Tokens.color-muted-foreground;
+                text: root.recording ? root.elapsed + "  " + root.file-size + " MB  ·  " + root.status : root.status;
+            }
+            NotYet {
+                x: status-text.x;
+                width: status-text.width;
+                text: root.status;
+                active: status-text.preferred-height > status-text.height;
+                mouse-cursor: default;
             }
         }
         Separator { }
@@ -198,5 +214,5 @@ export component App inherits Window {
         }
     }
 
-    NotYetTip { }
+    tip := NotYetTip { }
 }

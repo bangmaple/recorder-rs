@@ -10,7 +10,7 @@ export component HomePage inherits Rectangle {
     in-out property <int> tab;
     in-out property <int> record-mode;
     in property <bool> enabled: true;
-    // tile centres, for the offscreen tests
+    // tile and tab centres, for the offscreen tests
     out property <[Pt]> tile-at: [
         { x: t0.absolute-position.x + t0.width / 2, y: t0.absolute-position.y + t0.height / 2 },
         { x: t1.absolute-position.x + t1.width / 2, y: t1.absolute-position.y + t1.height / 2 },
@@ -20,11 +20,18 @@ export component HomePage inherits Rectangle {
         { x: t5.absolute-position.x + t5.width / 2, y: t5.absolute-position.y + t5.height / 2 },
     ];
 
+    out property <[Pt]> tab-at: [
+        { x: tabs.item-x(0), y: tabs.absolute-position.y + tabs.height / 2 },
+        { x: tabs.item-x(1), y: tabs.absolute-position.y + tabs.height / 2 },
+        { x: tabs.item-x(2), y: tabs.absolute-position.y + tabs.height / 2 },
+        { x: tabs.item-x(3), y: tabs.absolute-position.y + tabs.height / 2 },
+    ];
+
     VerticalLayout {
         spacing: 14px;
         HorizontalLayout {
             alignment: start;
-            Tabs {
+            tabs := Tabs {
                 model: ["Get Started", "Videos", "Images", "Audios"];
                 faded-from: 2;
                 enabled: root.enabled;
