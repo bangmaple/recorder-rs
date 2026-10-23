@@ -5,13 +5,18 @@
 
 import { Tokens } from "../theme/tokens.slint";
 import { FocusRing } from "focus-ring.slint";
+import { NotYet } from "not-yet.slint";
 
 export component Tabs inherits Rectangle {
     in property <[string]> model;
     in-out property <int> current-index: 0;
+    // Items from this index on are faded (visible, not built yet): dimmed, hover hint, not selectable.
+    in property <int> faded-from: 1000;
+    in property <bool> enabled: true;
     callback changed(int);
 
     property <bool> pointer-focus: false;
+    property <int> usable: min(root.model.length, root.faded-from);
 
     background: Tokens.color-muted;
     border-radius: Tokens.radius-lg;
@@ -24,8 +29,8 @@ export component Tabs inherits Rectangle {
         height: 0px;
         key-pressed(event) => {
             root.pointer-focus = false;
-            if (root.model.length > 0 && (event.text == Key.LeftArrow || event.text == Key.RightArrow)) {
-                root.current-index = mod(root.current-index + root.model.length + (event.text == Key.LeftArrow ? -1 : 1), root.model.length);
+            if (root.enabled && root.usable > 0 && (event.text == Key.LeftArrow || event.text == Key.RightArrow)) {
+                root.current-index = mod(root.current-index + root.usable + (event.text == Key.LeftArrow ? -1 : 1), root.usable);
                 root.changed(root.current-index);
                 return accept;
             }
@@ -39,6 +44,8 @@ export component Tabs inherits Rectangle {
 
         for item[idx] in root.model: Rectangle {
             property <bool> active: idx == root.current-index;
+            property <bool> faded: idx >= root.faded-from;
+            opacity: faded ? 0.4 : 1.0;
             min-width: label-text.preferred-width + 24px;
 
             surface := Rectangle {
@@ -64,6 +71,7 @@ export component Tabs inherits Rectangle {
             }
 
             touch := TouchArea {
+                enabled: root.enabled && !faded;
                 mouse-cursor: pointer;
                 clicked => {
                     root.current-index = idx;
@@ -76,6 +84,8 @@ export component Tabs inherits Rectangle {
                     }
                 }
             }
+
+            if faded: NotYet { }
         }
     }
 

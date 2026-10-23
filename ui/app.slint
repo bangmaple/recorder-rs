@@ -1,8 +1,26 @@
-import { Button, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
+import { Tokens } from "theme/tokens.slint";
+import { Icons } from "icons.slint";
+import { Pt } from "pt.slint";
+import { Button, ButtonVariant, ButtonSize } from "components/button.slint";
+import { Separator, SeparatorOrientation } from "components/separator.slint";
+import { SegItem } from "components/seg-item.slint";
+import { IconToggle } from "components/icon-toggle.slint";
+import { NavRow } from "components/nav-row.slint";
+import { RecButton } from "components/rec-button.slint";
+import { NotYet, NotYetTip } from "components/not-yet.slint";
+import { HomePage } from "pages/home.slint";
+import { PagePlaceholder } from "pages/placeholder.slint";
+
+export { Pt }
 
 export component App inherits Window {
     title: "recorder-rs";
-    preferred-width: 380px;
+    preferred-width: 720px;
+    preferred-height: 520px;
+    min-width: 640px;
+    min-height: 480px;
+    background: Tokens.color-background;
+
     in-out property <int> engine-index;
     in-out property <int> audio-index;
     in-out property <int> codec-index;
@@ -18,80 +36,167 @@ export component App inherits Window {
     callback toggle-record();
     callback settings-changed();
 
+    // 0 Home, 1 General, 2 Video, 3 Audio, 4 Editor, 5 About
+    in-out property <int> page: 0;
+    // 0 Get Started, 1 Videos, 2 Images, 3 Audios
+    in-out property <int> home-tab: 0;
+    in property <string> summary;
+    in property <string> encoder-line;
+    in property <string> ffmpeg-version;
+    callback browse-folder();
+
+    // Only Screen / Fullscreen exist so far; the other modes are faded and cannot change these.
+    in-out property <int> capture-mode: 0;
+    in-out property <int> record-mode: 1;
+    out property <string> rec-label: rec.label;
+
+    // Control centres, read by the offscreen tests (tests/ui_shell.rs) to click them.
+    out property <Pt> hdmi-at: { x: hdmi.absolute-position.x + hdmi.width / 2, y: hdmi.absolute-position.y + hdmi.height / 2 };
+    out property <Pt> game-at: { x: game.absolute-position.x + game.width / 2, y: game.absolute-position.y + game.height / 2 };
+    out property <Pt> speaker-at: { x: speaker.absolute-position.x + speaker.width / 2, y: speaker.absolute-position.y + speaker.height / 2 };
+    out property <Pt> mic-at: { x: mic.absolute-position.x + mic.width / 2, y: mic.absolute-position.y + mic.height / 2 };
+    out property <Pt> rec-at: { x: rec.absolute-position.x + rec.width / 2, y: rec.absolute-position.y + rec.height / 2 };
+    out property <Pt> general-at: { x: general.absolute-position.x + general.width / 2, y: general.absolute-position.y + general.height / 2 };
+    out property <Pt> editor-at: { x: editor.absolute-position.x + editor.width / 2, y: editor.absolute-position.y + editor.height / 2 };
+    out property <[Pt]> tile-at: home.tile-at;
+
+    // Settings are locked while recording or while a start/stop is in flight; navigation only while busy.
+    property <bool> settings-locked: root.recording || root.busy;
+
     VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        // title row
+        Rectangle {
+            height: 40px;
+            HorizontalLayout {
+                padding-left: 20px;
+                alignment: start;
+                Text { text: "RECORDER"; vertical-alignment: center; font-size: 16px; font-weight: 800; color: Tokens.color-foreground; }
+                Text { text: "RS"; vertical-alignment: center; font-size: 16px; font-weight: 800; color: Tokens.color-rec; }
+            }
+        }
+        Separator { }
+
+        // toolbar
+        Rectangle {
+            height: 64px;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 210px;
+                        height: 42px;
+                        border-radius: Tokens.radius-lg;
+                        border-width: 1px;
+                        border-color: Tokens.color-border-hairline;
+                        HorizontalLayout {
+                            padding: 2px;
+                            SegItem { icon: Icons.monitor; text: "Screen"; selected: root.capture-mode == 0; horizontal-stretch: 2; clicked => { root.capture-mode = 0; } }
+                            hdmi := SegItem { icon: Icons.hdmi-port; enabled: false; horizontal-stretch: 1; clicked => { root.capture-mode = 1; } NotYet { } }
+                            game := SegItem { icon: Icons.gamepad-2; enabled: false; horizontal-stretch: 1; clicked => { root.capture-mode = 2; } NotYet { } }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Separator { orientation: SeparatorOrientation.vertical; max-height: 28px; }
+                }
+                VerticalLayout { alignment: center; IconToggle { icon: Icons.webcam; enabled: false; NotYet { } } }
+                VerticalLayout {
+                    alignment: center;
+                    speaker := IconToggle {
+                        icon: Icons.volume-2;
+                        on: root.audio-index == 1 || root.audio-index == 3;
+                        enabled: !root.settings-locked;
+                        toggled => {
+                            root.audio-index = root.audio-index + (mod(root.audio-index, 2) == 0 ? 1 : -1);
+                            root.settings-changed();
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    mic := IconToggle {
+                        icon: Icons.mic;
+                        on: root.audio-index == 2 || root.audio-index == 3;
+                        enabled: !root.settings-locked;
+                        toggled => {
+                            root.audio-index = root.audio-index + (root.audio-index < 2 ? 2 : -2);
+                            root.settings-changed();
+                        }
+                    }
+                }
+                VerticalLayout { alignment: center; IconToggle { icon: Icons.mouse-pointer-click; enabled: false; NotYet { } } }
+                VerticalLayout { alignment: center; IconToggle { icon: Icons.type; enabled: false; NotYet { } } }
+                Rectangle { horizontal-stretch: 1; }
+                VerticalLayout { alignment: center; Button { variant: ButtonVariant.ghost; size: ButtonSize.icon; icon: Icons.pause; enabled: false; opacity: 0.4; NotYet { } } }
+                VerticalLayout {
+                    alignment: center;
+                    rec := RecButton {
+                        recording: root.recording;
+                        enabled: !root.busy;
+                        clicked => { root.toggle-record(); }
+                    }
+                }
+                VerticalLayout { alignment: center; Button { variant: ButtonVariant.ghost; size: ButtonSize.icon; icon: Icons.camera; enabled: false; opacity: 0.4; NotYet { } } }
+            }
+        }
+
+        // status line
+        Rectangle {
+            height: 40px;
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                spacing: 16px;
+                Text { text: root.summary; vertical-alignment: center; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
+                Text {
+                    horizontal-stretch: 1;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    font-size: Tokens.typography-body-sm-size;
+                    color: Tokens.color-muted-foreground;
+                    text: root.recording ? root.elapsed + "  " + root.file-size + " MB  ·  " + root.status : root.status;
+                }
+            }
+        }
+        Separator { }
+
+        // sidebar + content
         HorizontalLayout {
-            spacing: 8px;
-            Text { text: "Engine"; vertical-alignment: center; horizontal-stretch: 0; min-width: 60px; }
-            ComboBox {
-                model: ["ffmpeg", "native"];
-                current-index <=> root.engine-index;
-                enabled: !root.recording && !root.busy;
-                selected => { root.settings-changed(); }
+            padding: 12px;
+            spacing: 12px;
+            VerticalLayout {
+                width: 160px;
+                spacing: 4px;
+                alignment: start;
+                NavRow { icon: Icons.house; text: "Home"; selected: root.page == 0; enabled: !root.busy; clicked => { root.page = 0; } }
+                general := NavRow { icon: Icons.settings; text: "General"; selected: root.page == 1; enabled: !root.busy; clicked => { root.page = 1; } }
+                NavRow { icon: Icons.film; text: "Video"; selected: root.page == 2; enabled: !root.busy; clicked => { root.page = 2; } }
+                NavRow { icon: Icons.audio-lines; text: "Audio"; selected: root.page == 3; enabled: !root.busy; clicked => { root.page = 3; } }
+                // faded until the editor plan lands
+                editor := NavRow { icon: Icons.scissors; text: "Editor"; badge: "new"; selected: root.page == 4; enabled: false; opacity: 0.4; clicked => { root.page = 4; } NotYet { } }
+                NavRow { icon: Icons.info; text: "About"; selected: root.page == 5; enabled: !root.busy; clicked => { root.page = 5; } }
+            }
+            Separator { orientation: SeparatorOrientation.vertical; }
+            Rectangle {
+                horizontal-stretch: 1;
+                // hidden, not removed, so the tile positions stay readable for the tests
+                home := HomePage { visible: root.page == 0; enabled: !root.busy; tab <=> root.home-tab; record-mode <=> root.record-mode; }
+                if root.page == 1: PagePlaceholder { title: "General"; }
+                if root.page == 2: PagePlaceholder { title: "Video"; detail: root.encoder-line; }
+                if root.page == 3: PagePlaceholder { title: "Audio"; }
+                if root.page == 4: PagePlaceholder { title: "Editor"; }
+                if root.page == 5: PagePlaceholder { title: "About"; detail: root.ffmpeg-version; }
             }
         }
-        HorizontalLayout {
-            spacing: 8px;
-            Text { text: "Audio"; vertical-alignment: center; horizontal-stretch: 0; min-width: 60px; }
-            ComboBox {
-                model: ["None", "System sound", "Microphone", "Both"];
-                current-index <=> root.audio-index;
-                enabled: !root.recording && !root.busy;
-                selected => { root.settings-changed(); }
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Text { text: "Codec"; vertical-alignment: center; horizontal-stretch: 0; min-width: 60px; }
-            ComboBox {
-                model: ["HEVC (smaller)", "H.264 (compatible)"];
-                current-index <=> root.codec-index;
-                enabled: !root.recording && !root.busy;
-                selected => { root.settings-changed(); }
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Text { text: "Quality"; vertical-alignment: center; horizontal-stretch: 0; min-width: 60px; }
-            ComboBox {
-                model: ["Small", "Balanced", "High"];
-                current-index <=> root.quality-index;
-                enabled: !root.recording && !root.busy;
-                selected => { root.settings-changed(); }
-            }
-            Text { text: "FPS"; vertical-alignment: center; horizontal-stretch: 0; }
-            ComboBox {
-                model: ["30", "60"];
-                current-index <=> root.fps-index;
-                enabled: !root.recording && !root.busy;
-                selected => { root.settings-changed(); }
-            }
-        }
-        LineEdit {
-            placeholder-text: "Output folder";
-            text <=> root.out-dir;
-            enabled: !root.recording && !root.busy;
-            edited => { root.settings-changed(); }
-        }
-        CheckBox {
-            text: "Open file when saved";
-            checked <=> root.auto-play;
-            enabled: !root.recording && !root.busy;
-            toggled => { root.settings-changed(); }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Button {
-                text: root.recording ? "Stop (F12)" : "Record (F12)";
-                enabled: !root.busy;
-                clicked => { root.toggle-record(); }
-            }
-            Text {
-                text: root.recording ? root.elapsed + "  " + root.file-size + " MB" : "";
-                vertical-alignment: center;
-            }
-        }
-        Text { text: root.status; wrap: word-wrap; }
     }
+
+    NotYetTip { }
 }

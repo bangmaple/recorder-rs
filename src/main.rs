@@ -2,6 +2,7 @@ use recorder::engine::{self, Recorder};
 use recorder::settings::{ensure_output_dir, file_name, AudioSource, Codec, Engine, Quality, Settings};
 use slint::{SharedString, Timer, TimerMode, Weak};
 use std::cell::Cell;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -12,6 +13,8 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 slint::include_modules!();
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const ENGINES: [Engine; 2] = [Engine::Ffmpeg, Engine::Native];
 const AUDIOS: [AudioSource; 4] = [AudioSource::None, AudioSource::System, AudioSource::Mic, AudioSource::Both];
@@ -45,6 +48,33 @@ fn read_settings(ui: &App) -> Settings {
         fps: if ui.get_fps_index() == 0 { 30 } else { 60 },
         output_dir: PathBuf::from(ui.get_out_dir().as_str()),
         auto_play: ui.get_auto_play(),
+    }
+}
+
+/// Left status text, e.g. `Fullscreen · 3840×2160 · 60 fps · HEVC`; the size segment is dropped when unknown.
+fn summary_text(s: &Settings, size: Option<(u32, u32)>) -> String {
+    let codec = match s.codec {
+        Codec::Hevc => "HEVC",
+        Codec::H264 => "H.264",
+    };
+    let dims = size.map(|(w, h)| format!(" · {w}×{h}")).unwrap_or_default();
+    format!("Fullscreen{dims} · {} fps · {codec}", s.fps)
+}
+
+fn refresh_summary(ui: &App, size: Option<(u32, u32)>) {
+    ui.set_summary(summary_text(&read_settings(ui), size).into());
+}
+
+/// First line of `ffmpeg -version`; blank output counts as not found.
+fn version_line(stdout: &str) -> String {
+    stdout.lines().next().map(str::trim).filter(|l| !l.is_empty()).unwrap_or("ffmpeg not found").to_string()
+}
+
+fn ffmpeg_version() -> String {
+    let out = std::process::Command::new("ffmpeg").arg("-version").creation_flags(CREATE_NO_WINDOW).output();
+    match out {
+        Ok(o) if o.status.success() => version_line(&String::from_utf8_lossy(&o.stdout)),
+        _ => "ffmpeg not found".to_string(),
     }
 }
 
@@ -184,12 +214,28 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     let settings_path = Settings::default_path();
     apply_settings(&ui, &Settings::load(&settings_path));
+    // After App::new so the process is already DPI aware; fixed for the session.
+    let display = recorder::engine::native::primary_size();
+    refresh_summary(&ui, display);
     let ctx = Ctx::default();
+
+    // `ffmpeg -version` once, off the UI thread (About page).
+    {
+        let weak = ui.as_weak();
+        let spawned = std::thread::Builder::new().name("ffmpeg-version".into()).spawn(move || {
+            let v = ffmpeg_version();
+            let _ = weak.upgrade_in_event_loop(move |ui| ui.set_ffmpeg_version(v.into()));
+        });
+        if spawned.is_err() {
+            ui.set_ffmpeg_version("ffmpeg not found".into());
+        }
+    }
 
     {
         let weak = ui.as_weak();
         ui.on_settings_changed(move || {
             if let Some(ui) = weak.upgrade() {
+                refresh_summary(&ui, display);
                 if let Err(e) = read_settings(&ui).save(&settings_path) {
                     set_status(&ui, e);
                 }
@@ -260,6 +306,27 @@ mod tests {
         assert_eq!(effective_dir(PathBuf::from("  ")), Settings::default().output_dir);
         assert_eq!(effective_dir(PathBuf::new()), Settings::default().output_dir);
         assert_eq!(effective_dir(PathBuf::from("D:/x")), PathBuf::from("D:/x"));
+    }
+
+    #[test]
+    fn summary_text_cases() {
+        let mut s = Settings::default();
+        assert_eq!(summary_text(&s, Some((3840, 2160))), "Fullscreen · 3840×2160 · 60 fps · HEVC");
+        s.fps = 30;
+        s.codec = Codec::H264;
+        assert_eq!(summary_text(&s, Some((1920, 1080))), "Fullscreen · 1920×1080 · 30 fps · H.264");
+        assert_eq!(summary_text(&s, None), "Fullscreen · 30 fps · H.264");
+    }
+
+    #[test]
+    fn version_line_takes_first_line_or_reports_missing() {
+        assert_eq!(version_line("ffmpeg version 7.1 Copyright
+built with gcc
+"), "ffmpeg version 7.1 Copyright");
+        assert_eq!(version_line(""), "ffmpeg not found");
+        assert_eq!(version_line("
+
+x"), "ffmpeg not found");
     }
 
     #[test]

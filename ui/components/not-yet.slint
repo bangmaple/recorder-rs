@@ -1,0 +1,35 @@
+import { Tokens } from "../theme/tokens.slint";
+
+// Hover hint for faded (visible, not built yet) controls. Put `NotYet {}` as the last child of the
+// faded control (it absorbs clicks and reports hover); put one `NotYetTip {}` last in the window.
+export global NotYetState {
+    in-out property <bool> visible;
+    in-out property <length> x;
+    in-out property <length> y;
+}
+
+export component NotYet inherits TouchArea {
+    mouse-cursor: not-allowed;
+    changed has-hover => {
+        NotYetState.visible = self.has-hover;
+        NotYetState.x = self.absolute-position.x;
+        NotYetState.y = self.absolute-position.y + self.height + 4px;
+    }
+}
+
+export component NotYetTip inherits Rectangle {
+    if NotYetState.visible: Rectangle {
+        width: label.preferred-width + 20px;
+        height: 26px;
+        // keep the bubble inside the window
+        x: min(NotYetState.x, root.width - self.width - 4px);
+        y: NotYetState.y;
+        background: Tokens.color-foreground;
+        border-radius: Tokens.radius-sm;
+        label := Text {
+            text: "Not available yet";
+            font-size: 12px;
+            color: Tokens.color-background;
+        }
+    }
+}

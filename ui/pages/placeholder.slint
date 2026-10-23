@@ -1,0 +1,15 @@
+import { Tokens } from "../theme/tokens.slint";
+
+// Stand-in for a page that lands in a later task (General, Video, Audio, Editor, About).
+export component PagePlaceholder inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+
+    VerticalLayout {
+        alignment: start;
+        spacing: 8px;
+        Text { text: root.title; font-size: Tokens.typography-h2-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-foreground; }
+        Text { text: "Coming soon"; font-size: Tokens.typography-body-size; color: Tokens.color-muted-foreground; }
+        if root.detail != "": Text { text: root.detail; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; wrap: word-wrap; }
+    }
+}

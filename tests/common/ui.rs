@@ -1,3 +1,4 @@
+#![allow(dead_code)] // each test crate uses a different subset
 //! Offscreen UI harness: Slint software renderer, fake clock, no window, no sound.
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter};
@@ -79,38 +80,69 @@ pub fn luma(p: &[u8; 3]) -> f64 {
     0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64
 }
 
-/// Renders the Gallery once. `None` leaves the platform scheme alone (headless: unknown -> dark).
-pub fn render(scheme: Option<Scheme>) -> Shot {
-    // set_platform is per thread; an AlreadySet error just means this thread already installed it.
+/// Installs the headless platform on this thread (an AlreadySet error just means it already is).
+pub fn install_platform() {
     let _ = slint::platform::set_platform(Box::new(Headless));
-    let ui = Gallery::new().expect("gallery");
-    ui.show().expect("show");
+}
+
+/// The software window the component created on this thread; call after `show()`.
+pub fn window(w: u32, h: u32) -> Rc<MinimalSoftwareWindow> {
     let win = WINDOW.with(|w| w.borrow().clone()).expect("window adapter");
-    win.set_size(slint::PhysicalSize::new(W, H));
-    ui.set_force(match scheme {
-        None => 0,
-        Some(Scheme::Light) => 1,
-        Some(Scheme::Dark) => 2,
-    });
-    let mut buf = vec![slint::Rgb8Pixel::default(); (W * H) as usize];
-    // fake clock: let the 150-200 ms animations settle
+    win.set_size(slint::PhysicalSize::new(w, h));
+    win
+}
+
+/// Advances the fake clock so 150-200 ms animations settle, then draws.
+pub fn capture(ui: &slint::Window, win: &MinimalSoftwareWindow, w: u32, h: u32) -> Shot {
+    let mut buf = vec![slint::Rgb8Pixel::default(); (w * h) as usize];
     for _ in 0..3 {
         NOW_MS.with(|n| n.set(n.get() + 400));
         slint::platform::update_timers_and_animations();
         win.request_redraw();
         win.draw_if_needed(|r| {
-            r.render(&mut buf, W as usize);
+            r.render(&mut buf, w as usize);
         });
     }
-    assert!(!ui.window().has_active_animations(), "animations did not settle on the fake clock");
-    let shot = Shot {
-        width: W,
-        height: H,
+    assert!(!ui.has_active_animations(), "animations did not settle on the fake clock");
+    Shot {
+        width: w,
+        height: h,
         rgba: buf.iter().flat_map(|p| [p.r, p.g, p.b, 255]).collect(),
-        rec: (ui.get_rec_x() as u32, ui.get_rec_y() as u32),
-        icon_box: (ui.get_icon_x() as u32, ui.get_icon_y() as u32, ui.get_icon_w() as u32, ui.get_icon_h() as u32),
-        seg_box: (ui.get_seg_x() as u32, ui.get_seg_y() as u32, ui.get_seg_w() as u32, ui.get_seg_h() as u32),
-    };
+        rec: (0, 0),
+        icon_box: (0, 0, 0, 0),
+        seg_box: (0, 0, 0, 0),
+    }
+}
+
+/// Left click at a logical position (scale factor 1: logical == physical).
+pub fn click(win: &MinimalSoftwareWindow, x: f32, y: f32) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let position = slint::LogicalPosition::new(x, y);
+    win.dispatch_event(WindowEvent::PointerMoved { position });
+    win.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+    win.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+}
+
+/// Moves the pointer without clicking (hover).
+pub fn hover(win: &MinimalSoftwareWindow, x: f32, y: f32) {
+    win.dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+}
+
+/// Renders the Gallery once. `None` leaves the platform scheme alone (headless: unknown -> dark).
+pub fn render(scheme: Option<Scheme>) -> Shot {
+    install_platform();
+    let ui = Gallery::new().expect("gallery");
+    ui.show().expect("show");
+    let win = window(W, H);
+    ui.set_force(match scheme {
+        None => 0,
+        Some(Scheme::Light) => 1,
+        Some(Scheme::Dark) => 2,
+    });
+    let mut shot = capture(ui.window(), &win, W, H);
+    shot.rec = (ui.get_rec_x() as u32, ui.get_rec_y() as u32);
+    shot.icon_box = (ui.get_icon_x() as u32, ui.get_icon_y() as u32, ui.get_icon_w() as u32, ui.get_icon_h() as u32);
+    shot.seg_box = (ui.get_seg_x() as u32, ui.get_seg_y() as u32, ui.get_seg_w() as u32, ui.get_seg_h() as u32);
     ui.hide().expect("hide");
     shot
 }

@@ -1,4 +1,5 @@
 mod capture;
+pub use capture::primary_size;
 mod writer;
 
 use super::Recorder;

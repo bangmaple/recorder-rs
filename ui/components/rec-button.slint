@@ -3,22 +3,26 @@ import { Tokens } from "../theme/tokens.slint";
 // Round record button. Same red in both color schemes (Tokens.color-rec).
 export component RecButton inherits Rectangle {
     in property <bool> recording;
+    in property <bool> enabled: true;
+    out property <string> label: root.recording ? "STOP" : "REC";
     callback clicked();
 
     width: 48px;
     height: 48px;
     border-radius: 24px;
-    background: touch.has-hover ? Tokens.color-rec.darker(0.1) : Tokens.color-rec;
+    background: touch.has-hover && root.enabled ? Tokens.color-rec.darker(0.1) : Tokens.color-rec;
+    opacity: root.enabled ? 1.0 : 0.5;
     animate background { duration: Tokens.motion-fast; }
 
     Text {
-        text: root.recording ? "STOP" : "REC";
+        text: root.label;
         color: Tokens.color-on-accent;
         font-weight: 800;
         font-size: 13px;
     }
 
     touch := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }

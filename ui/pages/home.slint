@@ -1,0 +1,64 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Icons } from "../icons.slint";
+import { Tabs } from "../components/tabs.slint";
+import { Tile } from "../components/tile.slint";
+import { NotYet } from "../components/not-yet.slint";
+
+// Home: Get Started / Videos / Images / Audios. Images and Audios are faded; the Videos list lands in a later task.
+export component HomePage inherits Rectangle {
+    in-out property <int> tab;
+    in-out property <int> record-mode;
+    in property <bool> enabled: true;
+    // tile centres, for the offscreen tests
+    out property <[Pt]> tile-at: [
+        { x: t0.absolute-position.x + t0.width / 2, y: t0.absolute-position.y + t0.height / 2 },
+        { x: t1.absolute-position.x + t1.width / 2, y: t1.absolute-position.y + t1.height / 2 },
+        { x: t2.absolute-position.x + t2.width / 2, y: t2.absolute-position.y + t2.height / 2 },
+        { x: t3.absolute-position.x + t3.width / 2, y: t3.absolute-position.y + t3.height / 2 },
+        { x: t4.absolute-position.x + t4.width / 2, y: t4.absolute-position.y + t4.height / 2 },
+        { x: t5.absolute-position.x + t5.width / 2, y: t5.absolute-position.y + t5.height / 2 },
+    ];
+
+    VerticalLayout {
+        spacing: 14px;
+        HorizontalLayout {
+            alignment: start;
+            Tabs {
+                model: ["Get Started", "Videos", "Images", "Audios"];
+                faded-from: 2;
+                enabled: root.enabled;
+                current-index <=> root.tab;
+            }
+        }
+        // hidden, not removed: the tile positions stay readable for the tests
+        VerticalLayout {
+            visible: root.tab == 0;
+            spacing: 14px;
+            GridLayout {
+                spacing: 10px;
+                Row {
+                    t0 := Tile { icon: Icons.square-dashed; text: "Rectangle area"; index: 1; faded: true; NotYet { } }
+                    t1 := Tile { icon: Icons.monitor; text: "Fullscreen"; index: 2; active: root.record-mode == 1; clicked => { root.record-mode = 1; } }
+                    t2 := Tile { icon: Icons.app-window; text: "Specific window"; index: 3; faded: true; NotYet { } }
+                }
+                Row {
+                    t3 := Tile { icon: Icons.hdmi-port; text: "Device recording"; index: 4; faded: true; NotYet { } }
+                    t4 := Tile { icon: Icons.gamepad-2; text: "Game recording"; index: 5; faded: true; NotYet { } }
+                    t5 := Tile { icon: Icons.audio-lines; text: "Audio only"; index: 6; faded: true; NotYet { } }
+                }
+            }
+            Text {
+                text: "Select the recording mode you want to use.";
+                horizontal-alignment: center;
+                font-size: Tokens.typography-body-sm-size;
+                color: Tokens.color-muted-foreground;
+            }
+        }
+        if root.tab == 1: Text {
+            text: "Your recordings will be listed here.";
+            font-size: Tokens.typography-body-sm-size;
+            color: Tokens.color-muted-foreground;
+        }
+    }
+}

@@ -57,6 +57,13 @@ fn find_primary() -> Result<(IDXGIAdapter1, IDXGIOutput), String> {
     Err("main display not found".into())
 }
 
+/// Pixel size of the display the native engine records (for the UI summary); None when it cannot be found.
+pub fn primary_size() -> Option<(u32, u32)> {
+    let (_, output) = find_primary().ok()?;
+    let c = unsafe { output.GetDesc() }.ok()?.DesktopCoordinates;
+    Some(((c.right - c.left).max(0) as u32, (c.bottom - c.top).max(0) as u32))
+}
+
 fn texture(device: &ID3D11Device, w: u32, h: u32, format: DXGI_FORMAT) -> Result<ID3D11Texture2D, String> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: w,
