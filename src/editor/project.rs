@@ -53,6 +53,9 @@ pub fn validate(p: &EditProject) -> Result<(), String> {
             return Err(format!("output fps {f} must be between 1 and 240"));
         }
     }
+    if p.output.smooth_fps && p.output.fps.is_none() {
+        return Err("smooth fps needs a target fps".into());
+    }
     if let Some((w, h)) = p.output.scale {
         if w < 2 || h < 2 {
             return Err(format!("output size {w}x{h} must be at least 2x2"));
@@ -64,7 +67,7 @@ pub fn validate(p: &EditProject) -> Result<(), String> {
         if !info.duration_s.is_finite() || info.duration_s <= 0.0 {
             return Err(format!("clip {i}: invalid duration {}", info.duration_s));
         }
-        if !info.fps.is_finite() || info.fps < 0.0 {
+        if !info.fps.is_finite() || !(0.0..=1000.0).contains(&info.fps) {
             return Err(format!("clip {i}: invalid fps {}", info.fps));
         }
         if needs_size && (info.width == 0 || info.height == 0) {
@@ -117,9 +120,9 @@ pub fn total_duration_s(p: &EditProject) -> f64 {
         .sum()
 }
 
-/// Escapes a path for use inside `subtitles='...'` (the caller adds the quotes).
+/// Escapes a path for use inside `subtitles='...'` (the caller adds the quotes); filter options and the graph are unquoted in two passes, so an apostrophe needs the option-level `\'` plus the graph-level close/escape/reopen: backslash, quote, backslash, quote, quote.
 pub fn escape_filter_path(p: &Path) -> String {
-    p.to_string_lossy().replace('\\', "/").replace(':', "\\:").replace('\'', "\\'")
+    p.to_string_lossy().replace('\\', "/").replace(':', "\\:").replace('\'', "\\'\\''")
 }
 
 fn even(n: u32) -> u32 {
@@ -142,7 +145,11 @@ fn reencode_graph(p: &EditProject, first: &Clip) -> (String, bool) {
         .collect();
     let multi = items.len() > 1;
     let (w0, h0) = (even(first.info.width), even(first.info.height));
-    let f0 = p.output.fps.unwrap_or(first.info.fps.round() as u32);
+    // With smooth_fps the post chain interpolates up to output.fps, so items must keep the source rate.
+    let f0 = match p.output.fps {
+        Some(f) if !p.output.smooth_fps => f,
+        _ => first.info.fps.round() as u32,
+    };
 
     let mut parts: Vec<String> = Vec::new();
     for (k, &(ci, seg)) in items.iter().enumerate() {
@@ -496,7 +503,7 @@ mod tests {
 
     #[test]
     fn subtitle_path_is_escaped() {
-        assert_eq!(escape_filter_path(Path::new("C:\\Users\\Bang Ngo\\a'b.srt")), "C\\:/Users/Bang Ngo/a\\'b.srt");
+        assert_eq!(escape_filter_path(Path::new("C:\\Users\\Bang Ngo\\a'b.srt")), "C\\:/Users/Bang Ngo/a\\'\\''b.srt");
     }
 
     fn err_of(p: &EditProject) -> String {
@@ -576,6 +583,73 @@ mod tests {
             clip("b.mp4", 1920, 1080, 60.0, 4.0, true, &[]),
         ]);
         assert!((total_duration_s(&p) - 5.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn smooth_fps_join_normalizes_to_first_clip_fps() {
+        let mut p = project(vec![
+            clip("a.mp4", 1920, 1080, 30.0, 10.0, true, &[]),
+            clip("b.mp4", 1920, 1080, 25.0, 10.0, true, &[]),
+        ]);
+        p.output.fps = Some(60);
+        p.output.smooth_fps = true;
+        let g = graph(&args(&p));
+        assert_eq!(g.matches("scale=1920:1080:flags=lanczos,fps=30,setsar=1").count(), 2, "{g}");
+        assert!(g.contains("minterpolate=fps=60:mi_mode=mci"), "{g}");
+        assert!(!g.contains("fps=60,setsar"), "{g}");
+    }
+
+    #[test]
+    fn validate_rejects_smooth_fps_without_target() {
+        let mut p = one(&[]);
+        p.output.smooth_fps = true;
+        assert!(err_of(&p).contains("smooth fps needs a target fps"));
+        p.output.fps = Some(60);
+        assert!(validate(&p).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_extreme_clip_fps_and_tiny_scale() {
+        let p = project(vec![clip("a.mp4", 1920, 1080, 1000.5, 10.0, true, &[])]);
+        let e = err_of(&p);
+        assert!(e.contains("clip 0") && e.contains("fps"), "{e}");
+        assert!(validate(&project(vec![clip("a.mp4", 1920, 1080, 1000.0, 10.0, true, &[])])).is_ok());
+        for s in [(1, 720), (1280, 1)] {
+            let mut p = one(&[]);
+            p.output.scale = Some(s);
+            assert!(validate(&p).is_err(), "scale {s:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg"]
+    fn burn_subtitles_with_apostrophe_path_runs_in_ffmpeg() {
+        let base = std::env::temp_dir().join(format!("editor_burn_test_{}", std::process::id()));
+        // temp paths on Windows already carry a drive colon; the first folder adds an apostrophe and a space.
+        for sub in ["it's a dir", "plain dir"] {
+            let dir = base.join(sub);
+            assert!(std::fs::create_dir_all(&dir).is_ok());
+            let srt = dir.join("its.srt");
+            assert!(std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:00,800\nhello\n").is_ok());
+            let src = dir.join("in.mp4");
+            make_clip(&src, "320x180", 25);
+            let info = match probe::probe(&src) {
+                Ok(i) => i,
+                Err(e) => panic!("probe {src:?}: {e}"),
+            };
+            let mut proj = project(vec![Clip { path: src.clone(), info, segments: vec![(0.0, 1.0)] }]);
+            proj.output.subtitles = SubtitleMode::Burn(srt);
+            assert_eq!(validate(&proj), Ok(()));
+            let out = dir.join("out.mp4");
+            let argv = build_export_args(&proj, Encoder::Software, &out);
+            let res = match cmd::command("ffmpeg").args(&argv).output() {
+                Ok(r) => r,
+                Err(e) => panic!("ffmpeg not found on PATH or failed to start: {e}"),
+            };
+            assert!(res.status.success(), "{sub}: {argv:?}\n{}", String::from_utf8_lossy(&res.stderr));
+            assert!(out.exists(), "{sub}: no output");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn make_clip(path: &Path, size: &str, rate: u32) {
