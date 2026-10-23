@@ -1,13 +1,21 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::Interface;
 use windows::Win32::Foundation::{HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::*;
 
 const POOL: usize = 8;
 const LOST_LIMIT: Duration = Duration::from_secs(5);
+
+struct Slot {
+    tex: ID3D11Texture2D,
+    view: ID3D11VideoProcessorOutputView,
+    free: Arc<AtomicBool>,
+}
 
 pub struct Capture {
     pub device: ID3D11Device,
@@ -19,7 +27,10 @@ pub struct Capture {
     dupl: Option<IDXGIOutputDuplication>,
     lost_since: Option<Instant>,
     latest: ID3D11Texture2D,
-    pool: Vec<ID3D11Texture2D>,
+    vctx: ID3D11VideoContext,
+    vproc: ID3D11VideoProcessor,
+    input: ID3D11VideoProcessorInputView,
+    pool: Vec<Slot>,
     next: usize,
     pub have_frame: bool,
 }
@@ -48,13 +59,13 @@ fn find_primary() -> Result<(IDXGIAdapter1, IDXGIOutput), String> {
     Err("main display not found".into())
 }
 
-fn texture(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D, String> {
+fn texture(device: &ID3D11Device, w: u32, h: u32, format: DXGI_FORMAT) -> Result<ID3D11Texture2D, String> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: w,
         Height: h,
         MipLevels: 1,
         ArraySize: 1,
-        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        Format: format,
         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         Usage: D3D11_USAGE_DEFAULT,
         BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
@@ -92,15 +103,56 @@ impl Capture {
         let dupl = unsafe { output.DuplicateOutput(&device) }.map_err(e("desktop duplication"))?;
         let dd = unsafe { dupl.GetDesc() };
         let (width, height) = (dd.ModeDesc.Width & !1, dd.ModeDesc.Height & !1);
-        let latest = texture(&device, width, height)?;
-        let pool = (0..POOL).map(|_| texture(&device, width, height)).collect::<Result<Vec<_>, _>>()?;
-        Ok(Capture { device, luid, width, height, ctx, output, dupl: Some(dupl), lost_since: None, latest, pool, next: 0, have_frame: false })
+        let latest = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+
+        // BGRA -> NV12 on the GPU ourselves: explicit BT.709 limited range, and the encoder gets its native format.
+        let vdev: ID3D11VideoDevice = device.cast().map_err(e("ID3D11VideoDevice"))?;
+        let vctx: ID3D11VideoContext = ctx.cast().map_err(e("ID3D11VideoContext"))?;
+        let rate = DXGI_RATIONAL { Numerator: 60, Denominator: 1 };
+        let desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+            InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+            InputFrameRate: rate,
+            InputWidth: width,
+            InputHeight: height,
+            OutputFrameRate: rate,
+            OutputWidth: width,
+            OutputHeight: height,
+            Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+        };
+        let venum = unsafe { vdev.CreateVideoProcessorEnumerator(&desc) }.map_err(e("video processor enumerator"))?;
+        let vproc = unsafe { vdev.CreateVideoProcessor(&venum, 0) }.map_err(e("video processor"))?;
+        // Input: full-range RGB. Output: BT.709, 16-235 (bit 2 = matrix, bits 4-5 = nominal range).
+        unsafe {
+            vctx.VideoProcessorSetStreamColorSpace(&vproc, 0, &D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 });
+            vctx.VideoProcessorSetOutputColorSpace(&vproc, &D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: (1 << 2) | (1 << 4) });
+        }
+        let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        let mut input = None;
+        unsafe { vdev.CreateVideoProcessorInputView(&latest, &venum, &in_desc, Some(&mut input)) }.map_err(e("VP input view"))?;
+        let input = input.ok_or("VP input view not created")?;
+        let pool = (0..POOL)
+            .map(|_| {
+                let tex = texture(&device, width, height, DXGI_FORMAT_NV12)?;
+                let out_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC { ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D, ..Default::default() };
+                let mut view = None;
+                unsafe { vdev.CreateVideoProcessorOutputView(&tex, &venum, &out_desc, Some(&mut view)) }.map_err(e("VP output view"))?;
+                Ok(Slot { tex, view: view.ok_or("VP output view not created")?, free: Arc::new(AtomicBool::new(true)) })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Capture { device, luid, width, height, ctx, output, dupl: Some(dupl), lost_since: None, latest, vctx, vproc, input, pool, next: 0, have_frame: false })
     }
 
     fn reconnect(&mut self) -> Result<(), String> {
         let since = *self.lost_since.get_or_insert_with(Instant::now);
         match unsafe { self.output.DuplicateOutput(&self.device) } {
             Ok(d) => {
+                let m = unsafe { d.GetDesc() }.ModeDesc;
+                if (m.Width & !1, m.Height & !1) != (self.width, self.height) {
+                    return Err("display mode changed".into());
+                }
                 self.dupl = Some(d);
                 self.lost_since = None;
                 Ok(())
@@ -111,6 +163,8 @@ impl Capture {
     }
 
     /// Absorbs desktop updates until `deadline`, keeping the newest in `latest`.
+    /// Polls instead of blocking in AcquireNextFrame: a blocking wait held the shared device and starved the
+    /// encoder MFT (4K HEVC fell from ~70 fps to ~26 fps).
     pub fn wait_until(&mut self, deadline: Instant) -> Result<(), String> {
         loop {
             let now = Instant::now();
@@ -124,19 +178,22 @@ impl Capture {
                 }
                 continue;
             };
-            let ms = (deadline.saturating_duration_since(now).as_micros() as u32).div_ceil(1000);
             let (mut info, mut res) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
-            match unsafe { dupl.AcquireNextFrame(ms, &mut info, &mut res) } {
+            match unsafe { dupl.AcquireNextFrame(0, &mut info, &mut res) } {
                 Ok(()) => {
                     if let Some(tex) = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok()) {
                         if info.LastPresentTime != 0 || !self.have_frame {
-                            unsafe { self.ctx.CopyResource(&self.latest, &tex) };
+                            // Region copy: CopyResource silently does nothing if the sizes differ (odd modes).
+                            let b = D3D11_BOX { left: 0, top: 0, front: 0, right: self.width, bottom: self.height, back: 1 };
+                            unsafe { self.ctx.CopySubresourceRegion(&self.latest, 0, 0, 0, 0, &tex, 0, Some(&b)) };
                             self.have_frame = true;
                         }
                     }
                     unsafe { _ = dupl.ReleaseFrame() };
                 }
-                Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
+                Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(1)));
+                }
                 Err(err) if err.code() == DXGI_ERROR_ACCESS_LOST => self.dupl = None,
                 Err(err) => return Err(format!("desktop duplication: {err}")),
             }
@@ -146,11 +203,22 @@ impl Capture {
         }
     }
 
-    /// Copies the newest frame into a pooled texture; the pool outlives frames still held by the encoder.
-    pub fn snapshot(&mut self) -> ID3D11Texture2D {
-        let t = self.pool[self.next].clone();
-        self.next = (self.next + 1) % POOL;
-        unsafe { self.ctx.CopyResource(&t, &self.latest) };
-        t
+    /// Converts the newest frame into a free NV12 pool texture; `None` when the encoder still holds them all (drop the frame).
+    pub fn snapshot(&mut self) -> Result<Option<(ID3D11Texture2D, Arc<AtomicBool>)>, String> {
+        let Some(i) = (0..POOL).map(|k| (self.next + k) % POOL).find(|&i| self.pool[i].free.load(Ordering::Acquire)) else {
+            return Ok(None);
+        };
+        self.next = (i + 1) % POOL;
+        let slot = &self.pool[i];
+        let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM {
+            Enable: true.into(),
+            pInputSurface: std::mem::ManuallyDrop::new(Some(self.input.clone())),
+            ..Default::default()
+        }];
+        let blt = unsafe { self.vctx.VideoProcessorBlt(&self.vproc, &slot.view, 0, &streams) };
+        unsafe { std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface) };
+        blt.map_err(e("video processor blt"))?;
+        slot.free.store(false, Ordering::Release);
+        Ok(Some((slot.tex.clone(), slot.free.clone())))
     }
 }

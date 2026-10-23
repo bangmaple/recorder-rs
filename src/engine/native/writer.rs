@@ -1,8 +1,10 @@
 use crate::settings::{Codec, Quality};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use windows::core::{Interface, GUID, PCWSTR};
-use windows::Win32::Foundation::LUID;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use windows::core::{implement, Interface, Ref, GUID, IUnknown, PCWSTR};
+use windows::Win32::Foundation::{E_NOTIMPL, LUID};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -64,6 +66,20 @@ pub fn has_hardware_encoder(codec: Codec, luid: LUID) -> Result<(), String> {
     if n == 0 {
         Err(none())
     } else {
+        Ok(())
+    }
+}
+
+/// Marks a pooled texture reusable once Media Foundation drops its last reference to the sample.
+#[implement(IMFAsyncCallback)]
+struct SlotFree(Arc<AtomicBool>);
+
+impl IMFAsyncCallback_Impl for SlotFree_Impl {
+    fn GetParameters(&self, _: *mut u32, _: *mut u32) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Invoke(&self, _: Ref<IMFAsyncResult>) -> windows::core::Result<()> {
+        self.0.store(true, Ordering::Release);
         Ok(())
     }
 }
@@ -132,8 +148,16 @@ impl Writer {
         let out = media_type()?;
         common(&out, &codec_guid(f.codec))?;
         unsafe { out.SetUINT32(&MF_MT_AVG_BITRATE, fallback_bitrate(f)) }.map_err(e("bitrate"))?;
+        if f.codec == Codec::H264 {
+            // NVENC's MFT defaults to Constrained Baseline (no CABAC/B-frames: much larger files).
+            unsafe { out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32) }.map_err(e("h264 profile"))?;
+        }
         let inp = media_type()?;
-        common(&inp, &MFVideoFormat_ARGB32)?;
+        common(&inp, &MFVideoFormat_NV12)?;
+        unsafe {
+            inp.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32).map_err(e("yuv matrix"))?;
+            inp.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32).map_err(e("nominal range"))?;
+        }
         let idx = unsafe { sw.AddStream(&out) }.map_err(e("add video stream"))?;
         unsafe { sw.SetInputMediaType(idx, &inp, None) }
             .map_err(|err| format!("no hardware {} encoder available ({err})", codec_name(f.codec)))?;
@@ -176,7 +200,15 @@ impl Writer {
             if cat != MFT_CATEGORY_VIDEO_ENCODER {
                 continue;
             }
-            let api: ICodecAPI = t.ok_or("encoder transform missing")?.cast().map_err(e("ICodecAPI"))?;
+            let t = t.ok_or("encoder transform missing")?;
+            // ENABLE_HARDWARE_TRANSFORMS only prefers hardware; MF may still have loaded the software MFT.
+            let hardware = unsafe { t.GetAttributes() }.is_ok_and(|a| unsafe {
+                a.GetStringLength(&MFT_ENUM_HARDWARE_URL_Attribute).is_ok() || a.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) == 1
+            });
+            if !hardware {
+                return Err(format!("no hardware {} encoder available", codec_name(f.codec)));
+            }
+            let api: ICodecAPI = t.cast().map_err(e("ICodecAPI"))?;
             let q = match f.quality {
                 Quality::Small => 50u32,
                 Quality::Balanced => 70,
@@ -196,21 +228,26 @@ impl Writer {
         Ok(())
     }
 
-    pub fn write_video(&mut self, tex: &ID3D11Texture2D, at: Instant) {
+    pub fn write_video(&mut self, tex: &ID3D11Texture2D, slot: &Arc<AtomicBool>, at: Instant) {
         if self.error.is_some() {
+            slot.store(true, Ordering::Release);
             return;
         }
-        if let Err(err) = self.try_write_video(tex, at) {
+        if let Err(err) = self.try_write_video(tex, slot, at) {
+            slot.store(true, Ordering::Release);
             self.error = Some(err);
         }
     }
 
-    fn try_write_video(&mut self, tex: &ID3D11Texture2D, at: Instant) -> Result<(), String> {
+    fn try_write_video(&mut self, tex: &ID3D11Texture2D, slot: &Arc<AtomicBool>, at: Instant) -> Result<(), String> {
         unsafe {
             let buf = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, tex, 0, false).map_err(e("DXGI surface buffer"))?;
             let len = buf.cast::<IMF2DBuffer>().map_err(e("IMF2DBuffer"))?.GetContiguousLength().map_err(e("buffer length"))?;
             buf.SetCurrentLength(len).map_err(e("buffer length"))?;
-            let s = MFCreateSample().map_err(e("MFCreateSample"))?;
+            let tracked = MFCreateTrackedSample().map_err(e("MFCreateTrackedSample"))?;
+            let cb: IMFAsyncCallback = SlotFree(slot.clone()).into();
+            tracked.SetAllocator(&cb, None::<&IUnknown>).map_err(e("SetAllocator"))?;
+            let s: IMFSample = tracked.cast().map_err(e("IMFSample"))?;
             s.AddBuffer(&buf).map_err(e("add buffer"))?;
             s.SetSampleTime(hns(at.saturating_duration_since(self.start))).map_err(e("sample time"))?;
             s.SetSampleDuration(self.frame_hns).map_err(e("sample duration"))?;

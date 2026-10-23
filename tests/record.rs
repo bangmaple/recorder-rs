@@ -92,3 +92,19 @@ fn native_short_recording_stops_cleanly() {
     assert!(t.elapsed() < Duration::from_secs(10));
     assert!(out.exists());
 }
+
+#[test]
+#[ignore = "needs a display, GPU encoder and render device"]
+fn native_h264_uses_high_profile() {
+    let out = out_path("recorder_native_h264.mp4");
+    let s = Settings { codec: recorder::settings::Codec::H264, fps: 30, ..native_settings() };
+    let rec = engine::start(&s, &out).expect("start");
+    std::thread::sleep(Duration::from_secs(2));
+    rec.stop().expect("stop");
+    let p = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,profile", "-of", "csv=p=0"])
+        .arg(&out)
+        .output()
+        .expect("run ffprobe");
+    assert_eq!(String::from_utf8_lossy(&p.stdout).trim(), "h264,High");
+}

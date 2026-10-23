@@ -123,11 +123,12 @@ fn capture_loop(cap: &mut Capture, w: &Mutex<Writer>, fps: u32, start: Instant, 
             break;
         }
         if cap.have_frame {
-            let tex = cap.snapshot();
-            let mut g = w.lock().map_err(|_| "writer poisoned".to_string())?;
-            g.write_video(&tex, deadline.max(start));
-            if let Some(e) = g.error.clone() {
-                return Err(e);
+            if let Some((tex, slot)) = cap.snapshot()? {
+                let mut g = w.lock().map_err(|_| "writer poisoned".to_string())?;
+                g.write_video(&tex, &slot, deadline.max(start));
+                if let Some(e) = g.error.clone() {
+                    return Err(e);
+                }
             }
         }
         n += 1;
