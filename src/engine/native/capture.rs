@@ -9,7 +9,6 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_U
 use windows::Win32::Graphics::Dxgi::*;
 
 const POOL: usize = 8;
-const LOST_LIMIT: Duration = Duration::from_secs(5);
 
 struct Slot {
     tex: ID3D11Texture2D,
@@ -25,7 +24,6 @@ pub struct Capture {
     ctx: ID3D11DeviceContext,
     output: IDXGIOutput1,
     dupl: Option<IDXGIOutputDuplication>,
-    lost_since: Option<Instant>,
     latest: ID3D11Texture2D,
     vctx: ID3D11VideoContext,
     vproc: ID3D11VideoProcessor,
@@ -142,24 +140,21 @@ impl Capture {
                 Ok(Slot { tex, view: view.ok_or("VP output view not created")?, free: Arc::new(AtomicBool::new(true)) })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        Ok(Capture { device, luid, width, height, ctx, output, dupl: Some(dupl), lost_since: None, latest, vctx, vproc, input, pool, next: 0, have_frame: false })
+        Ok(Capture { device, luid, width, height, ctx, output, dupl: Some(dupl), latest, vctx, vproc, input, pool, next: 0, have_frame: false })
     }
 
+    /// Lock screen / UAC / mode switches make duplication fail for as long as they last. Keep retrying and let the
+    /// caller repeat the last frame; only a resolution change (the encoder cannot follow it) ends the recording.
+    // shortcut: a display that never comes back records a frozen frame until the user stops, no timeout.
     fn reconnect(&mut self) -> Result<(), String> {
-        let since = *self.lost_since.get_or_insert_with(Instant::now);
-        match unsafe { self.output.DuplicateOutput(&self.device) } {
-            Ok(d) => {
-                let m = unsafe { d.GetDesc() }.ModeDesc;
-                if (m.Width & !1, m.Height & !1) != (self.width, self.height) {
-                    return Err("display mode changed".into());
-                }
-                self.dupl = Some(d);
-                self.lost_since = None;
-                Ok(())
+        if let Ok(d) = unsafe { self.output.DuplicateOutput(&self.device) } {
+            let m = unsafe { d.GetDesc() }.ModeDesc;
+            if (m.Width & !1, m.Height & !1) != (self.width, self.height) {
+                return Err("display mode changed".into());
             }
-            Err(err) if since.elapsed() > LOST_LIMIT => Err(format!("desktop duplication lost: {err}")),
-            Err(_) => Ok(()),
+            self.dupl = Some(d);
         }
+        Ok(())
     }
 
     /// Absorbs desktop updates until `deadline`, keeping the newest in `latest`.
