@@ -1,13 +1,13 @@
-use global_hotkey::hotkey::{Code, HotKey};
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use recorder::engine::{self, Recorder};
 use recorder::settings::{ensure_output_dir, file_name, AudioSource, Codec, Engine, Quality, Settings};
 use slint::{SharedString, Timer, TimerMode, Weak};
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F12};
 
 slint::include_modules!();
 
@@ -145,11 +145,6 @@ fn tick(ui: &App, c: &Ctx) {
         let mb = std::fs::metadata(path).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0);
         ui.set_file_size(format!("{mb:.1}").into());
     }
-    while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
-        if ev.state() == HotKeyState::Pressed {
-            toggle(ui, c);
-        }
-    }
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -178,19 +173,7 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // Manager must outlive ui.run(); it relies on the main thread's message pump.
-    let _hotkeys = match GlobalHotKeyManager::new() {
-        Ok(m) => {
-            if let Err(e) = m.register(HotKey::new(None, Code::F12)) {
-                set_status(&ui, format!("F12 hotkey unavailable: {e}"));
-            }
-            Some(m)
-        }
-        Err(e) => {
-            set_status(&ui, format!("F12 hotkey unavailable: {e}"));
-            None
-        }
-    };
+    set_status(&ui, "Ready — F12 to record");
 
     let timer = Timer::default();
     {
@@ -200,6 +183,23 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = weak.upgrade() {
                 tick(&ui, &ctx);
             }
+        });
+    }
+
+    // Polled, not registered: RegisterHotKey fails when another process owns F12.
+    let key_timer = Timer::default();
+    {
+        let weak = ui.as_weak();
+        let ctx = ctx.clone();
+        let was_down = Cell::new(false);
+        key_timer.start(TimerMode::Repeated, Duration::from_millis(30), move || {
+            let down = unsafe { GetAsyncKeyState(VK_F12.0 as i32) } as u16 & 0x8000 != 0;
+            if down && !was_down.get() {
+                if let Some(ui) = weak.upgrade() {
+                    toggle(&ui, &ctx);
+                }
+            }
+            was_down.set(down);
         });
     }
 

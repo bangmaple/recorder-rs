@@ -24,8 +24,8 @@ windows = { version = "0.62", features = [
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
 ] }
-global-hotkey = "0.9"
 
 [build-dependencies]
 slint-build = "1"
