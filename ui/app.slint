@@ -1,0 +1,54 @@
+import { Button, ComboBox, CheckBox, LineEdit, SpinBox } from "std-widgets.slint";
+
+export component App inherits Window {
+    title: "recorder-rs";
+    preferred-width: 420px;
+    in-out property <int> mode;
+    in-out property <int> fps: 30;
+    in-out property <bool> mic;
+    in-out property <string> window-title;
+    in-out property <string> out-dir;
+    in property <bool> recording;
+    in property <string> status;
+    callback toggle-record();
+    callback screenshot();
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        ComboBox {
+            model: ["Screen (full)", "Window", "Audio only"];
+            current-index <=> root.mode;
+            enabled: !root.recording;
+        }
+        LineEdit {
+            placeholder-text: "Window title (Window mode)";
+            text <=> root.window-title;
+            enabled: root.mode == 1 && !root.recording;
+        }
+        LineEdit {
+            placeholder-text: "Output folder";
+            text <=> root.out-dir;
+            enabled: !root.recording;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "FPS"; vertical-alignment: center; }
+            SpinBox { minimum: 5; maximum: 144; value <=> root.fps; enabled: !root.recording; }
+            CheckBox { text: "Microphone"; checked <=> root.mic; enabled: !root.recording; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button {
+                text: root.recording ? "Stop" : "Record";
+                clicked => { root.toggle-record(); }
+            }
+            Button {
+                text: "Screenshot";
+                enabled: root.mode != 2;
+                clicked => { root.screenshot(); }
+            }
+        }
+        Text { text: root.status; wrap: word-wrap; }
+    }
+}

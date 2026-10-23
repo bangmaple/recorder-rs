@@ -1,0 +1,10 @@
+[package]
+name = "recorder-rs"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+slint = "1"
+
+[build-dependencies]
+slint-build = "1"
