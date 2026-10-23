@@ -4,6 +4,7 @@ use crate::audio::capture::AudioPipeline;
 use crate::settings::{AudioSource, Codec, Settings};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
@@ -11,6 +12,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const NOT_FOUND: &str = "ffmpeg not found on PATH";
@@ -19,6 +26,29 @@ fn command(program: &str) -> Command {
     let mut c = Command::new(program);
     c.creation_flags(CREATE_NO_WINDOW);
     c
+}
+
+struct Job(HANDLE);
+// A job handle is a plain kernel handle, usable from any thread.
+unsafe impl Send for Job {}
+unsafe impl Sync for Job {}
+
+/// One job for the whole process, never closed: Windows closes it when we die (even killed), and that kills
+/// every ffmpeg in it. Without this a hidden ffmpeg started with no audio pipe (stops only on `q`) records forever.
+fn kill_on_close_job() -> Option<&'static Job> {
+    static JOB: OnceLock<Option<Job>> = OnceLock::new();
+    JOB.get_or_init(|| unsafe {
+        let h = CreateJobObjectW(None, PCWSTR::null()).ok()?;
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = std::mem::size_of_val(&info) as u32;
+        if SetInformationJobObject(h, JobObjectExtendedLimitInformation, std::ptr::from_ref(&info).cast(), size).is_err() {
+            let _ = CloseHandle(h);
+            return None;
+        }
+        Some(Job(h))
+    })
+    .as_ref()
 }
 
 fn spawn_err(e: std::io::Error) -> String {
@@ -111,6 +141,11 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
         .stderr(Stdio::piped())
         .spawn()
         .map_err(spawn_err)?;
+
+    // shortcut: best effort; if the job cannot be set up the recording still runs, only crash-orphan protection is lost.
+    if let Some(job) = kill_on_close_job() {
+        let _ = unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) };
+    }
 
     let stdin = Arc::new(Mutex::new(child.stdin.take()));
     let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(5)));
