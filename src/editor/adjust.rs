@@ -388,8 +388,6 @@ mod tests {
     #[test]
     #[ignore = "runs ffmpeg"]
     fn full_chain_is_accepted_by_ffmpeg() {
-        use std::process::Command;
-
         let adj = Adjustments {
             exposure: 40,
             highlights: 40,
@@ -411,7 +409,7 @@ mod tests {
                 let Some(chain) = filter_chain(&adj, frame_width, for_preview) else {
                     panic!("full adjustments produced no filter chain");
                 };
-                let mut cmd = Command::new("ffmpeg");
+                let mut cmd = crate::editor::cmd::command("ffmpeg");
                 cmd.args([
                     "-hide_banner",
                     "-v",
@@ -424,11 +422,6 @@ mod tests {
                 ])
                 .arg(&chain)
                 .args(["-frames:v", "2", "-f", "null", "-"]);
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-                }
                 let out = match cmd.output() {
                     Ok(out) => out,
                     Err(e) => panic!("ffmpeg not found on PATH or failed to start: {e}"),
