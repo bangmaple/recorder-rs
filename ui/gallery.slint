@@ -26,6 +26,10 @@ export component Gallery inherits Window {
     out property <length> icon-y: icon-btn.absolute-position.y;
     out property <length> icon-w: icon-btn.width;
     out property <length> icon-h: icon-btn.height;
+    out property <length> seg-x: seg.absolute-position.x;
+    out property <length> seg-y: seg.absolute-position.y;
+    out property <length> seg-w: seg.width;
+    out property <length> seg-h: seg.height;
     changed force => {
         if (force == 1) { StdPalette.color-scheme = ColorScheme.light; }
         else if (force == 2) { StdPalette.color-scheme = ColorScheme.dark; }
@@ -125,6 +129,7 @@ export component Gallery inherits Window {
                     Button { text: "Sort"; icon: Icons.arrow-down-wide-narrow; variant: ButtonVariant.outline; size: ButtonSize.sm; }
                     Button { text: "More"; icon: Icons.chevron-down; variant: ButtonVariant.ghost; size: ButtonSize.sm; }
                     Button { text: "Disabled"; enabled: false; }
+                    seg := SegItem { icon: Icons.monitor; text: "Unselected"; width: 130px; height: 32px; }
                 }
             }
         }

@@ -46,6 +46,8 @@ export global Tokens {
         Theme.mode == ThemeMode.light ? Palette.red-600 : Palette.red-400;
     // Record button red, identical in both modes.
     out property <color> color-rec:                Palette.red-600;
+    // Text/icons on red-600 or blue-600 fills; white in both modes.
+    out property <color> color-on-accent:          Palette.white;
     // Small "new" pill on nav rows.
     out property <color> color-info:               Palette.blue-600;
     out property <color> color-affirm:             Palette.green-400;

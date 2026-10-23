@@ -1,8 +1,6 @@
 mod common;
 use common::ui::{luma, render, Scheme};
 
-const OUT: &str = "docs/research/ui-renders";
-
 #[test]
 fn gallery_renders_light_and_dark() {
     for (name, scheme) in [("light", Scheme::Light), ("dark", Scheme::Dark)] {
@@ -13,7 +11,7 @@ fn gallery_renders_light_and_dark() {
             shot.rgba.chunks_exact(4).any(|p| [p[0], p[1], p[2]] != first),
             "{name} render is blank"
         );
-        shot.save_png(&format!("{OUT}/gallery-{name}.png"));
+        shot.save_png(&format!("gallery-{name}"));
     }
 }
 
@@ -48,19 +46,39 @@ fn no_slint_file_assigns_palette_color_scheme() {
             }
         }
     }
-    // an assignment/binding to color-scheme: `=` (not `==`), `<=>` or `:` after the name
-    fn assigns(text: &str) -> bool {
-        text.match_indices("color-scheme").any(|(i, m)| {
+    // `name` assigned or bound: `name =` (not `==`), `name <=>`, `<=> name`, or (color-scheme only,
+    // `colon`) a bare `name:` binding at the start of a statement. Reads like `c ? a.name : b` are fine.
+    fn assigns(text: &str, name: &str, colon: bool) -> bool {
+        text.match_indices(name).any(|(i, m)| {
+            let before = text[..i].trim_end();
+            // skip a `Palette.` style qualifier so `<=> StdPalette.color-scheme` is seen
+            let qualified_before = text[..i].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '.' || c == '-').trim_end();
             let rest = text[i + m.len()..].trim_start();
-            (rest.starts_with('=') && !rest.starts_with("==")) || rest.starts_with("<=>") || rest.starts_with(':')
+            (rest.starts_with('=') && !rest.starts_with("=="))
+                || rest.starts_with("<=>")
+                || qualified_before.ends_with("<=>")
+                || (colon
+                    && rest.starts_with(':')
+                    && !text[..i].ends_with('.')
+                    && (before.is_empty() || before.ends_with(['{', '}', ';'])))
         })
     }
-    assert!(assigns("Palette.color-scheme = x;") && !assigns("a.color-scheme == b"), "scanner self-check");
+    let scheme = |t: &str| assigns(t, "color-scheme", true);
+    let mode = |t: &str| assigns(t, "Theme.mode", false);
+    assert!(scheme("Palette.color-scheme = x;") && scheme("StdPalette.color-scheme=ColorScheme.dark;"));
+    assert!(scheme("property <ColorScheme> s <=> StdPalette.color-scheme;") && scheme("x { color-scheme: dark; }"));
+    assert!(!scheme("a.color-scheme == b") && !scheme("c ? StdPalette.color-scheme : y"));
+    assert!(!scheme("t: StdPalette.color-scheme == ColorScheme.light ? 1 : 2;"));
+    assert!(mode("Theme.mode = ThemeMode.light;") && mode("current <=> Theme.mode;") && mode("Theme.mode <=> x;"));
+    assert!(!mode("Theme.mode == ThemeMode.light ? a : b") && !mode("x: Theme.mode != ThemeMode.dark;"));
     let mut files = vec![];
     walk(std::path::Path::new("ui"), &mut files);
-    for f in files.iter().filter(|f| f.file_name().is_some_and(|n| n != "gallery.slint")) {
+    // only the exact path ui/gallery.slint is exempt; tokens.slint may declare Theme.mode's default
+    for f in files.iter().filter(|f| **f != std::path::Path::new("ui").join("gallery.slint")) {
         let text = std::fs::read_to_string(f).expect("read slint");
-        assert!(!assigns(&text), "{} assigns color-scheme", f.display());
+        assert!(!scheme(&text), "{} assigns color-scheme", f.display());
+        let is_tokens = f.file_name().is_some_and(|n| n == "tokens.slint");
+        assert!(is_tokens || !mode(&text), "{} assigns Theme.mode", f.display());
     }
 }
 
@@ -83,4 +101,18 @@ fn icons_recolor() {
     assert!((luma(&gl) - luma(&bl)).abs() > 60.0, "light glyph {gl:?} on {bl:?} has no contrast");
     assert!((luma(&gd) - luma(&bd)).abs() > 60.0, "dark glyph {gd:?} on {bd:?} has no contrast");
     assert!(luma(&gl) < luma(&gd), "glyph not recolored: light {gl:?} dark {gd:?}");
+}
+
+#[test]
+fn unselected_seg_item_label_is_visible() {
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let s = render(Some(scheme));
+        let (x, y, w, h) = s.seg_box;
+        let bg = s.pixel(x + 1, y + 1);
+        let worst = (y..y + h)
+            .flat_map(|py| (x..x + w).map(move |px| (px, py)))
+            .map(|(px, py)| (luma(&s.pixel(px, py)) - luma(&bg)).abs())
+            .fold(0.0, f64::max);
+        assert!(worst > 60.0, "unselected SegItem label contrast {worst}");
+    }
 }

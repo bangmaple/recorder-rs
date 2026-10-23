@@ -41,6 +41,8 @@ pub struct Shot {
     /// Centre of the REC button and box of the icon-only test button, in pixels.
     pub rec: (u32, u32),
     pub icon_box: (u32, u32, u32, u32),
+    /// Box of the unselected, labelled SegItem.
+    pub seg_box: (u32, u32, u32, u32),
 }
 
 impl Shot {
@@ -54,15 +56,22 @@ impl Shot {
         sum / (self.rgba.len() / 4) as f64
     }
 
-    pub fn save_png(&self, path: &str) {
+    /// Writes `<name>.png` under CARGO_TARGET_TMPDIR/ui-renders. With UI_RENDER_SAVE=1 it also copies
+    /// the PNG to docs/research/ui-renders/ (the tracked reference renders; machine-font dependent).
+    pub fn save_png(&self, name: &str) {
         let raw: Vec<u8> = self.rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-        if let Some(dir) = std::path::Path::new(path).parent() {
-            std::fs::create_dir_all(dir).expect("create png dir");
-        }
-        let mut enc = png::Encoder::new(std::fs::File::create(path).expect("create png"), self.width, self.height);
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-renders");
+        std::fs::create_dir_all(&dir).expect("create png dir");
+        let path = dir.join(format!("{name}.png"));
+        let mut enc = png::Encoder::new(std::fs::File::create(&path).expect("create png"), self.width, self.height);
         enc.set_color(png::ColorType::Rgb);
         enc.set_depth(png::BitDepth::Eight);
         enc.write_header().and_then(|mut w| w.write_image_data(&raw)).expect("write png");
+        if std::env::var("UI_RENDER_SAVE").is_ok_and(|v| v == "1") {
+            let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/research/ui-renders");
+            std::fs::create_dir_all(&docs).expect("create docs png dir");
+            std::fs::copy(&path, docs.join(format!("{name}.png"))).expect("copy png to docs");
+        }
     }
 }
 
@@ -93,12 +102,14 @@ pub fn render(scheme: Option<Scheme>) -> Shot {
             r.render(&mut buf, W as usize);
         });
     }
+    assert!(!ui.window().has_active_animations(), "animations did not settle on the fake clock");
     let shot = Shot {
         width: W,
         height: H,
         rgba: buf.iter().flat_map(|p| [p.r, p.g, p.b, 255]).collect(),
         rec: (ui.get_rec_x() as u32, ui.get_rec_y() as u32),
         icon_box: (ui.get_icon_x() as u32, ui.get_icon_y() as u32, ui.get_icon_w() as u32, ui.get_icon_h() as u32),
+        seg_box: (ui.get_seg_x() as u32, ui.get_seg_y() as u32, ui.get_seg_w() as u32, ui.get_seg_h() as u32),
     };
     ui.hide().expect("hide");
     shot

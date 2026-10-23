@@ -32,7 +32,7 @@ export component SegItem inherits Rectangle {
             vertical-alignment: center;
             font-size: 15px;
             font-weight: 600;
-            color: Tokens.color-background;
+            color: root.selected ? Tokens.color-background : Tokens.color-muted-foreground;
         }
     }
 
