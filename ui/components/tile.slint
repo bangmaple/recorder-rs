@@ -1,0 +1,59 @@
+import { Tokens } from "../theme/tokens.slint";
+
+// Recording-mode tile with a number badge. `faded` = visible but not built yet (dim, not clickable).
+export component Tile inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <int> index;
+    in property <bool> active;
+    in property <bool> faded;
+    callback clicked();
+
+    border-radius: Tokens.radius-lg;
+    background: touch.has-hover && !root.faded ? Tokens.color-surface-1 : Tokens.color-card;
+    border-width: root.active ? 2px : 1px;
+    border-color: root.active ? Tokens.color-foreground : Tokens.color-border-hairline;
+    opacity: root.faded ? 0.4 : 1.0;
+    animate background { duration: Tokens.motion-fast; }
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 8px;
+        HorizontalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 28px;
+                height: 28px;
+                colorize: Tokens.color-foreground;
+            }
+        }
+        Text {
+            text: root.text;
+            horizontal-alignment: center;
+            font-size: 13px;
+            color: Tokens.color-muted-foreground;
+        }
+    }
+
+    Rectangle {
+        x: 6px;
+        y: 6px;
+        width: 18px;
+        height: 18px;
+        border-radius: 4px;
+        background: Tokens.color-surface-3;
+        Text {
+            text: root.index;
+            font-size: 11px;
+            font-weight: 600;
+            color: Tokens.color-foreground;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: !root.faded;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

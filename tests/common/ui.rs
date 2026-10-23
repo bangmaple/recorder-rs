@@ -1,0 +1,105 @@
+//! Offscreen UI harness: Slint software renderer, fake clock, no window, no sound.
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Platform, WindowAdapter};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+slint::slint! {
+    export { Gallery } from "../../ui/gallery.slint";
+}
+
+pub const W: u32 = 760;
+pub const H: u32 = 560;
+
+#[derive(Clone, Copy)]
+pub enum Scheme {
+    Light,
+    Dark,
+}
+
+thread_local! {
+    static NOW_MS: Cell<u64> = const { Cell::new(0) };
+    static WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
+}
+
+struct Headless;
+impl Platform for Headless {
+    fn duration_since_start(&self) -> core::time::Duration {
+        core::time::Duration::from_millis(NOW_MS.with(|n| n.get()))
+    }
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        WINDOW.with(|w| *w.borrow_mut() = Some(win.clone()));
+        Ok(win)
+    }
+}
+
+pub struct Shot {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    /// Centre of the REC button and box of the icon-only test button, in pixels.
+    pub rec: (u32, u32),
+    pub icon_box: (u32, u32, u32, u32),
+}
+
+impl Shot {
+    pub fn pixel(&self, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * self.width + x) * 4) as usize;
+        [self.rgba[i], self.rgba[i + 1], self.rgba[i + 2]]
+    }
+
+    pub fn mean_luma(&self) -> f64 {
+        let sum: f64 = self.rgba.chunks_exact(4).map(|p| luma(&[p[0], p[1], p[2]])).sum();
+        sum / (self.rgba.len() / 4) as f64
+    }
+
+    pub fn save_png(&self, path: &str) {
+        let raw: Vec<u8> = self.rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        if let Some(dir) = std::path::Path::new(path).parent() {
+            std::fs::create_dir_all(dir).expect("create png dir");
+        }
+        let mut enc = png::Encoder::new(std::fs::File::create(path).expect("create png"), self.width, self.height);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().and_then(|mut w| w.write_image_data(&raw)).expect("write png");
+    }
+}
+
+pub fn luma(p: &[u8; 3]) -> f64 {
+    0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64
+}
+
+/// Renders the Gallery once. `None` leaves the platform scheme alone (headless: unknown -> dark).
+pub fn render(scheme: Option<Scheme>) -> Shot {
+    // set_platform is per thread; an AlreadySet error just means this thread already installed it.
+    let _ = slint::platform::set_platform(Box::new(Headless));
+    let ui = Gallery::new().expect("gallery");
+    ui.show().expect("show");
+    let win = WINDOW.with(|w| w.borrow().clone()).expect("window adapter");
+    win.set_size(slint::PhysicalSize::new(W, H));
+    ui.set_force(match scheme {
+        None => 0,
+        Some(Scheme::Light) => 1,
+        Some(Scheme::Dark) => 2,
+    });
+    let mut buf = vec![slint::Rgb8Pixel::default(); (W * H) as usize];
+    // fake clock: let the 150-200 ms animations settle
+    for _ in 0..3 {
+        NOW_MS.with(|n| n.set(n.get() + 400));
+        slint::platform::update_timers_and_animations();
+        win.request_redraw();
+        win.draw_if_needed(|r| {
+            r.render(&mut buf, W as usize);
+        });
+    }
+    let shot = Shot {
+        width: W,
+        height: H,
+        rgba: buf.iter().flat_map(|p| [p.r, p.g, p.b, 255]).collect(),
+        rec: (ui.get_rec_x() as u32, ui.get_rec_y() as u32),
+        icon_box: (ui.get_icon_x() as u32, ui.get_icon_y() as u32, ui.get_icon_w() as u32, ui.get_icon_h() as u32),
+    };
+    ui.hide().expect("hide");
+    shot
+}

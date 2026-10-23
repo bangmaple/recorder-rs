@@ -1,0 +1,127 @@
+// Button, vendored from slintcn 0.35.0 (MIT, see ../theme/LICENSE-slintcn) and trimmed to
+// the variants this app uses. Owned code: edit freely. Local changes: leading icon slot,
+// `enabled` instead of `disabled`, no secondary/link/glow/glass variants, no popup mode.
+//
+// Focus: the ring is keyboard-only. `pointer-focus` (set on pointer down, cleared on key)
+// emulates CSS focus-visible, since Slint's has-focus does not distinguish mouse from keyboard.
+
+import { Tokens } from "../theme/tokens.slint";
+import { FocusRing } from "focus-ring.slint";
+
+export enum ButtonVariant { default, outline, ghost, destructive }
+export enum ButtonSize { default, sm, icon }
+
+export component Button inherits Rectangle {
+    in property <ButtonVariant> variant: ButtonVariant.default;
+    in property <ButtonSize> size: ButtonSize.default;
+    in property <string> text;
+    // Optional leading icon, recolored with the foreground color.
+    in property <image> icon;
+    // When false the button dims and stops firing `clicked`.
+    in property <bool> enabled: true;
+    callback clicked();
+
+    property <bool> pointer-focus: false;
+    property <bool> is-icon: size == ButtonSize.icon;
+    property <length> hpad: size == ButtonSize.sm ? 12px : 16px;
+
+    height: size == ButtonSize.sm ? Tokens.density-button-sm
+        : size == ButtonSize.icon ? Tokens.density-button-lg : Tokens.density-button-default;
+
+    property <length> icon-w: root.icon.width > 0 ? 16px : 0px;
+    property <length> gap: (root.icon.width > 0 && root.text != "") ? 8px : 0px;
+    property <length> content-w: icon-w + gap + (root.text != "" ? label.preferred-width : 0px);
+    width: is-icon ? self.height : content-w + 2 * hpad;
+
+    property <color> bg-rest:
+        variant == ButtonVariant.outline || variant == ButtonVariant.ghost ? transparent :
+        variant == ButtonVariant.destructive ? Tokens.color-destructive.with-alpha(0.2) :
+        Tokens.color-foreground;
+    property <color> bg-hover:
+        variant == ButtonVariant.outline || variant == ButtonVariant.ghost ? Tokens.color-accent :
+        variant == ButtonVariant.destructive ? Tokens.color-destructive.with-alpha(0.3) :
+        Tokens.color-foreground.with-alpha(0.95);
+    property <bool> bordered: variant == ButtonVariant.outline;
+    property <color> fg-rest:
+        variant == ButtonVariant.default ? Tokens.color-primary-foreground :
+        variant == ButtonVariant.destructive ? Tokens.color-destructive :
+        Tokens.color-muted-foreground;
+    property <color> fg-hover:
+        variant == ButtonVariant.ghost || variant == ButtonVariant.outline ? Tokens.color-foreground : fg-rest;
+
+    property <bool> interactive-hover: touch.has-hover && root.enabled;
+    property <bool> pressed-down: touch.pressed && root.enabled;
+
+    opacity: root.enabled ? 1.0 : 0.5;
+    animate opacity { duration: Tokens.motion-fast; easing: Tokens.motion-easing-standard; }
+
+    // The visible button; dips 1px on press without fighting the parent layout.
+    surface := Rectangle {
+        x: 0;
+        y: root.pressed-down ? 1px : 0px;
+        width: parent.width;
+        height: parent.height;
+        border-radius: Tokens.radius-md;
+        background: interactive-hover ? bg-hover : bg-rest;
+        border-width: root.bordered ? 1px : 0px;
+        border-color: !root.bordered ? transparent
+            : interactive-hover ? Tokens.color-border-hairline-strong : Tokens.color-border-hairline;
+        animate y, background, border-color { duration: Tokens.motion-fast; easing: Tokens.motion-easing-standard; }
+
+        label := Text {
+            x: (parent.width - root.content-w) / 2 + root.icon-w + root.gap;
+            y: (parent.height - self.preferred-height) / 2;
+            text: root.text;
+            color: interactive-hover ? fg-hover : fg-rest;
+            font-size: size == ButtonSize.sm ? Tokens.typography-body-sm-size : Tokens.typography-body-size;
+            font-weight: Tokens.typography-weight-medium;
+            visible: root.text != "";
+        }
+
+        Image {
+            visible: root.icon.width > 0;
+            source: root.icon;
+            width: 16px;
+            height: 16px;
+            x: (parent.width - root.content-w) / 2;
+            y: (parent.height - 16px) / 2;
+            colorize: interactive-hover ? fg-hover : fg-rest;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        pointer-event(ev) => {
+            if (root.enabled && ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                root.pointer-focus = true;
+            }
+        }
+        clicked => {
+            if (root.enabled) {
+                focus-scope.focus();
+                root.clicked();
+            }
+        }
+    }
+
+    forward-focus: focus-scope;
+    // Zero-size so it cannot swallow the first pointer press; focused programmatically on click.
+    focus-scope := FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            root.pointer-focus = false;
+            if (event.text == "\n" || event.text == " ") {
+                if (root.enabled) { root.clicked(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if focus-scope.has-focus && !root.pointer-focus : FocusRing {
+        host-width: parent.width;
+        host-height: parent.height;
+    }
+}

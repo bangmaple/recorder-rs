@@ -1,0 +1,132 @@
+// Test-only: one of every component, rendered offscreen by tests/ui_render.rs.
+// Never imported by the app. This is the only .slint file allowed to assign Palette.color-scheme.
+import { Palette as StdPalette } from "std-widgets.slint";
+import { Tokens } from "theme/tokens.slint";
+import { Icons } from "icons.slint";
+import { Button, ButtonVariant, ButtonSize } from "components/button.slint";
+import { Badge, BadgeVariant } from "components/badge.slint";
+import { Tabs } from "components/tabs.slint";
+import { Separator, SeparatorOrientation } from "components/separator.slint";
+import { SegItem } from "components/seg-item.slint";
+import { IconToggle } from "components/icon-toggle.slint";
+import { NavRow } from "components/nav-row.slint";
+import { RecButton } from "components/rec-button.slint";
+import { Tile } from "components/tile.slint";
+
+export component Gallery inherits Window {
+    width: 760px;
+    height: 560px;
+    background: Tokens.color-background;
+
+    // test hooks: 0 = leave the platform value, 1 = light, 2 = dark
+    in property <int> force: 0;
+    out property <length> rec-x: rec.absolute-position.x + rec.width / 2;
+    out property <length> rec-y: rec.absolute-position.y + rec.height / 2;
+    out property <length> icon-x: icon-btn.absolute-position.x;
+    out property <length> icon-y: icon-btn.absolute-position.y;
+    out property <length> icon-w: icon-btn.width;
+    out property <length> icon-h: icon-btn.height;
+    changed force => {
+        if (force == 1) { StdPalette.color-scheme = ColorScheme.light; }
+        else if (force == 2) { StdPalette.color-scheme = ColorScheme.dark; }
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        alignment: start;
+
+        // toolbar
+        HorizontalLayout {
+            spacing: 8px;
+            height: 48px;
+            Rectangle {
+                width: 230px;
+                height: 42px;
+                border-radius: Tokens.radius-lg;
+                border-width: 1px;
+                border-color: Tokens.color-border-hairline;
+                HorizontalLayout {
+                    padding: 2px;
+                    SegItem { icon: Icons.monitor; text: "Screen"; selected: true; horizontal-stretch: 2; }
+                    SegItem { icon: Icons.hdmi-port; horizontal-stretch: 1; }
+                    SegItem { icon: Icons.gamepad-2; horizontal-stretch: 1; }
+                }
+            }
+            Separator { orientation: SeparatorOrientation.vertical; max-height: 28px; }
+            IconToggle { icon: Icons.webcam; }
+            IconToggle { icon: Icons.volume-2; on: true; }
+            IconToggle { icon: Icons.mic; on: true; }
+            IconToggle { icon: Icons.mouse-pointer-click; enabled: false; }
+            IconToggle { icon: Icons.type; }
+            Rectangle { horizontal-stretch: 1; }
+            icon-btn := Button { variant: ButtonVariant.ghost; size: ButtonSize.icon; icon: Icons.pause; }
+            rec := RecButton { }
+            RecButton { recording: true; }
+            Button { variant: ButtonVariant.ghost; size: ButtonSize.icon; icon: Icons.camera; }
+        }
+        Separator { }
+
+        HorizontalLayout {
+            spacing: 16px;
+            // sidebar
+            VerticalLayout {
+                width: 170px;
+                spacing: 4px;
+                alignment: start;
+                NavRow { icon: Icons.house; text: "Home"; selected: true; }
+                NavRow { icon: Icons.settings; text: "General"; }
+                NavRow { icon: Icons.film; text: "Video"; }
+                NavRow { icon: Icons.audio-lines; text: "Audio"; }
+                NavRow { icon: Icons.scissors; text: "Editor"; badge: "new"; }
+                NavRow { icon: Icons.info; text: "About"; }
+            }
+            Separator { orientation: SeparatorOrientation.vertical; }
+            VerticalLayout {
+                spacing: 12px;
+                alignment: start;
+                HorizontalLayout {
+                    alignment: start;
+                    Tabs { model: ["Get Started", "Videos", "Images", "Audios"]; current-index: 1; }
+                }
+                GridLayout {
+                    spacing: 10px;
+                    height: 170px;
+                    Row {
+                        Tile { icon: Icons.square-dashed; text: "Rectangle area"; index: 1; }
+                        Tile { icon: Icons.monitor; text: "Fullscreen"; index: 2; active: true; }
+                        Tile { icon: Icons.app-window; text: "Specific window"; index: 3; }
+                    }
+                    Row {
+                        Tile { icon: Icons.hdmi-port; text: "Device recording"; index: 4; faded: true; }
+                        Tile { icon: Icons.gamepad-2; text: "Game recording"; index: 5; faded: true; }
+                        Tile { icon: Icons.audio-lines; text: "Audio only"; index: 6; faded: true; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Badge { variant: BadgeVariant.outline; text: "3840×2160"; }
+                    Badge { variant: BadgeVariant.outline; text: "60 fps"; }
+                    Badge { text: "HEVC"; }
+                    Badge { variant: BadgeVariant.destructive; text: "Error"; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Button { text: "Play"; icon: Icons.play; }
+                    Button { text: "Edit"; icon: Icons.scissors; variant: ButtonVariant.outline; }
+                    Button { text: "Open folder"; icon: Icons.folder-open; variant: ButtonVariant.outline; }
+                    Button { text: "Delete"; icon: Icons.trash-2; variant: ButtonVariant.destructive; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Button { text: "Sort"; icon: Icons.arrow-down-wide-narrow; variant: ButtonVariant.outline; size: ButtonSize.sm; }
+                    Button { text: "More"; icon: Icons.chevron-down; variant: ButtonVariant.ghost; size: ButtonSize.sm; }
+                    Button { text: "Disabled"; enabled: false; }
+                }
+            }
+        }
+    }
+}

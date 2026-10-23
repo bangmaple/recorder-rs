@@ -1,0 +1,87 @@
+// Tabs, vendored from slintcn 0.35.0 (MIT, see ../theme/LICENSE-slintcn): segmented control
+// with a lifted active trigger. Local changes: plain `[string]` model + `current-index`,
+// text only, no line variant. Tabs is the nav strip only; drive the content from `current-index`.
+// Keyboard: Tab focuses the strip; left/right arrows cycle (wrap-around).
+
+import { Tokens } from "../theme/tokens.slint";
+import { FocusRing } from "focus-ring.slint";
+
+export component Tabs inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index: 0;
+    callback changed(int);
+
+    property <bool> pointer-focus: false;
+
+    background: Tokens.color-muted;
+    border-radius: Tokens.radius-lg;
+    height: 36px;
+
+    forward-focus: nav;
+    // Zero-size so the scope cannot intercept the first pointer press.
+    nav := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            root.pointer-focus = false;
+            if (root.model.length > 0 && (event.text == Key.LeftArrow || event.text == Key.RightArrow)) {
+                root.current-index = mod(root.current-index + root.model.length + (event.text == Key.LeftArrow ? -1 : 1), root.model.length);
+                root.changed(root.current-index);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        padding: 4px;
+        spacing: 4px;
+
+        for item[idx] in root.model: Rectangle {
+            property <bool> active: idx == root.current-index;
+            min-width: label-text.preferred-width + 24px;
+
+            surface := Rectangle {
+                x: 0;
+                y: touch.pressed ? 1px : 0px;
+                width: parent.width;
+                height: parent.height;
+                background: active ? Tokens.color-background : (touch.has-hover ? Tokens.color-surface-1 : transparent);
+                border-radius: Tokens.radius-md;
+                drop-shadow-blur: active ? Tokens.shadow-e2-blur : 0px;
+                drop-shadow-offset-y: active ? 1px : 0px;
+                drop-shadow-color: active ? Tokens.shadow-e2-color : transparent;
+                animate y, background, drop-shadow-blur { duration: Tokens.motion-fast; easing: Tokens.motion-easing-standard; }
+
+                label-text := Text {
+                    x: (parent.width - self.preferred-width) / 2;
+                    y: (parent.height - self.preferred-height) / 2;
+                    text: item;
+                    color: active ? Tokens.color-foreground : Tokens.color-muted-foreground;
+                    font-size: Tokens.typography-body-size;
+                    font-weight: active ? Tokens.typography-weight-semibold : Tokens.typography-weight-medium;
+                }
+            }
+
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.current-index = idx;
+                    root.changed(idx);
+                    nav.focus();
+                }
+                pointer-event(ev) => {
+                    if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                        root.pointer-focus = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if nav.has-focus && !root.pointer-focus : FocusRing {
+        host-width: parent.width;
+        host-height: parent.height;
+        radius: Tokens.radius-lg + Tokens.focus-ring-offset;
+    }
+}

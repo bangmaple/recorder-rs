@@ -1,0 +1,31 @@
+import { Tokens } from "../theme/tokens.slint";
+
+// Square icon toggle. `on` is owned by the parent: bind it, flip it in `toggled`.
+export component IconToggle inherits Rectangle {
+    in property <image> icon;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled();
+
+    width: 40px;
+    height: 40px;
+    border-radius: Tokens.radius-md;
+    background: root.on ? Tokens.color-surface-3 : (touch.has-hover && root.enabled ? Tokens.color-surface-1 : transparent);
+    border-width: 1px;
+    border-color: Tokens.color-border-hairline;
+    opacity: root.enabled ? 1.0 : 0.4;
+    animate background { duration: Tokens.motion-fast; }
+
+    Image {
+        source: root.icon;
+        width: 18px;
+        height: 18px;
+        colorize: root.on ? Tokens.color-foreground : Tokens.color-muted-foreground;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}

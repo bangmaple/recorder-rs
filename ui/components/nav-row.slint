@@ -1,0 +1,58 @@
+import { Tokens } from "../theme/tokens.slint";
+
+// Sidebar row: icon + label + optional small pill (e.g. "new").
+export component NavRow inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> selected;
+    in property <string> badge;
+    callback clicked();
+
+    height: 34px;
+    border-radius: Tokens.radius-md;
+    background: root.selected ? Tokens.color-surface-2 : (touch.has-hover ? Tokens.color-surface-1 : transparent);
+    animate background { duration: Tokens.motion-fast; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 16px;
+                height: 16px;
+                colorize: root.selected ? Tokens.color-foreground : Tokens.color-muted-foreground;
+            }
+        }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            font-size: 14px;
+            font-weight: root.selected ? 600 : 400;
+            color: root.selected ? Tokens.color-foreground : Tokens.color-muted-foreground;
+        }
+        if root.badge != "": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                background: Tokens.color-info;
+                border-radius: 8px;
+                height: 16px;
+                width: pill.preferred-width + 12px;
+                pill := Text {
+                    text: root.badge;
+                    color: white;
+                    font-size: 10px;
+                    font-weight: 600;
+                }
+            }
+        }
+        Rectangle { }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

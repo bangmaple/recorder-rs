@@ -1,0 +1,44 @@
+import { Tokens } from "../theme/tokens.slint";
+
+// One cell of the icon segmented control (mode switch). Selection is owned by the parent.
+export component SegItem inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    border-radius: Tokens.radius-md;
+    background: root.selected ? Tokens.color-foreground : (touch.has-hover && root.enabled ? Tokens.color-surface-2 : transparent);
+    opacity: root.enabled ? 1.0 : 0.4;
+    animate background { duration: Tokens.motion-fast; }
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        padding-left: 14px;
+        padding-right: 14px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 18px;
+                height: 18px;
+                colorize: root.selected ? Tokens.color-background : Tokens.color-muted-foreground;
+            }
+        }
+        if root.text != "": Text {
+            text: root.text;
+            vertical-alignment: center;
+            font-size: 15px;
+            font-weight: 600;
+            color: Tokens.color-background;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

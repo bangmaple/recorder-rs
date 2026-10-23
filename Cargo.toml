@@ -33,3 +33,8 @@ windows = { version = "0.62", features = [
 
 [build-dependencies]
 slint-build = "1"
+
+# test-only: offscreen software renderer harness (tests/common/ui.rs); the app build is unaffected.
+[dev-dependencies]
+png = "0.18"
+slint = { version = "1", features = ["software-renderer-systemfonts", "software-renderer-path"] }
