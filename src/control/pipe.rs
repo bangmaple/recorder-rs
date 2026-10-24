@@ -1,5 +1,13 @@
 //! Per-user named pipe: server (one serving thread) and client. Overlapped I/O with polled waits so every
 //! read/write has a deadline and `stop` interrupts anything pending.
+//!
+//! Shutdown contract: `stop`/`Drop` set the `closing` flag FIRST, then wait up to `Config::stop_timeout` for the
+//! serving thread. A handler that waits on anything (the UI thread, a consent dialog) must poll `closing` in a
+//! loop of short waits and return an error once it is set. A handler that ignores it is detached after the
+//! timeout (`stop` returns `Err("handler still running")`) instead of hanging the caller forever.
+//!
+//! Client: `call` opens the pipe with identification-level QoS (the server cannot impersonate us) and checks
+//! the serving process runs as the current user BEFORE the token is written.
 
 use super::wire::{read_frame, token_eq, write_frame, Envelope};
 use super::{Reply, Request, NOT_RUNNING};
@@ -18,24 +26,25 @@ use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStr
 use windows::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, WaitNamedPipeW, NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, WaitNamedPipeW, NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
-use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION};
 
 /// Server-side deadlines: `frame` bounds the first frame of a connection, `idle` every later one.
 #[derive(Clone, Copy)]
 pub struct Config {
     pub frame: Duration,
     pub idle: Duration,
+    pub stop_timeout: Duration,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { frame: Duration::from_secs(5), idle: Duration::from_secs(30) }
+        Config { frame: Duration::from_secs(5), idle: Duration::from_secs(30), stop_timeout: Duration::from_secs(3) }
     }
 }
 
@@ -43,13 +52,13 @@ pub type Handler = Arc<dyn Fn(Request) -> Reply + Send + Sync>;
 
 const POLL_MS: u32 = 50;
 
-pub fn current_sid() -> Result<String, String> {
+fn token_sid(proc: HANDLE) -> Result<String, String> {
     unsafe {
         let mut tok = Owned::new(HANDLE::default());
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut *tok).map_err(|e| e.to_string())?;
+        OpenProcessToken(proc, TOKEN_QUERY, &mut *tok).map_err(|e| e.to_string())?;
         let mut len = 0u32;
         let _ = GetTokenInformation(*tok, TokenUser, None, 0, &mut len);
-        let mut buf = vec![0u8; len as usize];
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
         GetTokenInformation(*tok, TokenUser, Some(buf.as_mut_ptr().cast()), len, &mut len).map_err(|e| e.to_string())?;
         let user = &*(buf.as_ptr() as *const TOKEN_USER);
         let mut s = PWSTR::null();
@@ -58,6 +67,27 @@ pub fn current_sid() -> Result<String, String> {
         let _ = LocalFree(Some(HLOCAL(s.0.cast())));
         out
     }
+}
+
+pub fn current_sid() -> Result<String, String> {
+    token_sid(unsafe { GetCurrentProcess() })
+}
+
+/// True when the process serving `h` runs as the current user. Never compares the pipe's owner (elevated
+/// admin objects are owned by Administrators).
+fn server_is_current_user(h: HANDLE) -> bool {
+    let mut pid = 0u32;
+    if unsafe { GetNamedPipeServerProcessId(h, &mut pid) }.is_err() {
+        return false;
+    }
+    let Ok(p) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else { return false };
+    let p = unsafe { Owned::new(p) };
+    matches!((token_sid(*p), current_sid()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Client open flags: overlapped, and identification-only impersonation so the server cannot act as us.
+pub fn qos_flags() -> u32 {
+    (FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION).0
 }
 
 pub fn sddl_for(sid: &str) -> String {
@@ -196,7 +226,8 @@ fn reply_frame(io: &Io, r: &Reply) -> io::Result<()> {
     write_frame(&mut &*io, &json)
 }
 
-fn refuse(io: &Io, text: &str) {
+fn refuse(io: &Io, cfg: Config, text: &str) {
+    io.deadline.set(Some(Instant::now() + cfg.frame));
     let _ = reply_frame(io, &Err(text.to_string()));
 }
 
@@ -209,11 +240,11 @@ fn serve_conn(io: &Io, cfg: Config, token: &Mutex<String>, handler: &Handler) {
         let frame = match read_frame(&mut rd) {
             Ok(Some(f)) => f,
             Ok(None) => return,
-            Err(e) => return refuse(io, if e == "frame too large" { &e } else { "bad request" }),
+            Err(e) => return refuse(io, cfg, if e == "frame too large" { &e } else { "bad request" }),
         };
-        let Ok(env) = serde_json::from_str::<Envelope>(&frame) else { return refuse(io, "bad request") };
+        let Ok(env) = serde_json::from_str::<Envelope>(&frame) else { return refuse(io, cfg, "bad request") };
         if !token_eq(&env.token, &token.lock().unwrap_or_else(|e| e.into_inner())) {
-            return refuse(io, "bad token");
+            return refuse(io, cfg, "bad token");
         }
         let reply = catch_unwind(AssertUnwindSafe(|| handler(env.request))).unwrap_or_else(|_| Err("internal error".into()));
         io.deadline.set(Some(Instant::now() + cfg.frame));
@@ -229,11 +260,23 @@ fn run(name: HSTRING, sd: Sd, first: Owned<HANDLE>, stop: Arc<AtomicBool>, token
     while !stop.load(Ordering::SeqCst) {
         let Ok(io) = Io::new(*cur, Some(stop.clone())) else { pause(); continue };
         if io.connect().is_err() {
-            if !stop.load(Ordering::SeqCst) {
+            drop(io);
+            // A failed connect leaves the instance unusable: replace it rather than retry the same handle.
+            loop {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
                 pause();
+                if let Ok(h) = create_instance(&name, &sd, false) {
+                    cur = h;
+                    break;
+                }
             }
             continue;
         }
+        // Max instances is 2 (not 1): the next listening instance must exist before this one closes, otherwise
+        // clients in between see no pipe (NOT_RUNNING) and a closed instance loses its buffered reply. The cost:
+        // a same-user process can take the 2nd slot; accepted, the same user can read the token file anyway.
         // Next listening instance exists before this one closes, so the name never disappears; closing (not
         // disconnecting) lets the client still read a buffered reply.
         let next = loop {
@@ -250,47 +293,71 @@ fn run(name: HSTRING, sd: Sd, first: Owned<HANDLE>, stop: Arc<AtomicBool>, token
 }
 
 pub struct Server {
-    stop: Arc<AtomicBool>,
+    closing: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    stop_timeout: Duration,
 }
 
 impl Server {
-    pub fn stop(self) {}
+    /// Set as soon as shutdown begins; handlers that wait must poll it.
+    pub fn closing(&self) -> Arc<AtomicBool> {
+        self.closing.clone()
+    }
+
+    pub fn stop(mut self) -> Result<(), String> {
+        self.shutdown()
+    }
+
+    fn shutdown(&mut self) -> Result<(), String> {
+        self.closing.store(true, Ordering::SeqCst);
+        let Some(t) = self.thread.take() else { return Ok(()) };
+        let end = Instant::now() + self.stop_timeout;
+        while !self.done.load(Ordering::SeqCst) {
+            if Instant::now() >= end {
+                return Err("handler still running".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = t.join();
+        Ok(())
+    }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        let _ = self.shutdown();
     }
 }
 
 pub fn serve(name: &str, token: Arc<Mutex<String>>, handler: Handler) -> Result<Server, String> {
-    serve_with(name, token, handler, Config::default())
+    serve_with(name, token, handler, Config::default(), Arc::new(AtomicBool::new(false)))
 }
 
-pub fn serve_with(name: &str, token: Arc<Mutex<String>>, handler: Handler, cfg: Config) -> Result<Server, String> {
+/// `closing` is shared with the caller so a handler built before `serve_with` can poll it.
+pub fn serve_with(name: &str, token: Arc<Mutex<String>>, handler: Handler, cfg: Config, closing: Arc<AtomicBool>) -> Result<Server, String> {
     let sd = Sd::for_current_user()?;
     let wname = HSTRING::from(name);
     let first = create_instance(&wname, &sd, true).map(SendHandle).map_err(|e| {
         if e.code() == ERROR_ACCESS_DENIED.to_hresult() { "pipe already served by another instance".to_string() } else { e.to_string() }
     })?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let s = stop.clone();
+    let done = Arc::new(AtomicBool::new(false));
+    let (s, d) = (closing.clone(), done.clone());
     let thread = std::thread::Builder::new()
         .name("mcp-pipe".into())
-        .spawn(move || run(wname, sd, first.into_inner(), s, token, handler, cfg))
+        .spawn(move || {
+            run(wname, sd, first.into_inner(), s, token, handler, cfg);
+            d.store(true, Ordering::SeqCst);
+        })
         .map_err(|e| e.to_string())?;
-    Ok(Server { stop, thread: Some(thread) })
+    Ok(Server { closing, done, thread: Some(thread), stop_timeout: cfg.stop_timeout })
 }
 
 fn open_client(name: &str, deadline: Instant) -> Result<Owned<HANDLE>, String> {
     let w = HSTRING::from(name);
     loop {
         let r = unsafe {
-            CreateFileW(&w, (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0, FILE_SHARE_NONE, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None)
+            CreateFileW(&w, (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0, FILE_SHARE_NONE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(qos_flags()), None)
         };
         match r {
             Ok(h) => return Ok(unsafe { Owned::new(h) }),
@@ -310,8 +377,15 @@ fn open_client(name: &str, deadline: Instant) -> Result<Owned<HANDLE>, String> {
 }
 
 pub fn call(name: &str, token: &str, req: &Request, timeout: Duration) -> Result<Reply, String> {
+    call_with(name, token, req, timeout, &server_is_current_user)
+}
+
+fn call_with(name: &str, token: &str, req: &Request, timeout: Duration, verify: &dyn Fn(HANDLE) -> bool) -> Result<Reply, String> {
     let deadline = Instant::now() + timeout;
     let h = open_client(name, deadline)?;
+    if !verify(*h) {
+        return Err("pipe not owned by this user".into());
+    }
     let io = Io::new(*h, None).map_err(|e| e.to_string())?;
     io.deadline.set(Some(deadline));
     let env = Envelope { token: token.to_string(), request: req.clone() };
@@ -355,6 +429,36 @@ mod tests {
             assert!(!live.contains(bad), "{live}");
         }
         drop(h);
-        s.stop();
+        s.stop().unwrap();
+    }
+
+    #[test]
+    fn qos_is_identification_only_and_own_server_verifies() {
+        let f = qos_flags();
+        assert_eq!(f & SECURITY_SQOS_PRESENT.0, SECURITY_SQOS_PRESENT.0);
+        assert_eq!(f & 0x0003_0000, SECURITY_IDENTIFICATION.0);
+        assert_eq!(f & FILE_FLAG_OVERLAPPED.0, FILE_FLAG_OVERLAPPED.0);
+        let n = format!("{}-qos-{}", pipe_name().unwrap(), std::process::id());
+        let s = serve(&n, Arc::new(Mutex::new(String::new())), Arc::new(|_| Err("x".into()))).unwrap();
+        let h = open_client(&n, Instant::now() + Duration::from_secs(1)).unwrap();
+        assert!(server_is_current_user(*h));
+        drop(h);
+        s.stop().unwrap();
+    }
+
+    #[test]
+    fn token_is_never_sent_when_the_server_fails_verification() {
+        let n = format!("{}-noverify-{}", pipe_name().unwrap(), std::process::id());
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c = calls.clone();
+        let tok = "a".repeat(64);
+        let s = serve(&n, Arc::new(Mutex::new(tok.clone())), Arc::new(move |_| { c.fetch_add(1, Ordering::SeqCst); Err("x".into()) })).unwrap();
+        let e = call_with(&n, &tok, &Request::Status, Duration::from_secs(2), &|_| false).unwrap_err();
+        assert_eq!(e, "pipe not owned by this user");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(call(&n, &tok, &Request::Status, Duration::from_secs(2)).is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        s.stop().unwrap();
     }
 }

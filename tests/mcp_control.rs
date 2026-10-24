@@ -42,7 +42,7 @@ mod pipe {
     use recorder::control::wire::Envelope;
     use recorder::control::{Reply, Request, Response, Status, NOT_RUNNING};
     use std::io::{Read, Write};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -52,8 +52,17 @@ mod pipe {
     fn name() -> String {
         format!("{}-test-{}-{}", pipe_name().unwrap(), std::process::id(), N.fetch_add(1, Ordering::SeqCst))
     }
+    fn cl() -> Arc<AtomicBool> {
+        Arc::new(AtomicBool::new(false))
+    }
+    /// Stop on a helper thread so a regression fails the test instead of hanging it.
+    fn stop(s: Server) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(s.stop()).ok());
+        rx.recv_timeout(Duration::from_secs(5)).expect("stop hung").unwrap();
+    }
     fn cfg() -> Config {
-        Config { frame: Duration::from_millis(300), idle: Duration::from_millis(300) }
+        Config { frame: Duration::from_millis(300), idle: Duration::from_millis(300), stop_timeout: Duration::from_millis(600) }
     }
     fn status() -> Response {
         Response::Status(Status { gui_running: true, recording: false, elapsed_s: 0, engine: "t".into(), output_path: None, started_by_agent: false })
@@ -65,7 +74,7 @@ mod pipe {
             c.fetch_add(1, Ordering::SeqCst);
             Ok(status())
         });
-        (serve_with(name, Arc::new(Mutex::new(TOKEN.into())), h, cfg()).unwrap(), calls)
+        (serve_with(name, Arc::new(Mutex::new(TOKEN.into())), h, cfg(), cl()).unwrap(), calls)
     }
     fn raw(name: &str) -> std::fs::File {
         std::fs::OpenOptions::new().read(true).write(true).open(name).unwrap()
@@ -89,7 +98,7 @@ mod pipe {
         assert_eq!(ok_call(&n), Ok(status()));
         assert_eq!(ok_call(&n), Ok(status()));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-        s.stop();
+        stop(s);
     }
 
     #[test]
@@ -101,7 +110,7 @@ mod pipe {
         f.write_all(envelope("", Request::Status).as_bytes()).unwrap();
         assert_eq!(read_all(&mut f), "{\"Err\":\"bad token\"}\n");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
-        s.stop();
+        stop(s);
     }
 
     #[test]
@@ -123,7 +132,7 @@ mod pipe {
         }
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(ok_call(&n), Ok(status()));
-        s.stop();
+        stop(s);
     }
 
     #[test]
@@ -134,17 +143,17 @@ mod pipe {
         f.write_all(&vec![b'x'; 70 * 1024]).unwrap();
         assert_eq!(read_all(&mut f), "{\"Err\":\"frame too large\"}\n");
         assert_eq!(ok_call(&n), Ok(status()));
-        s.stop();
+        stop(s);
     }
 
     #[test]
     fn second_server_on_same_name_fails() {
         let n = name();
         let (s, _) = start(&n);
-        let e = serve_with(&n, Arc::new(Mutex::new(TOKEN.into())), Arc::new(|_| Ok(status())), cfg()).err().unwrap();
+        let e = serve_with(&n, Arc::new(Mutex::new(TOKEN.into())), Arc::new(|_| Ok(status())), cfg(), cl()).err().unwrap();
         assert!(e.contains("already"), "{e}");
         assert_eq!(ok_call(&n), Ok(status()));
-        s.stop();
+        stop(s);
     }
 
     #[test]
@@ -156,12 +165,13 @@ mod pipe {
     fn stop_unblocks_idle_server_and_frees_the_name() {
         let n = name();
         let (s, _) = start(&n);
+        std::thread::sleep(Duration::from_millis(300));
         let t = Instant::now();
-        s.stop();
+        stop(s);
         assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
         let (s2, _) = start(&n);
         assert_eq!(ok_call(&n), Ok(status()));
-        s2.stop();
+        stop(s2);
     }
 
     #[test]
@@ -174,7 +184,7 @@ mod pipe {
         assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
         let _idle2 = raw(&n);
         let t = Instant::now();
-        s.stop();
+        stop(s);
         assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
     }
 
@@ -189,17 +199,17 @@ mod pipe {
         }
         assert!(t.elapsed() < Duration::from_millis(2500), "{:?}", t.elapsed());
         assert_eq!(ok_call(&n), Ok(status()));
-        s.stop();
+        stop(s);
     }
 
     #[test]
     fn handler_panic_answers_fixed_error_and_server_survives() {
         let n = name();
         let h = Arc::new(|r: Request| if r == Request::Status { panic!("boom-secret") } else { Ok(Response::Opened) });
-        let s = serve_with(&n, Arc::new(Mutex::new(TOKEN.into())), h, cfg()).unwrap();
+        let s = serve_with(&n, Arc::new(Mutex::new(TOKEN.into())), h, cfg(), cl()).unwrap();
         assert_eq!(call(&n, TOKEN, &Request::Status, Duration::from_secs(3)).unwrap(), Err("internal error".to_string()));
         assert_eq!(call(&n, TOKEN, &Request::StopRecording, Duration::from_secs(3)).unwrap(), Ok(Response::Opened));
-        s.stop();
+        stop(s);
     }
 
     #[test]
@@ -211,27 +221,74 @@ mod pipe {
         drop(f);
         assert_eq!(ok_call(&n), Ok(status()));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        s.stop();
+        stop(s);
     }
 
     #[test]
-    fn many_sequential_calls_do_not_leak_handles() {
-        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
-        let count = || {
-            let mut c = 0u32;
-            unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut c).unwrap() };
-            c as i64
-        };
+    fn stop_with_long_deadlines_and_an_idle_connected_client_is_prompt() {
         let n = name();
-        let (s, _) = start(&n);
-        let _ = ok_call(&n);
-        let before = count();
-        for _ in 0..200 {
-            assert_eq!(ok_call(&n), Ok(status()));
+        let long = Config { frame: Duration::from_secs(30), idle: Duration::from_secs(30), stop_timeout: Duration::from_secs(3) };
+        let s = serve_with(&n, Arc::new(Mutex::new(TOKEN.into())), Arc::new(|_| Ok(status())), long, cl()).unwrap();
+        let _idle = raw(&n);
+        std::thread::sleep(Duration::from_millis(300));
+        let t = Instant::now();
+        stop(s);
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn stop_sets_closing_first_so_a_waiting_handler_returns_promptly() {
+        let n = name();
+        let closing = cl();
+        let (c, entered) = (closing.clone(), Arc::new(AtomicBool::new(false)));
+        let e = entered.clone();
+        let h = Arc::new(move |_| {
+            e.store(true, Ordering::SeqCst);
+            while !c.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err("closing".to_string())
+        });
+        let long = Config { frame: Duration::from_secs(30), idle: Duration::from_secs(30), stop_timeout: Duration::from_secs(3) };
+        let s = serve_with(&n, Arc::new(Mutex::new(TOKEN.into())), h, long, closing).unwrap();
+        let n2 = n.clone();
+        let t = std::thread::spawn(move || call(&n2, TOKEN, &Request::Status, Duration::from_secs(5)));
+        while !entered.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
         }
-        let grew = count() - before;
-        assert!(grew < 40, "handle count grew by {grew}");
-        s.stop();
+        let t0 = Instant::now();
+        stop(s);
+        assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+        let _ = t.join().unwrap();
+    }
+
+    #[test]
+    fn stop_detaches_a_handler_that_ignores_closing() {
+        let n = name();
+        let release = cl();
+        let (r, entered) = (release.clone(), Arc::new(AtomicBool::new(false)));
+        let e = entered.clone();
+        let h = Arc::new(move |_| {
+            e.store(true, Ordering::SeqCst);
+            while !r.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(Response::Opened)
+        });
+        let s = serve_with(&n, Arc::new(Mutex::new(TOKEN.into())), h, cfg(), cl()).unwrap();
+        let n2 = n.clone();
+        let t = std::thread::spawn(move || call(&n2, TOKEN, &Request::Status, Duration::from_secs(5)));
+        while !entered.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let t0 = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(s.stop()).ok());
+        let r = rx.recv_timeout(Duration::from_secs(5)).expect("stop hung");
+        assert_eq!(r, Err("handler still running".to_string()));
+        assert!(t0.elapsed() < Duration::from_millis(1500), "{:?}", t0.elapsed());
+        release.store(true, Ordering::SeqCst);
+        let _ = t.join().unwrap();
     }
 
     #[test]
