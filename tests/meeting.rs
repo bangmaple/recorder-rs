@@ -96,3 +96,74 @@ fn meet_title_on_a_non_browser_window_is_ignored() {
     let s = FakeSources { mic: vec![(CHROME_KEY, true)], procs: vec![(1, "chrome.exe"), (2, "notepad.exe")], wins: vec![(2, MEET_TITLE, 9)] };
     assert_eq!(detect(&s), None);
 }
+
+mod win_tests {
+    use recorder::meeting::win::*;
+    use recorder::meeting::Sources;
+
+    #[test]
+    fn looks_blocked_threshold() {
+        assert!(looks_blocked(1.9));
+        assert!(!looks_blocked(2.0));
+    }
+
+    #[test]
+    fn consent_in_use_needs_started_and_zero_stop() {
+        assert!(consent_in_use(Some(5), Some(0)));
+        assert!(!consent_in_use(Some(5), Some(9)));
+        assert!(!consent_in_use(Some(5), None));
+        assert!(!consent_in_use(Some(0), Some(0)));
+        assert!(!consent_in_use(None, Some(0)));
+    }
+
+    #[test]
+    fn subkey_filter_skips_the_nonpackaged_container() {
+        assert!(!is_app_key("NonPackaged"));
+        assert!(!is_app_key(""));
+        assert!(is_app_key("MSTeams_8wekyb3d8bbwe"));
+        assert!(is_app_key("C:#Program Files#Zoom#bin#Zoom.exe"));
+    }
+
+    #[test]
+    fn exe_from_wide_stops_at_nul() {
+        let mut w: Vec<u16> = "Zoom.exe".encode_utf16().collect();
+        w.extend([0, 'x' as u16, 'y' as u16]);
+        assert_eq!(exe_from_wide(&w), "Zoom.exe");
+        assert_eq!(exe_from_wide(&"a.exe".encode_utf16().collect::<Vec<_>>()), "a.exe");
+        assert_eq!(exe_from_wide(&[0, 65]), "");
+    }
+
+    #[test]
+    fn window_entry_keeps_only_visible_unowned_titled() {
+        let w = window_entry(true, false, "Meet - x", 7, 9).unwrap();
+        assert_eq!((w.pid, w.title.as_str(), w.hwnd), (7, "Meet - x", 9));
+        assert!(window_entry(false, false, "t", 1, 1).is_none());
+        assert!(window_entry(true, true, "t", 1, 1).is_none());
+        assert!(window_entry(true, false, "", 1, 1).is_none());
+    }
+
+    #[test]
+    fn mean_luma_of_pixels() {
+        let black = [0u8, 0, 0, 255].repeat(4);
+        assert_eq!(mean_luma_bgra(&black), Some(0.0));
+        let white = [255u8, 255, 255, 255].repeat(4);
+        assert!((mean_luma_bgra(&white).unwrap() - 255.0).abs() < 0.01);
+        // BGRA red: 0.2126 * 255
+        let red = [0u8, 0, 255, 255].repeat(2);
+        assert!((mean_luma_bgra(&red).unwrap() - 54.2).abs() < 0.1);
+        let green = [0u8, 255, 0, 255];
+        assert!((mean_luma_bgra(&green).unwrap() - 182.4).abs() < 0.1);
+        let blue = [255u8, 0, 0, 255];
+        assert!((mean_luma_bgra(&blue).unwrap() - 18.4).abs() < 0.1);
+        assert_eq!(mean_luma_bgra(&[]), None);
+    }
+
+    #[test]
+    fn real_sources_do_not_panic_and_list_this_process() {
+        let s = WinSources;
+        assert!(s.processes().iter().any(|p| p.pid == std::process::id()));
+        let _ = s.mic_users();
+        let _ = s.windows();
+        assert!(mean_luma_of_window(0).is_none());
+    }
+}
