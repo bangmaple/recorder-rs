@@ -177,14 +177,94 @@ fn scale_down_1280x720() {
 
 #[test]
 #[ignore = "runs ffmpeg"]
-fn mixed_audio_join_has_no_audio_stream() {
+fn mixed_audio_join_keeps_audio_and_the_silent_clip_is_silent() {
     let dir = scratch("mixedaudio");
     let a = gen(&dir, "a.mp4", Spec::new(640, 360, 25, 2));
     let b = gen(&dir, "b.mp4", Spec { audio: false, ..Spec::new(640, 360, 25, 2) });
-    let i = probe(&run(&project(&[&a, &b], adj()))).unwrap_or_else(|e| panic!("probe: {e}"));
+    let out = run(&project(&[&a, &b], adj()));
+    let i = probe(&out).unwrap_or_else(|e| panic!("probe: {e}"));
     println!("mixed audio join: acodec {:?} duration {:.3}", i.acodec, i.duration_s);
-    assert_eq!(i.acodec, None);
+    assert_eq!(i.acodec.as_deref(), Some("aac"));
     assert!((i.duration_s - 4.0).abs() < 0.2, "duration {}", i.duration_s);
+    let (first, second) = (mean_volume_db(&out, 0.3, 1.4), mean_volume_db(&out, 2.3, 1.4));
+    println!("mixed audio join: mean volume {first:.1} dB on the clip with sound, {second:.1} dB on the silent clip");
+    assert!(first > -40.0, "first clip should be audible: {first} dB");
+    assert!(second < -80.0, "second clip should be silent: {second} dB");
+}
+
+/// A 4:3 clip joined after a 16:9 one must keep its shape: pillarbox bars, not a stretched picture.
+#[test]
+#[ignore = "runs ffmpeg"]
+fn join_mixed_aspect_ratio_pads_instead_of_stretching() {
+    let dir = scratch("joinaspect");
+    let a = gen(&dir, "a.mp4", Spec::new(1280, 720, 25, 2));
+    let b = gen(&dir, "b.mp4", Spec::new(640, 480, 25, 2));
+    let out = run(&project(&[&a, &b], adj()));
+    let i = probe(&out).unwrap_or_else(|e| panic!("probe: {e}"));
+    assert_eq!((i.width, i.height), (1280, 720), "output takes the first clip's size");
+    // 4:3 inside 1280x720 is 960 wide: columns 0..160 and 1120..1280 are bars.
+    let t = 3.0;
+    let (left, right) = (gray_crop_mean(&out, t, 100, 720, 0, 0), gray_crop_mean(&out, t, 100, 720, 1180, 0));
+    let picture = gray_crop_mean(&out, t, 400, 400, 440, 160);
+    println!("join 16:9 + 4:3: bars {left:.1} / {right:.1}, picture {picture:.1}");
+    assert!(left < 20.0 && right < 20.0, "bars are not black: {left} / {right}");
+    assert!(picture > 40.0, "picture area is dark: {picture}");
+    // The 16:9 clip still fills the whole frame.
+    assert!(gray_crop_mean(&out, 1.0, 100, 720, 0, 0) > 30.0, "first clip lost its left edge");
+}
+
+// ---- pixel format -------------------------------------------------------------------------------------------------
+
+fn colour_adjust() -> Adjustments {
+    Adjustments { warmth: 40, tint: 30, vibrance: 30, ..adj() }
+}
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn colour_adjusted_export_is_yuv420p() {
+    let dir = scratch("pixfmt");
+    let src = gen(&dir, "in.mp4", Spec::new(640, 360, 25, 2));
+    let i = probe(&run(&project(&[&src], colour_adjust()))).unwrap_or_else(|e| panic!("probe: {e}"));
+    println!("warmth+tint+vibrance export: pix_fmt {}", i.pix_fmt);
+    assert_eq!(i.pix_fmt, "yuv420p");
+}
+
+/// NVENC takes 4:4:4 as is, so the graph must convert. Emulate an encoder with no pix_fmt of its own by dropping the
+/// software encoder's `-pix_fmt yuv420p`: only the graph's `format=yuv420p` can keep this 4:2:0.
+#[test]
+#[ignore = "runs ffmpeg"]
+fn graph_alone_keeps_colour_adjusted_export_420() {
+    use recorder::editor::project::build_export_args;
+    use recorder::engine::ffmpeg_args::Encoder;
+    let dir = scratch("pixfmt_graph");
+    let src = gen(&dir, "in.mp4", Spec::new(640, 360, 25, 2));
+    let p = project(&[&src], colour_adjust());
+    let out = dir.join("out.mp4");
+    let mut args = build_export_args(&p, Encoder::Software, &out);
+    let at = args.iter().position(|a| a == "-pix_fmt").unwrap_or_else(|| panic!("no -pix_fmt in {args:?}"));
+    args.drain(at..at + 2);
+    args.retain(|x| x != "-n"); // the helper passes -y
+    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+    ffmpeg(&argv);
+    let i = probe(&out).unwrap_or_else(|e| panic!("probe: {e}"));
+    println!("graph-only conversion: pix_fmt {}", i.pix_fmt);
+    assert_eq!(i.pix_fmt, "yuv420p");
+}
+
+/// Run on the GPU PC: `cargo test --test editor_behavior nvenc_export_is_yuv420p -- --ignored --nocapture`.
+/// Skipped (with a note) when no NVENC encoder works here.
+#[test]
+#[ignore = "needs an NVIDIA GPU"]
+fn nvenc_export_is_yuv420p() {
+    if !encoder_usable("hevc_nvenc") {
+        println!("skipped: hevc_nvenc does not work on this machine");
+        return;
+    }
+    let dir = scratch("pixfmt_nvenc");
+    let src = gen(&dir, "in.mp4", Spec::new(640, 360, 25, 2));
+    let i = probe(&run(&project(&[&src], colour_adjust()))).unwrap_or_else(|e| panic!("probe: {e}"));
+    println!("NVENC warmth+tint+vibrance export: vcodec {} pix_fmt {}", i.vcodec, i.pix_fmt);
+    assert_eq!(i.pix_fmt, "yuv420p");
 }
 
 // ---- preview vs export -----------------------------------------------------------------------------------------

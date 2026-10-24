@@ -209,3 +209,37 @@ pub fn gen_blotchy_gray(dir: &Path, name: &str, w: u32, h: u32, fps: u32, secs: 
     ffmpeg(&["-f", "lavfi", "-i", &v, "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", &o]);
     out
 }
+
+/// `mean_volume` in dB of the audio between `start` and `start + dur` seconds (`-inf` for digital silence).
+/// Panics when that span has no audio at all, so a too-short audio track is caught.
+pub fn mean_volume_db(path: &Path, start: f64, dur: f64) -> f64 {
+    let (ss, t, p) = (format!("{start:.3}"), format!("{dur:.3}"), path.to_string_lossy().into_owned());
+    let o = Command::new("ffmpeg")
+        .args(["-hide_banner", "-ss", &ss, "-t", &t, "-i", &p, "-vn", "-af", "volumedetect", "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap_or_else(|e| panic!("ffmpeg not found on PATH or failed to start: {e}"));
+    let text = String::from_utf8_lossy(&o.stderr);
+    let v = text
+        .lines()
+        .find_map(|l| l.split_once("mean_volume:").map(|(_, r)| r.trim().trim_end_matches("dB").trim().to_string()))
+        .unwrap_or_else(|| panic!("no audio in {path:?} between {start} and {}: {text}", start + dur));
+    if v.contains("inf") { f64::NEG_INFINITY } else { v.parse().unwrap_or_else(|_| panic!("cannot parse mean_volume {v:?}")) }
+}
+
+/// Mean luma (0-255) of a `w`x`h` rectangle at (`x`, `y`) of the frame at `t`.
+pub fn gray_crop_mean(path: &Path, t: f64, w: u32, h: u32, x: u32, y: u32) -> f64 {
+    let (ts, p, vf) = (format!("{t:.3}"), path.to_string_lossy().into_owned(), format!("crop={w}:{h}:{x}:{y}"));
+    let raw = ffmpeg(&["-ss", &ts, "-i", &p, "-frames:v", "1", "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "gray", "-"]);
+    assert!(!raw.is_empty(), "empty crop from {path:?}");
+    raw.iter().map(|&v| f64::from(v)).sum::<f64>() / raw.len() as f64
+}
+
+/// True when this ffmpeg can encode with `encoder` on this machine (one synthetic frame).
+pub fn encoder_usable(encoder: &str) -> bool {
+    Command::new("ffmpeg")
+        .args(["-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=1:d=1", "-frames:v", "1", "-c:v", encoder, "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success())
+}

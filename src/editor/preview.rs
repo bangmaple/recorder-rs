@@ -1,11 +1,8 @@
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::adjust::{filter_chain, Adjustments};
 use super::cmd;
-use crate::engine::ffmpeg::assign_to_kill_on_close_job;
 
 /// A decoded, downscaled still of one source frame; `render` filters it without touching the source again.
 #[derive(Clone, Debug)]
@@ -27,55 +24,9 @@ fn run_ffmpeg(args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
 
 /// Runs `program` with `args`; kills it and returns `preview timed out` once `timeout` has passed.
 fn run_program(program: &str, args: &[&str], stdin: Option<&[u8]>, timeout: Duration) -> Result<Vec<u8>, String> {
-    let mut child = cmd::command(program)
-        .args(args)
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => format!("{program} not found on PATH"),
-            _ => format!("cannot start {program}: {e}"),
-        })?;
-    assign_to_kill_on_close_job(&child);
-    let (stdout, stderr, stdin_pipe) = (child.stdout.take(), child.stderr.take(), child.stdin.take());
-    let (out, err, status) = std::thread::scope(|s| {
-        if let (Some(mut pipe), Some(data)) = (stdin_pipe, stdin) {
-            // A write error means the child closed stdin early (or was killed); its exit status and stderr report why.
-            s.spawn(move || {
-                let _ = pipe.write_all(data);
-            });
-        }
-        let drain = |p: Option<Box<dyn Read + Send>>| {
-            p.map(|mut p| {
-                s.spawn(move || {
-                    let mut buf = Vec::new();
-                    let _ = p.read_to_end(&mut buf);
-                    buf
-                })
-            })
-        };
-        let out_t = drain(stdout.map(|p| Box::new(p) as Box<dyn Read + Send>));
-        let err_t = drain(stderr.map(|p| Box::new(p) as Box<dyn Read + Send>));
-        let deadline = Instant::now() + timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break Ok(st),
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
-                other => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err(match other {
-                        Err(e) => format!("{program} wait failed: {e}"),
-                        _ => "preview timed out".to_string(),
-                    });
-                }
-            }
-        };
-        let join = |t: Option<std::thread::ScopedJoinHandle<'_, Vec<u8>>>| t.and_then(|h| h.join().ok()).unwrap_or_default();
-        (join(out_t), join(err_t), status)
-    });
-    let status = status?;
+    let mut c = cmd::command(program);
+    c.args(args);
+    let (status, out, err) = cmd::run_captured(c, stdin, timeout, "preview timed out")?;
     if status.success() {
         return Ok(out);
     }
@@ -83,10 +34,17 @@ fn run_program(program: &str, args: &[&str], stdin: Option<&[u8]>, timeout: Dura
     Err(text.lines().next().map_or_else(|| format!("{program} exited with {status}"), str::to_string))
 }
 
-/// Decodes the frame at `time_s` of `source`, scaled to `width` px wide, as PNG.
+/// Width in px from a PNG's IHDR chunk.
+fn png_width(png: &[u8]) -> Option<u32> {
+    let b: [u8; 4] = png.get(16..20)?.try_into().ok()?;
+    Some(u32::from_be_bytes(b)).filter(|&w| w > 0 && png.starts_with(&[0x89, b'P', b'N', b'G']))
+}
+
+/// Decodes the frame at `time_s` of `source`, scaled down to at most `width` px wide (a narrower source is not
+/// upscaled), as PNG. `FrameCache::width` is the real width, which is what `render` hands to the filter chain.
 pub fn load_frame(source: &Path, time_s: f64, width: u32) -> Result<FrameCache, String> {
     let src = source.to_string_lossy();
-    let (t, scale) = (format!("{time_s:.3}"), format!("scale={width}:-2"));
+    let (t, scale) = (format!("{time_s:.3}"), format!("scale='min({width},iw)':-2"));
     let png = run_ffmpeg(
         &["-ss", &t, "-i", &src, "-vf", &scale, "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"],
         None,
@@ -94,6 +52,7 @@ pub fn load_frame(source: &Path, time_s: f64, width: u32) -> Result<FrameCache, 
     if png.is_empty() {
         return Err(format!("no frame at {time_s} s"));
     }
+    let width = png_width(&png).ok_or_else(|| "preview frame is not a PNG".to_string())?;
     Ok(FrameCache { png, width, source: source.to_path_buf(), time_s })
 }
 
@@ -127,6 +86,7 @@ pub fn mean_luma(png: &[u8]) -> Result<f64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     /// A command that runs far longer than the test timeout, without needing ffmpeg.
     fn long_running() -> (&'static str, Vec<&'static str>) {
@@ -151,6 +111,16 @@ mod tests {
         let (prog, args) = if cfg!(windows) { ("cmd", vec!["/C", "echo hi"]) } else { ("echo", vec!["hi"]) };
         let out = run_program(prog, &args, None, PREVIEW_TIMEOUT).unwrap_or_default();
         assert!(String::from_utf8_lossy(&out).starts_with("hi"), "{out:?}");
+    }
+
+    #[test]
+    fn png_width_reads_the_header() {
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+        png.extend(320u32.to_be_bytes());
+        png.extend(180u32.to_be_bytes());
+        assert_eq!(png_width(&png), Some(320));
+        assert_eq!(png_width(&png[..18]), None);
+        assert_eq!(png_width(&[0u8; 40]), None);
     }
 
     #[test]
