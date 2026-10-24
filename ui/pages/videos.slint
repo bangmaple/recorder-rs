@@ -21,6 +21,8 @@ export component VideosPage inherits Rectangle {
     in property <bool> busy;
     // File name of the recording in progress (empty when idle); that file cannot be deleted.
     in property <string> recording-name;
+    // file being moved to the Recycle Bin (empty when none)
+    in property <string> deleting-name;
     callback play();
     callback edit();
     callback open-folder();
@@ -28,8 +30,12 @@ export component VideosPage inherits Rectangle {
     callback sort-changed();
 
     property <bool> has-selection: root.selected >= 0 && root.selected < root.videos.length;
+    property <bool> being-deleted: root.has-selection && root.videos[root.selected].name == root.deleting-name;
     property <bool> being-recorded: root.has-selection && root.videos[root.selected].name == root.recording-name;
 
+    out property <bool> delete-enabled: root.has-selection && !root.busy && !root.being-recorded && !root.being-deleted;
+    // focus returns here when the confirmation closes
+    public function focus-delete() { del.focus(); }
     out property <string> empty-text: root.videos.length == 0 ? "No recordings in " + root.dir : "";
     // centres and edges in window coordinates, for the offscreen tests
     out property <Pt> play-at: { x: play.absolute-position.x + play.width / 2, y: play.absolute-position.y + play.height / 2 };
@@ -146,11 +152,11 @@ export component VideosPage inherits Rectangle {
                 variant: ButtonVariant.destructive;
                 icon: Icons.trash-2;
                 text: "Delete";
-                enabled: root.has-selection && !root.busy && !root.being-recorded;
+                enabled: root.delete-enabled;
                 clicked => { root.delete-clicked(); }
                 NotYet {
-                    active: root.being-recorded || (root.busy && root.has-selection);
-                    text: root.being-recorded ? "Being recorded" : "Locked while working";
+                    active: root.being-recorded || root.being-deleted || (root.busy && root.has-selection);
+                    text: root.being-recorded ? "Being recorded" : root.being-deleted ? "Moving to the Recycle Bin…" : "Locked while working";
                 }
             }
         }

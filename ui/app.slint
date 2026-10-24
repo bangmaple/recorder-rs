@@ -63,15 +63,21 @@ export component App inherits Window {
     callback play-video(int);
     callback edit-video(int);
     callback open-folder();
-    callback delete-video(int);
+    // row index and file name captured when the dialog opened; Rust re-checks both against the current list
+    callback delete-video(int, string);
+    // file being moved to the Recycle Bin ("" when none)
+    in property <string> deleting-name;
     callback sort-changed();
     // the selection changed, by the user or by Rust (details are probed off the UI thread)
     callback selection-changed(int);
     in-out property <bool> confirm-open: false;
-    property <int> confirm-index: -1;
+    // the row the dialog was opened for; Rust moves `confirm-index` when rows are added or removed above it
+    in-out property <int> confirm-index: -1;
+    in-out property <string> confirm-name;
+    property <bool> confirm-valid: root.confirm-index >= 0 && root.confirm-index < root.videos.length && root.videos[root.confirm-index].name == root.confirm-name;
     out property <string> confirm-message: root.confirm-index >= 0 && root.confirm-index < root.videos.length ? "Move " + root.videos[root.confirm-index].name + " to the Recycle Bin?" : "";
-    // a rescan under an open dialog must not delete a different file
-    changed videos => { root.confirm-open = false; }
+    // the dialog closes only when its own row is gone; row updates (a growing recording) leave it open
+    changed confirm-valid => { if (!root.confirm-valid) { root.confirm-open = false; } }
     changed selected-video => { root.selection-changed(root.selected-video); }
 
     // Only Screen / Fullscreen exist so far; the other modes are faded and cannot change these.
@@ -113,6 +119,7 @@ export component App inherits Window {
     out property <Pt> vid-delete-at: videos-page.delete-at;
     out property <Pt> vid-link-at: videos-page.link-at;
     out property <Pt> vid-sort-at: videos-page.sort-at;
+    out property <bool> vid-delete-enabled: videos-page.delete-enabled;
     out property <Pt> vid-confirm-at: confirm.confirm-at;
     out property <Pt> vid-cancel-at: confirm.cancel-at;
     out property <length> vid-list-left: videos-page.list-left;
@@ -279,10 +286,11 @@ export component App inherits Window {
                     sort-index <=> root.sort-index;
                     busy: root.busy;
                     recording-name: root.recording-name;
+                    deleting-name: root.deleting-name;
                     play => { root.play-video(root.selected-video); }
                     edit => { root.edit-video(root.selected-video); }
                     open-folder => { root.open-folder(); }
-                    delete-clicked => { root.confirm-index = root.selected-video; root.confirm-open = true; }
+                    delete-clicked => { root.confirm-index = root.selected-video; root.confirm-name = root.videos[root.selected-video].name; root.confirm-open = true; }
                     sort-changed => { root.sort-changed(); }
                 }
                 // settings pages: written through two-way bindings, `changed` is emitted by user edits only
@@ -332,7 +340,7 @@ export component App inherits Window {
         title: "Delete recording";
         message: root.confirm-message;
         confirm-text: "Move to Recycle Bin";
-        confirmed => { root.confirm-open = false; root.delete-video(root.confirm-index); }
-        cancelled => { root.confirm-open = false; }
+        confirmed => { root.confirm-open = false; root.delete-video(root.confirm-index, root.confirm-name); videos-page.focus-delete(); }
+        cancelled => { root.confirm-open = false; videos-page.focus-delete(); }
     }
 }

@@ -1,10 +1,12 @@
 use recorder::engine::{self, Recorder};
 use recorder::settings::{ensure_output_dir, file_name, AudioSource, Codec, Engine, Quality, Settings};
 use recorder::videos::{self, SortBy, VideoEntry};
-use slint::{ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
+use recorder::videos_state::{diff_scan, keep_result, probe_key, remap_dialog, resolve_delete, DeleteError, ProbeKey, ScanDiff};
+use slint::{Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
 use std::cell::{Cell, RefCell};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -143,6 +145,7 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>)
         match res {
             Ok((path, info)) => {
                 *lock(&c.session) = Some((Instant::now(), path.clone()));
+                set_active(Some(path.clone()));
                 ui.set_recording_name(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into());
                 ui.set_elapsed("00:00:00".into());
                 ui.set_file_size("0.0".into());
@@ -172,10 +175,18 @@ const SORTS: [SortBy; 3] = [SortBy::Date, SortBy::Name, SortBy::Size];
 /// UI-thread state of the Videos page: the listed entries (in display order) and the selected file.
 #[derive(Default)]
 struct VideosState {
+    /// The one model the page shows; it is updated in place so scroll, hover and the delete dialog survive rescans.
+    rows: Rc<VecModel<VideoRow>>,
     entries: Vec<VideoEntry>,
     selected: Option<PathBuf>,
+    /// Identity of the file whose details are shown or being probed.
+    shown: Option<ProbeKey>,
     /// File to select (and re-probe) when the next scan lands, e.g. the recording that just stopped.
     pending_select: Option<PathBuf>,
+    /// The recording in progress (cannot be deleted; not re-probed while it grows).
+    active: Option<PathBuf>,
+    /// The file being moved to the Recycle Bin.
+    deleting: Option<PathBuf>,
     /// Bumped per scan; a result from an older scan is dropped.
     generation: u64,
 }
@@ -192,19 +203,22 @@ fn videos_dir(ui: &App) -> PathBuf {
     effective_dir(PathBuf::from(ui.get_out_dir().as_str()))
 }
 
-fn rows_model(entries: &[VideoEntry]) -> ModelRc<VideoRow> {
-    let rows: Vec<VideoRow> = entries
-        .iter()
-        .map(|e| {
-            let (name, size, date) = videos::row_strings(e);
-            VideoRow { name: name.into(), size: size.into(), date: date.into() }
-        })
-        .collect();
-    ModelRc::new(VecModel::from(rows))
+fn row_of(e: &VideoEntry) -> VideoRow {
+    let (name, size, date) = videos::row_strings(e);
+    VideoRow { name: name.into(), size: size.into(), date: date.into() }
+}
+
+/// Hands the page its model (once, at startup).
+fn install_videos_model(ui: &App) {
+    ui.set_videos(ModelRc::from(VIDEOS.with(|v| v.borrow().rows.clone())));
 }
 
 fn strings_model(v: Vec<String>) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(v.into_iter().map(SharedString::from).collect::<Vec<_>>()))
+}
+
+fn set_active(path: Option<PathBuf>) {
+    VIDEOS.with(|v| v.borrow_mut().active = path);
 }
 
 /// Rescans the output folder on a worker thread; `select` (if any) is selected when the result lands.
@@ -226,7 +240,13 @@ fn refresh_videos(ui: &App, select: Option<PathBuf>) {
     });
 }
 
-/// The model is replaced only when the entries changed, so selection and scroll position stay put.
+enum Apply {
+    Nothing,
+    Rows(Vec<(usize, VideoRow)>),
+    All(Vec<VideoRow>),
+}
+
+/// Applies a scan: rows are rewritten in place when only their data changed, rebuilt only when files came or went.
 fn apply_scan(ui: &App, generation: u64, mut list: Vec<VideoEntry>) {
     videos::sort(&mut list, sort_by(ui));
     let update = VIDEOS.with(|v| {
@@ -236,18 +256,30 @@ fn apply_scan(ui: &App, generation: u64, mut list: Vec<VideoEntry>) {
         }
         let forced = v.pending_select.take();
         if forced.is_some() {
-            v.selected = None; // re-select and re-probe even if it is the same file
+            v.shown = None; // re-select and re-probe even if it is the same file
         }
         let want = forced.or_else(|| v.selected.clone());
-        let model = (list != v.entries).then(|| {
+        let apply = match diff_scan(&v.entries, &list) {
+            ScanDiff::None => Apply::Nothing,
+            ScanDiff::Rows(ix) => Apply::Rows(ix.into_iter().map(|i| (i, row_of(&list[i]))).collect()),
+            ScanDiff::Replace => Apply::All(list.iter().map(row_of).collect()),
+        };
+        if !matches!(apply, Apply::Nothing) {
             v.entries = list;
-            rows_model(&v.entries)
-        });
-        Some((model, want))
+        }
+        Some((apply, want, v.rows.clone()))
     });
-    let Some((model, want)) = update else { return };
-    if let Some(m) = model {
-        ui.set_videos(m);
+    let Some((apply, want, rows)) = update else { return };
+    let changed = !matches!(apply, Apply::Nothing);
+    match apply {
+        Apply::Nothing => {}
+        Apply::Rows(r) => r.into_iter().for_each(|(i, row)| rows.set_row_data(i, row)),
+        Apply::All(all) => rows.set_vec(all),
+    }
+    if changed && ui.get_confirm_open() {
+        // the open delete dialog follows its file; if the file is gone the page closes the dialog
+        let idx = VIDEOS.with(|v| remap_dialog(&v.borrow().entries, ui.get_confirm_name().as_str()));
+        ui.set_confirm_index(idx.map_or(-1, |i| i as i32));
     }
     select_path(ui, want);
 }
@@ -259,27 +291,28 @@ fn select_path(ui: &App, want: Option<PathBuf>) {
         want.and_then(|p| v.entries.iter().position(|e| e.path == p))
     });
     ui.set_selected_video(found.map_or(-1, |i| i as i32));
-    let path = found.and_then(|i| VIDEOS.with(|v| v.borrow().entries.get(i).map(|e| e.path.clone())));
-    set_selected(ui, path);
+    set_selected(ui, found.and_then(|i| entry_at(i as i32)));
 }
 
-fn set_selected(ui: &App, path: Option<PathBuf>) {
-    let changed = VIDEOS.with(|v| {
+fn set_selected(ui: &App, entry: Option<VideoEntry>) {
+    let key = VIDEOS.with(|v| {
         let mut v = v.borrow_mut();
-        let changed = v.selected != path;
-        v.selected = path.clone();
-        changed
+        let key = entry.as_ref().map(|e| probe_key(e, v.active.as_deref()));
+        v.selected = entry.as_ref().map(|e| e.path.clone());
+        if v.shown == key {
+            return None;
+        }
+        v.shown = key.clone();
+        Some(key)
     });
-    if !changed {
-        return;
-    }
+    let Some(key) = key else { return };
     ui.set_selected_details(strings_model(Vec::new()));
-    let Some(path) = path else { return };
+    let (Some(entry), Some(key)) = (entry, key) else { return };
     let weak = ui.as_weak();
-    videos::probe_badges_async(path, move |path, badges| {
+    videos::probe_badges_async(entry.path, move |_, badges| {
         let Some(badges) = badges else { return };
         let _ = weak.upgrade_in_event_loop(move |ui| {
-            if VIDEOS.with(|v| videos::keep_result(v.borrow().selected.as_deref(), &path)) {
+            if VIDEOS.with(|v| keep_result(v.borrow().shown.as_ref(), &key)) {
                 ui.set_selected_details(strings_model(badges));
             }
         });
@@ -311,6 +344,7 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
         ui.set_busy(false);
         ui.set_recording(false);
         ui.set_recording_name("".into());
+        set_active(None);
         let session = lock(&c.session).take();
         let Some((_, path)) = session else {
             if let Err(e) = res {
@@ -393,12 +427,12 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_sort_changed(move || {
             let Some(ui) = weak.upgrade() else { return };
             let by = sort_by(&ui);
-            let (model, selected) = VIDEOS.with(|v| {
+            let (rows, all, selected) = VIDEOS.with(|v| {
                 let mut v = v.borrow_mut();
                 videos::sort(&mut v.entries, by);
-                (rows_model(&v.entries), v.selected.clone())
+                (v.rows.clone(), v.entries.iter().map(row_of).collect::<Vec<_>>(), v.selected.clone())
             });
-            ui.set_videos(model);
+            rows.set_vec(all);
             select_path(&ui, selected);
         });
     }
@@ -406,7 +440,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         ui.on_selection_changed(move |i| {
             if let Some(ui) = weak.upgrade() {
-                set_selected(&ui, entry_at(i).map(|e| e.path));
+                set_selected(&ui, entry_at(i));
             }
         });
     }
@@ -438,22 +472,34 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
-        let ctx = ctx.clone();
-        ui.on_delete_video(move |i| {
+        ui.on_delete_video(move |i, name| {
             let Some(ui) = weak.upgrade() else { return };
-            let Some(e) = entry_at(i) else { return };
-            if ui.get_busy() {
-                return;
-            }
-            if lock(&ctx.session).as_ref().is_some_and(|(_, p)| *p == e.path) {
-                set_status(&ui, format!("{} is being recorded", e.name));
-                return;
-            }
+            let resolved = VIDEOS.with(|v| {
+                let v = v.borrow();
+                resolve_delete(&v.entries, i, name.as_str(), v.active.as_deref(), v.deleting.as_deref(), ui.get_busy())
+            });
+            let e = match resolved {
+                Ok(e) => e,
+                Err(DeleteError::Busy | DeleteError::InFlight) => return,
+                Err(DeleteError::Recording) => {
+                    set_status(&ui, format!("{name} is being recorded"));
+                    return;
+                }
+                Err(DeleteError::Changed) => {
+                    set_status(&ui, "That file changed — nothing deleted");
+                    refresh_videos(&ui, None);
+                    return;
+                }
+            };
+            VIDEOS.with(|v| v.borrow_mut().deleting = Some(e.path.clone()));
+            ui.set_deleting_name(e.name.as_str().into());
             let weak = ui.as_weak();
             let (name, path) = (e.name, e.path);
-            let _ = std::thread::Builder::new().name("trash".into()).spawn(move || {
+            let spawned = std::thread::Builder::new().name("trash".into()).spawn(move || {
                 let res = videos::delete_to_trash(&path);
                 let _ = weak.upgrade_in_event_loop(move |ui| {
+                    VIDEOS.with(|v| v.borrow_mut().deleting = None);
+                    ui.set_deleting_name("".into());
                     match res {
                         Ok(()) => set_status(&ui, format!("Moved {name} to the Recycle Bin")),
                         Err(e) => set_status(&ui, e),
@@ -461,10 +507,16 @@ fn main() -> Result<(), slint::PlatformError> {
                     refresh_videos(&ui, None);
                 });
             });
+            if spawned.is_err() {
+                VIDEOS.with(|v| v.borrow_mut().deleting = None);
+                ui.set_deleting_name("".into());
+                set_status(&ui, "cannot start the delete worker");
+            }
         });
     }
 
     set_status(&ui, "Ready — F12 to record");
+    install_videos_model(&ui);
     refresh_videos(&ui, None);
 
     // While Home > Videos is visible: rescan at once when it opens, then every 2 s (cheap; the model only changes if entries do).

@@ -172,7 +172,7 @@ fn empty_folder_message() {
 fn delete_requires_confirmation() {
     let f = Fixture::new(true);
     f.ui.set_videos(rows(&["a.mp4", "b.mp4"]));
-    let deleted = counter(|cb| f.ui.on_delete_video(move |i| cb(i)));
+    let deleted = counter(|cb| f.ui.on_delete_video(move |i, n| cb((i, n.to_string()))));
     let selected = counter(|cb| f.ui.on_selection_changed(move |i| cb(i)));
     f.shot();
 
@@ -218,7 +218,7 @@ fn delete_requires_confirmation() {
     // Confirm emits once, for the selected index, and closes
     f.click_at(f.ui.get_vid_confirm_at());
     assert!(!f.ui.get_confirm_open());
-    assert_eq!(*deleted.borrow(), [1]);
+    assert_eq!(*deleted.borrow(), [(1, "b.mp4".to_string())]);
 
     // the model changing under an open dialog (rescan) closes it instead of deleting another file
     f.click_at(f.ui.get_vid_delete_at());
@@ -234,7 +234,7 @@ fn delete_blocked_for_active_recording_and_busy() {
     let f = Fixture::new(true);
     f.ui.set_videos(rows(&["a.mp4", "b.mp4"]));
     f.ui.set_recording_name("a.mp4".into());
-    let deleted = counter(|cb| f.ui.on_delete_video(move |i| cb(i)));
+    let deleted = counter(|cb| f.ui.on_delete_video(move |i, n| cb((i, n.to_string()))));
     let played = counter(|cb| f.ui.on_play_video(move |i| cb(i)));
     f.shot();
 
@@ -418,4 +418,101 @@ fn videos_fit_at_minimum_size() {
         assert!(list_h >= 72.0, "list only {list_h}px tall");
         assert!(f.ui.get_vid_list_right() <= 640.0 - 12.0 + 0.5, "list sticks out right: {}", f.ui.get_vid_list_right());
     }
+}
+
+fn changed_row(name: &str, size: &str) -> VideoRow {
+    VideoRow { name: name.into(), size: size.into(), date: "2026-10-24 03:35".into() }
+}
+
+#[test]
+fn dialog_survives_row_updates_and_closes_only_when_its_row_is_gone() {
+    let f = Fixture::new(true);
+    let model = Rc::new(VecModel::from(vec![row("a.mp4"), row("b.mp4"), row("c.mp4")]));
+    f.ui.set_videos(ModelRc::from(model.clone()));
+    let deleted = counter(|cb| f.ui.on_delete_video(move |i, n| cb((i, n.to_string()))));
+    f.click_row(1);
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(f.ui.get_confirm_open());
+
+    // the recording (row 0) grows: that row is rewritten in place
+    model.set_row_data(0, changed_row("a.mp4", "9.0 MB"));
+    f.shot();
+    assert!(f.ui.get_confirm_open(), "row update closed the dialog");
+    assert_eq!(f.ui.get_confirm_message().as_str(), "Move b.mp4 to the Recycle Bin?");
+
+    // a rescan that only changes content (same files) must not dismiss it either, even as a new model
+    f.ui.set_videos(rows(&["a.mp4", "b.mp4", "c.mp4"]));
+    f.shot();
+    assert!(f.ui.get_confirm_open(), "content-only model replacement closed the dialog");
+
+    // another row disappears below: still open
+    f.ui.set_videos(rows(&["a.mp4", "b.mp4"]));
+    f.shot();
+    assert!(f.ui.get_confirm_open());
+
+    // the dialog's own row goes away: it closes and nothing is deleted
+    f.ui.set_videos(rows(&["a.mp4", "c.mp4"]));
+    f.shot();
+    assert!(!f.ui.get_confirm_open(), "dialog stayed open for a row that no longer exists");
+    assert!(deleted.borrow().is_empty());
+
+    // same through the shared model
+    let model = Rc::new(VecModel::from(vec![row("a.mp4"), row("b.mp4")]));
+    f.ui.set_videos(ModelRc::from(model.clone()));
+    f.ui.set_selected_video(1);
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(f.ui.get_confirm_open());
+    model.remove(1);
+    f.shot();
+    assert!(!f.ui.get_confirm_open());
+}
+
+#[test]
+fn modal_swallows_keys_and_focus_returns_to_delete() {
+    let f = Fixture::new(true);
+    f.ui.set_videos(rows(&["a.mp4", "b.mp4"]));
+    let deleted = counter(|cb| f.ui.on_delete_video(move |i, n| cb((i, n.to_string()))));
+    let played = counter(|cb| f.ui.on_play_video(move |i| cb(i)));
+    let folder = counter0(|cb| f.ui.on_open_folder(move || cb()));
+    f.click_row(0);
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(f.ui.get_confirm_open());
+    // Tab and Enter/Space must not reach the Play / Open folder / Delete buttons behind the backdrop
+    for k in [Key::Tab.into(), "\n".into(), " ".into(), Key::DownArrow.into()] {
+        let k: slint::SharedString = k;
+        key(&f.win, k);
+        f.shot();
+    }
+    assert!(f.ui.get_confirm_open());
+    assert!(played.borrow().is_empty() && folder.get() == 0 && deleted.borrow().is_empty());
+    // Escape closes and focus is back on Delete: Enter opens the dialog again
+    key(&f.win, Key::Escape);
+    f.shot();
+    assert!(!f.ui.get_confirm_open());
+    key(&f.win, "\n");
+    f.shot();
+    assert!(f.ui.get_confirm_open(), "focus did not return to the Delete button");
+}
+
+#[test]
+fn delete_disabled_while_moving_to_recycle_bin() {
+    let f = Fixture::new(true);
+    f.ui.set_videos(rows(&["a.mp4", "b.mp4"]));
+    let deleted = counter(|cb| f.ui.on_delete_video(move |i, n| cb((i, n.to_string()))));
+    f.ui.set_deleting_name("b.mp4".into());
+    f.click_row(1);
+    assert!(!f.ui.get_vid_delete_enabled());
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(!f.ui.get_confirm_open());
+    let d = f.ui.get_vid_delete_at();
+    hover(&f.win, d.x, d.y);
+    f.shot();
+    assert_eq!(f.tip(), (true, "Moving to the Recycle Bin…".to_string()));
+    // another file is not affected; and once the worker is done the button is back
+    f.click_row(0);
+    assert!(f.ui.get_vid_delete_enabled());
+    f.ui.set_deleting_name("".into());
+    f.click_row(1);
+    assert!(f.ui.get_vid_delete_enabled());
+    assert!(deleted.borrow().is_empty());
 }

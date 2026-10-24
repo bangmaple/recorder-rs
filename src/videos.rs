@@ -102,11 +102,6 @@ pub fn details_badges(i: &MediaInfo) -> Vec<String> {
     v
 }
 
-/// A probe result may only be shown while its file is still the selected one.
-pub fn keep_result(selected: Option<&Path>, done: &Path) -> bool {
-    selected == Some(done)
-}
-
 /// Probes `path` on a worker thread and calls `done(path, badges)` there; `None` when the probe failed (no badges shown).
 pub fn probe_badges_async(path: PathBuf, done: impl FnOnce(PathBuf, Option<Vec<String>>) + Send + 'static) {
     // a failed spawn drops `done`: the details just stay empty
@@ -274,14 +269,5 @@ mod tests {
     fn row_strings_come_from_the_formatters() {
         let e = VideoEntry { path: PathBuf::from("C:/v/a.mp4"), name: "a.mp4".into(), size_bytes: 2048, modified: SystemTime::UNIX_EPOCH };
         assert_eq!(row_strings(&e), ("a.mp4".to_string(), "2.0 KB".to_string(), format_date(SystemTime::UNIX_EPOCH)));
-    }
-
-    #[test]
-    fn late_probe_result_is_ignored_after_selection_change() {
-        let a = PathBuf::from("a.mp4");
-        let b = PathBuf::from("b.mp4");
-        assert!(keep_result(Some(&a), &a));
-        assert!(!keep_result(Some(&b), &a), "result for a must not show while b is selected");
-        assert!(!keep_result(None, &a), "result must not show with nothing selected");
     }
 }

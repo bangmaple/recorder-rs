@@ -31,9 +31,9 @@ export component ConfirmDialog inherits Rectangle {
         key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.cancelled();
-                return accept;
             }
-            return reject;
+            // modal: no key (Tab, Enter, arrows) may reach the controls behind the backdrop
+            return accept;
         }
     }
     Rectangle {
