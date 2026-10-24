@@ -166,4 +166,29 @@ mod win_tests {
         let _ = s.windows();
         assert!(mean_luma_of_window(0).is_none());
     }
+
+    fn r(l: i32, t: i32, rt: i32, b: i32) -> Rect {
+        Rect { left: l, top: t, right: rt, bottom: b }
+    }
+
+    #[test]
+    fn visible_part_is_the_intersection_or_none() {
+        let screen = r(-1920, 0, 1920, 1080);
+        assert_eq!(visible_part(r(100, 100, 300, 300), screen), Some(r(100, 100, 300, 300)));
+        assert_eq!(visible_part(r(1800, 1000, 2200, 1400), screen), Some(r(1800, 1000, 1920, 1080)));
+        assert_eq!(visible_part(r(-2100, -50, -1800, 200), screen), Some(r(-1920, 0, -1800, 200)));
+        assert_eq!(visible_part(r(-1500, 10, -1400, 90), screen), Some(r(-1500, 10, -1400, 90)));
+        assert_eq!(visible_part(r(3000, 0, 3200, 100), screen), None);
+        assert_eq!(visible_part(r(-32000, -32000, -31840, -31970), screen), None);
+        assert_eq!(visible_part(r(1920, 0, 2000, 50), screen), None);
+        assert_eq!(visible_part(r(0, 1080, 50, 1200), screen), None);
+        assert_eq!(visible_part(r(-2000, 5, -1920, 50), screen), None);
+        assert_eq!(visible_part(r(5, 5, 5, 50), screen), None);
+        assert_eq!(visible_part(r(5, 5, 50, 5), screen), None);
+    }
+
+    #[test]
+    fn scan_plan_reads_root_without_container_and_nonpackaged_whole() {
+        assert_eq!(scan_plan(), [("", true), ("NonPackaged", false)]);
+    }
 }

@@ -1,6 +1,7 @@
 use super::{MicUser, Proc, Sources, Win};
 use windows::core::{BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Registry::*;
@@ -18,6 +19,23 @@ pub fn consent_in_use(start: Option<u64>, stop: Option<u64>) -> bool {
 
 pub fn is_app_key(name: &str) -> bool {
     !name.is_empty() && name != "NonPackaged"
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+pub fn visible_part(win: Rect, screen: Rect) -> Option<Rect> {
+    let r = Rect { left: win.left.max(screen.left), top: win.top.max(screen.top), right: win.right.min(screen.right), bottom: win.bottom.min(screen.bottom) };
+    (r.right > r.left && r.bottom > r.top).then_some(r)
+}
+
+pub fn scan_plan() -> [(&'static str, bool); 2] {
+    [("", true), ("NonPackaged", false)]
 }
 
 pub fn exe_from_wide(w: &[u16]) -> String {
@@ -78,12 +96,15 @@ fn subkeys(k: &Key) -> Vec<String> {
 
 unsafe extern "system" fn collect(h: HWND, l: LPARAM) -> BOOL {
     let out = &mut *(l.0 as *mut Vec<Win>);
+    let owned = GetWindow(h, GW_OWNER).map(|o| !o.is_invalid()).unwrap_or(false);
+    if !IsWindowVisible(h).as_bool() || owned {
+        return BOOL(1);
+    }
     let mut title = [0u16; 512];
     let n = GetWindowTextW(h, &mut title).max(0) as usize;
     let mut pid = 0u32;
     GetWindowThreadProcessId(h, Some(&mut pid));
-    let owned = GetWindow(h, GW_OWNER).map(|o| !o.is_invalid()).unwrap_or(false);
-    out.extend(window_entry(IsWindowVisible(h).as_bool(), owned, &String::from_utf16_lossy(&title[..n]), pid, h.0 as isize));
+    out.extend(window_entry(true, false, &String::from_utf16_lossy(&title[..n]), pid, h.0 as isize));
     BOOL(1)
 }
 
@@ -91,21 +112,18 @@ pub struct WinSources;
 
 impl Sources for WinSources {
     fn mic_users(&self) -> Vec<MicUser> {
-        let Some(root) = open(HKEY_CURRENT_USER, CONSENT) else { return vec![] };
         let mut out = Vec::new();
-        let mut scan = |parent: &Key, skip_container: bool| {
-            for name in subkeys(parent) {
-                if !is_app_key(&name) && skip_container {
+        for (sub, skip_container) in scan_plan() {
+            let path = if sub.is_empty() { CONSENT.to_string() } else { format!(r"{CONSENT}\{sub}") };
+            let Some(parent) = open(HKEY_CURRENT_USER, &path) else { continue };
+            for name in subkeys(&parent) {
+                if skip_container && !is_app_key(&name) {
                     continue;
                 }
                 if let Some(k) = open(parent.0, &name) {
                     out.push(MicUser { key: name, in_use: consent_in_use(qword(&k, "LastUsedTimeStart"), qword(&k, "LastUsedTimeStop")) });
                 }
             }
-        };
-        scan(&root, true);
-        if let Some(np) = open(root.0, "NonPackaged") {
-            scan(&np, false);
         }
         out
     }
@@ -140,24 +158,43 @@ const H: i32 = 36;
 pub fn mean_luma_of_window(hwnd: isize) -> Option<f64> {
     unsafe {
         let h = HWND(hwnd as *mut _);
-        let mut r = RECT::default();
-        if IsIconic(h).as_bool() || GetWindowRect(h, &mut r).is_err() || r.right <= r.left || r.bottom <= r.top {
+        let mut wr = RECT::default();
+        if IsIconic(h).as_bool() || GetWindowRect(h, &mut wr).is_err() {
             return None;
         }
-        let screen = GetDC(None);
-        let dc = CreateCompatibleDC(Some(screen));
-        let bmp = CreateCompatibleBitmap(screen, W, H);
-        let old = SelectObject(dc, bmp.into());
-        SetStretchBltMode(dc, HALFTONE);
-        let ok = StretchBlt(dc, 0, 0, W, H, Some(screen), r.left, r.top, r.right - r.left, r.bottom - r.top, SRCCOPY).as_bool();
-        let mut bi = BITMAPINFO::default();
-        bi.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: W, biHeight: -H, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() };
-        let mut px = vec![0u8; (W * H * 4) as usize];
-        let got = ok && GetDIBits(dc, bmp, 0, H as u32, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS) != 0;
-        SelectObject(dc, old);
-        let _ = DeleteObject(bmp.into());
-        let _ = DeleteDC(dc);
-        ReleaseDC(None, screen);
-        if got { mean_luma_bgra(&px) } else { None }
+        let mut cloaked = 0u32;
+        if DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4).is_ok() && cloaked != 0 {
+            return None;
+        }
+        let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        let screen = Rect { left: x, top: y, right: x + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: y + GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+        let r = visible_part(Rect { left: wr.left, top: wr.top, right: wr.right, bottom: wr.bottom }, screen)?;
+        let sdc = GetDC(None);
+        if sdc.is_invalid() {
+            return None;
+        }
+        let dc = CreateCompatibleDC(Some(sdc));
+        let bmp = CreateCompatibleBitmap(sdc, W, H);
+        let mut res = None;
+        if !dc.is_invalid() && !bmp.is_invalid() {
+            let old = SelectObject(dc, bmp.into());
+            SetStretchBltMode(dc, HALFTONE);
+            let ok = StretchBlt(dc, 0, 0, W, H, Some(sdc), r.left, r.top, r.right - r.left, r.bottom - r.top, SRCCOPY).as_bool();
+            SelectObject(dc, old);
+            let mut bi = BITMAPINFO::default();
+            bi.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: W, biHeight: -H, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() };
+            let mut px = vec![0u8; (W * H * 4) as usize];
+            if ok && GetDIBits(dc, bmp, 0, H as u32, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS) != 0 {
+                res = mean_luma_bgra(&px);
+            }
+        }
+        if !bmp.is_invalid() {
+            let _ = DeleteObject(bmp.into());
+        }
+        if !dc.is_invalid() {
+            let _ = DeleteDC(dc);
+        }
+        ReleaseDC(None, sdc);
+        res
     }
 }
