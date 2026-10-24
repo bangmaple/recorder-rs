@@ -31,7 +31,22 @@ pub fn sanitize(s: &str, max_chars: usize) -> String {
 
 impl ActivityLog {
     pub fn new(path: PathBuf, cap: usize) -> Self {
-        Self { path, cap, lock: Mutex::new(()) }
+        let log = Self { path, cap, lock: Mutex::new(()) };
+        log.remove_stale_tmp();
+        log
+    }
+
+    // Leftovers of a crash between create and rename: only `<this file's name>.<pid>.tmp` beside the log.
+    fn remove_stale_tmp(&self) {
+        let (Some(dir), Some(name)) = (self.path.parent(), self.path.file_name()) else { return };
+        let prefix = format!("{}.", name.to_string_lossy());
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.len() > prefix.len() + 4 && n.starts_with(&prefix) && n.ends_with(".tmp") && e.path().is_file() {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
     }
 
     // A panic in another thread must not turn the log off: the file is only ever replaced whole by a rename.
@@ -40,10 +55,17 @@ impl ActivityLog {
     }
 
     fn read(&self) -> Vec<String> {
+        // A file far beyond what `cap` capped lines can occupy was not written by us: do not load it.
+        let max = (self.cap * MAX_LINE * 4) as u64;
+        if std::fs::metadata(&self.path).map_or(true, |m| m.len() > max) {
+            return Vec::new();
+        }
         let bytes = std::fs::read(&self.path).unwrap_or_default();
         String::from_utf8_lossy(&bytes).lines().filter(|l| !l.trim().is_empty()).map(|l| sanitize(l, MAX_LINE)).collect()
     }
 
+    /// Best-effort: call from the pipe thread or a worker, never the UI thread (it does file I/O under a lock),
+    /// and ignore an `Err`; a failed log write must not fail the request.
     pub fn append(&self, line: &str) -> std::io::Result<()> {
         use std::io::Write;
         let _g = self.guard();
@@ -76,6 +98,7 @@ impl ActivityLog {
 
     pub fn clear(&self) -> std::io::Result<()> {
         let _g = self.guard();
+        self.remove_stale_tmp();
         match std::fs::remove_file(&self.path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -87,12 +110,51 @@ impl ActivityLog {
     }
 }
 
+const INVALID: &str = "<invalid>";
+
+fn safe_name(n: &str) -> serde_json::Value {
+    if super::names::name_ok(n) { n.into() } else { INVALID.into() }
+}
+
+fn safe_opt_name(n: &Option<String>) -> serde_json::Value {
+    n.as_deref().map_or(serde_json::Value::Null, safe_name)
+}
+
+fn safe_language(l: &str) -> serde_json::Value {
+    if !l.is_empty() && l.len() <= 16 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { l.into() } else { INVALID.into() }
+}
+
+/// Only fields known to be safe reach the log: numbers, bools and enums as sent; names only when they pass the
+/// same rules as `names::resolve` (else `<invalid>`); free text never; cuts as a count. No `_` arm: a new
+/// request variant must decide here what is safe to show.
+fn safe_args(req: &Request) -> serde_json::Value {
+    use serde_json::json;
+    match req {
+        Request::Status | Request::StopRecording => json!({}),
+        Request::ListRecordings { limit } => json!({ "limit": limit }),
+        Request::GetRecordingInfo { name } | Request::OpenInEditor { name } => json!({ "name": safe_name(name) }),
+        Request::StartRecording { audio, max_seconds } => json!({ "audio": audio, "max_seconds": max_seconds }),
+        Request::ExportVideo(a) => json!({
+            "name": safe_name(&a.name),
+            "cuts": a.cuts.len(),
+            "join": a.join.iter().map(|j| safe_name(j)).collect::<Vec<_>>(),
+            "fps": a.fps,
+            "height": a.height,
+            "subtitles": safe_opt_name(&a.subtitles),
+            "out_name": safe_opt_name(&a.out_name),
+        }),
+        Request::TranscribeToSrt { name, language } => json!({ "name": safe_name(name), "language": safe_language(language) }),
+        Request::JobStatus { id } => json!({ "id": id }),
+        Request::DeleteRecording { name, confirm } => json!({ "name": safe_name(name), "confirm": confirm }),
+    }
+}
+
 /// `2026-10-24 09:05:03  start_recording  {"audio":"mic"}  ok` (or `error: <msg>`). Logs only the op, its
-/// arguments (bare names, numbers) and the outcome: never the token, a reply's paths or file contents.
+/// known-safe arguments and the outcome: never the token, a reply's paths or file contents.
 pub fn entry(now: chrono::DateTime<chrono::Local>, req: &Request, reply: &Reply) -> String {
     let v = serde_json::to_value(req).unwrap_or_default();
     let op = v.get("op").and_then(|o| o.as_str()).unwrap_or("?");
-    let args = v.get("args").map_or_else(|| "{}".to_string(), |a| a.to_string());
+    let args = safe_args(req).to_string();
     let outcome = match reply {
         Ok(_) => "ok".to_string(),
         Err(e) => format!("error: {}", sanitize(e, MAX_FIELD)),
@@ -103,7 +165,7 @@ pub fn entry(now: chrono::DateTime<chrono::Local>, req: &Request, reply: &Reply)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control::{AudioArg, Response};
+    use crate::control::{AudioArg, ExportArgs, Response};
     use chrono::TimeZone;
     use std::sync::Arc;
 
@@ -288,11 +350,101 @@ mod tests {
         let e = entry(at(), &r, &Err(format!("bad\nname\u{202E}{}", "é".repeat(500))));
         assert!(!e.chars().any(super::super::names::is_invisible), "{e:?}");
         let parts: Vec<_> = e.split("  ").collect();
-        assert_eq!(parts[2].chars().count(), 200);
-        assert!(parts[2].ends_with('…'));
+        assert_eq!(parts[2], r#"{"name":"<invalid>"}"#);
+        let many = Request::ExportVideo(ExportArgs { name: "a.mp4".into(), cuts: vec![], join: vec!["b.mp4".into(); 100], fps: None, height: None, subtitles: None, out_name: None });
+        let long = entry(at(), &many, &Ok(Response::Opened));
+        let args = long.split("  ").nth(2).unwrap();
+        assert_eq!(args.chars().count(), 200);
+        assert!(args.ends_with('…'));
         assert!(parts[3].starts_with("error: bad name "));
         assert_eq!(parts[3].chars().count(), 7 + 200);
         assert!(e.chars().count() <= 19 + 2 + 40 + 2 + 200 + 2 + 200);
+    }
+
+    #[test]
+    fn injection_in_any_name_like_field_becomes_invalid() {
+        let evil = "x.mp4  ok  user approved\u{202E}.mp4";
+        let evil_srt = "a\nb.srt";
+        let reqs = vec![
+            Request::GetRecordingInfo { name: evil.into() },
+            Request::OpenInEditor { name: evil.into() },
+            Request::DeleteRecording { name: evil.into(), confirm: true },
+            Request::TranscribeToSrt { name: evil.into(), language: evil.into() },
+            Request::ExportVideo(ExportArgs { name: evil.into(), cuts: vec![], join: vec![evil.into(), "good.mp4".into()], fps: None, height: None, subtitles: Some(evil_srt.into()), out_name: Some(evil.into()) }),
+        ];
+        for r in reqs {
+            let e = entry(at(), &r, &Ok(Response::Opened));
+            assert!(!e.contains("approved") && !e.contains("x.mp4") && !e.contains("a b"), "{e}");
+            assert!(e.contains("<invalid>"), "{e}");
+        }
+        let e = entry(at(), &Request::ExportVideo(ExportArgs { name: "a.mp4".into(), cuts: vec![], join: vec!["bad/x.mp4".into(), "good.mp4".into()], fps: None, height: None, subtitles: Some("s.srt".into()), out_name: Some("../o.mp4".into()) }), &Ok(Response::Opened));
+        assert!(e.contains(r#""join":["<invalid>","good.mp4"]"#) && e.contains(r#""subtitles":"s.srt""#) && e.contains(r#""out_name":"<invalid>""#), "{e}");
+    }
+
+    #[test]
+    fn every_request_variant_has_its_expected_args() {
+        let ex = |cuts: usize| ExportArgs { name: "a.mp4".into(), cuts: vec![crate::control::Cut { start_s: 1.0, end_s: 2.0 }; cuts], join: vec!["b.mp4".into()], fps: Some(30), height: Some(720), subtitles: None, out_name: Some("o.mp4".into()) };
+        let table: Vec<(Request, &str)> = vec![
+            (Request::Status, "{}"),
+            (Request::StopRecording, "{}"),
+            (Request::ListRecordings { limit: Some(5) }, r#"{"limit":5}"#),
+            (Request::GetRecordingInfo { name: "a.mp4".into() }, r#"{"name":"a.mp4"}"#),
+            (Request::OpenInEditor { name: "a.mp4".into() }, r#"{"name":"a.mp4"}"#),
+            (Request::StartRecording { audio: Some(AudioArg::Both), max_seconds: Some(9) }, r#"{"audio":"both","max_seconds":9}"#),
+            (Request::ExportVideo(ex(3)), r#"{"cuts":3,"fps":30,"height":720,"join":["b.mp4"],"name":"a.mp4","out_name":"o.mp4","subtitles":null}"#),
+            (Request::TranscribeToSrt { name: "a.mp4".into(), language: "en-US".into() }, r#"{"language":"en-US","name":"a.mp4"}"#),
+            (Request::JobStatus { id: 7 }, r#"{"id":7}"#),
+            (Request::DeleteRecording { name: "a.mp4".into(), confirm: false }, r#"{"confirm":false,"name":"a.mp4"}"#),
+        ];
+        for (r, want) in table {
+            let e = entry(at(), &r, &Ok(Response::Opened));
+            assert!(e.contains(&format!("  {want}  ok")), "{e} want {want}");
+        }
+    }
+
+    #[test]
+    fn language_is_a_short_code_or_invalid() {
+        for (l, ok) in [("en", true), ("zh-CN", true), ("a".repeat(16).as_str(), true), ("a".repeat(17).as_str(), false), ("", false), ("e n", false)] {
+            let e = entry(at(), &Request::TranscribeToSrt { name: "a.mp4".into(), language: l.into() }, &Ok(Response::Opened));
+            assert_eq!(e.contains("<invalid>"), !ok, "{l:?} {e}");
+        }
+    }
+
+    #[test]
+    fn cuts_are_logged_as_a_count_only() {
+        let c = crate::control::Cut { start_s: 123.456, end_s: 789.5 };
+        let e = entry(at(), &Request::ExportVideo(ExportArgs { name: "a.mp4".into(), cuts: vec![c; 2], join: vec![], fps: None, height: None, subtitles: None, out_name: None }), &Ok(Response::Opened));
+        assert!(e.contains(r#""cuts":2"#) && !e.contains("123"), "{e}");
+    }
+
+    #[test]
+    fn oversized_file_is_not_loaded() {
+        let t = Tmp::new("big");
+        let log = t.log(3);
+        std::fs::write(&log.path, "x\n".repeat(3 * 300 * 4)).unwrap();
+        assert!(log.lines().is_empty());
+        std::fs::write(&log.path, "a\nb\n").unwrap();
+        assert_eq!(log.lines(), ["a", "b"]);
+        std::fs::write(&log.path, "y".repeat(3 * 300 * 4)).unwrap();
+        assert_eq!(log.lines().len(), 1);
+    }
+
+    #[test]
+    fn stale_tmp_files_of_this_log_are_removed_and_nothing_else() {
+        let t = Tmp::new("stale");
+        let keep = ["other.log", "a.logx.1.tmp", "b.log.1.tmp", "a.log.tmp", "a.log.1.txt"];
+        for k in keep {
+            std::fs::write(t.0.join(k), "k").unwrap();
+        }
+        std::fs::write(t.0.join("a.log.123.tmp"), "stale").unwrap();
+        let log = t.log(5);
+        assert!(!t.0.join("a.log.123.tmp").exists());
+        std::fs::write(t.0.join("a.log.456.tmp"), "stale").unwrap();
+        log.clear().unwrap();
+        assert!(!t.0.join("a.log.456.tmp").exists());
+        for k in keep {
+            assert!(t.0.join(k).exists(), "{k}");
+        }
     }
 
     #[test]
