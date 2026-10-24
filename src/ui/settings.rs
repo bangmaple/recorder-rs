@@ -3,15 +3,28 @@
 use super::{dialogs, set_status};
 use crate::App;
 use slint::ComponentHandle;
+use recorder::meeting::MeetingApp;
 use recorder::settings::{AfterRecord, AudioSource, Codec, Engine, Quality, Settings};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const ENGINES: [Engine; 2] = [Engine::Ffmpeg, Engine::Native];
 const AUDIOS: [AudioSource; 4] = [AudioSource::None, AudioSource::System, AudioSource::Mic, AudioSource::Both];
 const CODECS: [Codec; 2] = [Codec::Hevc, Codec::H264];
 const AFTER_RECORDS: [AfterRecord; 3] = [AfterRecord::Editor, AfterRecord::Play, AfterRecord::Nothing];
 const QUALITIES: [Quality; 3] = [Quality::Small, Quality::Balanced, Quality::High];
+const MEETING_APPS: [MeetingApp; 3] = [MeetingApp::Teams, MeetingApp::Zoom, MeetingApp::Meet];
+
+/// Per-app Select index: 0 Ask me, 1 Start automatically, 2 Never. Never wins when a hand-edited file lists an app in both.
+fn choice_of(s: &Settings, app: MeetingApp) -> i32 {
+    if s.meeting_never.contains(&app) { 2 } else if s.meeting_auto.contains(&app) { 1 } else { 0 }
+}
+
+/// The two lists from the three per-app indices (Teams, Zoom, Meet): one choice per app, so they cannot overlap or repeat.
+fn lists_from(choices: [i32; 3]) -> (Vec<MeetingApp>, Vec<MeetingApp>) {
+    let with = |c: i32| MEETING_APPS.iter().zip(choices).filter(|(_, x)| *x == c).map(|(a, _)| *a).collect();
+    (with(1), with(2))
+}
 
 fn index_of<T: PartialEq>(all: &[T], v: &T) -> i32 {
     all.iter().position(|x| x == v).unwrap_or(0) as i32
@@ -29,11 +42,15 @@ fn apply_settings(ui: &App, s: &Settings) {
     ui.set_fps_index(if s.fps == 30 { 0 } else { 1 });
     ui.set_out_dir(s.output_dir.to_string_lossy().as_ref().into());
     ui.set_after_record_index(index_of(&AFTER_RECORDS, &s.after_record));
+    ui.set_meeting_detect(s.meeting_detect);
+    ui.set_meeting_teams_index(choice_of(s, MeetingApp::Teams));
+    ui.set_meeting_zoom_index(choice_of(s, MeetingApp::Zoom));
+    ui.set_meeting_meet_index(choice_of(s, MeetingApp::Meet));
+    ui.set_meeting_audio_only(s.meeting_app_audio_only);
 }
 
 pub fn read_settings(ui: &App) -> Settings {
-    // no controls for the meeting keys until the Meetings page: carry what is saved
-    let kept = SAVED.with(|s| s.borrow().clone());
+    let (meeting_auto, meeting_never) = lists_from([ui.get_meeting_teams_index(), ui.get_meeting_zoom_index(), ui.get_meeting_meet_index()]);
     Settings {
         engine: pick(&ENGINES, ui.get_engine_index()),
         audio: pick(&AUDIOS, ui.get_audio_index()),
@@ -42,11 +59,11 @@ pub fn read_settings(ui: &App) -> Settings {
         fps: if ui.get_fps_index() == 0 { 30 } else { 60 },
         output_dir: PathBuf::from(ui.get_out_dir().as_str()),
         after_record: pick(&AFTER_RECORDS, ui.get_after_record_index()),
-        meeting_detect: kept.meeting_detect,
-        meeting_auto: kept.meeting_auto,
-        meeting_app_audio_only: kept.meeting_app_audio_only,
-        meeting_never: kept.meeting_never,
-        meeting_notice_seen: kept.meeting_notice_seen,
+        meeting_detect: ui.get_meeting_detect(),
+        meeting_auto,
+        meeting_app_audio_only: ui.get_meeting_audio_only(),
+        meeting_never,
+        meeting_notice_seen: NOTICE_SEEN.with(Cell::get),
         loopback_pid: None,
     }
 }
@@ -62,6 +79,8 @@ fn summary_text(s: &Settings, size: Option<(u32, u32)>) -> String {
 }
 
 thread_local! {
+    /// The first-run notice was acknowledged (UI thread); it has no control, so it lives here instead of in the UI.
+    static NOTICE_SEEN: Cell<bool> = const { Cell::new(false) };
     /// What settings.json holds, as far as this process knows (UI thread).
     static SAVED: RefCell<Settings> = RefCell::new(Settings::default());
 }
@@ -69,7 +88,34 @@ thread_local! {
 /// Writes the live settings if they differ from what is saved. The output folder text is used by REC the moment
 /// it is typed but only committed on Enter or focus loss, so start and exit also call this.
 pub fn persist_settings(ui: &App) -> Result<bool, String> {
-    SAVED.with(|s| read_settings(ui).save_if_changed(&Settings::default_path(), &mut s.borrow_mut()))
+    persist_to(ui, &Settings::default_path())
+}
+
+fn persist_to(ui: &App, path: &Path) -> Result<bool, String> {
+    SAVED.with(|s| read_settings(ui).save_if_changed(path, &mut s.borrow_mut()))
+}
+
+/// Turning detection on for the first time opens the notice (once: OK marks it seen).
+fn maybe_show_notice(ui: &App) {
+    if ui.get_meeting_detect() && !NOTICE_SEEN.with(Cell::get) {
+        ui.set_meeting_notice_open(true);
+    }
+}
+
+fn notice_ok(ui: &App, path: &Path) {
+    NOTICE_SEEN.with(|n| n.set(true));
+    ui.set_meeting_notice_open(false);
+    if let Err(e) = persist_to(ui, path) {
+        set_status(ui, e);
+    }
+}
+
+fn settings_changed(ui: &App, display: Option<(u32, u32)>, path: &Path) {
+    refresh_summary(ui, display);
+    if let Err(e) = persist_to(ui, path) {
+        set_status(ui, e);
+    }
+    maybe_show_notice(ui);
 }
 
 fn refresh_summary(ui: &App, size: Option<(u32, u32)>) {
@@ -85,6 +131,7 @@ pub fn effective_dir(dir: PathBuf) -> PathBuf {
 pub fn load(ui: &App) -> Option<String> {
     let (loaded, load_report) = Settings::load_with_report(&Settings::default_path());
     SAVED.with(|s| *s.borrow_mut() = loaded.clone());
+    NOTICE_SEEN.with(|n| n.set(loaded.meeting_notice_seen));
     apply_settings(ui, &loaded);
     load_report
 }
@@ -96,10 +143,13 @@ pub fn wire(ui: &App, display: Option<(u32, u32)>) {
     let weak = ui.as_weak();
     ui.on_settings_changed(move || {
         if let Some(ui) = weak.upgrade() {
-            refresh_summary(&ui, display);
-            if let Err(e) = persist_settings(&ui) {
-                set_status(&ui, e);
-            }
+            settings_changed(&ui, display, &Settings::default_path());
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_meeting_notice_ok(move || {
+        if let Some(ui) = weak.upgrade() {
+            notice_ok(&ui, &Settings::default_path());
         }
     });
 }
@@ -211,25 +261,92 @@ mod tests {
         }
     }
 
+    fn temp_file(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("recorder-rs-ui-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("settings.json")
+    }
+
     #[test]
-    fn read_settings_carries_the_meeting_keys_and_never_the_loopback_pid() {
+    fn read_settings_takes_the_meeting_keys_from_the_controls_and_never_the_loopback_pid() {
         super::super::test_support::install_platform();
         let ui = App::new().expect("app");
-        let saved = Settings {
-            meeting_detect: true,
-            meeting_auto: vec![recorder::meeting::MeetingApp::Zoom],
-            meeting_app_audio_only: false,
-            meeting_never: vec![recorder::meeting::MeetingApp::Meet],
-            meeting_notice_seen: true,
-            loopback_pid: Some(9),
-            ..Settings::default()
-        };
-        SAVED.with(|s| *s.borrow_mut() = saved.clone());
+        ui.set_meeting_detect(true);
+        ui.set_meeting_audio_only(false);
+        ui.set_meeting_teams_index(2);
+        ui.set_meeting_zoom_index(1);
+        ui.set_meeting_meet_index(1);
+        NOTICE_SEEN.with(|n| n.set(true));
+        // a stale saved copy with other values must not win over the controls
+        SAVED.with(|s| *s.borrow_mut() = Settings { meeting_auto: vec![MeetingApp::Teams], loopback_pid: Some(9), ..Settings::default() });
         let read = read_settings(&ui);
         assert_eq!(
-            (read.meeting_detect, read.meeting_auto, read.meeting_app_audio_only, read.meeting_never, read.meeting_notice_seen, read.loopback_pid),
-            (true, saved.meeting_auto, false, saved.meeting_never, true, None)
+            (read.meeting_detect, read.meeting_auto, read.meeting_never, read.meeting_app_audio_only, read.meeting_notice_seen, read.loopback_pid),
+            (true, vec![MeetingApp::Zoom, MeetingApp::Meet], vec![MeetingApp::Teams], false, true, None)
         );
+    }
+
+    #[test]
+    fn an_app_is_never_in_both_lists_and_never_wins_on_load() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        let both = Settings {
+            meeting_auto: vec![MeetingApp::Zoom, MeetingApp::Teams],
+            meeting_never: vec![MeetingApp::Zoom],
+            ..Settings::default()
+        };
+        apply_settings(&ui, &both);
+        assert_eq!((ui.get_meeting_teams_index(), ui.get_meeting_zoom_index(), ui.get_meeting_meet_index()), (1, 2, 0));
+        let read = read_settings(&ui);
+        assert_eq!((read.meeting_auto, read.meeting_never), (vec![MeetingApp::Teams], vec![MeetingApp::Zoom]));
+        // switching an app from Start automatically to Never moves it, and back
+        ui.set_meeting_teams_index(2);
+        let read = read_settings(&ui);
+        assert_eq!((read.meeting_auto, read.meeting_never), (vec![], vec![MeetingApp::Teams, MeetingApp::Zoom]));
+    }
+
+    #[test]
+    fn autosave_keeps_what_the_meetings_page_changed() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        let path = temp_file("autosave");
+        apply_settings(&ui, &Settings::default());
+        SAVED.with(|s| *s.borrow_mut() = Settings::default());
+        ui.set_meeting_detect(true);
+        ui.set_meeting_zoom_index(1);
+        settings_changed(&ui, None, &path);
+        // a later change elsewhere (the toolbar mic toggle) saves the Meetings choices again, not a stale copy
+        ui.set_audio_index(2);
+        settings_changed(&ui, None, &path);
+        let saved = Settings::load_with_report(&path).0;
+        assert_eq!((saved.meeting_detect, saved.meeting_auto, saved.audio), (true, vec![MeetingApp::Zoom], AudioSource::Mic));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn first_time_notice_opens_once_and_ok_saves_it_seen() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        let path = temp_file("notice");
+        apply_settings(&ui, &Settings::default());
+        SAVED.with(|s| *s.borrow_mut() = Settings::default());
+        NOTICE_SEEN.with(|n| n.set(false));
+        settings_changed(&ui, None, &path);
+        assert!(!ui.get_meeting_notice_open(), "notice opened with detection off");
+        ui.set_meeting_detect(true);
+        settings_changed(&ui, None, &path);
+        assert!(ui.get_meeting_notice_open());
+        assert!(!Settings::load_with_report(&path).0.meeting_notice_seen);
+        notice_ok(&ui, &path);
+        assert!(!ui.get_meeting_notice_open());
+        assert!(Settings::load_with_report(&path).0.meeting_notice_seen, "OK did not save the notice as seen");
+        ui.set_meeting_detect(false);
+        settings_changed(&ui, None, &path);
+        ui.set_meeting_detect(true);
+        settings_changed(&ui, None, &path);
+        assert!(!ui.get_meeting_notice_open(), "notice came back after OK");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

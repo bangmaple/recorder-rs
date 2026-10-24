@@ -1,0 +1,153 @@
+import { ScrollView } from "std-widgets.slint";
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Select, SelectItem } from "../components/select.slint";
+import { Switch } from "../components/switch.slint";
+import { SettingRow } from "../components/setting-row.slint";
+import { NotYet } from "../components/not-yet.slint";
+import { PageTitle } from "page-title.slint";
+
+// Meetings: opt-in detection, one choice per app (0 Ask me, 1 Start automatically, 2 Never) and the audio scope.
+// Rust pushes the values; a user's edit is stored here first and announced once with `changed()` (never for pushes).
+// The page scrolls: at the minimum window size the notes and rows need more height than the page has.
+export component MeetingsPage inherits Rectangle {
+    in-out property <bool> detect;
+    in-out property <int> teams-index;
+    in-out property <int> zoom-index;
+    in-out property <int> meet-index;
+    in-out property <bool> audio-only;
+    in property <bool> locked;
+    in property <string> lock-text: "Locked while recording";
+    callback changed();
+
+    property <[SelectItem]> choices: [{ value: "ask", label: "Ask me" }, { value: "auto", label: "Start automatically" }, { value: "never", label: "Never" }];
+
+    // scrolls just enough to show a control that got keyboard focus (a visible one stays put; a pointer press never calls it)
+    function reveal(top: length, bottom: length) {
+        let view-top = sv.absolute-position.y;
+        let view-bottom = view-top + sv.visible-height;
+        let lowest = -max(0px, sv.content-height - sv.visible-height);
+        if (top < view-top) {
+            sv.content-y = clamp(sv.content-y + (view-top - top) + 4px, lowest, 0px);
+        } else if (bottom > view-bottom) {
+            sv.content-y = clamp(sv.content-y - (bottom - view-bottom) - 4px, lowest, 0px);
+        }
+    }
+
+    out property <Pt> detect-at: { x: detect-switch.absolute-position.x + 18px, y: detect-switch.absolute-position.y + detect-switch.height / 2 };
+    out property <bool> detect-enabled: detect-switch.enabled;
+    out property <Pt> teams-at: { x: teams.absolute-position.x + teams.width / 2, y: teams.absolute-position.y + 18px };
+    out property <Pt> zoom-at: { x: zoom.absolute-position.x + zoom.width / 2, y: zoom.absolute-position.y + 18px };
+    out property <Pt> meet-at: { x: meet.absolute-position.x + meet.width / 2, y: meet.absolute-position.y + 18px };
+    out property <Pt> audio-at: { x: audio-switch.absolute-position.x + 18px, y: audio-switch.absolute-position.y + audio-switch.height / 2 };
+    out property <bool> rows-enabled: teams.enabled && zoom.enabled && meet.enabled && audio-switch.enabled;
+    out property <bool> audio-focused: audio-switch.has-focus;
+    out property <length> view-bottom: sv.absolute-position.y + sv.visible-height;
+    out property <length> scroll-y: sv.content-y;
+    // bottom of the page area in window coordinates, for the minimum-size test (the content scrolls inside it)
+    out property <length> bottom: sv.absolute-position.y + sv.height;
+
+    sv := ScrollView {
+        horizontal-scrollbar-policy: always-off;
+        VerticalLayout {
+            alignment: start;
+            spacing: 12px;
+            padding-right: 12px;
+            PageTitle { text: "Meetings"; }
+            SettingRow {
+                label: "Detection";
+                HorizontalLayout {
+                    alignment: start;
+                    detect-switch := Switch {
+                        label: "Detect meetings";
+                        checked <=> root.detect;
+                        enabled: !root.locked;
+                        toggled(on) => { root.changed(); }
+                        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                        NotYet { active: root.locked; text: root.lock-text; }
+                    }
+                }
+            }
+            Text {
+                text: "Off by default. When on, the app only asks you; it never records on its own unless you choose Start automatically for an app below.";
+                wrap: word-wrap;
+                font-size: Tokens.typography-body-sm-size;
+                color: Tokens.color-muted-foreground;
+            }
+            SettingRow {
+                label: "Teams";
+                HorizontalLayout {
+                    alignment: start;
+                    teams := Select {
+                        items: root.choices;
+                        selected-index <=> root.teams-index;
+                        enabled: !root.locked && root.detect;
+                        bounds-top: root.absolute-position.y;
+                        bounds-bottom: root.absolute-position.y + root.height;
+                        changed(i) => { root.changed(); }
+                        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                        NotYet { active: root.locked; text: root.lock-text; }
+                    }
+                }
+            }
+            SettingRow {
+                label: "Zoom";
+                HorizontalLayout {
+                    alignment: start;
+                    zoom := Select {
+                        items: root.choices;
+                        selected-index <=> root.zoom-index;
+                        enabled: !root.locked && root.detect;
+                        bounds-top: root.absolute-position.y;
+                        bounds-bottom: root.absolute-position.y + root.height;
+                        changed(i) => { root.changed(); }
+                        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                        NotYet { active: root.locked; text: root.lock-text; }
+                    }
+                }
+            }
+            SettingRow {
+                label: "Google Meet";
+                HorizontalLayout {
+                    alignment: start;
+                    meet := Select {
+                        items: root.choices;
+                        selected-index <=> root.meet-index;
+                        enabled: !root.locked && root.detect;
+                        bounds-top: root.absolute-position.y;
+                        bounds-bottom: root.absolute-position.y + root.height;
+                        changed(i) => { root.changed(); }
+                        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                        NotYet { active: root.locked; text: root.lock-text; }
+                    }
+                }
+            }
+            SettingRow {
+                label: "Audio";
+                HorizontalLayout {
+                    alignment: start;
+                    audio-switch := Switch {
+                        label: "Record only the meeting app's audio";
+                        checked <=> root.audio-only;
+                        enabled: !root.locked && root.detect;
+                        toggled(on) => { root.changed(); }
+                        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                        NotYet { active: root.locked; text: root.lock-text; }
+                    }
+                }
+            }
+            Text {
+                text: "If the app's own audio cannot be captured, all system sound is recorded instead and the recording says so.";
+                wrap: word-wrap;
+                font-size: Tokens.typography-body-sm-size;
+                color: Tokens.color-muted-foreground;
+            }
+            Text {
+                text: "Privacy: everything stays on this PC. Detection reads whether the microphone is in use and the names of running programs; window titles are never stored.";
+                wrap: word-wrap;
+                font-size: Tokens.typography-body-sm-size;
+                color: Tokens.color-muted-foreground;
+            }
+        }
+    }
+}

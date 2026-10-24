@@ -13,6 +13,7 @@ import { GeneralPage } from "pages/general.slint";
 import { VideoPage } from "pages/video.slint";
 import { AudioPage } from "pages/audio.slint";
 import { AboutPage } from "pages/about.slint";
+import { MeetingsPage } from "pages/meetings.slint";
 import { EditorPage } from "pages/editor.slint";
 import { TimelineSeg } from "components/timeline.slint";
 import { ClipRow } from "components/clip-strip.slint";
@@ -37,6 +38,15 @@ export component App inherits Window {
     in-out property <int> fps-index;
     in-out property <string> out-dir;
     in-out property <int> after-record-index;
+    // Meetings page. Per-app index: 0 Ask me, 1 Start automatically, 2 Never. Rust pushes them; a user's edit is
+    // stored here first and announced once with `settings-changed()`. `meeting-notice-open` is set from Rust only.
+    in-out property <bool> meeting-detect;
+    in-out property <int> meeting-teams-index;
+    in-out property <int> meeting-zoom-index;
+    in-out property <int> meeting-meet-index;
+    in-out property <bool> meeting-audio-only: true;
+    in property <bool> meeting-notice-open;
+    callback meeting-notice-ok();
     in property <bool> recording;
     in property <bool> busy;
     in property <string> elapsed: "00:00:00";
@@ -45,7 +55,7 @@ export component App inherits Window {
     callback toggle-record();
     callback settings-changed();
 
-    // 0 Home, 1 General, 2 Video, 3 Audio, 4 Editor, 5 About
+    // 0 Home, 1 General, 2 Video, 3 Audio, 4 Editor, 5 About, 6 Meetings (listed after Audio)
     in-out property <int> page: 0;
     // 0 Get Started, 1 Videos, 2 Images, 3 Audios
     in-out property <int> home-tab: 0;
@@ -208,7 +218,19 @@ export component App inherits Window {
     out property <Pt> quality-at: video-page.quality-at;
     out property <Pt> fps-at: video-page.fps-at;
     out property <Pt> source-at: audio-page.source-at;
-    out property <length> page-bottom: root.page == 1 ? general-page.bottom : root.page == 2 ? video-page.bottom : root.page == 3 ? audio-page.bottom : about-page.bottom;
+    out property <length> page-bottom: root.page == 1 ? general-page.bottom : root.page == 2 ? video-page.bottom : root.page == 3 ? audio-page.bottom : root.page == 6 ? meetings-page.bottom : about-page.bottom;
+    out property <Pt> meeting-detect-at: meetings-page.detect-at;
+    out property <bool> meeting-detect-enabled: meetings-page.detect-enabled;
+    out property <Pt> meeting-teams-at: meetings-page.teams-at;
+    out property <Pt> meeting-zoom-at: meetings-page.zoom-at;
+    out property <Pt> meeting-meet-at: meetings-page.meet-at;
+    out property <Pt> meeting-audio-at: meetings-page.audio-at;
+    out property <bool> meeting-rows-enabled: meetings-page.rows-enabled;
+    out property <bool> meeting-audio-focused: meetings-page.audio-focused;
+    out property <length> meeting-view-bottom: meetings-page.view-bottom;
+    out property <length> meeting-scroll-y: meetings-page.scroll-y;
+    out property <Pt> meeting-notice-ok-at: meeting-notice.confirm-at;
+    out property <bool> meeting-notice-focused: meeting-notice.confirm-focused;
     out property <string> empty-text: videos-page.empty-text;
     out property <Pt> vid-play-at: videos-page.play-at;
     out property <Pt> vid-edit-at: videos-page.edit-at;
@@ -474,6 +496,7 @@ export component App inherits Window {
                 NavRow { icon: Icons.film; text: "Video"; selected: root.page == 2; enabled: !root.busy; clicked => { root.page = 2; } }
                 NavRow { icon: Icons.audio-lines; text: "Audio"; selected: root.page == 3; enabled: !root.busy; clicked => { root.page = 3; } }
                 editor := NavRow { icon: Icons.scissors; text: "Editor"; badge: "new"; selected: root.page == 4; enabled: !root.busy; clicked => { root.page = 4; } }
+                NavRow { icon: Icons.users; text: "Meetings"; selected: root.page == 6; enabled: !root.busy; clicked => { root.page = 6; } }
                 NavRow { icon: Icons.info; text: "About"; selected: root.page == 5; enabled: !root.busy; clicked => { root.page = 5; } }
             }
             Separator { orientation: SeparatorOrientation.vertical; }
@@ -522,6 +545,17 @@ export component App inherits Window {
                 audio-page := AudioPage {
                     visible: root.page == 3;
                     audio-index <=> root.audio-index;
+                    locked: root.settings-locked;
+                    lock-text: root.lock-text;
+                    changed => { root.settings-changed(); }
+                }
+                meetings-page := MeetingsPage {
+                    visible: root.page == 6;
+                    detect <=> root.meeting-detect;
+                    teams-index <=> root.meeting-teams-index;
+                    zoom-index <=> root.meeting-zoom-index;
+                    meet-index <=> root.meeting-meet-index;
+                    audio-only <=> root.meeting-audio-only;
                     locked: root.settings-locked;
                     lock-text: root.lock-text;
                     changed => { root.settings-changed(); }
@@ -610,6 +644,18 @@ export component App inherits Window {
         confirm-text: "Move to Recycle Bin";
         confirmed => { root.confirm-open = false; root.delete-video(root.confirm-index, root.confirm-name); videos-page.focus-delete(); }
         cancelled => { root.confirm-open = false; videos-page.focus-delete(); }
+    }
+
+    meeting-notice := ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        open: root.meeting-notice-open;
+        single: true;
+        title: "Meeting detection is on";
+        body: "Detection only asks you before anything is recorded. It reads whether the microphone is in use and the names of running programs and open window titles; titles are never stored. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling other participants that you are recording.";
+        confirm-text: "OK";
+        confirmed => { root.meeting-notice-ok(); }
+        cancelled => { root.meeting-notice-ok(); }
     }
 
     replace-confirm := ConfirmDialog {
