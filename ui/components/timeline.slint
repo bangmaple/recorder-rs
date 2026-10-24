@@ -22,6 +22,8 @@ export component Timeline inherits Rectangle {
     callback trim-segment(int, bool, float);
     // true from the first move of a press to its release: seek / trim-segment then come as a stream (a drag), not a click
     in-out property <bool> scrubbing: false;
+    // an export runs: the cut keys and the trim handles do nothing (seeking still works)
+    in property <bool> locked: false;
     // a press that moved was released
     callback scrub-end();
 
@@ -54,7 +56,7 @@ export component Timeline inherits Rectangle {
     }
     // 1 / 2 when `x` is within reach of the start / end edge of the part under the playhead (the nearer one), else 0
     pure function hit(x: length) -> int {
-        if (!root.handles-visible) { return 0; }
+        if (!root.handles-visible || root.locked) { return 0; }
         if (abs(x - root.start-x) <= root.grab && abs(x - root.start-x) <= abs(x - root.end-x)) { return 1; }
         if (abs(x - root.end-x) <= root.grab) { return 2; }
         return 0;
@@ -146,7 +148,7 @@ export component Timeline inherits Rectangle {
                 root.scrubbing = true;
                 if (root.drag == 0) {
                     root.seek(root.frac(self.mouse-x));
-                } else {
+                } else if (!root.locked) {
                     root.trim-segment(root.drag-seg, root.drag == 1, root.frac(self.mouse-x));
                 }
             }
@@ -163,9 +165,9 @@ export component Timeline inherits Rectangle {
             if (event.text == Key.RightArrow) { root.step(event.modifiers.shift ? 1.0 : 0.1); return accept; }
             if (event.text == Key.Home) { root.seek(0.0); return accept; }
             if (event.text == Key.End) { root.seek(1.0); return accept; }
-            if (event.text == "s" || event.text == "S") { root.split(); return accept; }
+            if (event.text == "s" || event.text == "S") { if (!root.locked) { root.split(); } return accept; }
             if (event.text == Key.Delete || event.text == Key.Backspace) {
-                if (root.can-remove) { root.remove-segment(root.playhead-seg); }
+                if (root.can-remove && !root.locked) { root.remove-segment(root.playhead-seg); }
                 return accept;
             }
             return reject;

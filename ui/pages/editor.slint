@@ -11,7 +11,7 @@ import { OutputPanel, SubtitlesPanel } from "editor-output.slint";
 import { ScrollView } from "std-widgets.slint";
 
 // The Editor page. Left: preview, time readout, timeline, Split / Remove part / Undo cuts, the clip strip.
-// Right: the Adjustments, Output and Subtitles panels; the column scrolls. Bottom: the export row (a later step). Without a session
+// Right: the Adjustments, Output and Subtitles panels; the column scrolls. Bottom: the export bar. Without a session
 // (`editor-open` false) the page shows an empty state instead.
 export component EditorPage inherits Rectangle {
     in property <bool> editor-open;
@@ -28,8 +28,23 @@ export component EditorPage inherits Rectangle {
     in-out property <bool> compare-original;
     in-out property <bool> scrubbing;
     in-out property <Adj> adjust;
-    // true while an export runs: the adjustment, output and subtitle controls are locked (the export step drives it; false until then)
+    // true while an export runs (Rust sets it): every editing control is locked, Export is disabled, the bar shows progress
     in property <bool> exporting: false;
+    // a recording is running: Export is locked ("Locked while recording")
+    in property <bool> recording;
+    // the export bar: progress 0..1 and the stage line while exporting; afterwards the result line (`export-failed`: it is an
+    // error), a warning line, and the Show in Videos link when a finished file is known. `export-blocked`: the session
+    // cannot be exported (the reason is the result line)
+    in property <float> export-progress;
+    in property <string> export-stage;
+    in property <string> export-result;
+    in property <string> export-warning;
+    in property <bool> export-failed;
+    in property <bool> export-can-reveal;
+    in property <bool> export-blocked;
+    callback start-export();
+    callback cancel-export();
+    callback reveal-export();
     callback adjust-changed();
     callback reset-adjust(string);
     // the Output card (indices as in the Select rows, see editor-output.slint) and the Subtitles card; Rust pushes the
@@ -97,6 +112,27 @@ export component EditorPage inherits Rectangle {
     out property <Pt> note-br: preview.note-br;
     out property <length> note-height: preview.note-height;
     out property <bool> export-enabled: export-btn.enabled;
+    out property <bool> export-progress-visible: progress-area.visible;
+    out property <length> export-progress-width: fill.width;
+    out property <length> export-progress-track: track-bar.width;
+    out property <string> export-stage-text: stage-text.text;
+    out property <string> export-result-text: result-text.text;
+    out property <bool> export-result-visible: result-area.visible;
+    out property <string> export-warning-text: warning-text.text;
+    out property <length> export-warning-height: warning-text.height;
+    out property <bool> export-cancel-visible: cancel-btn.visible;
+    out property <bool> export-reveal-visible: reveal-btn.visible;
+    out property <Pt> export-cancel-at: { x: cancel-btn.absolute-position.x + cancel-btn.width / 2, y: cancel-btn.absolute-position.y + cancel-btn.height / 2 };
+    out property <Pt> export-reveal-at: { x: reveal-btn.absolute-position.x + reveal-btn.width / 2, y: reveal-btn.absolute-position.y + reveal-btn.height / 2 };
+    out property <length> export-bar-top: export-bar.absolute-position.y;
+    out property <length> export-bar-bottom: export-bar.absolute-position.y + export-bar.height;
+    out property <length> export-result-right: result-text.absolute-position.x + result-text.width;
+    out property <length> export-reveal-left: reveal-btn.absolute-position.x;
+    // a split/remove/undo press while exporting must not reach Rust: the same enabled flags the keyboard shares
+    out property <bool> split-enabled: split-btn.enabled;
+    out property <bool> remove-enabled: remove-btn.enabled;
+    out property <bool> undo-enabled: undo-btn.enabled;
+    out property <bool> strip-add-enabled: strip.add-enabled;
     out property <bool> handles-visible: timeline.handles-visible && body.visible;
     out property <length> track-left: timeline.track-left;
     out property <length> track-top: timeline.track-top;
@@ -243,6 +279,7 @@ export component EditorPage inherits Rectangle {
                         }
                     }
                     timeline := Timeline {
+                        locked: root.exporting;
                         segments: root.segments;
                         playhead: root.playhead;
                         playhead-seg: root.playhead-seg;
@@ -263,6 +300,7 @@ export component EditorPage inherits Rectangle {
                             size: ButtonSize.sm;
                             icon: root.compact ? root.no-icon : Icons.split;
                             text: "Split";
+                            enabled: !root.exporting;
                             clicked => { root.split(); }
                         }
                         remove-btn := Button {
@@ -270,7 +308,7 @@ export component EditorPage inherits Rectangle {
                             size: ButtonSize.sm;
                             icon: root.compact ? root.no-icon : Icons.scissors;
                             text: root.compact ? "Remove" : "Remove part";
-                            enabled: timeline.can-remove;
+                            enabled: timeline.can-remove && !root.exporting;
                             clicked => { root.remove-segment(root.playhead-seg); }
                         }
                         undo-btn := Button {
@@ -278,11 +316,12 @@ export component EditorPage inherits Rectangle {
                             size: ButtonSize.sm;
                             icon: root.compact ? root.no-icon : Icons.rotate-ccw;
                             text: root.compact ? "Undo" : "Undo cuts";
-                            enabled: timeline.is-cut;
+                            enabled: timeline.is-cut && !root.exporting;
                             clicked => { root.undo-cuts(); }
                         }
                     }
                     strip := ClipStrip {
+                        locked: root.exporting;
                         clips: root.clips;
                         selected <=> root.selected-clip;
                         add => { root.add-clips(); }
@@ -339,16 +378,104 @@ export component EditorPage inherits Rectangle {
                     }
                 }
             }
-            // the export row (progress, cancel and result line come with the export step)
-            HorizontalLayout {
-                alignment: end;
-                height: 36px;
-                export-btn := Button {
-                    icon: Icons.download;
-                    text: "Export";
-                    enabled: false;
-                    opacity: 0.4;
-                    NotYet { }
+            // the export bar: left the progress (while exporting) or the result with its warning, right the buttons
+            export-bar := HorizontalLayout {
+                spacing: 8px;
+                height: root.export-warning != "" ? 52px : 36px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    // while exporting: the stage line and a bar
+                    progress-area := Rectangle {
+                        visible: root.exporting;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            stage-text := Text {
+                                text: root.export-stage;
+                                overflow: elide;
+                                font-size: Tokens.typography-body-sm-size;
+                                font-weight: Tokens.typography-weight-medium;
+                                color: Tokens.color-foreground;
+                            }
+                            track-bar := Rectangle {
+                                height: 6px;
+                                border-radius: 3px;
+                                background: Tokens.color-surface-3;
+                                fill := Rectangle {
+                                    x: 0px;
+                                    width: parent.width * clamp(root.export-progress, 0.0, 1.0);
+                                    height: parent.height;
+                                    border-radius: 3px;
+                                    background: Tokens.color-info;
+                                }
+                            }
+                        }
+                    }
+                    // afterwards: the result (an error in the error colour) and the warning line
+                    result-area := Rectangle {
+                        visible: !root.exporting;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            result-text := Text {
+                                text: root.export-result;
+                                overflow: elide;
+                                font-size: Tokens.typography-body-sm-size;
+                                color: root.export-failed ? Tokens.color-destructive-text : Tokens.color-foreground;
+                            }
+                            warning-text := Text {
+                                visible: root.export-warning != "";
+                                // two lines at most; the tooltip below has the rest
+                                height: root.export-warning != "" ? min(self.preferred-height, 28px) : 0px;
+                                text: root.export-warning;
+                                wrap: word-wrap;
+                                overflow: elide;
+                                font-size: Tokens.typography-label-size;
+                                color: Tokens.color-destructive-text;
+                            }
+                        }
+                        NotYet {
+                            text: root.export-warning != "" ? root.export-result + "\n" + root.export-warning : root.export-result;
+                            active: result-text.preferred-width > result-text.width || warning-text.preferred-height > warning-text.height + 1px;
+                            mouse-cursor: default;
+                        }
+                    }
+                }
+                // the two optional buttons take no room while they are hidden
+                Rectangle {
+                    width: root.export-can-reveal && !root.exporting ? reveal-btn.width : 0px;
+                    reveal-btn := Button {
+                        visible: root.export-can-reveal && !root.exporting;
+                        y: (parent.height - self.height) / 2;
+                        variant: ButtonVariant.ghost;
+                        size: ButtonSize.sm;
+                        text: "Show in Videos";
+                        clicked => { root.reveal-export(); }
+                    }
+                }
+                Rectangle {
+                    width: root.exporting ? cancel-btn.width : 0px;
+                    cancel-btn := Button {
+                        visible: root.exporting;
+                        y: (parent.height - self.height) / 2;
+                        variant: ButtonVariant.outline;
+                        text: "Cancel";
+                        clicked => { root.cancel-export(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    export-btn := Button {
+                        icon: Icons.download;
+                        text: "Export";
+                        enabled: root.editor-open && !root.exporting && !root.recording && !root.export-blocked;
+                        clicked => { root.start-export(); }
+                        NotYet {
+                            text: "Locked while recording";
+                            active: root.recording && !root.exporting;
+                        }
+                    }
                 }
             }
         }

@@ -307,6 +307,13 @@ impl Rig {
         f.ui.on_download_model(move || l.borrow_mut().push("download-model".into()));
         let l = log.clone();
         f.ui.on_cancel_download(move || l.borrow_mut().push("cancel-download".into()));
+        // the export bar: the glue owns what these mean, here they are only logged
+        let l = log.clone();
+        f.ui.on_start_export(move || l.borrow_mut().push("start-export".into()));
+        let l = log.clone();
+        f.ui.on_cancel_export(move || l.borrow_mut().push("cancel-export".into()));
+        let l = log.clone();
+        f.ui.on_reveal_export(move || l.borrow_mut().push("reveal-export".into()));
         MODELS.with(|m| {
             let mut m = m.borrow_mut();
             m.dir = std::env::temp_dir().join("ui_editor_no_models");
@@ -445,7 +452,7 @@ fn page_shows_empty_state_or_editor_by_editor_open() {
     assert!(!f.ui.get_ed_empty_visible());
     assert!(f.ui.get_ed_preview_placeholder(), "no image yet: the placeholder shows");
     assert_eq!(f.ui.get_ed_preview_text().as_str(), "No preview yet");
-    assert!(!f.ui.get_ed_export_enabled(), "Export lands in a later step");
+    assert!(f.ui.get_ed_export_enabled(), "a session that can be exported has a live Export button");
     f.ui.set_preview_image(slint::Image::from_rgb8(slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(4, 4)));
     f.shot();
     assert!(!f.ui.get_ed_preview_placeholder());
@@ -2199,6 +2206,217 @@ fn render_output_panel_light_dark() {
             r.click_ctl(LANG);
             r.f.shot().save_png(&format!("editor-subtitles-list{suffix}-{name}"));
             let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+// ---- the export bar (Task 7) ----
+
+impl Rig {
+    /// The export bar's state as the glue pushes it.
+    fn bar(&self, exporting: bool, progress: f32, stage: &str, result: &str, warning: &str, failed: bool, reveal: bool) {
+        let ui = &self.f.ui;
+        ui.set_exporting(exporting);
+        ui.set_export_progress(progress);
+        ui.set_export_stage(stage.into());
+        ui.set_export_result(result.into());
+        ui.set_export_warning(warning.into());
+        ui.set_export_failed(failed);
+        ui.set_export_can_reveal(reveal);
+        self.f.shot();
+    }
+}
+
+#[test]
+fn export_button_states_and_callbacks() {
+    let r = Rig::new(true, W, H, &[("C:/v/a.mp4", 10.0)]);
+    let f = &r.f;
+    f.shot();
+    // idle: Export answers, nothing else of the bar shows
+    assert!(f.ui.get_ed_export_enabled());
+    assert!(!f.ui.get_ed_export_progress_visible() && !f.ui.get_ed_export_cancel_visible() && !f.ui.get_ed_export_reveal_visible());
+    f.click_at(f.ui.get_ed_export_at());
+    assert_eq!(r.take_log(), ["start-export"]);
+    // a recording runs: disabled, no click gets through, the tooltip says why
+    f.ui.set_recording(true);
+    f.shot();
+    assert!(!f.ui.get_ed_export_enabled());
+    f.click_at(f.ui.get_ed_export_at());
+    assert!(r.log().is_empty(), "{:?}", r.log());
+    let p = f.ui.get_ed_export_at();
+    hover(&f.win, p.x, p.y);
+    f.shot();
+    assert_eq!(f.tip(), (true, "Locked while recording".to_string()));
+    hover(&f.win, 1.0, 1.0);
+    f.shot();
+    f.ui.set_recording(false);
+    f.shot();
+    // the session cannot be exported: disabled, and no tooltip claiming a recording
+    f.ui.set_export_blocked(true);
+    f.shot();
+    assert!(!f.ui.get_ed_export_enabled());
+    f.click_at(f.ui.get_ed_export_at());
+    hover(&f.win, p.x, p.y);
+    f.shot();
+    assert!(r.log().is_empty() && !f.tip().0, "{:?} {:?}", r.log(), f.tip());
+    hover(&f.win, 1.0, 1.0);
+    f.ui.set_export_blocked(false);
+    f.shot();
+    assert!(f.ui.get_ed_export_enabled());
+    // no session: nothing to export
+    f.ui.set_editor_open(false);
+    f.shot();
+    assert!(!f.ui.get_ed_export_enabled());
+    f.ui.set_editor_open(true);
+    // exporting: Export is off (also while a recording starts), the bar shows progress and Cancel
+    r.bar(true, 0.42, "Exporting 42 %", "", "", false, false);
+    assert!(!f.ui.get_ed_export_enabled());
+    assert!(f.ui.get_ed_export_progress_visible() && f.ui.get_ed_export_cancel_visible() && !f.ui.get_ed_export_result_visible());
+    assert_eq!(f.ui.get_ed_export_stage_text().as_str(), "Exporting 42 %");
+    let (fill, track) = (f.ui.get_ed_export_progress_width(), f.ui.get_ed_export_progress_track());
+    assert!(track > 100.0 && (fill / track - 0.42).abs() < 0.01, "fill {fill} of {track}");
+    f.click_at(f.ui.get_ed_export_at());
+    assert!(r.log().is_empty(), "Export while exporting: {:?}", r.log());
+    f.click_at(f.ui.get_ed_export_cancel_at());
+    assert_eq!(r.take_log(), ["cancel-export"]);
+    for (p, want) in [(0.0, 0.0), (1.0, 1.0), (7.0, 1.0), (-1.0, 0.0)] {
+        r.bar(true, p, "Exporting", "", "", false, false);
+        let (fill, track) = (f.ui.get_ed_export_progress_width(), f.ui.get_ed_export_progress_track());
+        assert!((fill / track - want).abs() < 0.01, "progress {p}: fill {fill} of {track}");
+    }
+    f.ui.set_recording(true);
+    f.shot();
+    assert!(!f.ui.get_ed_export_enabled());
+    f.ui.set_recording(false);
+    // done: the result, the link; Cancel is gone
+    r.bar(false, 0.0, "", "Saved C:/v/a_edited.mp4 (12.3 MB)", "", false, true);
+    assert!(f.ui.get_ed_export_result_visible() && f.ui.get_ed_export_reveal_visible() && !f.ui.get_ed_export_cancel_visible() && !f.ui.get_ed_export_progress_visible());
+    assert_eq!(f.ui.get_ed_export_result_text().as_str(), "Saved C:/v/a_edited.mp4 (12.3 MB)");
+    assert!(f.ui.get_ed_export_enabled(), "a finished export can be followed by another");
+    f.click_at(f.ui.get_ed_export_reveal_at());
+    assert_eq!(r.take_log(), ["reveal-export"]);
+    // an error is not a link
+    r.bar(false, 0.0, "", "ffmpeg exited with 1: boom", "", true, false);
+    assert!(!f.ui.get_ed_export_reveal_visible());
+}
+
+#[test]
+fn editing_controls_are_dead_while_exporting() {
+    let r = Rig::new(true, 1100, 600, &[("C:/v/a.mp4", 10.0), ("C:/v/b.mp4", 20.0)]);
+    let f = &r.f;
+    f.click_track(0.3);
+    f.click_at(f.ui.get_ed_split_at());
+    f.click_track(0.7);
+    f.click_at(f.ui.get_ed_split_at());
+    r.take_log();
+    assert!(f.ui.get_ed_split_enabled() && f.ui.get_ed_remove_enabled() && f.ui.get_ed_undo_enabled() && f.ui.get_ed_strip_add_enabled());
+    let (segs, clips) = (r.segs(), f.ui.get_clips().row_count());
+    assert_eq!((segs.len(), clips), (3, 2));
+    f.click_track(0.5); // the timeline has the focus
+    r.take_log();
+    r.bar(true, 0.1, "Exporting 10 %", "", "", false, false);
+    assert!(!f.ui.get_ed_split_enabled() && !f.ui.get_ed_remove_enabled() && !f.ui.get_ed_undo_enabled() && !f.ui.get_ed_strip_add_enabled());
+    // the buttons
+    for p in [f.ui.get_ed_split_at(), f.ui.get_ed_remove_at(), f.ui.get_ed_undo_at(), f.ui.get_ed_add_at()] {
+        f.click_at(p);
+    }
+    // the cards' own buttons
+    for p in [f.ui.invoke_ed_card_left_at(1), f.ui.invoke_ed_card_right_at(0), f.ui.invoke_ed_card_remove_at(0), f.ui.invoke_ed_card_remove_at(1)] {
+        f.click_at(p);
+    }
+    // the keys
+    for k in ["s", "S"] {
+        r.press(k);
+    }
+    r.press(Key::Delete);
+    r.press(Key::Backspace);
+    assert!(r.log().is_empty(), "an edit reached the session while exporting: {:?}", r.log());
+    // the trim handles: pressing on one only seeks
+    let part = r.segs()[1];
+    f.drag_track(part.0, &[part.0 + 0.05, part.0 + 0.1]);
+    let log = r.take_log();
+    assert!(!log.is_empty() && log.iter().all(|l| l.starts_with("seek ")), "{log:?}");
+    assert_eq!(r.segs(), segs, "a handle moved while exporting");
+    // looking around still works: arrows, Home, selecting a clip
+    r.press(Key::RightArrow);
+    r.press(Key::Home);
+    assert_eq!(r.take_log(), ["step 0.1", "seek 0.000"]);
+    f.click_at(f.ui.invoke_ed_card_at(1));
+    assert_eq!(r.take_log(), ["select 1"]);
+    f.click_at(f.ui.invoke_ed_card_at(0)); // back to the cut clip
+    r.take_log();
+    // unlocked again: every one of them answers
+    r.bar(false, 0.0, "", "", "", false, false);
+    assert!(f.ui.get_ed_split_enabled() && f.ui.get_ed_undo_enabled() && f.ui.get_ed_strip_add_enabled());
+    f.click_at(f.ui.get_ed_add_at());
+    assert_eq!(r.take_log(), ["add"]);
+    f.click_at(f.ui.get_ed_undo_at());
+    assert_eq!(r.take_log(), ["undo"]);
+    f.click_at(f.ui.invoke_ed_card_remove_at(1));
+    assert_eq!(r.take_log(), ["remove-clip 1"]);
+    // a handle that is being dragged when the export starts stops moving at once
+    f.click_track(0.2);
+    r.take_log();
+    let end = r.segs()[0].1;
+    drag_steps(f, end, &[end - 0.1, end - 0.2, end - 0.3], |t| {
+        if (t - (end - 0.1)).abs() < 1e-6 {
+            f.ui.set_exporting(true); // the export starts in the middle of the drag
+        }
+    });
+    let trims = r.take_log().into_iter().filter(|l| l.starts_with("trim ")).count();
+    assert_eq!(trims, 1, "the handle kept moving after the export started");
+}
+
+#[test]
+fn render_export_bar_states() {
+    const LONG: &str = "ffmpeg exited with exit code: 1: [libx264 @ 000001] width not divisible by 2 (1281x721) | Error while opening encoder for output stream #0:0 - maybe incorrect parameters such as bit_rate, rate, width or height";
+    for (name, light) in [("light", true), ("dark", false)] {
+        for (w, h, suffix) in [(W, H, ""), (640, 480, "-640x480")] {
+            let r = Rig::new(light, w, h, &[("C:/Videos/2026-10-24 03-31-12.mp4", 12.5)]);
+            let mut shots: Vec<(&str, Shot)> = Vec::new();
+            let mut state = |tag: &'static str, r: &Rig| {
+                let shot = r.f.shot();
+                shot.save_png(&format!("editor-export-{tag}{suffix}-{name}"));
+                // the bar sits under the editor rows, inside the window, and its texts do not run into the buttons
+                let ui = &r.f.ui;
+                assert!(
+                    ui.get_ed_export_bar_bottom() <= h as f32 && ui.get_ed_export_bar_top() > ui.get_ed_add_at().y,
+                    "{tag}{suffix}: the bar is outside the window or on the clip strip"
+                );
+                assert!(ui.get_ed_export_at().x + 20.0 < w as f32 && ui.get_ed_export_at().y < h as f32, "{tag}{suffix}: Export is cut off");
+                if ui.get_ed_export_reveal_visible() {
+                    assert!(ui.get_ed_export_result_right() <= ui.get_ed_export_reveal_left(), "{tag}{suffix}: the result runs into Show in Videos");
+                }
+                shots.push((tag, shot));
+            };
+            state("idle", &r);
+            r.bar(true, 0.42, "Exporting 42 %", "", "", false, false);
+            state("exporting", &r);
+            r.bar(true, 0.5, "Transcribing\u{2026}", "", "", false, false);
+            state("transcribing", &r);
+            r.bar(true, 0.5, "Cancelling\u{2026}", "", "", false, false);
+            state("cancelling", &r);
+            r.bar(false, 0.0, "", "Saved C:/Videos/2026-10-24 03-31-12_edited.mp4 (12.3 MB)", "", false, true);
+            state("done", &r);
+            r.bar(
+                false,
+                0.0,
+                "",
+                "Saved C:/Videos/a-rather-long-recording-name-that-goes-on_edited.mp4 (1234.5 MB)",
+                "Could not delete the temporary file C:/Videos/2026-10-24 03-31-12_edited.part.mp4\nKept the version without subtitles: 2026-10-24 03-31-12_edited.mp4",
+                false,
+                true,
+            );
+            assert!(r.f.ui.get_ed_export_warning_height() > 0.0, "the warning has no room");
+            state("done-warning", &r);
+            r.bar(false, 0.0, "", LONG, "", true, false);
+            state("error", &r);
+            // every state looks different from the others (the Cancelling stage text differs from Transcribing)
+            for i in 0..shots.len() {
+                for j in i + 1..shots.len() {
+                    assert!(shots[i].1.rgba != shots[j].1.rgba, "{} and {} render alike", shots[i].0, shots[j].0);
+                }
+            }
         }
     }
 }

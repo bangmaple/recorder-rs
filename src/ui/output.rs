@@ -26,6 +26,9 @@ pub fn spawn_thread(job: Box<dyn FnOnce() + Send>) -> Result<(), String> {
 struct Running {
     choice: ModelChoice,
     cancel: Arc<AtomicBool>,
+    /// True until the worker has stopped (cleared by the worker itself, so it also works with no event loop left:
+    /// closing the app waits on it).
+    working: Arc<AtomicBool>,
 }
 
 struct State {
@@ -43,7 +46,8 @@ thread_local! {
     static TEST_DIR: RefCell<PathBuf> = RefCell::new(std::env::temp_dir().join("recorder-rs-test-no-models"));
 }
 
-fn model_folder() -> PathBuf {
+/// The folder the models live in (what Export looks at; a test folder under test).
+pub(super) fn model_folder() -> PathBuf {
     #[cfg(test)]
     {
         TEST_DIR.with(|d| d.borrow().clone())
@@ -64,6 +68,18 @@ pub fn recheck() {
     let dir = model_folder();
     let status = [ModelChoice::TinyEn, ModelChoice::BaseEn].map(|c| output_ui::model_status(&dir, c));
     STATE.with(|s| s.borrow_mut().status = status);
+}
+
+/// Tests look at this folder from now on (and the cached state is read from it).
+#[cfg(test)]
+pub(super) fn use_model_folder(dir: PathBuf) {
+    TEST_DIR.with(|d| *d.borrow_mut() = dir);
+    recheck();
+}
+
+/// The running download's `(cancel flag, still working flag)`, for closing the app.
+pub(super) fn download_job() -> Option<(Arc<AtomicBool>, Arc<AtomicBool>)> {
+    STATE.with(|s| s.borrow().running.as_ref().map(|r| (r.cancel.clone(), r.working.clone())))
 }
 
 /// What the two panels show for the session, from the model state kept here.
@@ -148,12 +164,13 @@ pub fn start_download(
     let choice = output_ui::model_from_index(ui.get_sub_model_index());
     recheck();
     let cancel = Arc::new(AtomicBool::new(false));
+    let working = Arc::new(AtomicBool::new(true));
     let begun = STATE.with(|s| {
         let mut s = s.borrow_mut();
         if s.running.is_some() || s.status[slot(choice)] != ModelStatus::Missing {
             return false;
         }
-        s.running = Some(Running { choice, cancel: cancel.clone() });
+        s.running = Some(Running { choice, cancel: cancel.clone(), working: working.clone() });
         s.error = None;
         true
     });
@@ -164,6 +181,7 @@ pub fn start_download(
     let job = Box::new(move || {
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| downloader(choice, &cancel)))
             .unwrap_or_else(|_| Err("the download stopped unexpectedly".to_string()));
+        working.store(false, Ordering::SeqCst);
         deliver(Finished { choice, cancelled: cancel.load(Ordering::SeqCst), result });
     });
     match spawn(job) {

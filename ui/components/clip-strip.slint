@@ -84,6 +84,9 @@ component ClipCard inherits Rectangle {
 export component ClipStrip inherits Rectangle {
     in property <[ClipRow]> clips;
     in-out property <int> selected;
+    // an export runs: clips cannot be added, removed or moved (selecting one still works)
+    in property <bool> locked: false;
+    out property <bool> add-enabled: add.enabled;
     callback add();
     callback remove(int);
     callback move(int, int);
@@ -121,9 +124,9 @@ export component ClipStrip inherits Rectangle {
                 name: clip.name;
                 duration: clip.duration;
                 selected: i == root.selected;
-                can-left: i > 0;
-                can-right: i < root.clips.length - 1;
-                can-remove: root.clips.length > 1;
+                can-left: i > 0 && !root.locked;
+                can-right: i < root.clips.length - 1 && !root.locked;
+                can-remove: root.clips.length > 1 && !root.locked;
                 select => { root.selected = i; root.select(i); }
                 move-left => { root.move(i, i - 1); }
                 move-right => { root.move(i, i + 1); }
@@ -137,6 +140,7 @@ export component ClipStrip inherits Rectangle {
                 size: ButtonSize.sm;
                 icon: Icons.plus;
                 text: "Add files";
+                enabled: !root.locked;
                 clicked => { root.add(); }
             }
         }

@@ -148,8 +148,22 @@ export component App inherits Window {
     callback output-changed();
     callback download-model();
     callback cancel-download();
-    // true while an export runs: the adjustment, output and subtitle controls are locked. Placeholder until the export step drives it.
+    // true while an export runs (Rust sets it with `set_exporting`): every editing control is locked and Export is disabled
     in property <bool> exporting: false;
+    // the export bar: progress 0..1 and the stage line while exporting; afterwards the result line (`export-failed`: an
+    // error), a warning line (a leftover temporary file, notes) and the Show in Videos link once a finished file is known.
+    // `export-blocked`: the session cannot be exported now, its reason is the result line
+    in property <float> export-progress;
+    in property <string> export-stage;
+    in property <string> export-result;
+    in property <string> export-warning;
+    in property <bool> export-failed;
+    in property <bool> export-can-reveal;
+    in property <bool> export-blocked;
+    callback start-export();
+    callback cancel-export();
+    // switches to Home > Videos, refreshes the list and selects the exported file
+    callback reveal-export();
     // true from the first move of a press on the timeline to its release: a drag, not a click
     in-out property <bool> scrubbing: false;
     // a drag on the timeline ended
@@ -233,6 +247,26 @@ export component App inherits Window {
     out property <Pt> ed-note-br: editor-page.note-br;
     out property <length> ed-note-height: editor-page.note-height;
     out property <bool> ed-export-enabled: editor-page.export-enabled;
+    out property <bool> ed-export-progress-visible: editor-page.export-progress-visible;
+    out property <length> ed-export-progress-width: editor-page.export-progress-width;
+    out property <length> ed-export-progress-track: editor-page.export-progress-track;
+    out property <string> ed-export-stage-text: editor-page.export-stage-text;
+    out property <string> ed-export-result-text: editor-page.export-result-text;
+    out property <bool> ed-export-result-visible: editor-page.export-result-visible;
+    out property <string> ed-export-warning-text: editor-page.export-warning-text;
+    out property <length> ed-export-warning-height: editor-page.export-warning-height;
+    out property <bool> ed-export-cancel-visible: editor-page.export-cancel-visible;
+    out property <bool> ed-export-reveal-visible: editor-page.export-reveal-visible;
+    out property <Pt> ed-export-cancel-at: editor-page.export-cancel-at;
+    out property <Pt> ed-export-reveal-at: editor-page.export-reveal-at;
+    out property <length> ed-export-bar-top: editor-page.export-bar-top;
+    out property <length> ed-export-bar-bottom: editor-page.export-bar-bottom;
+    out property <length> ed-export-result-right: editor-page.export-result-right;
+    out property <length> ed-export-reveal-left: editor-page.export-reveal-left;
+    out property <bool> ed-split-enabled: editor-page.split-enabled;
+    out property <bool> ed-remove-enabled: editor-page.remove-enabled;
+    out property <bool> ed-undo-enabled: editor-page.undo-enabled;
+    out property <bool> ed-strip-add-enabled: editor-page.strip-add-enabled;
     out property <bool> ed-handles-visible: editor-page.handles-visible;
     out property <length> ed-track-left: editor-page.track-left;
     out property <length> ed-track-top: editor-page.track-top;
@@ -508,6 +542,17 @@ export component App inherits Window {
                     scrub-end => { root.scrub-end(); }
                     adjust <=> root.adjust;
                     exporting: root.exporting;
+                    recording: root.recording;
+                    export-progress: root.export-progress;
+                    export-stage: root.export-stage;
+                    export-result: root.export-result;
+                    export-warning: root.export-warning;
+                    export-failed: root.export-failed;
+                    export-can-reveal: root.export-can-reveal;
+                    export-blocked: root.export-blocked;
+                    start-export => { root.start-export(); }
+                    cancel-export => { root.cancel-export(); }
+                    reveal-export => { root.reveal-export(); }
                     adjust-changed => { root.adjust-changed(); }
                     reset-adjust(name) => { root.reset-adjust(name); }
                     out-fps-index <=> root.out-fps-index;

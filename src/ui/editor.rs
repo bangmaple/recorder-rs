@@ -2,7 +2,7 @@
 //! properties from `view(&session)` after every operation. Probing a clip (ffprobe) runs on a worker; a result that
 //! arrives for a replaced session is dropped (see `recorder::editor::open::Loader`).
 
-use super::output;
+use super::{export, output};
 use super::preview::{self, Target};
 use super::settings::effective_dir;
 use super::{dialogs, set_status, status_generation};
@@ -63,6 +63,7 @@ fn refresh_with(ui: &App, drag: bool) {
         (e.session.as_ref().map(view), target, e.session.as_ref().map(|s| adj_of(&s.adjust)), e.segments.clone(), e.clips.clone())
     });
     preview::update(ui, target, drag);
+    export::sync(ui); // whether Export is possible follows the session too
     let Some(v) = v else {
         ui.set_editor_open(false);
         return;
@@ -191,6 +192,16 @@ fn apply_with(ui: &App, drag: bool, op: impl FnOnce(&mut Session)) {
 
 fn apply(ui: &App, op: impl FnOnce(&mut Session)) {
     apply_with(ui, false, op);
+}
+
+/// Editing is locked while an export runs: false (and the page shows the session as it is) when `ui` is exporting.
+/// Looking around (seek, select a clip) stays possible, it changes the view only.
+fn editing_allowed(ui: &App) -> bool {
+    if ui.get_exporting() {
+        refresh(ui);
+        return false;
+    }
+    true
 }
 
 fn index(i: i32, what: &str) -> Result<usize, String> {
@@ -392,7 +403,7 @@ pub fn wire_add_files(ui: &App, opener: dialogs::FilesOpener, spawn: dialogs::Sp
     let weak = ui.as_weak();
     ui.on_add_clips(move || {
         let Some(ui) = weak.upgrade() else { return };
-        if FILES_DIALOG_OPEN.with(Cell::get) {
+        if FILES_DIALOG_OPEN.with(Cell::get) || !editing_allowed(&ui) {
             return;
         }
         let start = effective_dir(PathBuf::from(ui.get_out_dir().as_str()));
@@ -426,6 +437,7 @@ pub fn wire(ui: &App) {
     });
     wire_add_files(ui, dialogs::native_files, dialogs::spawn_thread);
     output::wire(ui);
+    export::wire(ui);
     {
         let weak = ui.as_weak();
         ui.on_replace_edit_confirmed(move || {
@@ -450,24 +462,28 @@ pub fn wire(ui: &App) {
     // a press on the timeline seeks once (a click: its frame shows at once); moving on seeks in a stream (a drag)
     on!(on_seek, |ui, f| apply_with(&ui, ui.get_scrubbing(), |s| seek_fraction(s, f)));
     on!(on_step_playhead, |ui, d| apply_with(&ui, true, |s| step_playhead(s, f64::from(d)))); // auto-repeat is a stream
-    on!(on_split, |ui| edit(&ui, |s| s.split_at_playhead()));
-    on!(on_remove_segment, |ui, i| edit(&ui, |s| s.remove_segment(index(i, "part")?)));
-    on!(on_trim_segment, |ui, i, start, f| edit_with(&ui, true, |s| {
-        trim_to_fraction(s, index(i, "part")?, start, f);
-        Ok(())
-    }));
-    on!(on_undo_cuts, |ui| apply(&ui, Session::undo_cuts));
+    on!(on_split, |ui| if editing_allowed(&ui) { edit(&ui, |s| s.split_at_playhead()) });
+    on!(on_remove_segment, |ui, i| if editing_allowed(&ui) { edit(&ui, |s| s.remove_segment(index(i, "part")?)) });
+    on!(on_trim_segment, |ui, i, start, f| if editing_allowed(&ui) {
+        edit_with(&ui, true, |s| {
+            trim_to_fraction(s, index(i, "part")?, start, f);
+            Ok(())
+        })
+    });
+    on!(on_undo_cuts, |ui| if editing_allowed(&ui) { apply(&ui, Session::undo_cuts) });
     on!(on_adjust_changed, |ui| adjust_changed_with(&ui, schedule_render));
     on!(on_reset_adjust, |ui, name| reset_adjust_with(&ui, name.as_str(), schedule_render));
     on!(on_select_clip, |ui, i| edit(&ui, |s| {
         s.select(index(i, "clip")?);
         Ok(())
     }));
-    on!(on_remove_clip, |ui, i| edit(&ui, |s| s.remove_clip(index(i, "clip")?)));
-    on!(on_move_clip, |ui, a, b| edit(&ui, |s| {
-        s.move_clip(index(a, "clip")?, index(b, "clip")?);
-        Ok(())
-    }));
+    on!(on_remove_clip, |ui, i| if editing_allowed(&ui) { edit(&ui, |s| s.remove_clip(index(i, "clip")?)) });
+    on!(on_move_clip, |ui, a, b| if editing_allowed(&ui) {
+        edit(&ui, |s| {
+            s.move_clip(index(a, "clip")?, index(b, "clip")?);
+            Ok(())
+        })
+    });
 }
 
 #[cfg(test)]
@@ -500,6 +516,11 @@ pub(super) mod tests {
         let ticket = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
         landed(&ui, ticket, vec![(PathBuf::from("D:/v/a.mp4"), Ok(info(10.0)))]);
         ui
+    }
+
+    /// The session is gone (what closing it would do).
+    pub(in crate::ui) fn close_session() {
+        EDITOR.with(|e| e.borrow_mut().session = None);
     }
 
     fn texts(model: &VecModel<ClipRow>) -> Vec<String> {
