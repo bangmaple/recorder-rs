@@ -1,3 +1,4 @@
+use crate::meeting::MeetingApp;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -53,6 +54,22 @@ pub struct Settings {
     pub fps: u32,
     pub output_dir: PathBuf,
     pub after_record: AfterRecord,
+    pub meeting_detect: bool,
+    #[serde(deserialize_with = "lenient_apps")]
+    pub meeting_auto: Vec<MeetingApp>,
+    pub meeting_app_audio_only: bool,
+    #[serde(deserialize_with = "lenient_apps")]
+    pub meeting_never: Vec<MeetingApp>,
+    pub meeting_notice_seen: bool,
+    /// Set on the per-recording clone only, never saved.
+    #[serde(skip)]
+    pub loopback_pid: Option<u32>,
+}
+
+/// An app name from a newer version must not reset the whole file: keep the entries that parse.
+fn lenient_apps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<MeetingApp>, D::Error> {
+    let raw = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(raw.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
 impl Default for Settings {
@@ -65,6 +82,12 @@ impl Default for Settings {
             fps: 60,
             output_dir: std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Videos"),
             after_record: AfterRecord::Editor,
+            meeting_detect: false,
+            meeting_auto: Vec::new(),
+            meeting_app_audio_only: true,
+            meeting_never: Vec::new(),
+            meeting_notice_seen: false,
+            loopback_pid: None,
         }
     }
 }
@@ -206,9 +229,43 @@ mod tests {
             fps: 30,
             output_dir: PathBuf::from("D:\\Clips"),
             after_record: AfterRecord::Play,
+            meeting_detect: true,
+            meeting_auto: vec![MeetingApp::Zoom],
+            meeting_app_audio_only: false,
+            meeting_never: vec![MeetingApp::Meet, MeetingApp::Teams],
+            meeting_notice_seen: true,
+            loopback_pid: None,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn meeting_keys_default_and_old_files_load() {
+        let d = Settings::default();
+        assert_eq!((d.meeting_detect, d.meeting_app_audio_only, d.meeting_notice_seen), (false, true, false));
+        assert!(d.meeting_auto.is_empty() && d.meeting_never.is_empty());
+        let dir = temp_dir("meeting-keys");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"fps":30}"#).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!((s.fps, s.meeting_detect, s.meeting_app_audio_only, s.meeting_auto, s.meeting_never), (30, false, true, vec![], vec![]));
+        std::fs::write(&path, r#"{"fps":30,"meeting_auto":["zoom","bogus"],"meeting_never":["nope","teams"]}"#).unwrap();
+        let (s, msg) = Settings::load_with_report(&path);
+        assert_eq!((s.meeting_auto, s.meeting_never, s.fps, msg), (vec![MeetingApp::Zoom], vec![MeetingApp::Teams], 30, None));
+        assert!(!dir.join("settings.json.bad").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loopback_pid_is_never_saved() {
+        let dir = temp_dir("loopback-pid");
+        let path = dir.join("settings.json");
+        Settings { loopback_pid: Some(7), ..Settings::default() }.save(&path).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("loopback_pid"));
+        assert_eq!(Settings::load(&path).loopback_pid, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

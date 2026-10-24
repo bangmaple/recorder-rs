@@ -32,6 +32,8 @@ fn apply_settings(ui: &App, s: &Settings) {
 }
 
 pub fn read_settings(ui: &App) -> Settings {
+    // no controls for the meeting keys until the Meetings page: carry what is saved
+    let kept = SAVED.with(|s| s.borrow().clone());
     Settings {
         engine: pick(&ENGINES, ui.get_engine_index()),
         audio: pick(&AUDIOS, ui.get_audio_index()),
@@ -40,6 +42,12 @@ pub fn read_settings(ui: &App) -> Settings {
         fps: if ui.get_fps_index() == 0 { 30 } else { 60 },
         output_dir: PathBuf::from(ui.get_out_dir().as_str()),
         after_record: pick(&AFTER_RECORDS, ui.get_after_record_index()),
+        meeting_detect: kept.meeting_detect,
+        meeting_auto: kept.meeting_auto,
+        meeting_app_audio_only: kept.meeting_app_audio_only,
+        meeting_never: kept.meeting_never,
+        meeting_notice_seen: kept.meeting_notice_seen,
+        loopback_pid: None,
     }
 }
 
