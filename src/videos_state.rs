@@ -2,6 +2,7 @@
 //! acceptable, which probe results are still current. `src/main.rs` only applies the answers.
 use crate::videos::VideoEntry;
 use std::collections::HashSet;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -44,7 +45,7 @@ pub fn resolve_delete(
     index: i32,
     name: &str,
     active: Option<&Path>,
-    in_flight: Option<&Path>,
+    in_flight: &HashSet<PathBuf>,
     busy: bool,
 ) -> Result<VideoEntry, DeleteError> {
     if busy {
@@ -54,15 +55,26 @@ pub fn resolve_delete(
     if active == Some(e.path.as_path()) {
         return Err(DeleteError::Recording);
     }
-    if in_flight == Some(e.path.as_path()) {
+    if in_flight.contains(&e.path) {
         return Err(DeleteError::InFlight);
     }
     Ok(e.clone())
 }
 
-/// Row of `name` after a list change, for the open delete dialog; `None` when that file is gone (dialog closes).
-pub fn remap_dialog(entries: &[VideoEntry], name: &str) -> Option<usize> {
-    entries.iter().position(|e| e.name == name)
+/// Row of the dialog's file after a list change; `None` when that file is gone or was replaced (dialog closes).
+/// The file is found by name; when the previous list knew it, size and modified time must match too, so a file
+/// deleted and recreated under the same name within one scan is a different file, not the one the user confirmed.
+pub fn remap_dialog(old: &[VideoEntry], new: &[VideoEntry], name: &str) -> Option<usize> {
+    let before = old.iter().find(|e| e.name == name);
+    new.iter().position(|e| e.name == name && before.is_none_or(|b| b.size_bytes == e.size_bytes && b.modified == e.modified))
+}
+
+/// Status shown when the delete worker panicked.
+pub const DELETE_PANICKED: &str = "Move to the Recycle Bin failed unexpectedly";
+
+/// Runs the delete; a panic becomes an error, so the caller always gets a result and can clear its in-flight mark.
+pub fn guard_delete(op: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    catch_unwind(AssertUnwindSafe(op)).unwrap_or_else(|_| Err(DELETE_PANICKED.to_string()))
 }
 
 /// Identity of a probe: the file as it was when probed. The file being recorded keeps one identity
@@ -134,14 +146,14 @@ mod tests {
     #[test]
     fn resolve_delete_accepts_only_the_exact_row() {
         let l = vec![e("a.mp4", 1, 0), e("b.mp4", 2, 10)];
-        let ok = resolve_delete(&l, 1, "b.mp4", None, None, false).expect("matching row");
+        let ok = resolve_delete(&l, 1, "b.mp4", None, &HashSet::new(), false).expect("matching row");
         assert_eq!(ok.name, "b.mp4");
         // index points at another file now
-        assert_eq!(resolve_delete(&l, 0, "b.mp4", None, None, false), Err(DeleteError::Changed));
+        assert_eq!(resolve_delete(&l, 0, "b.mp4", None, &HashSet::new(), false), Err(DeleteError::Changed));
         // out of range, negative, gone
-        assert_eq!(resolve_delete(&l, 5, "b.mp4", None, None, false), Err(DeleteError::Changed));
-        assert_eq!(resolve_delete(&l, -1, "b.mp4", None, None, false), Err(DeleteError::Changed));
-        assert_eq!(resolve_delete(&l, 1, "gone.mp4", None, None, false), Err(DeleteError::Changed));
+        assert_eq!(resolve_delete(&l, 5, "b.mp4", None, &HashSet::new(), false), Err(DeleteError::Changed));
+        assert_eq!(resolve_delete(&l, -1, "b.mp4", None, &HashSet::new(), false), Err(DeleteError::Changed));
+        assert_eq!(resolve_delete(&l, 1, "gone.mp4", None, &HashSet::new(), false), Err(DeleteError::Changed));
     }
 
     #[test]
@@ -149,20 +161,54 @@ mod tests {
         let l = vec![e("a.mp4", 1, 0), e("b.mp4", 2, 10)];
         let a = l[0].path.clone();
         let b = l[1].path.clone();
-        assert_eq!(resolve_delete(&l, 0, "a.mp4", Some(&a), None, false), Err(DeleteError::Recording));
-        assert!(resolve_delete(&l, 1, "b.mp4", Some(&a), None, false).is_ok());
-        assert_eq!(resolve_delete(&l, 1, "b.mp4", None, None, true), Err(DeleteError::Busy));
-        assert_eq!(resolve_delete(&l, 1, "b.mp4", None, Some(&b), false), Err(DeleteError::InFlight));
-        assert!(resolve_delete(&l, 0, "a.mp4", None, Some(&b), false).is_ok(), "another file may be deleted meanwhile");
+        assert_eq!(resolve_delete(&l, 0, "a.mp4", Some(&a), &HashSet::new(), false), Err(DeleteError::Recording));
+        assert!(resolve_delete(&l, 1, "b.mp4", Some(&a), &HashSet::new(), false).is_ok());
+        assert_eq!(resolve_delete(&l, 1, "b.mp4", None, &HashSet::new(), true), Err(DeleteError::Busy));
+        assert_eq!(resolve_delete(&l, 1, "b.mp4", None, &HashSet::from([b.clone()]), false), Err(DeleteError::InFlight));
+        assert!(resolve_delete(&l, 0, "a.mp4", None, &HashSet::from([b.clone()]), false).is_ok(), "another file may be deleted meanwhile");
+    }
+
+    #[test]
+    fn resolve_delete_tracks_each_file_in_flight_separately() {
+        let l = vec![e("a.mp4", 1, 0), e("b.mp4", 2, 10)];
+        let mut in_flight = HashSet::from([l[0].path.clone(), l[1].path.clone()]);
+        assert_eq!(resolve_delete(&l, 0, "a.mp4", None, &in_flight, false), Err(DeleteError::InFlight));
+        assert_eq!(resolve_delete(&l, 1, "b.mp4", None, &in_flight, false), Err(DeleteError::InFlight));
+        // A finishes: only A is free again, B is still guarded
+        in_flight.remove(&l[0].path);
+        assert!(resolve_delete(&l, 0, "a.mp4", None, &in_flight, false).is_ok());
+        assert_eq!(resolve_delete(&l, 1, "b.mp4", None, &in_flight, false), Err(DeleteError::InFlight), "A's completion cleared B's guard");
     }
 
     #[test]
     fn dialog_follows_its_row_and_closes_only_when_it_is_gone() {
-        let l = vec![e("c.mp4", 3, 0), e("a.mp4", 1, 0), e("b.mp4", 2, 10)];
+        let old = vec![e("a.mp4", 1, 0), e("b.mp4", 2, 10)];
         // a row was added above: the dialog row moved from 0 to 1
-        assert_eq!(remap_dialog(&l, "a.mp4"), Some(1));
-        assert_eq!(remap_dialog(&l, "b.mp4"), Some(2));
-        assert_eq!(remap_dialog(&l[1..], "c.mp4"), None, "removed row closes the dialog");
+        let mut new = old.clone();
+        new.insert(0, e("c.mp4", 3, 0));
+        assert_eq!(remap_dialog(&old, &new, "a.mp4"), Some(1));
+        assert_eq!(remap_dialog(&old, &new, "b.mp4"), Some(2));
+        assert_eq!(remap_dialog(&new, &new[1..], "c.mp4"), None, "removed row closes the dialog");
+    }
+
+    #[test]
+    fn dialog_closes_when_the_same_name_is_a_different_file() {
+        let old = vec![e("a.mp4", 100, 50), e("b.mp4", 2, 10)];
+        // deleted and recreated between two scans: same name, other size or date
+        assert_eq!(remap_dialog(&old, &[e("a.mp4", 999, 50), e("b.mp4", 2, 10)], "a.mp4"), None, "different size");
+        assert_eq!(remap_dialog(&old, &[e("a.mp4", 100, 5), e("b.mp4", 2, 10)], "a.mp4"), None, "different date");
+        assert_eq!(remap_dialog(&old, &old.clone(), "a.mp4"), Some(0), "unchanged file stays");
+        // the dialog's file is unknown to the old list (nothing to compare with): the name alone decides
+        assert_eq!(remap_dialog(&[], &old, "b.mp4"), Some(1));
+    }
+
+    #[test]
+    fn a_panicking_delete_becomes_an_error_and_a_good_one_passes_through() {
+        assert_eq!(guard_delete(|| Ok(())), Ok(()));
+        assert_eq!(guard_delete(|| Err("nope".into())), Err("nope".to_string()));
+        let r = guard_delete(|| panic!("trash backend blew up"));
+        assert_eq!(r, Err(DELETE_PANICKED.to_string()));
+        assert_eq!(DELETE_PANICKED, "Move to the Recycle Bin failed unexpectedly");
     }
 
     #[test]

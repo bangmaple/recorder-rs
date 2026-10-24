@@ -65,8 +65,6 @@ export component App inherits Window {
     callback open-folder();
     // row index and file name captured when the dialog opened; Rust re-checks both against the current list
     callback delete-video(int, string);
-    // file being moved to the Recycle Bin ("" when none)
-    in property <string> deleting-name;
     callback sort-changed();
     // the selection changed, by the user or by Rust (details are probed off the UI thread)
     callback selection-changed(int);
@@ -78,7 +76,7 @@ export component App inherits Window {
     property <string> confirm-file: root.confirm-index >= 0 && root.confirm-index < root.videos.length ? root.videos[root.confirm-index].name : "";
     out property <string> confirm-message: root.confirm-file == "" ? "" : "Move \"" + root.confirm-file + "\" to the Recycle Bin?";
     // the dialog closes only when its own row is gone; row updates (a growing recording) leave it open
-    changed confirm-valid => { if (!root.confirm-valid) { root.confirm-open = false; } }
+    changed confirm-valid => { if (!root.confirm-valid) { root.confirm-open = false; videos-page.focus-delete(); } }
     changed selected-video => { root.selection-changed(root.selected-video); }
 
     // Only Screen / Fullscreen exist so far; the other modes are faded and cannot change these.
@@ -131,6 +129,7 @@ export component App inherits Window {
     out property <length> vid-card-bottom: confirm.card-bottom;
     out property <length> vid-message-right: confirm.message-right;
     out property <length> vid-message-height: confirm.message-height;
+    out property <length> vid-list-scroll: videos-page.list-scroll;
     out property <length> vid-list-left: videos-page.list-left;
     out property <length> vid-list-right: videos-page.list-right;
     out property <length> vid-list-top: videos-page.list-top;
@@ -295,7 +294,6 @@ export component App inherits Window {
                     sort-index <=> root.sort-index;
                     busy: root.busy;
                     recording-name: root.recording-name;
-                    deleting-name: root.deleting-name;
                     play => { root.play-video(root.selected-video); }
                     edit => { root.edit-video(root.selected-video); }
                     open-folder => { root.open-folder(); }

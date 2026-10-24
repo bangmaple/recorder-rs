@@ -58,7 +58,7 @@ impl Fixture {
 }
 
 fn row(name: &str) -> VideoRow {
-    VideoRow { name: name.into(), size: "1.0 MB".into(), date: "2026-10-24 03:31".into() }
+    VideoRow { name: name.into(), size: "1.0 MB".into(), date: "2026-10-24 03:31".into(), deleting: false }
 }
 
 fn rows(names: &[&str]) -> ModelRc<VideoRow> {
@@ -71,7 +71,7 @@ fn to_rows(entries: &[videos::VideoEntry]) -> ModelRc<VideoRow> {
         .iter()
         .map(|e| {
             let (name, size, date) = videos::row_strings(e);
-            VideoRow { name: name.into(), size: size.into(), date: date.into() }
+            VideoRow { name: name.into(), size: size.into(), date: date.into(), deleting: false }
         })
         .collect();
     ModelRc::new(VecModel::from(v))
@@ -431,7 +431,7 @@ fn videos_fit_at_minimum_size() {
 }
 
 fn changed_row(name: &str, size: &str) -> VideoRow {
-    VideoRow { name: name.into(), size: size.into(), date: "2026-10-24 03:35".into() }
+    VideoRow { name: name.into(), size: size.into(), date: "2026-10-24 03:35".into(), deleting: false }
 }
 
 #[test]
@@ -507,9 +507,17 @@ fn modal_swallows_keys_and_focus_returns_to_delete() {
 #[test]
 fn delete_disabled_while_moving_to_recycle_bin() {
     let f = Fixture::new(true);
-    f.ui.set_videos(rows(&["a.mp4", "b.mp4"]));
     let deleted = counter(|cb| f.ui.on_delete_video(move |i, n| cb((i, n.to_string()))));
-    f.ui.set_deleting_name("b.mp4".into());
+    // two deletes in flight at once: both files are guarded, others are not
+    let model = Rc::new(VecModel::from(vec![row("a.mp4"), row("b.mp4"), row("c.mp4")]));
+    f.ui.set_videos(ModelRc::from(model.clone()));
+    let flag = |i: usize, on: bool| {
+        let mut r = model.row_data(i).expect("row");
+        r.deleting = on;
+        model.set_row_data(i, r);
+    };
+    flag(1, true);
+    flag(2, true);
     f.click_row(1);
     assert!(!f.ui.get_vid_delete_enabled());
     f.click_at(f.ui.get_vid_delete_at());
@@ -518,12 +526,16 @@ fn delete_disabled_while_moving_to_recycle_bin() {
     hover(&f.win, d.x, d.y);
     f.shot();
     assert_eq!(f.tip(), (true, "Moving to the Recycle Bin…".to_string()));
-    // another file is not affected; and once the worker is done the button is back
+    f.click_row(2);
+    assert!(!f.ui.get_vid_delete_enabled(), "second in-flight file is not guarded");
+    // another file is not affected; B finishing frees only B, C stays guarded
     f.click_row(0);
     assert!(f.ui.get_vid_delete_enabled());
-    f.ui.set_deleting_name("".into());
+    flag(1, false);
     f.click_row(1);
     assert!(f.ui.get_vid_delete_enabled());
+    f.click_row(2);
+    assert!(!f.ui.get_vid_delete_enabled(), "B's completion cleared C's guard");
     assert!(deleted.borrow().is_empty());
 }
 
@@ -597,4 +609,204 @@ fn long_file_name_stays_on_one_line_inside_the_dialog_card() {
             }
         }
     }
+}
+
+fn entry(name: &str, size: u64) -> videos::VideoEntry {
+    videos::VideoEntry { path: PathBuf::from(format!("C:/v/{name}")), name: name.into(), size_bytes: size, modified: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000) }
+}
+
+/// What `apply_scan` in src/main.rs does when the list changes under an open dialog.
+fn apply_scan_like(f: &Fixture, model: &VecModel<VideoRow>, old: &[videos::VideoEntry], new: &[videos::VideoEntry]) {
+    let dialog = f.ui.get_confirm_open().then(|| recorder::videos_state::remap_dialog(old, new, f.ui.get_confirm_name().as_str()));
+    model.set_vec(new.iter().map(|e| row(&e.name)).collect::<Vec<_>>());
+    if let Some(i) = dialog {
+        f.ui.set_confirm_index(i.map_or(-1, |i| i as i32));
+    }
+}
+
+#[test]
+fn row_added_above_keeps_the_dialog_on_the_same_file() {
+    let f = Fixture::new(true);
+    let old = vec![entry("a.mp4", 1), entry("b.mp4", 2), entry("c.mp4", 3)];
+    let model = Rc::new(VecModel::from(old.iter().map(|e| row(&e.name)).collect::<Vec<_>>()));
+    f.ui.set_videos(ModelRc::from(model.clone()));
+    let deleted = counter(|cb| f.ui.on_delete_video(move |i, n| cb((i, n.to_string()))));
+    f.click_row(1);
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(f.ui.get_confirm_open());
+
+    // a new recording appears at the top: b.mp4 moves from row 1 to row 2
+    let mut new = old.clone();
+    new.insert(0, entry("z.mp4", 9));
+    apply_scan_like(&f, &model, &old, &new);
+    f.ui.set_selected_video(2); // the selection follows its file, as `select_path` does
+    f.shot();
+    assert!(f.ui.get_confirm_open(), "dialog closed when a row was added above it");
+    assert_eq!((f.ui.get_confirm_index(), f.ui.get_confirm_message().to_string()), (2, r#"Move "b.mp4" to the Recycle Bin?"#.to_string()));
+    f.click_at(f.ui.get_vid_confirm_at());
+    assert_eq!(*deleted.borrow(), [(2, "b.mp4".to_string())], "confirm must delete b.mp4 at its new row");
+}
+
+#[test]
+fn same_name_recreated_in_one_scan_closes_the_dialog() {
+    let f = Fixture::new(true);
+    let old = vec![entry("a.mp4", 1), entry("b.mp4", 2)];
+    let model = Rc::new(VecModel::from(old.iter().map(|e| row(&e.name)).collect::<Vec<_>>()));
+    f.ui.set_videos(ModelRc::from(model.clone()));
+    let deleted = counter(|cb| f.ui.on_delete_video(move |i, n| cb((i, n.to_string()))));
+    f.click_row(1);
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(f.ui.get_confirm_open());
+    // b.mp4 was deleted and recorded again between two scans: same name, same row, other size
+    apply_scan_like(&f, &model, &old, &[entry("a.mp4", 1), entry("b.mp4", 5000)]);
+    f.shot();
+    assert!(!f.ui.get_confirm_open(), "dialog stayed open on a file that was replaced");
+    assert!(deleted.borrow().is_empty());
+}
+
+#[test]
+fn dialog_closed_by_a_vanished_row_hands_focus_back_to_delete() {
+    let f = Fixture::new(true);
+    f.ui.set_videos(rows(&["a.mp4", "b.mp4", "c.mp4"]));
+    let _deleted = counter(|cb| f.ui.on_delete_video(move |i, n| cb((i, n.to_string()))));
+    f.click_row(1);
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(f.ui.get_confirm_open());
+    // b.mp4 disappears in a rescan: the dialog closes by itself; the selection is c.mp4 now
+    f.ui.set_videos(rows(&["a.mp4", "c.mp4"]));
+    f.shot();
+    assert!(!f.ui.get_confirm_open());
+    assert_eq!(f.ui.get_selected_video(), 1);
+    key(&f.win, "\n");
+    f.shot();
+    assert!(f.ui.get_confirm_open(), "focus did not return to the Delete button after the dialog closed by itself");
+    assert_eq!(f.ui.get_confirm_message().to_string(), r#"Move "c.mp4" to the Recycle Bin?"#);
+}
+
+fn many(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("clip-{i:02}.mp4")).collect()
+}
+
+#[test]
+fn list_keys_move_the_selection() {
+    let f = Fixture::new(true);
+    let names = many(6);
+    f.ui.set_videos(rows(&names.iter().map(String::as_str).collect::<Vec<_>>()));
+    let selected = counter(|cb| f.ui.on_selection_changed(move |i| cb(i)));
+    f.click_row(2);
+    assert_eq!(f.ui.get_selected_video(), 2);
+    let press = |k: Key, want: i32| {
+        key(&f.win, k);
+        f.shot();
+        assert_eq!(f.ui.get_selected_video(), want);
+    };
+    press(Key::DownArrow, 3);
+    press(Key::UpArrow, 2);
+    press(Key::Home, 0);
+    press(Key::UpArrow, 0); // stops at the first row
+    press(Key::End, 5);
+    press(Key::DownArrow, 5); // stops at the last row
+    press(Key::UpArrow, 4);
+    // Rust is told about every change (it probes the file)
+    assert_eq!(*selected.borrow(), [2, 3, 2, 0, 5, 4]);
+    // nothing selected: Down picks the first row
+    f.ui.set_selected_video(-1);
+    f.shot();
+    press(Key::DownArrow, 0);
+}
+
+#[test]
+fn list_keys_scroll_the_selection_into_view() {
+    let f = Fixture::new(true);
+    let names = many(40);
+    f.ui.set_videos(rows(&names.iter().map(String::as_str).collect::<Vec<_>>()));
+    f.click_row(0);
+    let visible = f.ui.get_vid_list_bottom() - f.ui.get_vid_list_top() - 2.0;
+    assert!(visible < 40.0 * 36.0, "test needs a list that scrolls");
+    let in_view = |i: usize| {
+        let scroll = f.ui.get_vid_list_scroll();
+        let (top, bottom) = (i as f32 * 36.0, (i + 1) as f32 * 36.0);
+        assert!(top >= scroll - 0.5 && bottom <= scroll + visible + 0.5, "row {i} ({top}..{bottom}) outside the viewport {scroll}..{}", scroll + visible);
+    };
+    for i in 1..40 {
+        key(&f.win, Key::DownArrow);
+        f.shot();
+        assert_eq!(f.ui.get_selected_video(), i as i32);
+        in_view(i);
+    }
+    key(&f.win, Key::Home);
+    f.shot();
+    in_view(0);
+    assert_eq!(f.ui.get_vid_list_scroll(), 0.0);
+    key(&f.win, Key::End);
+    f.shot();
+    in_view(39);
+    for i in (0..39).rev() {
+        key(&f.win, Key::UpArrow);
+        f.shot();
+        in_view(i);
+    }
+}
+
+#[test]
+fn delete_key_opens_the_dialog_only_when_delete_is_enabled() {
+    let f = Fixture::new(true);
+    f.ui.set_videos(rows(&["a.mp4", "b.mp4", "c.mp4"]));
+    let deleted = counter(|cb| f.ui.on_delete_video(move |i, n| cb((i, n.to_string()))));
+    f.click_row(1);
+    key(&f.win, Key::Delete);
+    f.shot();
+    assert!(f.ui.get_confirm_open(), "Delete key did not open the dialog");
+    assert_eq!(f.ui.get_confirm_message().to_string(), r#"Move "b.mp4" to the Recycle Bin?"#);
+    assert!(deleted.borrow().is_empty(), "the key must only ask, not delete");
+    f.click_at(f.ui.get_vid_cancel_at());
+
+    // the file being recorded, a busy app: Delete is disabled, so is the key
+    f.ui.set_recording_name("b.mp4".into());
+    f.click_row(1);
+    key(&f.win, Key::Delete);
+    f.shot();
+    assert!(!f.ui.get_confirm_open(), "Delete key opened the dialog for the recording");
+    f.ui.set_recording_name("".into());
+    f.ui.set_busy(true);
+    f.click_row(1);
+    key(&f.win, Key::Delete);
+    f.shot();
+    assert!(!f.ui.get_confirm_open(), "Delete key opened the dialog while busy");
+    f.ui.set_busy(false);
+    // nothing selected
+    f.ui.set_selected_video(-1);
+    f.shot();
+    key(&f.win, Key::Delete);
+    f.shot();
+    assert!(!f.ui.get_confirm_open());
+    assert!(deleted.borrow().is_empty());
+}
+
+#[test]
+fn enter_plays_the_selected_row() {
+    let f = Fixture::new(true);
+    f.ui.set_videos(rows(&["a.mp4", "b.mp4"]));
+    let played = counter(|cb| f.ui.on_play_video(move |i| cb(i)));
+    f.click_row(1);
+    key(&f.win, Key::Return);
+    f.shot();
+    assert_eq!(*played.borrow(), [1]);
+    key(&f.win, Key::UpArrow);
+    key(&f.win, Key::Return);
+    f.shot();
+    assert_eq!(*played.borrow(), [1, 0]);
+    // busy: Play is disabled, so is Enter
+    f.ui.set_busy(true);
+    f.shot();
+    key(&f.win, Key::Return);
+    f.shot();
+    assert_eq!(played.borrow().len(), 2, "Enter played while busy");
+    f.ui.set_busy(false);
+    // no selection: nothing to play
+    f.ui.set_selected_video(-1);
+    f.shot();
+    key(&f.win, Key::Return);
+    f.shot();
+    assert_eq!(played.borrow().len(), 2);
 }

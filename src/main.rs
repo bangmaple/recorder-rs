@@ -1,9 +1,10 @@
 use recorder::engine::{self, Recorder, CREATE_NO_WINDOW};
 use recorder::settings::{ensure_output_dir, file_name, AudioSource, Codec, Engine, Quality, Settings};
 use recorder::videos::{self, SortBy, VideoEntry};
-use recorder::videos_state::{diff_scan, keep_result, probe_key, remap_dialog, resolve_delete, DeleteError, ProbeKey, ScanDiff};
+use recorder::videos_state::{diff_scan, guard_delete, keep_result, probe_key, remap_dialog, resolve_delete, DeleteError, ProbeKey, ScanDiff};
 use slint::{Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -183,8 +184,8 @@ struct VideosState {
     pending_select: Option<PathBuf>,
     /// The recording in progress (cannot be deleted; not re-probed while it grows).
     active: Option<PathBuf>,
-    /// The file being moved to the Recycle Bin.
-    deleting: Option<PathBuf>,
+    /// Files being moved to the Recycle Bin (several deletes can be in flight; each clears only its own mark).
+    deleting: HashSet<PathBuf>,
     /// Bumped per scan; a result from an older scan is dropped.
     generation: u64,
 }
@@ -201,9 +202,26 @@ fn videos_dir(ui: &App) -> PathBuf {
     effective_dir(PathBuf::from(ui.get_out_dir().as_str()))
 }
 
-fn row_of(e: &VideoEntry) -> VideoRow {
+fn row_of(e: &VideoEntry, deleting: &HashSet<PathBuf>) -> VideoRow {
     let (name, size, date) = videos::row_strings(e);
-    VideoRow { name: name.into(), size: size.into(), date: date.into() }
+    VideoRow { name: name.into(), size: size.into(), date: date.into(), deleting: deleting.contains(&e.path) }
+}
+
+/// Rewrites the `deleting` flag of the rows whose file entered or left the in-flight set.
+fn sync_deleting() {
+    let rows = VIDEOS.with(|v| v.borrow().rows.clone());
+    let want: Vec<bool> = VIDEOS.with(|v| {
+        let v = v.borrow();
+        v.entries.iter().map(|e| v.deleting.contains(&e.path)).collect()
+    });
+    for (i, flag) in want.into_iter().enumerate() {
+        if let Some(mut row) = rows.row_data(i) {
+            if row.deleting != flag {
+                row.deleting = flag;
+                rows.set_row_data(i, row);
+            }
+        }
+    }
 }
 
 /// Hands the page its model (once, at startup).
@@ -259,24 +277,25 @@ fn apply_scan(ui: &App, generation: u64, mut list: Vec<VideoEntry>) {
         let want = forced.or_else(|| v.selected.clone());
         let apply = match diff_scan(&v.entries, &list) {
             ScanDiff::None => Apply::Nothing,
-            ScanDiff::Rows(ix) => Apply::Rows(ix.into_iter().map(|i| (i, row_of(&list[i]))).collect()),
-            ScanDiff::Replace => Apply::All(list.iter().map(row_of).collect()),
+            ScanDiff::Rows(ix) => Apply::Rows(ix.into_iter().map(|i| (i, row_of(&list[i], &v.deleting))).collect()),
+            ScanDiff::Replace => Apply::All(list.iter().map(|e| row_of(e, &v.deleting)).collect()),
         };
+        // the open delete dialog follows its file (by name, size and date) through the change
+        let dialog = (!matches!(apply, Apply::Nothing) && ui.get_confirm_open())
+            .then(|| remap_dialog(&v.entries, &list, ui.get_confirm_name().as_str()));
         if !matches!(apply, Apply::Nothing) {
             v.entries = list;
         }
-        Some((apply, want, v.rows.clone()))
+        Some((apply, want, v.rows.clone(), dialog))
     });
-    let Some((apply, want, rows)) = update else { return };
-    let changed = !matches!(apply, Apply::Nothing);
+    let Some((apply, want, rows, dialog)) = update else { return };
     match apply {
         Apply::Nothing => {}
         Apply::Rows(r) => r.into_iter().for_each(|(i, row)| rows.set_row_data(i, row)),
         Apply::All(all) => rows.set_vec(all),
     }
-    if changed && ui.get_confirm_open() {
-        // the open delete dialog follows its file; if the file is gone the page closes the dialog
-        let idx = VIDEOS.with(|v| remap_dialog(&v.borrow().entries, ui.get_confirm_name().as_str()));
+    if let Some(idx) = dialog {
+        // if the file is gone or was replaced the page closes the dialog
         ui.set_confirm_index(idx.map_or(-1, |i| i as i32));
     }
     select_path(ui, want);
@@ -428,7 +447,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let (rows, all, selected) = VIDEOS.with(|v| {
                 let mut v = v.borrow_mut();
                 videos::sort(&mut v.entries, by);
-                (v.rows.clone(), v.entries.iter().map(row_of).collect::<Vec<_>>(), v.selected.clone())
+                (v.rows.clone(), v.entries.iter().map(|e| row_of(e, &v.deleting)).collect::<Vec<_>>(), v.selected.clone())
             });
             rows.set_vec(all);
             select_path(&ui, selected);
@@ -474,7 +493,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(ui) = weak.upgrade() else { return };
             let resolved = VIDEOS.with(|v| {
                 let v = v.borrow();
-                resolve_delete(&v.entries, i, name.as_str(), v.active.as_deref(), v.deleting.as_deref(), ui.get_busy())
+                resolve_delete(&v.entries, i, name.as_str(), v.active.as_deref(), &v.deleting, ui.get_busy())
             });
             let e = match resolved {
                 Ok(e) => e,
@@ -489,15 +508,17 @@ fn main() -> Result<(), slint::PlatformError> {
                     return;
                 }
             };
-            VIDEOS.with(|v| v.borrow_mut().deleting = Some(e.path.clone()));
-            ui.set_deleting_name(e.name.as_str().into());
+            VIDEOS.with(|v| v.borrow_mut().deleting.insert(e.path.clone()));
+            sync_deleting();
             let weak = ui.as_weak();
             let (name, path) = (e.name, e.path);
+            let worker_path = path.clone();
             let spawned = std::thread::Builder::new().name("trash".into()).spawn(move || {
-                let res = videos::delete_to_trash(&path);
+                // a panic in the trash backend must still reach the completion below, or the file stays guarded for good
+                let res = guard_delete(|| videos::delete_to_trash(&worker_path));
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    VIDEOS.with(|v| v.borrow_mut().deleting = None);
-                    ui.set_deleting_name("".into());
+                    VIDEOS.with(|v| v.borrow_mut().deleting.remove(&worker_path));
+                    sync_deleting();
                     match res {
                         Ok(()) => set_status(&ui, format!("Moved {name} to the Recycle Bin")),
                         Err(e) => set_status(&ui, e),
@@ -506,8 +527,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 });
             });
             if spawned.is_err() {
-                VIDEOS.with(|v| v.borrow_mut().deleting = None);
-                ui.set_deleting_name("".into());
+                VIDEOS.with(|v| v.borrow_mut().deleting.remove(&path));
+                sync_deleting();
                 set_status(&ui, "cannot start the delete worker");
             }
         });
