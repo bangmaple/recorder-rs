@@ -38,8 +38,8 @@ fn reserve_output(source: &Path) -> Result<(PathBuf, PathBuf), String> {
     reserve_output_with(source, &mut |_| {})
 }
 
-/// `reserve_output`; `after_taken(part)` runs when `create_new` found `part` already there (a test hook that lets the
-/// previous owner rename the file away at exactly that moment).
+/// `reserve_output`; `after_taken(part)` runs the moment `create_new` reports `part` already there, before anything else
+/// looks at the file (a test hook that lets the previous owner rename it away at exactly that moment).
 fn reserve_output_with(source: &Path, after_taken: &mut dyn FnMut(&Path)) -> Result<(PathBuf, PathBuf), String> {
     let dir = source.parent().unwrap_or_else(|| Path::new(""));
     let stem = source.file_stem().map_or_else(|| "output".into(), |s| s.to_string_lossy());
@@ -49,7 +49,11 @@ fn reserve_output_with(source: &Path, after_taken: &mut dyn FnMut(&Path)) -> Res
         if fin.exists() {
             continue;
         }
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&part) {
+        let created = std::fs::OpenOptions::new().write(true).create_new(true).open(&part);
+        if matches!(&created, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists) {
+            after_taken(&part); // before any further check, so a test can change the world right here
+        }
+        match created {
             Ok(_) => {
                 // Another export may have finished (part renamed away) between the check above and our create.
                 if fin.exists() {
@@ -59,10 +63,7 @@ fn reserve_output_with(source: &Path, after_taken: &mut dyn FnMut(&Path)) -> Res
                 return Ok((fin, part));
             }
             // Taken, even if its owner has already renamed it away again: the next name is free or taken, never an error.
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                after_taken(&part);
-                continue;
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             // PermissionDenied: Windows reports a file that is being deleted this way.
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && part.exists() => continue,
             Err(e) => return Err(format!("cannot create {}: {e}", part.display())),
@@ -89,12 +90,13 @@ pub fn run_export(
     if out.exists() {
         return Err(format!("output file already exists: {}", out.display()));
     }
-    run_export_owned(args, total_duration_s, out, on_progress, cancel)
+    run_export_owned("ffmpeg", args, total_duration_s, out, on_progress, cancel)
 }
 
 /// `run_export` for an `out` the caller has already claimed (the empty `.part.mp4` from `reserve_output`).
 /// This function is the one place that deletes `out`, on every failure path (including ffmpeg failing to start).
 fn run_export_owned(
+    program: &str,
     mut args: Vec<String>,
     total_duration_s: f64,
     out: &Path,
@@ -104,7 +106,7 @@ fn run_export_owned(
     let at = args.iter().position(|a| a == "-hide_banner").map_or(0, |i| i + 1);
     args.splice(at..at, ["-progress", "pipe:1", "-nostats", "-loglevel", "error"].map(String::from));
 
-    let mut child = command("ffmpeg")
+    let mut child = command(program)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -260,9 +262,22 @@ fn pick_encoder_with(cell: &OnceLock<Encoder>, works: impl Fn(Encoder) -> bool) 
     Encoder::Software
 }
 
-/// Validates, picks the encoder (re-encode only), reserves the output name next to the first clip, runs ffmpeg into
-/// `<name>.part.mp4` and renames it to `<name>.mp4` when it succeeded. Failure and cancel delete only the part file.
+/// A finished export. `leftover_part` is set when the file was published but its `.part.mp4` could not be deleted
+/// (something holds it open); the caller may tell the user or retry the delete later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exported {
+    pub path: PathBuf,
+    pub leftover_part: Option<PathBuf>,
+}
+
+/// `export_report` for callers that only need the output path.
 pub fn export(p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<PathBuf, String> {
+    export_report(p, on_progress, cancel).map(|e| e.path)
+}
+
+/// Validates, picks the encoder (re-encode only), reserves the output name next to the first clip, runs ffmpeg into
+/// `<name>.part.mp4` and publishes it as `<name>.mp4` when it succeeded. Failure and cancel delete only the part file.
+pub fn export_report(p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
     validate(p)?;
     let enc = match export_kind(p) {
         ExportKind::Reencode => pick_encoder(p.output.codec),
@@ -274,14 +289,15 @@ pub fn export(p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: &Atomic
     if let Some(a) = args.first_mut().filter(|a| *a == "-n") {
         *a = "-y".into();
     }
-    run_and_publish(&out, &part, || run_export_owned(args, total_duration_s(p), &part, on_progress, cancel))?;
-    Ok(out)
+    let leftover_part =
+        run_and_publish(&out, &part, || run_export_owned("ffmpeg", args, total_duration_s(p), &part, on_progress, cancel))?;
+    Ok(Exported { path: out, leftover_part })
 }
 
-/// Runs the export into `part`, then publishes it as `out`.
+/// Runs the export into `part`, then publishes it as `out`; returns the part file if it could not be deleted afterwards.
 /// `run` owns the deletion of `part` on failure; doing it again here could delete another export's reservation that took
 /// the same name in between.
-fn run_and_publish(out: &Path, part: &Path, run: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+fn run_and_publish(out: &Path, part: &Path, run: impl FnOnce() -> Result<(), String>) -> Result<Option<PathBuf>, String> {
     run()?;
     publish(part, out)
 }
@@ -290,17 +306,35 @@ fn run_and_publish(out: &Path, part: &Path, run: impl FnOnce() -> Result<(), Str
 /// Windows). A hard link fails with `AlreadyExists` atomically; on file systems without hard links (FAT/exFAT, some
 /// shares) it falls back to an existence check and `rename`, which leaves a window of two syscalls in which a file created
 /// under `out` would be replaced. Only the export that holds `part` ever creates `out`, so that needs a foreign process.
-/// On any failure the finished export stays as `part` and the error says so.
-fn publish(part: &Path, out: &Path) -> Result<(), String> {
+/// On any failure the finished export stays as `part` and the error says so. After a hard link the part file is deleted,
+/// retried 5 times 100 ms apart (an indexer or virus scanner may hold it for a moment); if that still fails the export is
+/// published all the same and the part file is returned as the leftover.
+fn publish(part: &Path, out: &Path) -> Result<Option<PathBuf>, String> {
+    publish_with(part, out, &|p| std::fs::remove_file(p), Duration::from_millis(100))
+}
+
+fn publish_with(
+    part: &Path,
+    out: &Path,
+    remove: &dyn Fn(&Path) -> std::io::Result<()>,
+    retry_delay: Duration,
+) -> Result<Option<PathBuf>, String> {
     let kept = |why: String| format!("cannot publish {}: {why}; the finished export was kept as {}", out.display(), part.display());
     match std::fs::hard_link(part, out) {
         Ok(()) => {
-            let _ = std::fs::remove_file(part);
-            Ok(())
+            for attempt in 0..=5 {
+                if attempt > 0 {
+                    std::thread::sleep(retry_delay);
+                }
+                if remove(part).is_ok() || !part.exists() {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(part.to_path_buf()))
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(kept("a file with that name appeared meanwhile".into())),
         Err(_) if out.exists() => Err(kept("a file with that name appeared meanwhile".into())),
-        Err(_) => std::fs::rename(part, out).map_err(|e| kept(e.to_string())),
+        Err(_) => std::fs::rename(part, out).map(|()| None).map_err(|e| kept(e.to_string())),
     }
 }
 
@@ -374,7 +408,8 @@ mod tests {
     }
 
     /// Several threads reserve, publish and delete under one source name, so `create_new` keeps losing to a name whose
-    /// owner renames the part file away a moment later. That must mean "try the next name", never an error.
+    /// owner renames the part file away a moment later. That must mean "try the next name", never an error, and a name
+    /// must never be handed to two threads at once.
     #[test]
     fn reservation_stress_never_errors_and_never_shares_a_name() {
         use std::collections::HashSet;
@@ -387,11 +422,16 @@ mod tests {
                 s.spawn(|| {
                     for _ in 0..50 {
                         let (fin, part) = reserve_output(&src).unwrap_or_else(|e| panic!("reservation failed: {e}"));
-                        assert!(held.lock().map(|mut h| h.insert(fin.clone())).unwrap_or(false), "{fin:?} handed out twice");
+                        // Uniqueness is checked where the name is handed out and held until the export is published.
+                        let fresh = held.lock().map(|mut h| h.insert(fin.clone())).unwrap_or(false);
+                        assert!(fresh, "{fin:?} handed out while another thread still held it");
+                        assert!(publish(&part, &fin).is_ok());
+                        // From here on the published file itself blocks the name, so release it in the set first: it cannot
+                        // be released after the delete below, because another thread may reserve the name the moment the
+                        // file is gone.
                         if let Ok(mut h) = held.lock() {
                             h.remove(&fin);
                         }
-                        assert!(publish(&part, &fin).is_ok());
                         let _ = std::fs::remove_file(&fin);
                     }
                 });
@@ -444,9 +484,67 @@ mod tests {
         assert_eq!(std::fs::read(&part).unwrap_or_default(), b"export", "the finished export must survive");
         // Without a clash it publishes and leaves no part file.
         let _ = std::fs::remove_file(&out);
-        assert_eq!(publish(&part, &out), Ok(()));
+        assert_eq!(publish(&part, &out), Ok(None));
         assert_eq!(std::fs::read(&out).unwrap_or_default(), b"export");
         assert!(!part.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn publish_retries_the_part_delete_and_reports_a_leftover() {
+        use std::cell::Cell;
+        let d = temp_dir("publish_retry");
+        let (out, part) = reserve_output(&d.join("a.mp4")).unwrap_or_default();
+        let tries = Cell::new(0);
+        // The part file stays locked for the first two attempts, then the delete works.
+        let flaky = |p: &Path| {
+            tries.set(tries.get() + 1);
+            if tries.get() < 3 { Err(std::io::Error::other("busy")) } else { std::fs::remove_file(p) }
+        };
+        assert_eq!(publish_with(&part, &out, &flaky, Duration::from_millis(1)), Ok(None));
+        assert_eq!(tries.get(), 3);
+        assert!(out.exists() && !part.exists());
+
+        // Locked for good: 1 try + 5 retries, then published anyway with the leftover reported.
+        let (out2, part2) = reserve_output(&d.join("a.mp4")).unwrap_or_default();
+        tries.set(0);
+        let stuck = |_: &Path| {
+            tries.set(tries.get() + 1);
+            Err(std::io::Error::other("busy"))
+        };
+        assert_eq!(publish_with(&part2, &out2, &stuck, Duration::from_millis(1)), Ok(Some(part2.clone())));
+        assert_eq!(tries.get(), 6);
+        assert!(out2.exists() && part2.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A part file held open without FILE_SHARE_DELETE (antivirus, indexer) cannot be deleted on Windows.
+    #[cfg(windows)]
+    #[test]
+    fn publish_reports_a_part_file_that_stays_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = temp_dir("publish_locked");
+        let (out, part) = reserve_output(&d.join("a.mp4")).unwrap_or_default();
+        assert!(std::fs::write(&part, b"export").is_ok());
+        let share_read_write = 3; // FILE_SHARE_READ | FILE_SHARE_WRITE, no FILE_SHARE_DELETE
+        let held = std::fs::OpenOptions::new().read(true).share_mode(share_read_write).open(&part);
+        assert!(held.is_ok(), "cannot hold the part file open");
+        let r = publish(&part, &out);
+        assert_eq!(r, Ok(Some(part.clone())), "published, with the leftover reported");
+        assert_eq!(std::fs::read(&out).unwrap_or_default(), b"export");
+        drop(held);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn ffmpeg_missing_is_reported_and_the_part_file_is_deleted() {
+        let d = temp_dir("spawn_missing");
+        let (_, part) = reserve_output(&d.join("a.mp4")).unwrap_or_default();
+        assert!(part.exists());
+        let r = run_export_owned("ffmpeg-does-not-exist-xyz", vec!["-i".into(), "x".into()], 1.0, &part, &mut |_| {}, &AtomicBool::new(false));
+        assert!(r.as_ref().err().is_some_and(|e| e.contains("ffmpeg not found on PATH")), "{r:?}");
+        assert!(!part.exists(), "part file left behind");
+        assert_eq!(std::fs::read_dir(&d).map(|rd| rd.count()).unwrap_or(99), 0);
         let _ = std::fs::remove_dir_all(&d);
     }
 
