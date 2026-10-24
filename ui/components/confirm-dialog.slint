@@ -83,6 +83,8 @@ export component ConfirmDialog inherits Rectangle {
             spacing: 12px;
             Text { text: root.title; font-size: Tokens.typography-title-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-card-foreground; }
             // laid out by hand (not a layout): a layout's preferred height grew with the long name
+            // one block, so the unused one takes no spacing of its own
+            VerticalLayout {
             if root.body != "": Text { text: root.body; wrap: word-wrap; font-size: Tokens.typography-body-size; color: Tokens.color-muted-foreground; }
             message-row := Rectangle {
                 visible: root.body == "";
@@ -98,16 +100,22 @@ export component ConfirmDialog inherits Rectangle {
                 }
                 after := Text { x: name.x + name.width; text: root.message-after; font-size: Tokens.typography-body-size; color: Tokens.color-muted-foreground; }
             }
+            }
             HorizontalLayout {
                 padding-top: 12px;
                 alignment: end;
-                spacing: 8px;
-                cancel := Button {
-                    visible: !root.single;
-                    variant: ButtonVariant.outline;
-                    text: root.cancel-text;
-                    clicked => { root.cancelled(); }
-                    if root.open && !root.confirm-focused: FocusRing { host-width: parent.width; host-height: parent.height; }
+                spacing: root.single ? 0px : 8px;
+                // a single-button notice gives the hidden Cancel no width
+                Rectangle {
+                    width: root.single ? 0px : cancel.width;
+                    height: cancel.height;
+                    cancel := Button {
+                        visible: !root.single;
+                        variant: ButtonVariant.outline;
+                        text: root.cancel-text;
+                        clicked => { root.cancelled(); }
+                        if root.open && !root.confirm-focused: FocusRing { host-width: parent.width; host-height: parent.height; }
+                    }
                 }
                 confirm := Button {
                     variant: root.single ? ButtonVariant.default : ButtonVariant.danger;

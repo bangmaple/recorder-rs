@@ -225,7 +225,10 @@ export component App inherits Window {
     out property <Pt> meeting-zoom-at: meetings-page.zoom-at;
     out property <Pt> meeting-meet-at: meetings-page.meet-at;
     out property <Pt> meeting-audio-at: meetings-page.audio-at;
-    out property <bool> meeting-rows-enabled: meetings-page.rows-enabled;
+    out property <bool> meeting-teams-enabled: meetings-page.teams-enabled;
+    out property <bool> meeting-zoom-enabled: meetings-page.zoom-enabled;
+    out property <bool> meeting-meet-enabled: meetings-page.meet-enabled;
+    out property <bool> meeting-audio-enabled: meetings-page.audio-enabled;
     out property <bool> meeting-audio-focused: meetings-page.audio-focused;
     out property <length> meeting-view-bottom: meetings-page.view-bottom;
     out property <length> meeting-scroll-y: meetings-page.scroll-y;
@@ -556,8 +559,6 @@ export component App inherits Window {
                     zoom-index <=> root.meeting-zoom-index;
                     meet-index <=> root.meeting-meet-index;
                     audio-only <=> root.meeting-audio-only;
-                    locked: root.settings-locked;
-                    lock-text: root.lock-text;
                     changed => { root.settings-changed(); }
                 }
                 editor-page := EditorPage {

@@ -61,19 +61,20 @@ fn counter(ui: &App) -> Rc<Cell<u32>> {
 }
 
 #[test]
-fn defaults_off_and_rows_disabled_while_off() {
+fn defaults_off_and_each_row_disabled_while_off() {
     let f = Fixture::new();
     f.shot();
     assert!(!f.ui.get_meeting_detect());
     assert!(f.ui.get_meeting_audio_only());
     assert!(f.ui.get_meeting_detect_enabled(), "the master switch itself must be usable");
-    assert!(!f.ui.get_meeting_rows_enabled(), "per-app rows and audio switch enabled while detection is off");
+    let rows = |ui: &App| [ui.get_meeting_teams_enabled(), ui.get_meeting_zoom_enabled(), ui.get_meeting_meet_enabled(), ui.get_meeting_audio_enabled()];
+    assert_eq!(rows(&f.ui), [false; 4], "teams, zoom, meet, audio: each must be off while detection is off");
     // the audio switch is dead while detection is off
     f.click(|ui| ui.get_meeting_audio_at());
     assert!(f.ui.get_meeting_audio_only(), "audio switch toggled while detection was off");
     f.ui.set_meeting_detect(true);
     f.shot();
-    assert!(f.ui.get_meeting_rows_enabled());
+    assert_eq!(rows(&f.ui), [true; 4]);
 }
 
 #[test]
@@ -112,36 +113,24 @@ fn values_pushed_from_rust_do_not_echo() {
 }
 
 #[test]
-fn locked_while_recording_incl_open_popups_and_keyboard() {
+fn stays_usable_while_recording_or_busy_and_still_emits_once() {
     let f = Fixture::new();
     f.ui.set_meeting_detect(true);
     let changed = counter(&f.ui);
-    // a popup open when the recording starts must not accept a pick
-    f.click(|ui| ui.get_meeting_teams_at());
     f.ui.set_recording(true);
     f.shot();
-    key(&f.win, Key::DownArrow);
-    key(&f.win, "\n");
-    f.shot();
-    assert_eq!((f.ui.get_meeting_teams_index(), changed.get()), (0, 0), "an open popup took a pick while recording");
-    // pointer and keyboard on the switches
-    f.click(|ui| ui.get_meeting_detect_at());
+    assert!(f.ui.get_meeting_teams_enabled() && f.ui.get_meeting_zoom_enabled() && f.ui.get_meeting_meet_enabled() && f.ui.get_meeting_audio_enabled() && f.ui.get_meeting_detect_enabled());
+    // an auto-started recording must still allow Never for an app, and detection off
+    f.pick(|ui| ui.get_meeting_teams_at(), 2);
+    assert_eq!((f.ui.get_meeting_teams_index(), changed.get()), (2, 1), "a pick while recording did not take or emitted wrongly");
     f.click(|ui| ui.get_meeting_audio_at());
-    for _ in 0..4 {
-        key(&f.win, "\t");
-        key(&f.win, " ");
-        key(&f.win, "\n");
-        f.shot();
-    }
-    assert_eq!((f.ui.get_meeting_detect(), f.ui.get_meeting_audio_only(), changed.get()), (true, true, 0), "a locked switch changed");
-    // busy (a start or stop in flight) locks as well
+    assert_eq!((f.ui.get_meeting_audio_only(), changed.get()), (false, 2));
+    f.click(|ui| ui.get_meeting_detect_at());
+    assert_eq!((f.ui.get_meeting_detect(), changed.get()), (false, 3), "detection could not be turned off while recording");
     f.ui.set_recording(false);
     f.ui.set_busy(true);
-    f.click(|ui| ui.get_meeting_audio_at());
-    assert_eq!((f.ui.get_meeting_audio_only(), changed.get()), (true, 0));
-    f.ui.set_busy(false);
-    f.click(|ui| ui.get_meeting_audio_at());
-    assert_eq!((f.ui.get_meeting_audio_only(), changed.get()), (false, 1), "unlocked again but the switch stayed dead");
+    f.click(|ui| ui.get_meeting_detect_at());
+    assert_eq!((f.ui.get_meeting_detect(), changed.get()), (true, 4), "busy locked the page");
 }
 
 #[test]
