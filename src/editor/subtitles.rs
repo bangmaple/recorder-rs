@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -6,6 +7,7 @@ use std::time::Duration;
 
 use super::cmd::command;
 use super::project::escape_filter_path;
+use crate::engine::ffmpeg::assign_to_kill_on_close_job;
 
 const CANCEL_POLL: Duration = Duration::from_millis(100);
 const MODEL_URL_BASE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
@@ -85,6 +87,7 @@ fn run_polled(mut cmd: Command, name: &str, cancel: &AtomicBool) -> Result<Outco
             format!("failed to start {name}: {e}")
         }
     })?;
+    assign_to_kill_on_close_job(&child);
     let stderr = child.stderr.take().map(|mut e| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -120,6 +123,28 @@ fn tail(s: &str) -> String {
     flat.chars().skip(skip).collect()
 }
 
+/// `auto`, or a language tag: 2-3 letters then `-` groups of 2-8 letters/digits (`en`, `pt-BR`, `zh-Hans-CN`).
+/// The value goes into the filtergraph unquoted, so anything with `:`, `=`, `,`, quotes or spaces must not pass.
+fn valid_language(l: &str) -> bool {
+    if l == "auto" {
+        return true;
+    }
+    let mut parts = l.split('-');
+    let head = parts.next().unwrap_or_default();
+    (2..=3).contains(&head.len())
+        && head.bytes().all(|b| b.is_ascii_alphabetic())
+        && parts.all(|p| (2..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// Deletes a leftover `out_srt` so a stale non-empty file cannot pass the success check.
+fn remove_stale(out_srt: &Path) -> Result<(), String> {
+    match std::fs::remove_file(out_srt) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("cannot remove old {}: {e}", out_srt.display())),
+    }
+}
+
 /// Blocks until ffmpeg has written the SRT (the filter reports no progress); polls `cancel` every 100 ms.
 /// Cancel and failure delete `out_srt`.
 pub fn transcribe(
@@ -130,9 +155,13 @@ pub fn transcribe(
     out_srt: &Path,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    if !valid_language(language) {
+        return Err("invalid language code".into());
+    }
     if !model.is_file() {
         return Err(format!("whisper model not found: {} \u{2014} download it first", model.display()));
     }
+    remove_stale(out_srt)?;
     let mut cmd = command("ffmpeg");
     cmd.args(whisper_args(src, model, language, use_gpu, out_srt));
     match run_polled(cmd, "ffmpeg", cancel)? {
@@ -157,6 +186,16 @@ pub fn transcribe(
     }
 }
 
+/// curl arguments (no program name); HTTPS only, including after redirects, and a stalled transfer (under 1 KiB/s for
+/// 30 s) is aborted by curl itself instead of hanging until the user cancels.
+fn curl_args(part: &Path, url: &str) -> Vec<OsString> {
+    ["-L", "--fail", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https", "--speed-limit", "1024", "--speed-time", "30", "-o"]
+        .map(OsString::from)
+        .into_iter()
+        .chain([part.as_os_str().to_owned(), OsString::from(url)])
+        .collect()
+}
+
 /// Downloads `choice` into `model_dir()` (or returns the complete file already there).
 pub fn download_model(choice: ModelChoice, cancel: &AtomicBool) -> Result<PathBuf, String> {
     download_model_to(&model_dir(), choice, cancel)
@@ -172,7 +211,7 @@ fn download_model_to(dir: &Path, choice: ModelChoice, cancel: &AtomicBool) -> Re
     let part = dir.join(format!("{}.part", choice.file_name()));
     // shortcut: shells out to curl (present on Windows 10+, macOS, most Linux); swap for an HTTP crate if curl is missing
     let mut cmd = command("curl");
-    cmd.args(["-L", "--fail", "--silent", "--show-error", "-o"]).arg(&part).arg(choice.url());
+    cmd.args(curl_args(&part, &choice.url()));
     match run_polled(cmd, "curl", cancel) {
         Ok(Outcome::Finished(status, _)) if status.success() => {}
         Ok(Outcome::Finished(status, err)) => {
@@ -202,6 +241,96 @@ mod tests {
 
     fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[test]
+    fn language_codes_are_validated() {
+        for ok in ["auto", "en", "eng", "EN", "en-US", "pt-BR", "zh-Hans-CN", "en-12345678"] {
+            assert!(valid_language(ok), "{ok}");
+        }
+        for bad in [
+            "", "e", "engl", "english", "Auto", "en-", "-en", "en--US", "en-U", "en-123456789", "en:destination=x", "en,x", "en x",
+            "en'", "en\n", "\u{e9}n",
+        ] {
+            assert!(!valid_language(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn language_injection_is_rejected_before_anything_runs() {
+        let e = transcribe(Path::new("in.mp4"), Path::new("m.bin"), "en:destination=x", false, Path::new("o.srt"), &AtomicBool::new(false));
+        assert_eq!(e, Err("invalid language code".to_string()));
+    }
+
+    #[test]
+    fn curl_is_https_only() {
+        let a = curl_args(Path::new("m.part"), "https://example.com/m.bin");
+        let a: Vec<&str> = a.iter().filter_map(|x| x.to_str()).collect();
+        assert!(a.windows(2).any(|w| w == ["--proto", "=https"]), "{a:?}");
+        assert!(a.windows(2).any(|w| w == ["--proto-redir", "=https"]), "{a:?}");
+        assert!(a.windows(2).any(|w| w == ["--speed-limit", "1024"]) && a.windows(2).any(|w| w == ["--speed-time", "30"]), "{a:?}");
+        assert_eq!(&a[a.len() - 3..], ["-o", "m.part", "https://example.com/m.bin"]);
+    }
+
+    #[test]
+    fn stale_output_is_removed_and_missing_is_fine() {
+        let d = std::env::temp_dir().join(format!("editor_sub_stale_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(std::fs::create_dir_all(&d).is_ok());
+        let f = d.join("old.srt");
+        assert!(std::fs::write(&f, "1\n00:00:00,000 --> 00:00:01,000\nstale\n").is_ok());
+        assert_eq!(remove_stale(&f), Ok(()));
+        assert!(!f.exists());
+        assert_eq!(remove_stale(&f), Ok(()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn sleeper() -> Command {
+        let mut c = if cfg!(windows) { command("ping") } else { command("sleep") };
+        if cfg!(windows) {
+            c.args(["-n", "30", "127.0.0.1"]);
+        } else {
+            c.arg("30");
+        }
+        c
+    }
+
+    #[test]
+    fn run_polled_cancel_kills_the_child_quickly() {
+        let t = std::time::Instant::now();
+        let r = run_polled(sleeper(), "sleeper", &AtomicBool::new(true));
+        assert!(matches!(r, Ok(Outcome::Cancelled)));
+        assert!(t.elapsed() < Duration::from_secs(1), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn run_polled_failure_reports_status_and_stderr() {
+        let mut c = if cfg!(windows) { command("cmd") } else { command("sh") };
+        if cfg!(windows) {
+            c.args(["/C", "echo oops 1>&2 & exit 3"]);
+        } else {
+            c.args(["-c", "echo oops >&2; exit 3"]);
+        }
+        match run_polled(c, "failer", &AtomicBool::new(false)) {
+            Ok(Outcome::Finished(status, err)) => {
+                assert_eq!(status.code(), Some(3));
+                assert_eq!(tail(&err), "oops");
+            }
+            _ => panic!("expected Finished"),
+        }
+    }
+
+    #[test]
+    fn run_polled_missing_program_is_clear() {
+        let r = run_polled(command("no-such-program-xyz"), "no-such-program-xyz", &AtomicBool::new(false));
+        assert!(matches!(r, Err(e) if e == "no-such-program-xyz not found on PATH"));
+    }
+
+    #[test]
+    fn tail_keeps_the_last_300_chars_on_one_line() {
+        let t = tail(&format!("{}\nend", "x".repeat(500)));
+        assert_eq!(t.chars().count(), 300);
+        assert!(t.ends_with(" | end"), "{t}");
     }
 
     #[test]

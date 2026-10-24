@@ -16,8 +16,16 @@ pub struct Clip {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SubtitleMode {
     None,
-    Embed(PathBuf),
+    /// Selectable `mov_text` track; `language` is a 3-letter ISO 639-2 code (`SubtitleMode::embed` uses `eng`).
+    Embed { path: PathBuf, language: String },
     Burn(PathBuf),
+}
+
+impl SubtitleMode {
+    /// Embed `path` as an English track.
+    pub fn embed(path: impl Into<PathBuf>) -> Self {
+        SubtitleMode::Embed { path: path.into(), language: "eng".into() }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +63,15 @@ pub fn validate(p: &EditProject) -> Result<(), String> {
     }
     if p.output.smooth_fps && p.output.fps.is_none() {
         return Err("smooth fps needs a target fps".into());
+    }
+    // An SRT is made from the finished (cut) file, so its times only fit an export that is not cut or joined again.
+    if p.output.subtitles != SubtitleMode::None && (p.clips.len() > 1 || p.clips.iter().any(|c| !c.segments.is_empty())) {
+        return Err("subtitles apply to a finished export — export first, then add them".into());
+    }
+    if let SubtitleMode::Embed { language, .. } = &p.output.subtitles {
+        if language.len() != 3 || !language.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return Err(format!("subtitle language {language:?} must be a 3-letter code such as eng"));
+        }
     }
     if let Some((w, h)) = p.output.scale {
         if w < 2 || h < 2 {
@@ -129,10 +146,13 @@ fn even(n: u32) -> u32 {
     n & !1
 }
 
+/// Audio of every item is brought to this before `concat`, which needs identical rate, format and layout.
+const AUDIO_NORM: &str = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo";
+
 /// The `-filter_complex` graph and whether the output has audio. Assumes `validate` passed.
 fn reencode_graph(p: &EditProject, first: &Clip) -> (String, bool) {
-    // shortcut: audio only when every clip has an audio stream (mixed clips export silent); upgrade by synthesizing silence with anullsrc for clips without audio.
-    let audio = p.clips.iter().all(|c| c.info.acodec.is_some());
+    // Audio whenever at least one clip has it; a clip without audio contributes silence of its length.
+    let audio = p.clips.iter().any(|c| c.info.acodec.is_some());
     let items: Vec<(usize, Option<(f64, f64)>)> = p
         .clips
         .iter()
@@ -145,10 +165,13 @@ fn reencode_graph(p: &EditProject, first: &Clip) -> (String, bool) {
         .collect();
     let multi = items.len() > 1;
     let (w0, h0) = (even(first.info.width), even(first.info.height));
-    // With smooth_fps the post chain interpolates up to output.fps, so items must keep the source rate.
+    // With smooth_fps the post chain interpolates up to output.fps, so items must keep the source rate (exact, so
+    // 29.97 does not become 30 and drift against the audio).
     let f0 = match p.output.fps {
-        Some(f) if !p.output.smooth_fps => f,
-        _ => first.info.fps.round() as u32,
+        Some(f) if !p.output.smooth_fps => f.to_string(),
+        _ if first.info.fps_num > 0 && first.info.fps_den == 1 => first.info.fps_num.to_string(),
+        _ if first.info.fps_num > 0 && first.info.fps_den > 0 => format!("{}/{}", first.info.fps_num, first.info.fps_den),
+        _ => (first.info.fps.round() as u32).to_string(),
     };
 
     let mut parts: Vec<String> = Vec::new();
@@ -159,22 +182,30 @@ fn reencode_graph(p: &EditProject, first: &Clip) -> (String, bool) {
             v.push("setpts=PTS-STARTPTS".into());
         }
         if multi {
-            v.push(format!("scale={w0}:{h0}:flags=lanczos"));
-            v.push(format!("fps={f0}"));
+            // Fit inside the first clip's frame and pad the rest, so a different aspect ratio is not stretched.
+            v.push(format!("scale={w0}:{h0}:force_original_aspect_ratio=decrease:flags=lanczos"));
+            v.push(format!("pad={w0}:{h0}:-1:-1"));
             v.push("setsar=1".into());
+            v.push(format!("fps={f0}"));
         }
         if v.is_empty() {
             v.push("null".into());
         }
         parts.push(format!("[{ci}:v]{}[v{k}]", v.join(",")));
         if audio {
-            let mut a: Vec<String> = Vec::new();
-            if let Some((s, e)) = seg {
-                a.push(format!("atrim=start={s:.3}:end={e:.3}"));
-                a.push("asetpts=PTS-STARTPTS".into());
+            let clip = &p.clips[ci];
+            if clip.info.acodec.is_some() {
+                let mut a: Vec<String> = Vec::new();
+                if let Some((s, e)) = seg {
+                    a.push(format!("atrim=start={s:.3}:end={e:.3}"));
+                    a.push("asetpts=PTS-STARTPTS".into());
+                }
+                a.push(if multi { AUDIO_NORM.into() } else { "aresample=48000".into() });
+                parts.push(format!("[{ci}:a]{}[a{k}]", a.join(",")));
+            } else {
+                let len = seg.map_or(clip.info.duration_s, |(s, e)| e - s);
+                parts.push(format!("anullsrc=r=48000:cl=stereo:d={len:.3},aformat=sample_fmts=fltp:channel_layouts=stereo[a{k}]"));
             }
-            a.push("aresample=48000".into());
-            parts.push(format!("[{ci}:a]{}[a{k}]", a.join(",")));
         }
     }
     let vin = if multi {
@@ -202,9 +233,9 @@ fn reencode_graph(p: &EditProject, first: &Clip) -> (String, bool) {
     if let SubtitleMode::Burn(s) = &p.output.subtitles {
         post.push(format!("subtitles='{}'", escape_filter_path(s)));
     }
-    if post.is_empty() {
-        post.push("null".into());
-    }
+    // colortemperature/colorbalance/vibrance work in RGB; without this NVENC (which takes gbrp/yuv444p) would keep
+    // 4:4:4, a file many players cannot play. Every encoder gets 4:2:0 here, so the encoder args need no pix_fmt.
+    post.push("format=yuv420p".into());
     parts.push(format!("[{vin}]{}[vo]", post.join(",")));
     (parts.join(";"), audio)
 }
@@ -222,17 +253,18 @@ pub fn build_export_args(p: &EditProject, enc: Encoder, out: &Path) -> Vec<Strin
         }
         a.extend(["-i".into(), c.path.to_string_lossy().into_owned()]);
     }
-    let sub_input = match &p.output.subtitles {
-        SubtitleMode::Embed(s) => {
-            a.extend(["-i".into(), s.to_string_lossy().into_owned()]);
-            Some(p.clips.len())
+    let (sub_input, sub_lang) = match &p.output.subtitles {
+        SubtitleMode::Embed { path, language } => {
+            a.extend(["-i".into(), path.to_string_lossy().into_owned()]);
+            (Some(p.clips.len()), language.as_str())
         }
-        _ => None,
+        _ => (None, ""),
     };
     if copy {
         a.extend(["-c".into(), "copy".into()]);
         if sub_input.is_some() {
-            a.extend(["-map".into(), "0".into()]);
+            // Not `-map 0`: that would also bring the source's own subtitle tracks, and `-metadata:s:s:0` could hit one.
+            a.extend(["-map", "0:v", "-map", "0:a?"].map(String::from));
         }
     } else {
         let (graph, audio) = reencode_graph(p, first);
@@ -247,9 +279,12 @@ pub fn build_export_args(p: &EditProject, enc: Encoder, out: &Path) -> Vec<Strin
     }
     if let Some(n) = sub_input {
         a.extend(["-map".into(), format!("{n}:0")]);
-        a.extend(["-c:s", "mov_text", "-metadata:s:s:0", "language=eng"].map(String::from));
+        a.extend(["-c:s", "mov_text", "-metadata:s:s:0"].map(String::from));
+        a.push(format!("language={sub_lang}"));
     }
-    a.extend(["-movflags".into(), "+faststart".into(), out.to_string_lossy().into_owned()]);
+    // `-f mp4` because the exporter writes to `<name>.part.mp4`-style temporary names.
+    a.extend(["-movflags", "+faststart", "-f", "mp4"].map(String::from));
+    a.push(out.to_string_lossy().into_owned());
     a
 }
 
@@ -266,6 +301,9 @@ mod tests {
                 width: w,
                 height: h,
                 fps,
+                fps_num: fps.round() as u32,
+                fps_den: 1,
+                pix_fmt: "yuv420p".into(),
                 vcodec: "h264".into(),
                 acodec: audio.then(|| "aac".to_string()),
                 bit_rate: None,
@@ -323,7 +361,7 @@ mod tests {
         assert_eq!(export_kind(&p), ExportKind::Copy);
         assert_eq!(
             args(&p),
-            ["-n", "-hide_banner", "-ss", "2.000", "-to", "5.000", "-i", "in.mp4", "-c", "copy", "-movflags", "+faststart", "out.mp4"]
+            ["-n", "-hide_banner", "-ss", "2.000", "-to", "5.000", "-i", "in.mp4", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", "out.mp4"]
         );
     }
 
@@ -349,7 +387,7 @@ mod tests {
         p.output.subtitles = SubtitleMode::Burn("a.srt".into());
         assert_eq!(export_kind(&p), ExportKind::Reencode);
         let mut p = one(&[]);
-        p.output.subtitles = SubtitleMode::Embed("a.srt".into());
+        p.output.subtitles = SubtitleMode::embed("a.srt");
         assert_eq!(export_kind(&p), ExportKind::Copy);
         assert_eq!(export_kind(&one(&[(0.0, 1.0), (2.0, 3.0)])), ExportKind::Reencode);
         let two = project(vec![
@@ -391,20 +429,47 @@ mod tests {
             clip("b.mp4", 1280, 720, 30.0, 10.0, true, &[]),
         ]);
         let g = graph(&args(&p));
-        assert_eq!(g.matches("scale=1920:1080:flags=lanczos,fps=60,setsar=1").count(), 2, "{g}");
+        let fit = "scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=1920:1080:-1:-1,setsar=1,fps=60";
+        assert_eq!(g.matches(fit).count(), 2, "{g}");
         assert!(g.contains("[0:v]") && g.contains("[1:v]") && g.contains("[1:a]"), "{g}");
     }
 
     #[test]
-    fn mixed_audio_clips_drop_audio() {
+    fn mixed_audio_join_keeps_audio_with_silence_for_the_silent_clip() {
         let p = project(vec![
             clip("a.mp4", 1920, 1080, 60.0, 10.0, true, &[]),
+            clip("b.mp4", 1920, 1080, 60.0, 4.0, false, &[]),
+        ]);
+        let a = args(&p);
+        let g = graph(&a);
+        assert!(g.contains("[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a0]"), "{g}");
+        assert!(g.contains("anullsrc=r=48000:cl=stereo:d=4.000,aformat=sample_fmts=fltp:channel_layouts=stereo[a1]"), "{g}");
+        assert!(!g.contains("[1:a]"), "{g}");
+        assert!(g.contains("[v0][a0][v1][a1]concat=n=2:v=1:a=1[vc][ac]"), "{g}");
+        assert!(has_pair(&a, "-map", "[ac]") && has_pair(&a, "-c:a", "aac"), "{a:?}");
+    }
+
+    #[test]
+    fn silence_item_has_the_segment_length() {
+        let p = project(vec![
+            clip("a.mp4", 1920, 1080, 60.0, 10.0, false, &[(1.0, 3.5), (6.0, 7.0)]),
+            clip("b.mp4", 1920, 1080, 60.0, 10.0, true, &[]),
+        ]);
+        let g = graph(&args(&p));
+        assert!(g.contains("anullsrc=r=48000:cl=stereo:d=2.500,"), "{g}");
+        assert!(g.contains("anullsrc=r=48000:cl=stereo:d=1.000,"), "{g}");
+        assert!(g.contains("concat=n=3:v=1:a=1"), "{g}");
+    }
+
+    #[test]
+    fn no_clip_with_audio_means_no_audio() {
+        let p = project(vec![
+            clip("a.mp4", 1920, 1080, 60.0, 10.0, false, &[]),
             clip("b.mp4", 1920, 1080, 60.0, 10.0, false, &[]),
         ]);
         let a = args(&p);
         let g = graph(&a);
-        assert!(!g.contains("aresample") && !g.contains("[ac]"), "{g}");
-        assert!(g.contains("concat=n=2:v=1:a=0"), "{g}");
+        assert!(!g.contains("anullsrc") && !g.contains("[ac]") && g.contains("concat=n=2:v=1:a=0"), "{g}");
         assert!(!a.iter().any(|x| x == "-c:a" || x == "[ac]"), "{a:?}");
     }
 
@@ -416,7 +481,7 @@ mod tests {
         let g = graph(&args(&p));
         let adj = filter_chain(&p.adjust, 1920, false).unwrap_or_default();
         assert!(pos(&g, &adj) < pos(&g, "fps=60"), "{g}");
-        assert!(g.contains(",fps=60[vo]"), "{g}");
+        assert!(g.contains(",fps=60,format=yuv420p[vo]"), "{g}");
     }
 
     #[test]
@@ -447,9 +512,26 @@ mod tests {
     }
 
     #[test]
-    fn no_post_filter_passes_null() {
+    fn no_post_filter_still_ends_in_yuv420p() {
         let g = graph(&args(&one(&[(1.0, 2.0), (3.0, 4.0)])));
-        assert!(g.contains("[vc]null[vo]"), "{g}");
+        assert!(g.contains("[vc]format=yuv420p[vo]"), "{g}");
+    }
+
+    /// NVENC accepts gbrp/yuv444p, so an RGB-space filter would leave 4:4:4 (unplayable in many players) unless the
+    /// graph itself converts back; the software encoder's `-pix_fmt` must not be what saves it.
+    #[test]
+    fn every_encoder_gets_yuv420p_from_the_graph() {
+        for enc in [Encoder::Nvenc, Encoder::Amf, Encoder::Software] {
+            let mut plain = one(&[(1.0, 2.0), (3.0, 4.0)]);
+            let a = build_export_args(&plain, enc, Path::new("out.mp4"));
+            assert!(graph(&a).ends_with("format=yuv420p[vo]"), "{enc:?}: {}", graph(&a));
+            plain.adjust.warmth = 40;
+            plain.adjust.tint = 30;
+            plain.adjust.vibrance = 30;
+            let g = graph(&build_export_args(&plain, enc, Path::new("out.mp4")));
+            let (chain, tail) = (pos(&g, "colortemperature"), pos(&g, "format=yuv420p[vo]"));
+            assert!(chain < tail && g.ends_with("format=yuv420p[vo]"), "{enc:?}: {g}");
+        }
     }
 
     #[test]
@@ -468,13 +550,16 @@ mod tests {
     #[test]
     fn embed_adds_subtitle_input_and_map() {
         let mut p = one(&[]);
-        p.output.subtitles = SubtitleMode::Embed("s.srt".into());
+        p.output.subtitles = SubtitleMode::embed("s.srt");
         let a = args(&p);
         assert_eq!(a.iter().filter(|x| *x == "-i").count(), 2, "{a:?}");
         let last_i = a.iter().rposition(|x| x == "-i").unwrap_or(0);
         assert_eq!(a[last_i + 1], "s.srt");
-        assert!(has_pair(&a, "-map", "0") && has_pair(&a, "-map", "1:0"), "{a:?}");
+        assert!(has_pair(&a, "-map", "0:v") && has_pair(&a, "-map", "0:a?") && has_pair(&a, "-map", "1:0"), "{a:?}");
+        assert!(!has_pair(&a, "-map", "0"), "must not map the source's own subtitle tracks: {a:?}");
         assert!(has_pair(&a, "-c:s", "mov_text") && has_pair(&a, "-metadata:s:s:0", "language=eng"), "{a:?}");
+        p.output.subtitles = SubtitleMode::Embed { path: "s.srt".into(), language: "deu".into() };
+        assert!(has_pair(&args(&p), "-metadata:s:s:0", "language=deu"));
 
         p.adjust.exposure = 10;
         let a = args(&p);
@@ -483,14 +568,35 @@ mod tests {
     }
 
     #[test]
-    fn embed_index_follows_all_clips() {
-        let mut p = project(vec![
-            clip("a.mp4", 1920, 1080, 60.0, 10.0, true, &[]),
-            clip("b.mp4", 1920, 1080, 60.0, 10.0, true, &[]),
-        ]);
-        p.output.subtitles = SubtitleMode::Embed("s.srt".into());
-        let a = args(&p);
-        assert!(has_pair(&a, "-map", "2:0"), "{a:?}");
+    fn subtitles_need_one_whole_clip() {
+        // Spelled out here on purpose (not shared with the production string), so a typo in either is caught.
+        let msg = "subtitles apply to a finished export — export first, then add them".to_string();
+        let two = || {
+            project(vec![
+                clip("a.mp4", 1920, 1080, 60.0, 10.0, true, &[]),
+                clip("b.mp4", 1920, 1080, 60.0, 10.0, true, &[]),
+            ])
+        };
+        let mut p = one(&[(1.0, 2.0)]);
+        p.output.subtitles = SubtitleMode::embed("s.srt");
+        assert_eq!(validate(&p), Err(msg.clone()));
+        p.output.subtitles = SubtitleMode::Burn("s.srt".into());
+        assert_eq!(validate(&p), Err(msg.clone()));
+        let mut p = two();
+        p.output.subtitles = SubtitleMode::Burn("s.srt".into());
+        assert_eq!(validate(&p), Err(msg.clone()));
+        p.output.subtitles = SubtitleMode::embed("s.srt");
+        assert_eq!(validate(&p), Err(msg.clone()));
+        // One whole clip is fine, and Embed on it stays a stream copy.
+        let mut p = one(&[]);
+        p.output.subtitles = SubtitleMode::embed("s.srt");
+        assert_eq!(validate(&p), Ok(()));
+        assert_eq!(export_kind(&p), ExportKind::Copy);
+        p.output.subtitles = SubtitleMode::Burn("s.srt".into());
+        assert_eq!(validate(&p), Ok(()));
+        // No subtitles: cuts and joins are unaffected.
+        assert_eq!(validate(&one(&[(1.0, 2.0), (3.0, 4.0)])), Ok(()));
+        assert_eq!(validate(&two()), Ok(()));
     }
 
     #[test]
@@ -498,7 +604,7 @@ mod tests {
         let mut p = one(&[]);
         p.output.subtitles = SubtitleMode::Burn(PathBuf::from("C:\\subs\\a.srt"));
         let g = graph(&args(&p));
-        assert!(g.contains("subtitles='C\\:/subs/a.srt'[vo]"), "{g}");
+        assert!(g.contains("subtitles='C\\:/subs/a.srt',format=yuv420p[vo]"), "{g}");
     }
 
     #[test]
@@ -594,9 +700,47 @@ mod tests {
         p.output.fps = Some(60);
         p.output.smooth_fps = true;
         let g = graph(&args(&p));
-        assert_eq!(g.matches("scale=1920:1080:flags=lanczos,fps=30,setsar=1").count(), 2, "{g}");
+        assert_eq!(g.matches("pad=1920:1080:-1:-1,setsar=1,fps=30").count(), 2, "{g}");
         assert!(g.contains("minterpolate=fps=60:mi_mode=mci"), "{g}");
         assert!(!g.contains("fps=60,setsar"), "{g}");
+    }
+
+    #[test]
+    fn join_keeps_the_aspect_ratio_by_padding() {
+        let p = project(vec![
+            clip("a.mp4", 1280, 720, 30.0, 10.0, true, &[]),
+            clip("b.mp4", 640, 480, 30.0, 10.0, true, &[]),
+        ]);
+        let g = graph(&args(&p));
+        let fit = "scale=1280:720:force_original_aspect_ratio=decrease:flags=lanczos,pad=1280:720:-1:-1,setsar=1,fps=30";
+        assert!(g.contains(&format!("[1:v]{fit}[v1]")), "{g}");
+        assert!(!g.contains("scale=1280:720:flags=lanczos"), "plain stretching scale is gone: {g}");
+    }
+
+    #[test]
+    fn ntsc_join_uses_the_exact_rational_rate() {
+        let mut a = clip("a.mp4", 1920, 1080, 29.97, 10.0, true, &[]);
+        a.info.fps_num = 30000;
+        a.info.fps_den = 1001;
+        let p = project(vec![a, clip("b.mp4", 1920, 1080, 25.0, 10.0, true, &[])]);
+        let g = graph(&args(&p));
+        assert_eq!(g.matches("setsar=1,fps=30000/1001").count(), 2, "{g}");
+        // An explicit output rate still wins.
+        let mut p = p;
+        p.output.fps = Some(60);
+        assert!(graph(&args(&p)).contains("setsar=1,fps=60[v"));
+    }
+
+    #[test]
+    fn validate_rejects_bad_subtitle_language() {
+        for l in ["", "en", "english", "e1g", "en;"] {
+            let mut p = one(&[]);
+            p.output.subtitles = SubtitleMode::Embed { path: "s.srt".into(), language: l.into() };
+            assert!(err_of(&p).contains("subtitle language"), "{l:?}");
+        }
+        let mut p = one(&[]);
+        p.output.subtitles = SubtitleMode::embed("s.srt");
+        assert!(validate(&p).is_ok());
     }
 
     #[test]
@@ -637,7 +781,7 @@ mod tests {
                 Ok(i) => i,
                 Err(e) => panic!("probe {src:?}: {e}"),
             };
-            let mut proj = project(vec![Clip { path: src.clone(), info, segments: vec![(0.0, 1.0)] }]);
+            let mut proj = project(vec![Clip { path: src.clone(), info, segments: vec![] }]);
             proj.output.subtitles = SubtitleMode::Burn(srt);
             assert_eq!(validate(&proj), Ok(()));
             let out = dir.join("out.mp4");

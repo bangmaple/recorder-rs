@@ -30,7 +30,7 @@ pub fn filter_chain(adj: &Adjustments, frame_width: u32, for_preview: bool) -> O
         colortemperature_filter(&a),
         colorbalance_filter(&a),
         vibrance_filter(&a),
-        noise_filter(&a, for_preview),
+        noise_filter(&a, for_preview, frame_width),
         cas_filter(&a),
         unsharp_filter(&a, frame_width),
         vignette_filter(&a),
@@ -144,18 +144,29 @@ fn vibrance_filter(a: &Adjustments) -> Option<String> {
     (a.vibrance != 0).then(|| format!("vibrance=intensity={:.3}", f64::from(a.vibrance) / 100.0))
 }
 
-fn noise_filter(a: &Adjustments, for_preview: bool) -> Option<String> {
+fn noise_filter(a: &Adjustments, for_preview: bool, frame_width: u32) -> Option<String> {
     if a.noise_reduction == 0 {
         return None;
     }
     if a.noise_reduction >= 80 && !for_preview {
         return Some("nlmeans=s=3.0:p=5:r=15".to_string());
     }
-    let luma = f64::from(a.noise_reduction) / 10.0;
+    let luma = f64::from(a.noise_reduction) / 10.0 * hqdn3d_width_scale(frame_width);
     Some(format!(
         "hqdn3d=luma_spatial={luma:.2}:chroma_spatial={:.2}",
         luma * 0.75
     ))
+}
+
+/// hqdn3d strengths are in pixel levels, and a downscaled preview frame has already lost most of its noise amplitude,
+/// so full strength at 960 px removed ~2.3x what the 3840 px export does (measured on white noise). `(w/3840)^0.3`
+/// makes both remove about the same share there (ratio 1.00 in tests/editor_behavior.rs); 1.0 at 3840, floored at 0.25.
+/// The exponent was tuned on white noise ONLY and sits on a steep part of the response. Spatially correlated noise keeps its
+/// amplitude when downscaled, and there the preview understates (about 0 % vs 12 % removed in the export, whose hqdn3d
+/// also filters over time). The UI should say so: "Noise reduction is not shown accurately in the preview. Export a
+/// short section to judge it."
+fn hqdn3d_width_scale(frame_width: u32) -> f64 {
+    (f64::from(frame_width) / 3840.0).powf(0.3).clamp(0.25, 2.0)
 }
 
 fn cas_filter(a: &Adjustments) -> Option<String> {
@@ -313,6 +324,54 @@ mod tests {
             filter_chain(&b, 3840, false).as_deref(),
             Some("hqdn3d=luma_spatial=5.00:chroma_spatial=3.75")
         );
+    }
+
+    #[test]
+    fn noise_strength_scales_with_width() {
+        let a = Adjustments {
+            noise_reduction: 50,
+            ..Default::default()
+        };
+        let hq = |width| filter_chain(&a, width, true);
+        assert_eq!(hq(3840).as_deref(), Some("hqdn3d=luma_spatial=5.00:chroma_spatial=3.75"));
+        assert_eq!(hq(1920).as_deref(), Some("hqdn3d=luma_spatial=4.06:chroma_spatial=3.05"));
+        assert_eq!(hq(960).as_deref(), Some("hqdn3d=luma_spatial=3.30:chroma_spatial=2.47"));
+        assert_eq!(hq(7680).as_deref(), Some("hqdn3d=luma_spatial=6.16:chroma_spatial=4.62"));
+    }
+
+    #[test]
+    fn noise_scale_has_a_floor_and_is_never_negative() {
+        let a = Adjustments {
+            noise_reduction: 50,
+            ..Default::default()
+        };
+        // Width 0 and a tiny width stop at the 0.25 floor instead of switching the filter off.
+        for width in [0, 1, 16] {
+            assert_eq!(
+                filter_chain(&a, width, true).as_deref(),
+                Some("hqdn3d=luma_spatial=1.25:chroma_spatial=0.94"),
+                "width {width}"
+            );
+        }
+        for width in [0, 1, 960, 3840, 100_000] {
+            let scale = hqdn3d_width_scale(width);
+            assert!((0.25..=2.0).contains(&scale), "width {width}: {scale}");
+        }
+        // Strongest and weakest slider at the narrowest width: still a valid, non-negative strength.
+        let weak = Adjustments {
+            noise_reduction: 1,
+            ..Default::default()
+        };
+        assert_eq!(filter_chain(&weak, 0, true).as_deref(), Some("hqdn3d=luma_spatial=0.03:chroma_spatial=0.02"));
+    }
+
+    #[test]
+    fn noise_nlmeans_export_ignores_width() {
+        let a = Adjustments {
+            noise_reduction: 100,
+            ..Default::default()
+        };
+        assert_eq!(filter_chain(&a, 960, false), filter_chain(&a, 3840, false));
     }
 
     #[test]

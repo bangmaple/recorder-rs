@@ -11,16 +11,31 @@ use recorder::editor::probe::probe;
 use recorder::editor::project::{Clip, EditProject, Output, SubtitleMode};
 use recorder::settings::{Codec, Quality};
 
-pub fn scratch(tag: &str) -> PathBuf {
+/// A scratch directory that deletes itself when dropped, also while a failed assertion unwinds, and then removes the
+/// per-process parent `editor-behavior-<pid>` if it is empty (so parallel tests of the same run do not delete each other's).
+pub struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+        if let Some(parent) = self.0.parent() {
+            let _ = std::fs::remove_dir(parent); // fails (and is ignored) while other tests still have a directory in it
+        }
+    }
+}
+
+pub fn scratch(tag: &str) -> Scratch {
     let d = std::env::temp_dir().join(format!("editor-behavior-{}", std::process::id())).join(tag);
     let _ = std::fs::remove_dir_all(&d);
     assert!(std::fs::create_dir_all(&d).is_ok(), "cannot create {d:?}");
-    d
-}
-
-/// Removes the whole per-process scratch tree (rm may be denied in the shell, so tests do it themselves).
-pub fn cleanup(dir: &Path) {
-    let _ = std::fs::remove_dir_all(dir);
+    Scratch(d)
 }
 
 /// Runs ffmpeg, panics with stderr on failure, returns stdout.
@@ -186,3 +201,47 @@ pub fn gray_mean_std_scaled(path: &Path, t: f64, width: u32) -> (f64, f64) {
 }
 
 pub mod ui;
+
+/// Like `gen_noisy_gray`, but the noise is made at a quarter of the resolution and upscaled, so it is spatially correlated
+/// (blotchy, camera-like) and keeps its amplitude when the frame is downscaled for a preview.
+pub fn gen_blotchy_gray(dir: &Path, name: &str, w: u32, h: u32, fps: u32, secs: u32) -> PathBuf {
+    let out = dir.join(name);
+    let v = format!("color=c=gray:s={}x{}:r={fps}:d={secs},noise=alls=20:allf=t,scale={w}:{h}:flags=bicubic,format=yuv420p", w / 4, h / 4);
+    let o = out.to_string_lossy().into_owned();
+    ffmpeg(&["-f", "lavfi", "-i", &v, "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", &o]);
+    out
+}
+
+/// `mean_volume` in dB of the audio between `start` and `start + dur` seconds (`-inf` for digital silence).
+/// Panics when that span has no audio at all, so a too-short audio track is caught.
+pub fn mean_volume_db(path: &Path, start: f64, dur: f64) -> f64 {
+    let (ss, t, p) = (format!("{start:.3}"), format!("{dur:.3}"), path.to_string_lossy().into_owned());
+    let o = Command::new("ffmpeg")
+        .args(["-hide_banner", "-ss", &ss, "-t", &t, "-i", &p, "-vn", "-af", "volumedetect", "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap_or_else(|e| panic!("ffmpeg not found on PATH or failed to start: {e}"));
+    let text = String::from_utf8_lossy(&o.stderr);
+    let v = text
+        .lines()
+        .find_map(|l| l.split_once("mean_volume:").map(|(_, r)| r.trim().trim_end_matches("dB").trim().to_string()))
+        .unwrap_or_else(|| panic!("no audio in {path:?} between {start} and {}: {text}", start + dur));
+    if v.contains("inf") { f64::NEG_INFINITY } else { v.parse().unwrap_or_else(|_| panic!("cannot parse mean_volume {v:?}")) }
+}
+
+/// Mean luma (0-255) of a `w`x`h` rectangle at (`x`, `y`) of the frame at `t`.
+pub fn gray_crop_mean(path: &Path, t: f64, w: u32, h: u32, x: u32, y: u32) -> f64 {
+    let (ts, p, vf) = (format!("{t:.3}"), path.to_string_lossy().into_owned(), format!("crop={w}:{h}:{x}:{y}"));
+    let raw = ffmpeg(&["-ss", &ts, "-i", &p, "-frames:v", "1", "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "gray", "-"]);
+    assert!(!raw.is_empty(), "empty crop from {path:?}");
+    raw.iter().map(|&v| f64::from(v)).sum::<f64>() / raw.len() as f64
+}
+
+/// True when this ffmpeg can encode with `encoder` on this machine (one synthetic frame).
+pub fn encoder_usable(encoder: &str) -> bool {
+    Command::new("ffmpeg")
+        .args(["-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=1:d=1", "-frames:v", "1", "-c:v", encoder, "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success())
+}

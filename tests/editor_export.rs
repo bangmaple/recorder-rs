@@ -2,6 +2,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use recorder::editor::adjust::Adjustments;
 use recorder::editor::export::{export, run_export};
@@ -61,6 +62,7 @@ fn export_copy_cut_produces_playable_file() {
     let mut seen: Vec<f64> = Vec::new();
     let out = export(&p, &mut |f| seen.push(f), &AtomicBool::new(false)).unwrap_or_else(|e| panic!("export: {e}"));
     assert_eq!(out, dir.join("in_edited.mp4"));
+    assert_eq!(file_names(&dir), ["in.mp4", "in_edited.mp4"], "no .part.mp4 may be left after a finished export");
     let got = probe(&out).unwrap_or_else(|e| panic!("probe out: {e}"));
     assert!((got.duration_s - 3.0).abs() < 0.6, "duration {}", got.duration_s);
     assert_eq!(seen.iter().filter(|&&f| f == 1.0).count(), 1, "{seen:?}");
@@ -107,5 +109,272 @@ fn failed_export_deletes_partial() {
     let e = r.err().unwrap_or_else(|| panic!("expected failure"));
     assert!(e.contains("nosuchfilter"), "{e}");
     assert!(!out.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Re-invoked by `hard_killed_parent_leaves_no_ffmpeg` as the doomed parent; does nothing when run on its own.
+#[test]
+#[ignore = "helper for hard_killed_parent_leaves_no_ffmpeg"]
+fn orphan_helper_runs_long_export() {
+    let Some(out) = std::env::var_os("EDITOR_ORPHAN_OUT").map(PathBuf::from) else {
+        return;
+    };
+    let args = s(&["-n", "-hide_banner", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=60", "-c:v", "libx264", "-preset", "veryslow"])
+        .into_iter()
+        .chain([out.to_string_lossy().into_owned()])
+        .collect();
+    let _ = run_export(args, 60.0, &out, &mut |_| {}, &AtomicBool::new(false));
+}
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn hard_killed_parent_leaves_no_ffmpeg() {
+    let dir = scratch("orphan");
+    let name = format!("orphan_{}.mp4", std::process::id());
+    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("current_exe: {e}"));
+    let mut parent = Command::new(exe)
+        .args(["orphan_helper_runs_long_export", "--exact", "--ignored", "--nocapture"])
+        .env("EDITOR_ORPHAN_OUT", dir.join(&name))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot start helper: {e}"));
+    let started = Instant::now();
+    while !ffmpeg_running_with(&name) {
+        assert!(started.elapsed() < Duration::from_secs(30), "helper never started ffmpeg");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // TerminateProcess: no destructors, no cancel path; only the kill-on-close job can stop the child now.
+    assert!(parent.kill().is_ok(), "cannot kill helper");
+    let _ = parent.wait();
+    let killed = Instant::now();
+    while ffmpeg_running_with(&name) {
+        assert!(killed.elapsed() < Duration::from_secs(3), "ffmpeg survived its parent for 3 s");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn file_names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+fn make_source(dir: &Path, name: &str, secs: u32) -> PathBuf {
+    let src = dir.join(name);
+    ffmpeg_ok(
+        &["-f", "lavfi", "-i", &format!("testsrc2=s=1280x720:r=25:d={secs}"), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "25"],
+        &src,
+    );
+    src
+}
+
+fn project_for(src: &Path, segments: Vec<(f64, f64)>, adjust: Adjustments) -> EditProject {
+    let info = probe(src).unwrap_or_else(|e| panic!("probe: {e}"));
+    EditProject {
+        clips: vec![Clip { path: src.to_path_buf(), info, segments }],
+        adjust,
+        output: Output { fps: None, smooth_fps: false, scale: None, codec: Codec::H264, quality: Quality::Balanced, subtitles: SubtitleMode::None },
+    }
+}
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn concurrent_exports_get_distinct_valid_outputs() {
+    let dir = scratch("concurrent");
+    let src = make_source(&dir, "in.mp4", 4);
+    let p = project_for(&src, vec![(0.0, 2.0)], Adjustments::default());
+    let outs: Vec<Result<PathBuf, String>> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..3).map(|_| s.spawn(|| export(&p, &mut |_| {}, &AtomicBool::new(false)))).collect();
+        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("thread panicked".into()))).collect()
+    });
+    let paths: Vec<PathBuf> = outs.into_iter().map(|r| r.unwrap_or_else(|e| panic!("export: {e}"))).collect();
+    let mut uniq = paths.clone();
+    uniq.sort();
+    uniq.dedup();
+    assert_eq!(uniq.len(), 3, "{paths:?}");
+    for o in &paths {
+        assert!(probe(o).is_ok_and(|i| i.duration_s > 1.0), "{o:?} is not a playable file");
+    }
+    assert_eq!(file_names(&dir).len(), 4, "{:?}", file_names(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn failed_and_cancelled_exports_leave_only_the_source() {
+    let dir = scratch("nofiles");
+    // Not media at all: validate passes (the info is fake) and ffmpeg fails.
+    let bad = dir.join("bad.mp4");
+    assert!(std::fs::write(&bad, b"this is not a video").is_ok());
+    let good = make_source(&dir, "good.mp4", 2);
+    let mut p = project_for(&good, vec![], Adjustments { brightness: 10, ..Adjustments::default() });
+    p.clips[0].path = bad.clone();
+    let e = export(&p, &mut |_| {}, &AtomicBool::new(false)).err().unwrap_or_default();
+    assert!(e.contains("ffmpeg exited"), "{e}");
+    assert_eq!(file_names(&dir), ["bad.mp4", "good.mp4"], "failed export left files behind");
+
+    let p = project_for(&good, vec![], Adjustments { brightness: 10, ..Adjustments::default() });
+    let r = export(&p, &mut |_| {}, &AtomicBool::new(true));
+    assert_eq!(r, Err("export cancelled".to_string()));
+    assert_eq!(file_names(&dir), ["bad.mp4", "good.mp4"], "cancelled export left files behind");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Doomed parent for `hard_killed_export_leaves_a_part_file_not_a_final_one`.
+#[test]
+#[ignore = "helper for hard_killed_export_leaves_a_part_file_not_a_final_one"]
+fn orphan_helper_exports_project() {
+    let Some(src) = std::env::var_os("EDITOR_ORPHAN_SRC").map(PathBuf::from) else {
+        return;
+    };
+    let p = project_for(&src, vec![], Adjustments { brightness: 10, ..Adjustments::default() });
+    let _ = export(&p, &mut |_| {}, &AtomicBool::new(false));
+}
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn hard_killed_export_leaves_a_part_file_not_a_final_one() {
+    let dir = scratch("killed_export");
+    let name = format!("killexp_{}.mp4", std::process::id());
+    let src = make_source(&dir, &name, 60);
+    let token = format!("{}_edited.part", name.trim_end_matches(".mp4"));
+    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("current_exe: {e}"));
+    let mut parent = Command::new(exe)
+        .args(["orphan_helper_exports_project", "--exact", "--ignored", "--nocapture"])
+        .env("EDITOR_ORPHAN_SRC", &src)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot start helper: {e}"));
+    let started = Instant::now();
+    while !ffmpeg_running_with(&token) {
+        assert!(started.elapsed() < Duration::from_secs(30), "helper never started ffmpeg");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(parent.kill().is_ok(), "cannot kill helper");
+    let _ = parent.wait();
+    let killed = Instant::now();
+    while ffmpeg_running_with(&token) {
+        assert!(killed.elapsed() < Duration::from_secs(3), "ffmpeg survived its parent for 3 s");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let names = file_names(&dir);
+    let stem = name.trim_end_matches(".mp4");
+    assert!(!names.contains(&format!("{stem}_edited.mp4")), "a final file exists after a hard kill: {names:?}");
+    assert!(names.contains(&format!("{stem}_edited.part.mp4")), "expected the part file: {names:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- subtitles in the export (real ffmpeg) ---------------------------------------------------------------------
+
+const CUE: &str = "1\n00:00:00,000 --> 00:00:03,000\nHello subtitles\n";
+
+/// `(codec_type, codec_name, language)` of every stream, from ffprobe.
+fn streams(path: &Path) -> Vec<(String, String, String)> {
+    let o = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "stream=codec_type,codec_name:stream_tags=language", "-of", "json"])
+        .arg(path)
+        .output()
+        .unwrap_or_else(|e| panic!("ffprobe not found on PATH or failed to start: {e}"));
+    assert!(o.status.success(), "ffprobe failed: {}", String::from_utf8_lossy(&o.stderr));
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
+    let field = |s: &serde_json::Value, k: &str| s.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    j.get("streams")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().map(|s| (field(s, "codec_type"), field(s, "codec_name"), s.get("tags").map(|t| field(t, "language")).unwrap_or_default())).collect())
+        .unwrap_or_default()
+}
+
+fn subtitle_streams(path: &Path) -> Vec<(String, String, String)> {
+    streams(path).into_iter().filter(|s| s.0 == "subtitle").collect()
+}
+
+fn with_embed(mut p: EditProject, srt: &Path) -> EditProject {
+    p.output.subtitles = SubtitleMode::embed(srt);
+    p
+}
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn copy_embed_adds_one_subtitle_track_and_leaves_the_sources_own_alone() {
+    let dir = scratch("embed_copy");
+    let srt = dir.join("ours.srt");
+    assert!(std::fs::write(&srt, CUE).is_ok());
+    // A source that already carries a French subtitle track.
+    let theirs = dir.join("theirs.srt");
+    assert!(std::fs::write(&theirs, "1\n00:00:00,000 --> 00:00:03,000\nBonjour\n").is_ok());
+    let src = dir.join("in.mp4");
+    let ok = Command::new("ffmpeg")
+        .args(["-y", "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=4", "-f", "lavfi", "-i", "sine=frequency=440:d=4", "-i"])
+        .arg(&theirs)
+        .args(["-map", "0:v", "-map", "1:a", "-map", "2:0", "-c:v", "libx264", "-g", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-c:s", "mov_text"])
+        .args(["-metadata:s:s:0", "language=fra"])
+        .arg(&src)
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(ok, "ffmpeg failed generating the source with its own subtitle track");
+    assert_eq!(subtitle_streams(&src).len(), 1);
+
+    let p = with_embed(project_for(&src, vec![], Adjustments::default()), &srt);
+    assert_eq!(recorder::editor::project::export_kind(&p), recorder::editor::project::ExportKind::Copy);
+    let out = export(&p, &mut |_| {}, &AtomicBool::new(false)).unwrap_or_else(|e| panic!("export: {e}"));
+    let subs = subtitle_streams(&out);
+    println!("copy + embed: subtitle streams {subs:?}, all streams {:?}", streams(&out));
+    assert_eq!(subs, [("subtitle".to_string(), "mov_text".to_string(), "eng".to_string())]);
+    assert!(streams(&out).iter().any(|s| s.0 == "audio"), "audio was dropped");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn reencode_embed_adds_a_subtitle_track() {
+    let dir = scratch("embed_reencode");
+    let srt = dir.join("ours.srt");
+    assert!(std::fs::write(&srt, CUE).is_ok());
+    let src = make_source(&dir, "in.mp4", 3);
+    let p = with_embed(project_for(&src, vec![], Adjustments { brightness: 10, ..Adjustments::default() }), &srt);
+    assert_eq!(recorder::editor::project::export_kind(&p), recorder::editor::project::ExportKind::Reencode);
+    let out = export(&p, &mut |_| {}, &AtomicBool::new(false)).unwrap_or_else(|e| panic!("export: {e}"));
+    let subs = subtitle_streams(&out);
+    println!("re-encode + embed: {:?}", streams(&out));
+    assert_eq!(subs, [("subtitle".to_string(), "mov_text".to_string(), "eng".to_string())]);
+    assert!(streams(&out).iter().any(|s| s.0 == "video"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Raw gray pixels of the frame at `t`.
+fn gray_frame(path: &Path, t: f64) -> Vec<u8> {
+    let o = Command::new("ffmpeg")
+        .args(["-v", "error", "-ss", &format!("{t:.3}"), "-i"])
+        .arg(path)
+        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .output()
+        .unwrap_or_else(|e| panic!("ffmpeg not found on PATH or failed to start: {e}"));
+    assert!(o.status.success() && !o.stdout.is_empty(), "no frame from {path:?}");
+    o.stdout
+}
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn burn_draws_the_text_into_the_frame() {
+    let dir = scratch("burn");
+    let srt = dir.join("ours.srt");
+    assert!(std::fs::write(&srt, CUE).is_ok());
+    let src = make_source(&dir, "in.mp4", 3);
+    let plain = export(&project_for(&src, vec![], Adjustments { brightness: 1, ..Adjustments::default() }), &mut |_| {}, &AtomicBool::new(false))
+        .unwrap_or_else(|e| panic!("export plain: {e}"));
+    let mut p = project_for(&src, vec![], Adjustments { brightness: 1, ..Adjustments::default() });
+    p.output.subtitles = SubtitleMode::Burn(srt);
+    let burned = export(&p, &mut |_| {}, &AtomicBool::new(false)).unwrap_or_else(|e| panic!("export burn: {e}"));
+    let (a, b) = (gray_frame(&plain, 0.5), gray_frame(&burned, 0.5));
+    assert_eq!(a.len(), b.len());
+    let differing = a.iter().zip(&b).filter(|(x, y)| x.abs_diff(**y) > 40).count();
+    println!("burn: {differing} of {} pixels differ strongly from the unburned export", a.len());
+    assert!(differing > 500, "no text was drawn: only {differing} pixels differ");
+    assert!(subtitle_streams(&burned).is_empty(), "burn must not add a track");
     let _ = std::fs::remove_dir_all(&dir);
 }

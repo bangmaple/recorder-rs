@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use super::cmd::command;
 use super::project::{build_export_args, export_kind, total_duration_s, validate, EditProject, ExportKind};
+use crate::engine::ffmpeg::assign_to_kill_on_close_job;
 use crate::engine::ffmpeg_args::{encoder_name, Encoder};
 use crate::settings::Codec;
 
@@ -15,6 +16,7 @@ const NOT_FOUND: &str = "ffmpeg not found on PATH";
 const CANCEL_POLL: Duration = Duration::from_millis(100);
 
 /// `<dir>/<stem>_edited.mp4`, then `_edited_2.mp4`, `_edited_3.mp4`... the first that does not exist.
+/// Only a suggestion (nothing is reserved, another export may take the name); `export` reserves with `reserve_output`.
 pub fn unique_output_path(source: &Path) -> PathBuf {
     let dir = source.parent().unwrap_or_else(|| Path::new(""));
     let stem = source.file_stem().map_or_else(|| "output".into(), |s| s.to_string_lossy());
@@ -28,6 +30,48 @@ pub fn unique_output_path(source: &Path) -> PathBuf {
         .unwrap_or(first)
 }
 
+/// Claims the next free `<stem>_edited[_N].mp4` next to `source` and returns `(final path, part path)`.
+/// The claim is the atomically created (`create_new`) empty `<name>.part.mp4`: whoever creates it owns the name, so two
+/// exports can never pick, write or delete the same file. The final name is only ever created by renaming the finished
+/// part file onto it, so a killed app leaves a `.part.mp4`, never a broken `_edited.mp4`.
+fn reserve_output(source: &Path) -> Result<(PathBuf, PathBuf), String> {
+    reserve_output_with(source, &mut |_| {})
+}
+
+/// `reserve_output`; `after_taken(part)` runs the moment `create_new` reports `part` already there, before anything else
+/// looks at the file (a test hook that lets the previous owner rename it away at exactly that moment).
+fn reserve_output_with(source: &Path, after_taken: &mut dyn FnMut(&Path)) -> Result<(PathBuf, PathBuf), String> {
+    let dir = source.parent().unwrap_or_else(|| Path::new(""));
+    let stem = source.file_stem().map_or_else(|| "output".into(), |s| s.to_string_lossy());
+    for n in 1u32..10_000 {
+        let name = if n == 1 { format!("{stem}_edited") } else { format!("{stem}_edited_{n}") };
+        let (fin, part) = (dir.join(format!("{name}.mp4")), dir.join(format!("{name}.part.mp4")));
+        if fin.exists() {
+            continue;
+        }
+        let created = std::fs::OpenOptions::new().write(true).create_new(true).open(&part);
+        if matches!(&created, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists) {
+            after_taken(&part); // before any further check, so a test can change the world right here
+        }
+        match created {
+            Ok(_) => {
+                // Another export may have finished (part renamed away) between the check above and our create.
+                if fin.exists() {
+                    let _ = std::fs::remove_file(&part);
+                    continue;
+                }
+                return Ok((fin, part));
+            }
+            // Taken, even if its owner has already renamed it away again: the next name is free or taken, never an error.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            // PermissionDenied: Windows reports a file that is being deleted this way.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && part.exists() => continue,
+            Err(e) => return Err(format!("cannot create {}: {e}", part.display())),
+        }
+    }
+    Err(format!("no free output name for {}", source.display()))
+}
+
 /// `out_time_us=1234567` gives `Some(1234567)`; `N/A`, negative values, other keys and garbage give `None`.
 pub fn parse_progress_us(line: &str) -> Option<u64> {
     line.trim().strip_prefix("out_time_us=")?.parse().ok()
@@ -36,7 +80,7 @@ pub fn parse_progress_us(line: &str) -> Option<u64> {
 /// Runs ffmpeg with `args` (no program name; `-progress pipe:1 -nostats -loglevel error` is added after `-hide_banner`).
 /// Reports `0.0..=1.0` through `on_progress` and polls `cancel` at least every 100 ms. On cancel or failure `out` is deleted.
 pub fn run_export(
-    mut args: Vec<String>,
+    args: Vec<String>,
     total_duration_s: f64,
     out: &Path,
     on_progress: &mut dyn FnMut(f64),
@@ -46,22 +90,37 @@ pub fn run_export(
     if out.exists() {
         return Err(format!("output file already exists: {}", out.display()));
     }
+    run_export_owned("ffmpeg", args, total_duration_s, out, on_progress, cancel)
+}
+
+/// `run_export` for an `out` the caller has already claimed (the empty `.part.mp4` from `reserve_output`).
+/// This function is the one place that deletes `out`, on every failure path (including ffmpeg failing to start).
+fn run_export_owned(
+    program: &str,
+    mut args: Vec<String>,
+    total_duration_s: f64,
+    out: &Path,
+    on_progress: &mut dyn FnMut(f64),
+    cancel: &AtomicBool,
+) -> Result<(), String> {
     let at = args.iter().position(|a| a == "-hide_banner").map_or(0, |i| i + 1);
     args.splice(at..at, ["-progress", "pipe:1", "-nostats", "-loglevel", "error"].map(String::from));
 
-    let mut child = command("ffmpeg")
+    let mut child = command(program)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| {
+            let _ = std::fs::remove_file(out);
             if e.kind() == std::io::ErrorKind::NotFound {
                 NOT_FOUND.to_string()
             } else {
                 format!("failed to start ffmpeg: {e}")
             }
         })?;
+    assign_to_kill_on_close_job(&child);
 
     let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(5)));
     let stderr_thread = child.stderr.take().map(|e| {
@@ -109,8 +168,9 @@ pub fn run_export(
         if cancel.load(Ordering::SeqCst) {
             let _ = child.kill();
             let _ = child.wait();
+            // Readers are not joined: the child is dead so they end on their own, and on Windows a pipe handle
+            // inherited by a grandchild can delay EOF.
             drop(rx);
-            join_readers(stdout_thread, stderr_thread);
             let _ = std::fs::remove_file(out);
             return Err("export cancelled".into());
         }
@@ -151,7 +211,11 @@ pub fn run_export(
 /// True when `enc` encodes one synthetic frame within 20 s. Unlike the recorder's probe this needs no desktop:
 /// `ddagrab` blocks forever in a session without a display, which would hang every export.
 fn encoder_works(codec: Codec, enc: Encoder) -> bool {
-    let Ok(mut child) = command("ffmpeg")
+    encoder_works_with("ffmpeg", codec, enc)
+}
+
+fn encoder_works_with(program: &str, codec: Codec, enc: Encoder) -> bool {
+    let Ok(mut child) = command(program)
         .args(["-hide_banner", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=1:d=1", "-frames:v", "1", "-c:v", encoder_name(codec, enc), "-f", "null", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -160,6 +224,7 @@ fn encoder_works(codec: Codec, enc: Encoder) -> bool {
     else {
         return false;
     };
+    assign_to_kill_on_close_job(&child);
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {
         match child.try_wait() {
@@ -179,11 +244,17 @@ fn pick_encoder(codec: Codec) -> Encoder {
     static HEVC: OnceLock<Encoder> = OnceLock::new();
     static H264: OnceLock<Encoder> = OnceLock::new();
     let cell = if codec == Codec::Hevc { &HEVC } else { &H264 };
+    pick_encoder_with(cell, |enc| encoder_works(codec, enc))
+}
+
+/// `pick_encoder` with the "does this encoder work" step injected. Software is not cached: when both hardware
+/// probes fail the cause may be transient (driver busy, GPU resetting), so the next export probes again.
+fn pick_encoder_with(cell: &OnceLock<Encoder>, works: impl Fn(Encoder) -> bool) -> Encoder {
     if let Some(e) = cell.get() {
         return *e;
     }
     for enc in [Encoder::Nvenc, Encoder::Amf] {
-        if encoder_works(codec, enc) {
+        if works(enc) {
             let _ = cell.set(enc);
             return enc;
         }
@@ -191,16 +262,80 @@ fn pick_encoder(codec: Codec) -> Encoder {
     Encoder::Software
 }
 
-/// Validates, picks the encoder (re-encode only), names the output next to the first clip and runs ffmpeg.
+/// A finished export. `leftover_part` is set when the file was published but its `.part.mp4` could not be deleted
+/// (something holds it open); the caller may tell the user or retry the delete later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exported {
+    pub path: PathBuf,
+    pub leftover_part: Option<PathBuf>,
+}
+
+/// `export_report` for callers that only need the output path.
 pub fn export(p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<PathBuf, String> {
+    export_report(p, on_progress, cancel).map(|e| e.path)
+}
+
+/// Validates, picks the encoder (re-encode only), reserves the output name next to the first clip, runs ffmpeg into
+/// `<name>.part.mp4` and publishes it as `<name>.mp4` when it succeeded. Failure and cancel delete only the part file.
+pub fn export_report(p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
     validate(p)?;
     let enc = match export_kind(p) {
         ExportKind::Reencode => pick_encoder(p.output.codec),
         ExportKind::Copy => Encoder::Software, // ignored by the stream-copy args
     };
-    let out = unique_output_path(&p.clips[0].path);
-    run_export(build_export_args(p, enc, &out), total_duration_s(p), &out, on_progress, cancel)?;
-    Ok(out)
+    let (out, part) = reserve_output(&p.clips[0].path)?;
+    let mut args = build_export_args(p, enc, &part);
+    // The part file exists (our reservation) and is ours, so ffmpeg may write into it.
+    if let Some(a) = args.first_mut().filter(|a| *a == "-n") {
+        *a = "-y".into();
+    }
+    let leftover_part =
+        run_and_publish(&out, &part, || run_export_owned("ffmpeg", args, total_duration_s(p), &part, on_progress, cancel))?;
+    Ok(Exported { path: out, leftover_part })
+}
+
+/// Runs the export into `part`, then publishes it as `out`; returns the part file if it could not be deleted afterwards.
+/// `run` owns the deletion of `part` on failure; doing it again here could delete another export's reservation that took
+/// the same name in between.
+fn run_and_publish(out: &Path, part: &Path, run: impl FnOnce() -> Result<(), String>) -> Result<Option<PathBuf>, String> {
+    run()?;
+    publish(part, out)
+}
+
+/// Gives the finished `part` its final name without ever replacing an existing file (`fs::rename` silently does on
+/// Windows). A hard link fails with `AlreadyExists` atomically; on file systems without hard links (FAT/exFAT, some
+/// shares) it falls back to an existence check and `rename`, which leaves a window of two syscalls in which a file created
+/// under `out` would be replaced. Only the export that holds `part` ever creates `out`, so that needs a foreign process.
+/// On any failure the finished export stays as `part` and the error says so. After a hard link the part file is deleted,
+/// retried 5 times 100 ms apart (an indexer or virus scanner may hold it for a moment); if that still fails the export is
+/// published all the same and the part file is returned as the leftover.
+fn publish(part: &Path, out: &Path) -> Result<Option<PathBuf>, String> {
+    publish_with(part, out, &|p| std::fs::remove_file(p), Duration::from_millis(100))
+}
+
+fn publish_with(
+    part: &Path,
+    out: &Path,
+    remove: &dyn Fn(&Path) -> std::io::Result<()>,
+    retry_delay: Duration,
+) -> Result<Option<PathBuf>, String> {
+    let kept = |why: String| format!("cannot publish {}: {why}; the finished export was kept as {}", out.display(), part.display());
+    match std::fs::hard_link(part, out) {
+        Ok(()) => {
+            for attempt in 0..=5 {
+                if attempt > 0 {
+                    std::thread::sleep(retry_delay);
+                }
+                if remove(part).is_ok() || !part.exists() {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(part.to_path_buf()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(kept("a file with that name appeared meanwhile".into())),
+        Err(_) if out.exists() => Err(kept("a file with that name appeared meanwhile".into())),
+        Err(_) => std::fs::rename(part, out).map(|()| None).map_err(|e| kept(e.to_string())),
+    }
 }
 
 #[cfg(test)]
@@ -229,6 +364,239 @@ mod tests {
         }
         assert_eq!(unique_output_path(&d.join("a.mp4")), d.join("a_edited_3.mp4"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn reserve_output_hands_out_distinct_names_and_creates_only_part_files() {
+        let d = temp_dir("reserve");
+        let src = d.join("a.mkv");
+        let (f1, p1) = reserve_output(&src).unwrap_or_default();
+        let (f2, p2) = reserve_output(&src).unwrap_or_default();
+        assert_eq!((f1.clone(), p1.clone()), (d.join("a_edited.mp4"), d.join("a_edited.part.mp4")));
+        assert_eq!((f2.clone(), p2.clone()), (d.join("a_edited_2.mp4"), d.join("a_edited_2.part.mp4")));
+        assert!(p1.exists() && p2.exists() && !f1.exists() && !f2.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn reserve_output_skips_finished_outputs_and_stale_parts() {
+        let d = temp_dir("reserve_skip");
+        for n in ["a_edited.mp4", "a_edited_2.part.mp4"] {
+            assert!(std::fs::write(d.join(n), b"x").is_ok());
+        }
+        let got = reserve_output(&d.join("a.mp4")).map(|r| r.0);
+        assert_eq!(got, Ok(d.join("a_edited_3.mp4")));
+        // Nothing it skipped was touched.
+        assert_eq!(std::fs::read(d.join("a_edited_2.part.mp4")).unwrap_or_default(), b"x");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn concurrent_reservations_never_share_a_name() {
+        let d = temp_dir("reserve_race");
+        let src = d.join("a.mp4");
+        let names: Vec<PathBuf> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..16).map(|_| s.spawn(|| reserve_output(&src).map(|r| r.1).unwrap_or_default())).collect();
+            hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+        });
+        let mut uniq = names.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), 16, "{names:?}");
+        assert!(names.iter().all(|n| n.exists()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Several threads reserve, publish and delete under one source name, so `create_new` keeps losing to a name whose
+    /// owner renames the part file away a moment later. That must mean "try the next name", never an error, and a name
+    /// must never be handed to two threads at once.
+    #[test]
+    fn reservation_stress_never_errors_and_never_shares_a_name() {
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+        let d = temp_dir("reserve_stress");
+        let src = d.join("a.mp4");
+        let held = Mutex::new(HashSet::new());
+        std::thread::scope(|s| {
+            for _ in 0..16 {
+                s.spawn(|| {
+                    for _ in 0..50 {
+                        let (fin, part) = reserve_output(&src).unwrap_or_else(|e| panic!("reservation failed: {e}"));
+                        // Uniqueness is checked where the name is handed out and held until the export is published.
+                        let fresh = held.lock().map(|mut h| h.insert(fin.clone())).unwrap_or(false);
+                        assert!(fresh, "{fin:?} handed out while another thread still held it");
+                        assert!(publish(&part, &fin).is_ok());
+                        // From here on the published file itself blocks the name, so release it in the set first: it cannot
+                        // be released after the delete below, because another thread may reserve the name the moment the
+                        // file is gone.
+                        if let Ok(mut h) = held.lock() {
+                            h.remove(&fin);
+                        }
+                        let _ = std::fs::remove_file(&fin);
+                    }
+                });
+            }
+        });
+        assert!(held.lock().map(|h| h.is_empty()).unwrap_or(false));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_name_whose_owner_renames_it_away_mid_check_is_skipped_not_an_error() {
+        let d = temp_dir("reserve_vanish");
+        let first = d.join("a_edited.part.mp4");
+        assert!(std::fs::write(&first, b"x").is_ok());
+        // The owner publishes (part renamed away) right after our create_new saw it.
+        let got = reserve_output_with(&d.join("a.mp4"), &mut |part| {
+            let _ = std::fs::remove_file(part);
+        });
+        assert_eq!(got.map(|r| r.0), Ok(d.join("a_edited_2.mp4")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_run_does_not_delete_a_reservation_that_took_its_name() {
+        let d = temp_dir("single_owner");
+        let src = d.join("a.mp4");
+        let (out, part) = reserve_output(&src).unwrap_or_default();
+        let mut second = PathBuf::new();
+        let r = run_and_publish(&out, &part, || {
+            // What `run_export_owned` does on failure, then another export takes the freed name right away.
+            let _ = std::fs::remove_file(&part);
+            second = reserve_output(&src).map(|r| r.1).unwrap_or_default();
+            Err("ffmpeg exited with 1".to_string())
+        });
+        assert_eq!(r, Err("ffmpeg exited with 1".to_string()));
+        assert_eq!(second, part, "the freed name is handed out again");
+        assert!(second.exists(), "the failed export deleted the other export's reservation");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn publish_never_replaces_a_file_that_appeared_under_the_final_name() {
+        let d = temp_dir("publish");
+        let (out, part) = reserve_output(&d.join("a.mp4")).unwrap_or_default();
+        assert!(std::fs::write(&part, b"export").is_ok());
+        assert!(std::fs::write(&out, b"someone else").is_ok()); // created after the reservation, before the publish
+        let e = publish(&part, &out).err().unwrap_or_default();
+        assert!(e.contains("appeared meanwhile") && e.contains("kept as"), "{e}");
+        assert_eq!(std::fs::read(&out).unwrap_or_default(), b"someone else");
+        assert_eq!(std::fs::read(&part).unwrap_or_default(), b"export", "the finished export must survive");
+        // Without a clash it publishes and leaves no part file.
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(publish(&part, &out), Ok(None));
+        assert_eq!(std::fs::read(&out).unwrap_or_default(), b"export");
+        assert!(!part.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn publish_retries_the_part_delete_and_reports_a_leftover() {
+        use std::cell::Cell;
+        let d = temp_dir("publish_retry");
+        let (out, part) = reserve_output(&d.join("a.mp4")).unwrap_or_default();
+        let tries = Cell::new(0);
+        // The part file stays locked for the first two attempts, then the delete works.
+        let flaky = |p: &Path| {
+            tries.set(tries.get() + 1);
+            if tries.get() < 3 { Err(std::io::Error::other("busy")) } else { std::fs::remove_file(p) }
+        };
+        assert_eq!(publish_with(&part, &out, &flaky, Duration::from_millis(1)), Ok(None));
+        assert_eq!(tries.get(), 3);
+        assert!(out.exists() && !part.exists());
+
+        // Locked for good: 1 try + 5 retries, then published anyway with the leftover reported.
+        let (out2, part2) = reserve_output(&d.join("a.mp4")).unwrap_or_default();
+        tries.set(0);
+        let stuck = |_: &Path| {
+            tries.set(tries.get() + 1);
+            Err(std::io::Error::other("busy"))
+        };
+        assert_eq!(publish_with(&part2, &out2, &stuck, Duration::from_millis(1)), Ok(Some(part2.clone())));
+        assert_eq!(tries.get(), 6);
+        assert!(out2.exists() && part2.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A part file held open without FILE_SHARE_DELETE (antivirus, indexer) cannot be deleted on Windows.
+    #[cfg(windows)]
+    #[test]
+    fn publish_reports_a_part_file_that_stays_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = temp_dir("publish_locked");
+        let (out, part) = reserve_output(&d.join("a.mp4")).unwrap_or_default();
+        assert!(std::fs::write(&part, b"export").is_ok());
+        let share_read_write = 3; // FILE_SHARE_READ | FILE_SHARE_WRITE, no FILE_SHARE_DELETE
+        let held = std::fs::OpenOptions::new().read(true).share_mode(share_read_write).open(&part);
+        assert!(held.is_ok(), "cannot hold the part file open");
+        let r = publish(&part, &out);
+        assert_eq!(r, Ok(Some(part.clone())), "published, with the leftover reported");
+        assert_eq!(std::fs::read(&out).unwrap_or_default(), b"export");
+        drop(held);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn ffmpeg_missing_is_reported_and_the_part_file_is_deleted() {
+        let d = temp_dir("spawn_missing");
+        let (_, part) = reserve_output(&d.join("a.mp4")).unwrap_or_default();
+        assert!(part.exists());
+        let r = run_export_owned("ffmpeg-does-not-exist-xyz", vec!["-i".into(), "x".into()], 1.0, &part, &mut |_| {}, &AtomicBool::new(false));
+        assert!(r.as_ref().err().is_some_and(|e| e.contains("ffmpeg not found on PATH")), "{r:?}");
+        assert!(!part.exists(), "part file left behind");
+        assert_eq!(std::fs::read_dir(&d).map(|rd| rd.count()).unwrap_or(99), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn reserve_output_in_a_missing_directory_is_an_error() {
+        let d = temp_dir("reserve_missing");
+        let e = reserve_output(&d.join("no_such_dir").join("a.mp4")).err().unwrap_or_default();
+        assert!(e.contains("cannot create"), "{e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn nvenc_that_works_is_picked_and_cached() {
+        let cell = OnceLock::new();
+        assert_eq!(pick_encoder_with(&cell, |_| true), Encoder::Nvenc);
+        assert_eq!(cell.get(), Some(&Encoder::Nvenc));
+        assert_eq!(pick_encoder_with(&cell, |_| panic!("must use cache")), Encoder::Nvenc);
+    }
+
+    #[test]
+    fn amf_is_next_when_nvenc_fails() {
+        let cell = OnceLock::new();
+        assert_eq!(pick_encoder_with(&cell, |e| e == Encoder::Amf), Encoder::Amf);
+        assert_eq!(cell.get(), Some(&Encoder::Amf));
+    }
+
+    #[test]
+    fn software_fallback_is_not_cached() {
+        use std::cell::Cell;
+        let cell = OnceLock::new();
+        let probes = Cell::new(0);
+        let none_work = |_| {
+            probes.set(probes.get() + 1);
+            false
+        };
+        assert_eq!(pick_encoder_with(&cell, none_work), Encoder::Software);
+        assert!(cell.get().is_none());
+        assert_eq!(pick_encoder_with(&cell, none_work), Encoder::Software);
+        assert_eq!(probes.get(), 4, "second call must probe NVENC and AMF again");
+        // The hardware came back: it is picked and cached.
+        assert_eq!(pick_encoder_with(&cell, |e| e == Encoder::Nvenc), Encoder::Nvenc);
+    }
+
+    #[test]
+    fn missing_ffmpeg_means_software() {
+        for enc in [Encoder::Nvenc, Encoder::Amf] {
+            assert!(!encoder_works_with("ffmpeg-does-not-exist-xyz", Codec::Hevc, enc));
+        }
+        let cell = OnceLock::new();
+        let r = pick_encoder_with(&cell, |enc| encoder_works_with("ffmpeg-does-not-exist-xyz", Codec::H264, enc));
+        assert_eq!(r, Encoder::Software);
+        assert!(cell.get().is_none());
     }
 
     #[test]
