@@ -69,6 +69,53 @@ pub fn remap_dialog(old: &[VideoEntry], new: &[VideoEntry], name: &str) -> Optio
     new.iter().position(|e| e.name == name && before.is_none_or(|b| b.size_bytes == e.size_bytes && b.modified == e.modified))
 }
 
+/// One probe (ffprobe) at a time. While one runs, later requests replace each other: only the newest waits.
+/// Holding Down in the list therefore costs at most one probe per finished probe, not one per row passed.
+#[derive(Debug)]
+pub struct ProbeSlot<T> {
+    running: bool,
+    pending: Option<T>,
+}
+
+impl<T> Default for ProbeSlot<T> {
+    fn default() -> Self {
+        ProbeSlot { running: false, pending: None }
+    }
+}
+
+impl<T> ProbeSlot<T> {
+    /// Some(job): start it now. None: one is running, `job` waits (replacing an older waiting one).
+    pub fn request(&mut self, job: T) -> Option<T> {
+        if self.running {
+            self.pending = Some(job);
+            None
+        } else {
+            self.running = true;
+            Some(job)
+        }
+    }
+
+    /// The running probe ended. Some(job): the newest waiting request, start it now (the slot stays busy).
+    pub fn finish(&mut self) -> Option<T> {
+        self.pending.take().or_else(|| {
+            self.running = false;
+            None
+        })
+    }
+}
+
+/// After a stop the new recording is selected when its scan lands, but only if the user did not pick another
+/// file in the meantime (`at_request`: the selection when the scan was requested, `now`: the selection now).
+pub fn auto_select_wanted(at_request: Option<&Path>, now: Option<&Path>) -> bool {
+    at_request == now
+}
+
+/// Runs `work` on a short-lived thread and hands its result to `done` (on that thread). False when no thread
+/// could be started (neither closure ran): used for shell calls that can block on a slow path.
+pub fn run_off_thread<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + Send + 'static) -> bool {
+    std::thread::Builder::new().name(name.into()).spawn(move || done(work())).is_ok()
+}
+
 /// Status shown when the delete worker panicked.
 pub const DELETE_PANICKED: &str = "Move to the Recycle Bin failed unexpectedly";
 
@@ -209,6 +256,45 @@ mod tests {
         let r = guard_delete(|| panic!("trash backend blew up"));
         assert_eq!(r, Err(DELETE_PANICKED.to_string()));
         assert_eq!(DELETE_PANICKED, "Move to the Recycle Bin failed unexpectedly");
+    }
+
+    #[test]
+    fn probe_slot_runs_one_at_a_time_and_keeps_only_the_newest_request() {
+        let mut s = ProbeSlot::default();
+        assert_eq!(s.request("a"), Some("a"), "idle: starts at once");
+        // Down held over b, c, d while a runs: nothing starts, only d waits
+        assert_eq!(s.request("b"), None);
+        assert_eq!(s.request("c"), None);
+        assert_eq!(s.request("d"), None);
+        assert_eq!(s.finish(), Some("d"), "b and c are skipped");
+        assert_eq!(s.request("e"), None, "d is running");
+        assert_eq!(s.finish(), Some("e"));
+        assert_eq!(s.finish(), None, "nothing waiting: slot idle again");
+        assert_eq!(s.request("f"), Some("f"));
+    }
+
+    #[test]
+    fn auto_select_only_while_the_user_kept_their_selection() {
+        let a = Path::new("C:/v/a.mp4");
+        let b = Path::new("C:/v/b.mp4");
+        assert!(auto_select_wanted(Some(a), Some(a)));
+        assert!(auto_select_wanted(None, None));
+        assert!(!auto_select_wanted(Some(a), Some(b)), "user picked b while the scan ran");
+        assert!(!auto_select_wanted(None, Some(b)));
+        assert!(!auto_select_wanted(Some(a), None));
+    }
+
+    #[test]
+    fn run_off_thread_runs_work_elsewhere_and_delivers_the_result() {
+        let here = std::thread::current().id();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let started = run_off_thread("t", move || std::thread::current().id(), move |id| {
+            let _ = tx.send((id, std::thread::current().id()));
+        });
+        assert!(started);
+        let (work_id, done_id) = rx.recv_timeout(Duration::from_secs(5)).expect("result");
+        assert_ne!(work_id, here, "the slow call ran on the calling (UI) thread");
+        assert_eq!(work_id, done_id);
     }
 
     #[test]

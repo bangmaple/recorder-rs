@@ -1,7 +1,7 @@
 use recorder::engine::{self, Recorder, CREATE_NO_WINDOW};
 use recorder::settings::{ensure_output_dir, file_name, AudioSource, Codec, Engine, Quality, Settings};
 use recorder::videos::{self, SortBy, VideoEntry};
-use recorder::videos_state::{diff_scan, guard_delete, keep_result, probe_key, remap_dialog, resolve_delete, DeleteError, ProbeKey, ScanDiff};
+use recorder::videos_state::{auto_select_wanted, diff_scan, guard_delete, keep_result, probe_key, remap_dialog, resolve_delete, run_off_thread, DeleteError, ProbeKey, ProbeSlot, ScanDiff};
 use slint::{Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use windows::core::{w, PCWSTR};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F12};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -61,6 +62,17 @@ fn summary_text(s: &Settings, size: Option<(u32, u32)>) -> String {
     };
     let dims = size.map(|(w, h)| format!(" · {w}×{h}")).unwrap_or_default();
     format!("Fullscreen{dims} · {} fps · {codec}", s.fps)
+}
+
+thread_local! {
+    /// What settings.json holds, as far as this process knows (UI thread).
+    static SAVED: RefCell<Settings> = RefCell::new(Settings::default());
+}
+
+/// Writes the live settings if they differ from what is saved. The output folder text is used by REC the moment
+/// it is typed but only committed on Enter or focus loss, so start and exit also call this.
+fn persist_settings(ui: &App) -> Result<bool, String> {
+    SAVED.with(|s| read_settings(ui).save_if_changed(&Settings::default_path(), &mut s.borrow_mut()))
 }
 
 fn refresh_summary(ui: &App, size: Option<(u32, u32)>) {
@@ -119,6 +131,9 @@ fn toggle(ui: &App, c: &Ctx) {
         }
         None => {
             set_status(ui, "Starting…");
+            if let Err(e) = persist_settings(ui) {
+                eprintln!("{e}"); // not fatal for recording; the same save is retried on the next change and at exit
+            }
             let mut s = read_settings(ui);
             s.output_dir = effective_dir(s.output_dir);
             let path = s.output_dir.join(file_name(SystemTime::now()));
@@ -165,8 +180,28 @@ fn shell_open(path: &std::path::Path) -> Result<(), usize> {
     if r.0 as usize > 32 { Ok(()) } else { Err(r.0 as usize) }
 }
 
-fn open_default(path: &std::path::Path) -> Result<(), String> {
-    shell_open(path).map_err(|code| format!("auto-play failed (ShellExecute code {code})"))
+/// `shell_open` for a worker thread: ShellExecute wants COM initialised on the calling thread.
+fn shell_open_worker(path: &std::path::Path) -> Result<(), usize> {
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
+    let r = shell_open(path);
+    if com {
+        unsafe { CoUninitialize() };
+    }
+    r
+}
+
+/// Runs a possibly slow shell call (network path, cold folder) off the UI thread so F12 and the timers keep running;
+/// `Err(message)` goes to the status line.
+fn shell_off_ui(ui: &App, work: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    let weak = ui.as_weak();
+    let started = run_off_thread("shell", work, move |res| {
+        if let Err(e) = res {
+            let _ = weak.upgrade_in_event_loop(move |ui| set_status(&ui, e));
+        }
+    });
+    if !started {
+        set_status(ui, "cannot start the shell worker");
+    }
 }
 
 const SORTS: [SortBy; 3] = [SortBy::Date, SortBy::Name, SortBy::Size];
@@ -181,11 +216,14 @@ struct VideosState {
     /// Identity of the file whose details are shown or being probed.
     shown: Option<ProbeKey>,
     /// File to select (and re-probe) when the next scan lands, e.g. the recording that just stopped.
-    pending_select: Option<PathBuf>,
+    /// With the selection at the time of the request: if the user picks another file meanwhile, it is left alone.
+    pending_select: Option<(PathBuf, Option<PathBuf>)>,
     /// The recording in progress (cannot be deleted; not re-probed while it grows).
     active: Option<PathBuf>,
     /// Files being moved to the Recycle Bin (several deletes can be in flight; each clears only its own mark).
     deleting: HashSet<PathBuf>,
+    /// Details probes: one at a time, newest wins.
+    probe: ProbeSlot<(PathBuf, ProbeKey)>,
     /// Bumped per scan; a result from an older scan is dropped.
     generation: u64,
 }
@@ -243,8 +281,8 @@ fn refresh_videos(ui: &App, select: Option<PathBuf>) {
     ui.set_videos_dir(dir.to_string_lossy().as_ref().into());
     let generation = VIDEOS.with(|v| {
         let mut v = v.borrow_mut();
-        if select.is_some() {
-            v.pending_select = select;
+        if let Some(p) = select {
+            v.pending_select = Some((p, v.selected.clone()));
         }
         v.generation += 1;
         v.generation
@@ -270,7 +308,8 @@ fn apply_scan(ui: &App, generation: u64, mut list: Vec<VideoEntry>) {
         if generation != v.generation {
             return None;
         }
-        let forced = v.pending_select.take();
+        let selected_now = v.selected.clone();
+        let forced = v.pending_select.take().filter(|(_, at)| auto_select_wanted(at.as_deref(), selected_now.as_deref())).map(|(p, _)| p);
         if forced.is_some() {
             v.shown = None; // re-select and re-probe even if it is the same file
         }
@@ -325,15 +364,38 @@ fn set_selected(ui: &App, entry: Option<VideoEntry>) {
     let Some(key) = key else { return };
     ui.set_selected_details(strings_model(Vec::new()));
     let (Some(entry), Some(key)) = (entry, key) else { return };
-    let weak = ui.as_weak();
-    videos::probe_badges_async(entry.path, move |_, badges| {
-        let Some(badges) = badges else { return };
-        let _ = weak.upgrade_in_event_loop(move |ui| {
-            if VIDEOS.with(|v| keep_result(v.borrow().shown.as_ref(), &key)) {
-                ui.set_selected_details(strings_model(badges));
+    request_probe(ui.as_weak(), (entry.path, key));
+}
+
+/// One ffprobe at a time (holding Down must not spawn one per row, least of all while recording): a request
+/// made while one runs replaces the waiting one, and the newest starts when the running one ends.
+fn request_probe(weak: Weak<App>, job: (PathBuf, ProbeKey)) {
+    if let Some(job) = VIDEOS.with(|v| v.borrow_mut().probe.request(job)) {
+        run_probe(weak, job);
+    }
+}
+
+fn run_probe(weak: Weak<App>, (path, key): (PathBuf, ProbeKey)) {
+    let w = weak.clone();
+    let spawned = videos::probe_badges_async(path, move |_, badges| {
+        let _ = w.upgrade_in_event_loop(move |ui| {
+            let next = VIDEOS.with(|v| v.borrow_mut().probe.finish());
+            if let Some(badges) = badges {
+                if VIDEOS.with(|v| keep_result(v.borrow().shown.as_ref(), &key)) {
+                    ui.set_selected_details(strings_model(badges));
+                }
+            }
+            if let Some(job) = next {
+                run_probe(ui.as_weak(), job);
             }
         });
     });
+    if !spawned {
+        // no thread: free the slot and move on to the waiting request, if any
+        if let Some(job) = VIDEOS.with(|v| v.borrow_mut().probe.finish()) {
+            run_probe(weak, job);
+        }
+    }
 }
 
 fn entry_at(i: i32) -> Option<VideoEntry> {
@@ -375,9 +437,10 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
             refresh_videos(&ui, Some(path.clone()));
         }
         if res.is_ok() && ui.get_auto_play() {
-            if let Err(e) = open_default(&path) {
-                set_status(&ui, format!("{}; {e}", stop_status(&res, &path, len)));
-            }
+            let saved = stop_status(&res, &path, len);
+            shell_off_ui(&ui, move || {
+                shell_open_worker(&path).map_err(|code| format!("{saved}; auto-play failed (ShellExecute code {code})"))
+            });
         }
     });
 }
@@ -399,8 +462,9 @@ fn tick(ui: &App, c: &Ctx) {
 fn main() -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
-    let settings_path = Settings::default_path();
-    apply_settings(&ui, &Settings::load(&settings_path));
+    let (loaded, load_report) = Settings::load_with_report(&Settings::default_path());
+    SAVED.with(|s| *s.borrow_mut() = loaded.clone());
+    apply_settings(&ui, &loaded);
     // After App::new so the process is already DPI aware; fixed for the session.
     let display = recorder::engine::native::primary_size();
     refresh_summary(&ui, display);
@@ -423,7 +487,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_settings_changed(move || {
             if let Some(ui) = weak.upgrade() {
                 refresh_summary(&ui, display);
-                if let Err(e) = read_settings(&ui).save(&settings_path) {
+                if let Err(e) = persist_settings(&ui) {
                     set_status(&ui, e);
                 }
             }
@@ -469,9 +533,8 @@ fn main() -> Result<(), slint::PlatformError> {
             if ui.get_busy() {
                 return;
             }
-            if let Err(code) = shell_open(&e.path) {
-                set_status(&ui, format!("cannot open {} (ShellExecute code {code})", e.name));
-            }
+            let (path, name) = (e.path, e.name);
+            shell_off_ui(&ui, move || shell_open_worker(&path).map_err(|code| format!("cannot open {name} (ShellExecute code {code})")));
         });
     }
     {
@@ -479,12 +542,11 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_open_folder(move || {
             let Some(ui) = weak.upgrade() else { return };
             let dir = videos_dir(&ui);
-            let opened = ensure_output_dir(&dir).and_then(|_| {
-                shell_open(&dir).map_err(|code| format!("cannot open {} (ShellExecute code {code})", dir.display()))
+            shell_off_ui(&ui, move || {
+                ensure_output_dir(&dir).and_then(|_| {
+                    shell_open_worker(&dir).map_err(|code| format!("cannot open {} (ShellExecute code {code})", dir.display()))
+                })
             });
-            if let Err(e) = opened {
-                set_status(&ui, e);
-            }
         });
     }
     {
@@ -534,7 +596,8 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    set_status(&ui, "Ready — F12 to record");
+    // a settings file that could not be read is the first thing the user must see
+    set_status(&ui, load_report.unwrap_or_else(|| "Ready — F12 to record".to_string()));
     install_videos_model(&ui);
     refresh_videos(&ui, None);
 
@@ -583,6 +646,10 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     ui.run()?;
+    // a typed output folder that was never committed (closed with X right after typing) is still saved
+    if let Err(e) = persist_settings(&ui) {
+        eprintln!("{e}");
+    }
 
     // Closing mid-start/stop: let the worker finish so no ffmpeg child is orphaned.
     let deadline = Instant::now() + Duration::from_secs(30);

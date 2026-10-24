@@ -104,12 +104,15 @@ pub fn details_badges(i: &MediaInfo) -> Vec<String> {
 }
 
 /// Probes `path` on a worker thread and calls `done(path, badges)` there; `None` when the probe failed (no badges shown).
-pub fn probe_badges_async(path: PathBuf, done: impl FnOnce(PathBuf, Option<Vec<String>>) + Send + 'static) {
-    // a failed spawn drops `done`: the details just stay empty
-    let _ = std::thread::Builder::new().name("probe".into()).spawn(move || {
-        let badges = probe(&path).ok().map(|i| details_badges(&i));
-        done(path, badges);
-    });
+/// False when the thread could not start (`done` never runs).
+pub fn probe_badges_async(path: PathBuf, done: impl FnOnce(PathBuf, Option<Vec<String>>) + Send + 'static) -> bool {
+    std::thread::Builder::new()
+        .name("probe".into())
+        .spawn(move || {
+            let badges = probe(&path).ok().map(|i| details_badges(&i));
+            done(path, badges);
+        })
+        .is_ok()
 }
 
 #[cfg(test)]
