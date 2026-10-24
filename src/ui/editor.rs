@@ -2,6 +2,7 @@
 //! properties from `view(&session)` after every operation. Probing a clip (ffprobe) runs on a worker; a result that
 //! arrives for a replaced session is dropped (see `recorder::editor::open::Loader`).
 
+use super::output;
 use super::preview::{self, Target};
 use super::settings::effective_dir;
 use super::{dialogs, set_status, status_generation};
@@ -75,12 +76,18 @@ fn refresh_with(ui: &App, drag: bool) {
     if let Some(adjust) = adjust {
         ui.set_adjust(adjust); // the session is the source of truth: opening or switching a clip shows its sliders
     }
+    output::push(ui); // the Output and Subtitles panels follow the session too
     sync_model(&segments, v.segments.into_iter().map(|(from, to)| TimelineSeg { from, to }).collect());
     sync_model(&clips, v.clips.into_iter().map(|(name, duration)| ClipRow { name: name.into(), duration: duration.into() }).collect());
 }
 
-fn refresh(ui: &App) {
+pub(super) fn refresh(ui: &App) {
     refresh_with(ui, false);
+}
+
+/// Runs `f` on the session (UI thread); `None` without one. For the Output and Subtitles glue.
+pub(super) fn with_session<R>(f: impl FnOnce(&mut Session) -> R) -> Option<R> {
+    EDITOR.with(|e| e.borrow_mut().session.as_mut().map(f))
 }
 
 /// The adjustments in the session changed: the preview is rendered again once the sliders rest (150 ms). The
@@ -285,6 +292,9 @@ fn landed(ui: &App, ticket: Ticket, results: Vec<(PathBuf, Result<MediaInfo, Str
     if !failures.is_empty() {
         set_status(ui, failures.join("; "));
     }
+    if opened {
+        output::recheck(); // a model may have been added or removed since the last session
+    }
     refresh(ui);
     if opened && ticket.is_replace() {
         ui.set_page(4);
@@ -415,6 +425,7 @@ pub fn wire(ui: &App) {
         ui.set_clips(ModelRc::from(e.clips.clone()));
     });
     wire_add_files(ui, dialogs::native_files, dialogs::spawn_thread);
+    output::wire(ui);
     {
         let weak = ui.as_weak();
         ui.on_replace_edit_confirmed(move || {
@@ -460,7 +471,7 @@ pub fn wire(ui: &App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -481,7 +492,7 @@ mod tests {
     }
 
     /// An App wired like the real one, with a session of one 10 s clip already landed.
-    fn app_with_session() -> App {
+    pub(in crate::ui) fn app_with_session() -> App {
         super::super::test_support::install_platform();
         let ui = App::new().expect("app");
         wire(&ui);

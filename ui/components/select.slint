@@ -1,4 +1,4 @@
-// Vendored from slintcn 0.35.0 (MIT, see ../theme/LICENSE-slintcn). Owned code. Local changes: `enabled` instead of `disabled`; chevron is `Icons.chevron-down` (no Icon/LucidePaths files); no check mark in the list (the selected row is highlighted); `forward-focus` also set on the PopupWindow itself, otherwise the arrow/Enter keys never reach the popup (found by the offscreen test); no `changed` for an unchanged pick; a pick is ignored and the popup closes when `enabled` turns false.
+// Vendored from slintcn 0.35.0 (MIT, see ../theme/LICENSE-slintcn). Owned code. Local changes: `enabled` instead of `disabled`; chevron is `Icons.chevron-down` (no Icon/LucidePaths files); no check mark in the list (the selected row is highlighted); `forward-focus` also set on the PopupWindow itself, otherwise the arrow/Enter keys never reach the popup (found by the offscreen test); no `changed` for an unchanged pick; a pick is ignored and the popup closes when `enabled` turns false, and a locked trigger does not open from the keyboard either; `font-size`, `compact`, `has-focus` / `focus-gained` (keyboard focus only) and `bounds-*` (the popup stays inside them, e.g. inside a scrolling page); long labels are elided.
 // slintcn Select — PopupWindow-backed dropdown.
 //
 // Usage:
@@ -46,6 +46,16 @@ export component Select inherits Rectangle {
     in-out property <int> highlighted-index: 0;
     // Fired with the new `selected-index` when the user picks an item.
     callback changed(int);
+    // Keyboard focus arrived (Tab), not a pointer press: the owner can scroll the Select into view.
+    callback focus-gained();
+    in property <length> font-size: Tokens.typography-body-size;
+    // tighter inside the trigger, for narrow columns
+    in property <bool> compact: false;
+    // Window coordinates the open list must stay between (the page's top and bottom); the default keeps it below the
+    // trigger like before.
+    in property <length> bounds-top: 0px;
+    in property <length> bounds-bottom: 100000px;
+    out property <bool> has-focus: trigger-focus.has-focus;
     // True while focus arrived from a pointer press — keeps the ring keyboard-only.
     property <bool> pointer-focus: false;
 
@@ -59,10 +69,21 @@ export component Select inherits Rectangle {
     min-height:        36px;
     preferred-height:  36px;
 
+    // A pointer press never focuses the trigger, so focus arriving here came from the keyboard (Tab): the ring shows
+    // (a press that came before it no longer hides it) and the owner can scroll the Select into view.
+    changed has-focus => {
+        if (root.has-focus) {
+            root.pointer-focus = false;
+            root.focus-gained();
+        }
+    }
+
     // A lock that starts while the list is open closes it.
     changed enabled => { if (!root.enabled) { popup.close(); } }
 
     function open-dropdown() {
+        // a Select that had keyboard focus when it got locked still receives keys
+        if (!root.enabled) { return; }
         root.highlighted-index = root.selected-index >= 0
             ? root.selected-index : 0;
         popup.show();
@@ -81,9 +102,9 @@ export component Select inherits Rectangle {
         border-radius: Tokens.radius-md;
 
         HorizontalLayout {
-            padding-left:  12px;
-            padding-right: 10px;
-            spacing: 8px;
+            padding-left:  root.compact ? 8px : 12px;
+            padding-right: root.compact ? 6px : 10px;
+            spacing: root.compact ? 4px : 8px;
 
             Text {
                 text: root.selected-index >= 0
@@ -92,9 +113,11 @@ export component Select inherits Rectangle {
                 color: root.selected-index >= 0
                     ? Tokens.color-foreground
                     : Tokens.color-muted-foreground;
-                font-size: Tokens.typography-body-size;
+                font-size: root.font-size;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
+                min-width: 0px;
+                overflow: elide;
             }
 
             VerticalLayout {
@@ -158,7 +181,8 @@ export component Select inherits Rectangle {
 
     popup := PopupWindow {
         x: 0;
-        y: 40px;
+        // below the trigger; moved up (never past the bounds) when the list would end under `bounds-bottom`
+        y: max(root.bounds-top - root.absolute-position.y, min(40px, root.bounds-bottom - root.absolute-position.y - self.height));
         width: trigger.width;
         height: root.items.length * 34px + 8px;
         close-policy: close-on-click-outside;
@@ -199,9 +223,11 @@ export component Select inherits Rectangle {
                         Text {
                             text: item.label;
                             color: Tokens.color-foreground;
-                            font-size: Tokens.typography-body-size;
+                            font-size: root.font-size;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
+                            min-width: 0px;
+                            overflow: elide;
                         }
                     }
 

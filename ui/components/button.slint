@@ -1,6 +1,6 @@
 // Button, vendored from slintcn 0.35.0 (MIT, see ../theme/LICENSE-slintcn) and trimmed to
 // the variants this app uses. Owned code: edit freely. Local changes: leading icon slot,
-// `enabled` instead of `disabled`, no secondary/link/glow/glass variants, no popup mode.
+// `enabled` instead of `disabled`, no secondary/link/glow/glass variants, no popup mode, `has-focus` / `focus-gained` (keyboard focus only; a mouse focus ends with the focus).
 //
 // Focus: the ring is keyboard-only. `pointer-focus` (set on pointer down, cleared on key)
 // emulates CSS focus-visible, since Slint's has-focus does not distinguish mouse from keyboard.
@@ -21,11 +21,22 @@ export component Button inherits Rectangle {
     // When false the button dims and stops firing `clicked`.
     in property <bool> enabled: true;
     callback clicked();
+    // Keyboard focus arrived (Tab), not a pointer press: the owner can scroll the button into view.
+    callback focus-gained();
+    out property <bool> has-focus: focus-scope.has-focus;
     // the primary button went down (true) or up / was cancelled (false): for hold-to-use buttons
     callback press-changed(bool);
     out property <bool> pressed: root.pressed-down;
 
     property <bool> pointer-focus: false;
+
+    changed has-focus => {
+        if (!root.has-focus) {
+            root.pointer-focus = false;
+        } else if (!root.pointer-focus) {
+            root.focus-gained();
+        }
+    }
     // `press-changed(true)` was sent and its `false` has not been yet
     property <bool> press-reported: false;
     property <bool> is-icon: size == ButtonSize.icon;

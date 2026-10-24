@@ -1,4 +1,4 @@
-// Vendored from slintcn 0.35.0 (MIT, see ../theme/LICENSE-slintcn). Owned code. Local changes: `enabled` instead of `disabled`; `@children` last, so a NotYet hint can overlay it.
+// Vendored from slintcn 0.35.0 (MIT, see ../theme/LICENSE-slintcn). Owned code. Local changes: `enabled` instead of `disabled`; `@children` last, so a NotYet hint can overlay it; `has-focus` and `focus-gained` (keyboard focus only), and a mouse focus ends with the focus.
 import { Tokens } from "../theme/tokens.slint";
 import { FocusRing } from "focus-ring.slint";
 
@@ -13,9 +13,20 @@ export component Switch {
     in property <bool> enabled: true;
     // Fired with the new `checked` value.
     callback toggled(bool);
+    // Keyboard focus arrived (Tab), not a pointer press: the owner can scroll the switch into view.
+    callback focus-gained();
+    out property <bool> has-focus: focus-scope.has-focus;
     // True while focus arrived from a pointer press — suppresses the ring so it
     // is keyboard-only (focus-visible emulation).
     property <bool> pointer-focus: false;
+
+    changed has-focus => {
+        if (!root.has-focus) {
+            root.pointer-focus = false;
+        } else if (!root.pointer-focus) {
+            root.focus-gained();
+        }
+    }
 
     HorizontalLayout {
         spacing: 8px;

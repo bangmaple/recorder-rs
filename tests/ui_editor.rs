@@ -7,6 +7,7 @@ use common::ui::{capture, click, hover, install_platform, key, window, Shot};
 use recorder::editor::adjust::Adjustments;
 use recorder::editor::adjust_ui::{self, ADJ_FIELDS};
 use recorder::editor::open::{open_session_from_path, Landing, Loader};
+use recorder::editor::output_ui::{self, OutputDraftView};
 use recorder::editor::probe::MediaInfo;
 use recorder::editor::session::Session;
 use recorder::editor::view::{seek_fraction, step_playhead, trim_to_fraction, view};
@@ -14,6 +15,7 @@ use slint::platform::software_renderer::MinimalSoftwareWindow;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{Model, ModelRc, VecModel};
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 slint::slint! {
@@ -166,6 +168,42 @@ fn refresh(ui: &App, s: &Session, segs: &VecModel<TimelineSeg>, clips: &VecModel
     ui.set_adjust(adj_of(&s.adjust));
     segs.set_vec(v.segments.iter().map(|&(from, to)| TimelineSeg { from, to }).collect::<Vec<_>>());
     clips.set_vec(v.clips.into_iter().map(|(name, duration)| ClipRow { name: name.into(), duration: duration.into() }).collect::<Vec<_>>());
+    push_output(ui, s);
+}
+
+/// The models side of the page that the glue (`src/ui/output.rs`) keeps: the folder it looks at and the download state.
+struct Models {
+    dir: PathBuf,
+    downloading: bool,
+    error: Option<String>,
+}
+
+thread_local! {
+    static MODELS: RefCell<Models> = RefCell::new(Models { dir: std::env::temp_dir().join("ui_editor_no_models"), downloading: false, error: None });
+}
+
+/// What the glue's `push` does: the session's drafts and `output_ui::page_of` into the page.
+fn push_output(ui: &App, s: &Session) {
+    let (status, downloading, error) = MODELS.with(|m| {
+        let m = m.borrow();
+        (output_ui::model_status(&m.dir, s.sub_model), m.downloading, m.error.clone())
+    });
+    let p = output_ui::page_of(s, status, downloading, error.as_deref());
+    let d = p.drafts;
+    ui.set_out_fps_index(d.fps_index);
+    ui.set_out_smooth(d.smooth);
+    ui.set_out_res_index(d.res_index);
+    ui.set_out_codec_index(d.codec_index);
+    ui.set_out_quality_index(d.quality_index);
+    ui.set_sub_mode_index(d.sub_mode_index);
+    ui.set_sub_lang_index(d.sub_lang_index);
+    ui.set_sub_model_index(d.sub_model_index);
+    ui.set_out_estimate(p.estimate.into());
+    ui.set_out_upscale(p.upscale);
+    ui.set_sub_model_status(p.model_status.into());
+    ui.set_sub_model_present(p.model_present);
+    ui.set_sub_downloading(MODELS.with(|m| m.borrow().downloading));
+    ui.set_sub_warning(p.warning.into());
 }
 
 /// The App wired to a real `Session` like the glue does; every callback is also logged.
@@ -241,6 +279,40 @@ impl Rig {
                 }
             });
         }
+        // the Output and Subtitles cards like the glue: a pick is read into the session (not while exporting), then the
+        // page shows the session's values again; the download buttons only log (the owner decides what they mean)
+        {
+            let (session, log, segs, cl, weak) = (session.clone(), log.clone(), segs.clone(), cl.clone(), f.ui.as_weak());
+            f.ui.on_output_changed(move || {
+                log.borrow_mut().push("output-changed".into());
+                if let Some(ui) = weak.upgrade() {
+                    if !ui.get_exporting() {
+                        let v = OutputDraftView {
+                            fps_index: ui.get_out_fps_index(),
+                            smooth: ui.get_out_smooth(),
+                            res_index: ui.get_out_res_index(),
+                            codec_index: ui.get_out_codec_index(),
+                            quality_index: ui.get_out_quality_index(),
+                            sub_mode_index: ui.get_sub_mode_index(),
+                            sub_lang_index: ui.get_sub_lang_index(),
+                            sub_model_index: ui.get_sub_model_index(),
+                        };
+                        output_ui::apply_output(&mut session.borrow_mut(), v);
+                    }
+                    refresh(&ui, &session.borrow(), &segs, &cl);
+                }
+            });
+        }
+        let l = log.clone();
+        f.ui.on_download_model(move || l.borrow_mut().push("download-model".into()));
+        let l = log.clone();
+        f.ui.on_cancel_download(move || l.borrow_mut().push("cancel-download".into()));
+        MODELS.with(|m| {
+            let mut m = m.borrow_mut();
+            m.dir = std::env::temp_dir().join("ui_editor_no_models");
+            m.downloading = false;
+            m.error = None;
+        });
         Rig { f, session, log }
     }
     fn log(&self) -> Vec<String> {
@@ -596,17 +668,10 @@ fn replace_confirmation_dialog_texts_and_outcomes() {
 }
 
 #[test]
-fn placeholder_cards_say_not_available_yet_and_compact_buttons_have_labels() {
+fn compact_buttons_have_labels_and_stay_in_the_column() {
     let r = Rig::new(true, W, H, &[("C:/v/a.mp4", 10.0)]);
     let f = &r.f;
     f.shot();
-    // the Output card sits under the Adjustments panel in the scrolling right column: scroll to the end
-    f.ui.set_ed_adj_scroll_y(-(f.ui.get_ed_adj_content_height() - (f.ui.get_ed_adj_view_bottom() - f.ui.get_ed_adj_view_top())));
-    f.shot();
-    let p = f.ui.get_ed_output_card_at();
-    hover(&f.win, p.x, p.y);
-    f.shot();
-    assert_eq!(f.tip(), (true, "Not available yet".to_string()));
     // wide: full labels; at the minimum size short labels, no icon-only buttons, and they stay inside the column
     assert_eq!((f.ui.get_ed_split_text().as_str(), f.ui.get_ed_remove_text().as_str(), f.ui.get_ed_undo_text().as_str()), ("Split", "Remove part", "Undo cuts"));
     for light in [true, false] {
@@ -1668,4 +1733,472 @@ fn the_mouse_wheel_over_a_slider_scrolls_the_column_and_never_changes_a_value() 
     assert_eq!(r.f.ui.get_ed_adj_scroll_y(), 0.0);
     assert_eq!((r.adj("exposure"), r.adj("highlights")), (40, 0));
     assert!(r.log().is_empty());
+}
+
+// ---- Output and Subtitles panels (Task 6) ----
+// Control numbers of the page hooks: Output card 0..4, Subtitles card 5..9.
+const FPS: usize = 0;
+const SMOOTH: usize = 1;
+const RES: usize = 2;
+const CODEC: usize = 3;
+const QUALITY: usize = 4;
+const MODE: usize = 5;
+const LANG: usize = 6;
+const MODEL: usize = 7;
+const DOWNLOAD: usize = 8;
+const CANCEL: usize = 9;
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("ui_editor_models_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(std::fs::create_dir_all(&d).is_ok());
+    d
+}
+
+/// A file of `len` bytes (zero filled; nothing reads it).
+fn file_of(dir: &std::path::Path, name: &str, len: u64) {
+    let f = std::fs::File::create(dir.join(name)).unwrap_or_else(|e| panic!("{e}"));
+    f.set_len(len).unwrap_or_else(|e| panic!("{e}"));
+}
+
+impl Rig {
+    fn ctl_box(&self, i: usize) -> (Pt, Pt) {
+        (self.f.ui.invoke_ed_out_ctl_tl(i as i32), self.f.ui.invoke_ed_out_ctl_br(i as i32))
+    }
+    fn ctl_centre(ui: &App, i: usize) -> Pt {
+        let (tl, br) = (ui.invoke_ed_out_ctl_tl(i as i32), ui.invoke_ed_out_ctl_br(i as i32));
+        Pt { x: (tl.x + br.x) / 2.0, y: (tl.y + br.y) / 2.0 }
+    }
+    fn ctl_enabled(&self, i: usize) -> bool {
+        self.f.ui.invoke_ed_out_ctl_enabled(i as i32)
+    }
+    fn ctl_focused(&self) -> Option<usize> {
+        (0..10).find(|i| self.f.ui.invoke_ed_out_ctl_focused(*i as i32))
+    }
+    /// Scrolls control `i` into the column and clicks its centre.
+    fn click_ctl(&self, i: usize) {
+        let (x, y) = self.bring(|ui| Rig::ctl_centre(ui, i));
+        click(&self.f.win, x, y);
+        self.f.shot();
+    }
+    /// Opens the Select `i` (currently at row `cur` of `n`) and picks row `to` with the keys.
+    fn pick(&self, i: usize, cur: i32, to: i32, n: i32) {
+        self.click_ctl(i);
+        for _ in 0..(to - cur).rem_euclid(n) {
+            self.press(Key::DownArrow);
+        }
+        self.press("\n");
+    }
+    /// Changes what the glue keeps about the models and pushes the page again.
+    fn models(&self, f: impl FnOnce(&mut Models)) {
+        MODELS.with(|m| f(&mut m.borrow_mut()));
+        push_output(&self.f.ui, &self.session.borrow());
+        self.f.shot();
+    }
+    fn tab(&self, k: Key) {
+        self.press(k);
+        self.f.shot(); // the focus change is handled one turn later
+    }
+    /// Keyboard focus on control `i`: from the last slider, Tab until it has it.
+    fn focus_ctl(&self, i: usize) {
+        self.click_slider(13, 0.5);
+        for _ in 0..40 {
+            if self.ctl_focused() == Some(i) {
+                return;
+            }
+            self.tab(Key::Tab);
+        }
+        panic!("Tab never reached control {i}");
+    }
+    fn inside_column(&self, i: usize) -> bool {
+        let ui = &self.f.ui;
+        let (tl, br) = self.ctl_box(i);
+        tl.y >= ui.get_ed_adj_view_top() - 0.5 && br.y <= ui.get_ed_adj_view_bottom() + 0.5 && tl.x >= 0.0 && br.x <= ui.get_ed_adj_view_right() + 0.5
+    }
+}
+
+#[test]
+fn fps_smooth_switch_only_with_fps() {
+    let r = clip_rig();
+    assert!(!r.ctl_enabled(SMOOTH), "smooth needs a frame rate");
+    r.click_ctl(SMOOTH);
+    assert!(r.log().is_empty() && !r.session.borrow().smooth_fps && !r.f.ui.get_out_smooth());
+    r.pick(FPS, 0, 2, 5); // 30
+    assert_eq!((r.take_log(), r.session.borrow().fps), (vec!["output-changed".to_string()], Some(30)));
+    assert!(r.ctl_enabled(SMOOTH));
+    r.click_ctl(SMOOTH);
+    assert_eq!((r.take_log(), r.session.borrow().smooth_fps, r.f.ui.get_out_smooth()), (vec!["output-changed".to_string()], true, true));
+    // the words next to the switch toggle it too
+    let (tl, br) = r.ctl_box(SMOOTH);
+    click(&r.f.win, br.x + 20.0, (tl.y + br.y) / 2.0);
+    r.f.shot();
+    assert_eq!((r.take_log(), r.session.borrow().smooth_fps), (vec!["output-changed".to_string()], false));
+    click(&r.f.win, br.x + 20.0, (tl.y + br.y) / 2.0);
+    r.f.shot();
+    assert!(r.session.borrow().smooth_fps);
+    r.take_log();
+    // Keep: smooth goes off in the session and on the page, the switch is dead again and nothing is remembered
+    r.pick(FPS, 2, 0, 5);
+    assert_eq!((r.session.borrow().fps, r.session.borrow().smooth_fps, r.f.ui.get_out_smooth()), (None, false, false));
+    assert!(!r.ctl_enabled(SMOOTH));
+    r.take_log();
+    r.pick(FPS, 0, 3, 5); // 60 again: still off
+    assert_eq!((r.session.borrow().fps, r.session.borrow().smooth_fps, r.f.ui.get_out_smooth()), (Some(60), false, false));
+    // every frame rate row
+    for (to, fps) in [(1, 24), (2, 30), (3, 60), (4, 120)] {
+        let cur = r.f.ui.get_out_fps_index();
+        r.pick(FPS, cur, to, 5);
+        assert_eq!(r.session.borrow().fps, Some(fps), "row {to}");
+    }
+}
+
+#[test]
+fn resolution_options_map_to_heights_and_upscale_label() {
+    let r = clip_rig(); // 1280x720
+    r.f.shot();
+    assert_eq!(r.f.ui.get_ed_out_upscale_height(), 0.0, "Keep: no label");
+    let mut cur = 0;
+    // 2160p, 1440p, 1080p are above the clip's 720; 720p and 480p are not
+    for (to, height, upscale) in [(1, 2160, true), (2, 1440, true), (3, 1080, true), (4, 720, false), (5, 480, false), (0, 0, false)] {
+        r.pick(RES, cur, to, 6);
+        cur = to;
+        let want = if height == 0 { None } else { Some(height) };
+        assert_eq!(r.session.borrow().scale_height, want, "row {to}");
+        assert_eq!(r.f.ui.get_ed_out_upscale_height() > 0.0, upscale, "row {to}: label for {height}p");
+        assert_eq!(r.f.ui.get_out_upscale(), upscale);
+    }
+    assert_eq!(r.f.ui.get_ed_out_upscale_text().as_str(), "Upscaling");
+    assert_eq!(r.take_log(), vec!["output-changed"; 6]);
+    // the label follows the FIRST clip: a bigger clip in front makes 1080p a plain downscale
+    let big = clip_rig();
+    {
+        let mut first = info(10.0);
+        first.width = 1920;
+        first.height = 1080;
+        *big.session.borrow_mut() = Session::open("C:/v/big.mp4".into(), first).unwrap_or_else(|e| panic!("{e}"));
+    }
+    big.pick(RES, 0, 3, 6); // 1080p
+    assert_eq!((big.session.borrow().scale_height, big.f.ui.get_ed_out_upscale_height()), (Some(1080), 0.0));
+    big.pick(RES, 3, 2, 6); // 1440p
+    assert!(big.f.ui.get_ed_out_upscale_height() > 0.0);
+}
+
+#[test]
+fn estimate_line_matches_session() {
+    let r = clip_rig();
+    r.f.shot();
+    let same = |r: &Rig| {
+        let want = output_ui::estimate_line(&r.session.borrow());
+        assert_eq!(r.f.ui.get_ed_out_estimate_text().as_str(), want);
+        assert!(r.f.ui.get_ed_out_estimate_height() > 0.0);
+        want
+    };
+    assert_eq!(same(&r), "Estimated output: 1280\u{d7}720, 30 fps, 0:10.0");
+    r.pick(FPS, 0, 3, 5); // 60 fps
+    assert_eq!(same(&r), "Estimated output: 1280\u{d7}720, 60 fps, 0:10.0");
+    r.pick(RES, 0, 5, 6); // 480p
+    assert_eq!(same(&r), "Estimated output: 852\u{d7}480, 60 fps, 0:10.0");
+    r.pick(RES, 5, 1, 6); // 2160p: enlarged
+    assert_eq!(same(&r), "Estimated output: 3840\u{d7}2160, 60 fps, 0:10.0");
+    // a cut changes the length; the next refresh shows it
+    {
+        let mut s = r.session.borrow_mut();
+        s.set_playhead(4.0);
+        assert_eq!(s.split_at_playhead(), Ok(()));
+        assert_eq!(s.remove_segment(0), Ok(()));
+    }
+    r.pick(CODEC, 0, 1, 2);
+    assert_eq!(same(&r), "Estimated output: 3840\u{d7}2160, 60 fps, 0:06.0");
+    // a second clip adds its length; the size still follows the first
+    assert_eq!(r.session.borrow_mut().add_clip("C:/v/b.mp4".into(), info(5.0)), Ok(()));
+    r.pick(QUALITY, 1, 2, 3);
+    assert_eq!(same(&r), "Estimated output: 3840\u{d7}2160, 60 fps, 0:11.0");
+}
+
+#[test]
+fn model_status_reflects_files_on_disk() {
+    let r = clip_rig();
+    let dir = temp_dir("status");
+    r.models(|m| m.dir = dir.clone());
+    let status = |r: &Rig| r.f.ui.get_ed_sub_status_text().to_string();
+    assert_eq!((status(&r).as_str(), r.f.ui.get_sub_model_present()), ("Not downloaded", false));
+    assert!(r.ctl_enabled(DOWNLOAD));
+    // a cut-off file is not the model
+    file_of(&dir, "ggml-tiny.en.bin", 1000);
+    r.models(|_| {});
+    assert_eq!(status(&r), "Not downloaded");
+    file_of(&dir, "ggml-tiny.en.bin", 77_704_715);
+    r.models(|_| {});
+    assert_eq!((status(&r).as_str(), r.f.ui.get_sub_model_present()), ("Ready (74 MiB)", true));
+    assert!(!r.ctl_enabled(DOWNLOAD), "nothing to download");
+    // the other model is judged by its own file: switching the Select refreshes the line
+    r.pick(MODEL, 0, 1, 2);
+    assert_eq!(r.session.borrow().sub_model, recorder::editor::subtitles::ModelChoice::BaseEn);
+    assert_eq!((status(&r).as_str(), r.f.ui.get_sub_model_present()), ("Not downloaded", false));
+    assert!(r.ctl_enabled(DOWNLOAD));
+    file_of(&dir, "ggml-base.en.bin", 147_964_211);
+    r.models(|_| {});
+    assert_eq!(status(&r), "Ready (141 MiB)");
+    r.pick(MODEL, 1, 0, 2);
+    assert_eq!(status(&r), "Ready (74 MiB)");
+    // a failed download shows its error until the model is there
+    std::fs::remove_file(dir.join("ggml-tiny.en.bin")).unwrap_or_else(|e| panic!("{e}"));
+    r.models(|m| m.error = Some("download incomplete".into()));
+    assert_eq!(status(&r), "Download failed: download incomplete");
+    assert!(r.ctl_enabled(DOWNLOAD), "a retry is possible");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn download_button_disabled_when_present_and_cancel_works() {
+    let r = clip_rig();
+    let dir = temp_dir("download");
+    r.models(|m| m.dir = dir.clone());
+    // missing: Download works, Cancel is not there
+    assert!(r.ctl_enabled(DOWNLOAD) && !r.ctl_enabled(CANCEL));
+    r.click_ctl(DOWNLOAD);
+    assert_eq!(r.take_log(), vec!["download-model"]);
+    // running (the owner says so): Download is dead, Cancel is live and inside the column
+    r.models(|m| m.downloading = true);
+    assert_eq!(r.f.ui.get_ed_sub_status_text().as_str(), "Downloading\u{2026}");
+    assert!(r.f.ui.get_sub_downloading() && !r.ctl_enabled(DOWNLOAD) && r.ctl_enabled(CANCEL));
+    r.click_ctl(DOWNLOAD);
+    assert!(r.log().is_empty(), "a second download was asked for");
+    r.click_ctl(CANCEL);
+    assert_eq!(r.take_log(), vec!["cancel-download"]);
+    assert!(r.inside_column(CANCEL) && r.inside_column(DOWNLOAD));
+    // the owner stops it (what the glue does once the worker is gone): back to "Not downloaded", Cancel gone
+    r.models(|m| m.downloading = false);
+    assert_eq!(r.f.ui.get_ed_sub_status_text().as_str(), "Not downloaded");
+    assert!(r.ctl_enabled(DOWNLOAD) && !r.ctl_enabled(CANCEL));
+    // present: Download is disabled and a click does nothing
+    file_of(&dir, "ggml-tiny.en.bin", 77_704_715);
+    r.models(|_| {});
+    assert!(!r.ctl_enabled(DOWNLOAD));
+    r.click_ctl(DOWNLOAD);
+    assert!(r.log().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn subtitle_mode_requires_model_message() {
+    let r = clip_rig();
+    let dir = temp_dir("message");
+    r.models(|m| m.dir = dir.clone());
+    r.f.shot();
+    assert_eq!(r.f.ui.get_ed_sub_warning_height(), 0.0, "mode Off: nothing to say");
+    // every mode but Off asks for the model
+    for (to, cur) in [(1, 0), (2, 1), (3, 2)] {
+        r.pick(MODE, cur, to, 4);
+        assert_eq!(r.f.ui.get_ed_sub_warning_text().as_str(), "Download the tiny.en model to make subtitles", "mode {to}");
+        assert!(r.f.ui.get_ed_sub_warning_height() > 0.0);
+    }
+    assert_eq!(r.session.borrow().subtitles_after_export, Some(recorder::editor::session::SubtitleChoice::Burn));
+    // the message names the chosen model
+    r.pick(MODEL, 0, 1, 2);
+    assert_eq!(r.f.ui.get_ed_sub_warning_text().as_str(), "Download the base.en model to make subtitles");
+    // with the model on disk there is nothing to say
+    file_of(&dir, "ggml-base.en.bin", 147_964_211);
+    r.models(|_| {});
+    assert_eq!(r.f.ui.get_ed_sub_warning_height(), 0.0);
+    r.pick(MODEL, 1, 0, 2); // tiny.en is not there
+    assert!(r.f.ui.get_ed_sub_warning_height() > 0.0);
+    r.pick(MODE, 3, 0, 4); // Off again
+    assert_eq!(r.f.ui.get_ed_sub_warning_height(), 0.0);
+    // language rows reach the session as codes the transcriber accepts
+    let mut cur = 0;
+    for to in 0..9 {
+        r.pick(LANG, cur, to, 9);
+        cur = to;
+        let code = r.session.borrow().sub_language.clone();
+        assert_eq!(code, output_ui::LANGUAGES[to as usize]);
+        assert!(recorder::editor::subtitles::valid_language(&code));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A rig with 30 fps chosen, so every control of the Output card is live.
+fn live_rig() -> Rig {
+    let r = clip_rig();
+    r.pick(FPS, 0, 2, 5);
+    r.take_log();
+    r
+}
+
+#[test]
+fn controls_locked_while_exporting() {
+    let closed = live_rig();
+    closed.f.ui.set_exporting(true);
+    hover(&closed.f.win, 1.0, 1.0);
+    let baseline = closed.f.shot();
+    let r = live_rig();
+    let before = output_ui::view_of(&r.session.borrow());
+    for use_enter in [false, true] {
+        r.f.ui.set_exporting(false);
+        r.f.shot();
+        let unlocked = r.f.shot();
+        r.click_ctl(FPS);
+        assert_ne!(r.f.shot().rgba, unlocked.rgba, "the list did not open");
+        r.f.ui.set_exporting(true); // the export starts while the list is open
+        r.f.shot();
+        if use_enter {
+            r.press(Key::DownArrow);
+            r.press("\n");
+        } else {
+            let p = Rig::ctl_centre(&r.f.ui, FPS);
+            click(&r.f.win, p.x, p.y + 41.0 + 30.0 * 3.0);
+        }
+        hover(&r.f.win, 1.0, 1.0);
+        let shot = r.f.shot();
+        assert_eq!(r.session.borrow().fps, Some(30), "a locked list changed the frame rate (enter: {use_enter})");
+        assert!(r.log().is_empty(), "{:?} (enter: {use_enter})", r.log());
+        assert!(shot.rgba == baseline.rgba, "the list is still open after the lock (enter: {use_enter})");
+    }
+    // every control is dead: the flags, the pointer, and the keys on a control that had the focus
+    for i in 0..10 {
+        assert!(!r.ctl_enabled(i), "control {i} is enabled while exporting");
+    }
+    r.models(|m| m.downloading = true);
+    for i in [FPS, SMOOTH, RES, CODEC, QUALITY, MODE, LANG, MODEL, DOWNLOAD, CANCEL] {
+        r.click_ctl(i);
+        r.press(Key::DownArrow);
+        r.press("\n");
+        r.press(" ");
+        hover(&r.f.win, 1.0, 1.0);
+    }
+    let (tl, br) = r.ctl_box(SMOOTH);
+    click(&r.f.win, br.x + 20.0, (tl.y + br.y) / 2.0); // the words next to the switch
+    r.f.shot();
+    assert!(r.log().is_empty(), "something reached the session while exporting: {:?}", r.log());
+    assert_eq!(output_ui::view_of(&r.session.borrow()), before, "the session changed");
+    // keyboard focus that was on a control when the lock started
+    r.f.ui.set_exporting(false);
+    r.models(|m| m.downloading = false);
+    for i in [FPS, SMOOTH] {
+        r.focus_ctl(i);
+        r.take_log(); // the click on the slider on the way
+        r.f.ui.set_exporting(true);
+        hover(&r.f.win, 1.0, 1.0);
+        let locked = r.f.shot();
+        for k in ["\n", " "] {
+            r.press(k);
+        }
+        r.press(Key::DownArrow);
+        hover(&r.f.win, 1.0, 1.0);
+        assert!(r.f.shot().rgba == locked.rgba, "control {i}: a key opened or changed something while exporting");
+        assert!(r.log().is_empty(), "control {i}: {:?}", r.log());
+        r.f.ui.set_exporting(false);
+        r.f.shot();
+    }
+    // unlocked again: everything answers
+    r.pick(RES, 0, 4, 6);
+    r.click_ctl(DOWNLOAD);
+    assert_eq!(r.take_log(), vec!["output-changed", "download-model"]);
+    assert_eq!(r.session.borrow().scale_height, Some(720));
+}
+
+#[test]
+fn panels_stay_inside_the_scroll_area_and_are_reachable_by_tab() {
+    for (w, h) in [(720, 520), (640, 480)] {
+        let r = Rig::new(true, w, h, &[("C:/v/a.mp4", 10.0)]);
+        r.pick(FPS, 0, 2, 5); // a frame rate, so the switch can take the focus
+        r.f.shot();
+        let ui = &r.f.ui;
+        let (top, bottom, right) = (ui.get_ed_adj_view_top(), ui.get_ed_adj_view_bottom(), ui.get_ed_adj_view_right());
+        assert!(ui.get_ed_adj_content_height() > bottom - top + 100.0, "{w}x{h}: the column must scroll");
+        // the controls are narrower than the column
+        for i in 0..9 {
+            let (tl, br) = r.ctl_box(i);
+            assert!(tl.x >= 0.0 && br.x <= right + 0.5 && br.x - tl.x > 20.0, "{w}x{h}: control {i} spans {}..{} in a column ending at {right}", tl.x, br.x);
+        }
+        // Tab from the last slider: every control gets the focus once, completely in view
+        r.click_slider(13, 0.5);
+        let mut seen = Vec::new();
+        for _ in 0..60 {
+            r.tab(Key::Tab);
+            if let Some(i) = r.ctl_focused() {
+                assert!(r.inside_column(i), "{w}x{h}: control {i} has the focus but is not completely in view");
+                if !seen.contains(&i) {
+                    seen.push(i);
+                }
+            }
+        }
+        assert!((0..=8).all(|i| seen.contains(&i)), "{w}x{h}: Tab reached {seen:?}");
+        assert!(!seen.contains(&CANCEL), "{w}x{h}: Cancel takes no focus while nothing downloads");
+        // backwards
+        let mut back = Vec::new();
+        for _ in 0..60 {
+            r.tab(Key::Backtab);
+            if let Some(i) = r.ctl_focused() {
+                assert!(r.inside_column(i), "{w}x{h}: control {i} (Shift+Tab) is not completely in view");
+                if !back.contains(&i) {
+                    back.push(i);
+                }
+            }
+        }
+        assert!((0..=8).all(|i| back.contains(&i)), "{w}x{h}: Shift+Tab reached {back:?}");
+        // while a download runs Cancel is reachable too, and Download (disabled) is not
+        r.models(|m| m.downloading = true);
+        r.click_slider(13, 0.5);
+        let mut run = Vec::new();
+        for _ in 0..60 {
+            r.tab(Key::Tab);
+            if let Some(i) = r.ctl_focused() {
+                assert!(r.inside_column(i), "{w}x{h}: control {i} is not completely in view while downloading");
+                run.push(i);
+            }
+        }
+        assert!(run.contains(&CANCEL) && !run.contains(&DOWNLOAD), "{w}x{h}: Tab while downloading reached {run:?}");
+        // the end of the column is the Subtitles card, and it can be scrolled into view completely
+        r.scroll_to_end();
+        let ui = &r.f.ui;
+        assert!(ui.get_ed_sub_card_br().y <= ui.get_ed_adj_view_bottom() + 0.5, "{w}x{h}: the Subtitles card ends below the view");
+        assert!(ui.get_ed_out_card_br().y < ui.get_ed_sub_card_br().y);
+        assert!(ui.get_ed_sub_card_br().x <= right + 0.5 && ui.get_ed_out_card_br().x <= right + 0.5);
+    }
+}
+
+#[test]
+fn render_output_panel_light_dark() {
+    for (name, light) in [("light", true), ("dark", false)] {
+        for (w, h, suffix) in [(W, H, ""), (640, 480, "-640x480")] {
+            let r = Rig::new(light, w, h, &[("C:/Videos/2026-10-24 03-31-12.mp4", 12.5)]);
+            let dir = temp_dir(&format!("render_{name}{suffix}"));
+            r.models(|m| m.dir = dir.clone());
+            r.pick(FPS, 0, 3, 5); // 60 fps
+            r.click_ctl(SMOOTH);
+            r.pick(RES, 0, 3, 6); // 1080p: Upscaling
+            r.pick(CODEC, 0, 1, 2);
+            r.pick(QUALITY, 1, 2, 3);
+            r.pick(MODE, 0, 2, 4); // embed
+            r.pick(LANG, 0, 2, 9); // Vietnamese
+            r.pick(MODEL, 0, 1, 2); // base.en: missing -> the warning
+            // top of the Output card
+            r.bring(|ui| ui.invoke_ed_out_ctl_tl(FPS as i32));
+            r.f.ui.set_ed_adj_scroll_y((r.f.ui.get_ed_adj_scroll_y() + 40.0).min(0.0)); // the card's title too
+            let out = r.f.shot();
+            out.save_png(&format!("editor-output{suffix}-{name}"));
+            // the end of the Output card: the Upscaling label, codec, quality and the estimate
+            let ui = &r.f.ui;
+            ui.set_ed_adj_scroll_y(ui.get_ed_adj_scroll_y() - (ui.get_ed_out_card_br().y - ui.get_ed_adj_view_bottom() + 6.0));
+            r.f.shot().save_png(&format!("editor-output-end{suffix}-{name}"));
+            // the Subtitles card, scrolled to the end
+            r.scroll_to_end();
+            let subs = r.f.shot();
+            subs.save_png(&format!("editor-subtitles{suffix}-{name}"));
+            assert!(luma_mean(&out) != luma_mean(&subs), "scrolling changed nothing");
+            // a running download and a present model
+            r.models(|m| m.downloading = true);
+            r.f.shot().save_png(&format!("editor-subtitles-downloading{suffix}-{name}"));
+            r.models(|m| m.downloading = false);
+            file_of(&dir, "ggml-base.en.bin", 147_964_211);
+            r.models(|_| {});
+            r.f.shot().save_png(&format!("editor-subtitles-ready{suffix}-{name}"));
+            // the longest list opens inside the window even at the bottom of the column
+            r.scroll_to_end();
+            r.click_ctl(LANG);
+            r.f.shot().save_png(&format!("editor-subtitles-list{suffix}-{name}"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }

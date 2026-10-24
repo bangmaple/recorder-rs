@@ -124,7 +124,31 @@ export component App inherits Window {
     in-out property <Adj> adjust;
     callback adjust-changed();
     callback reset-adjust(string);
-    // true while an export runs: the adjustment sliders are locked. Placeholder until the export step drives it.
+    // Output and Subtitles cards. Indices: out-fps 0 keep, 1 24, 2 30, 3 60, 4 120; out-res 0 keep, 1 2160p, 2 1440p,
+    // 3 1080p, 4 720p, 5 480p; out-codec 0 HEVC, 1 H.264; out-quality 0 Small, 1 Balanced, 2 High; sub-mode 0 off, 1 sidecar
+    // .srt, 2 embed, 3 burn in; sub-lang 0 auto, 1 en, 2 vi, 3 ja, 4 ko, 5 zh, 6 es, 7 fr, 8 de; sub-model 0 tiny.en, 1 base.en.
+    // Rust pushes the session's drafts; a user's pick is stored here first and announced once with `output-changed()`.
+    in-out property <int> out-fps-index;
+    in-out property <bool> out-smooth;
+    in-out property <int> out-res-index;
+    in-out property <int> out-codec-index;
+    in-out property <int> out-quality-index;
+    // "Estimated output: <w>×<h>, <fps> fps, <duration>"; upscale: the target height is above the first clip's
+    in property <string> out-estimate;
+    in property <bool> out-upscale;
+    in-out property <int> sub-mode-index;
+    in-out property <int> sub-lang-index;
+    in-out property <int> sub-model-index;
+    // "Not downloaded" / "Ready (74 MiB)" / "Downloading…" / "Download failed: <error>" for the chosen model
+    in property <string> sub-model-status;
+    in property <bool> sub-model-present;
+    in property <bool> sub-downloading;
+    // "Download the <name> model to make subtitles" (subtitles on, model missing); empty otherwise
+    in property <string> sub-warning;
+    callback output-changed();
+    callback download-model();
+    callback cancel-download();
+    // true while an export runs: the adjustment, output and subtitle controls are locked. Placeholder until the export step drives it.
     in property <bool> exporting: false;
     // true from the first move of a press on the timeline to its release: a drag, not a click
     in-out property <bool> scrubbing: false;
@@ -229,7 +253,19 @@ export component App inherits Window {
     out property <string> ed-remove-text: editor-page.remove-text;
     out property <string> ed-undo-text: editor-page.undo-text;
     out property <length> ed-controls-right: editor-page.controls-right;
-    out property <Pt> ed-output-card-at: editor-page.output-card-at;
+    out property <length> ed-out-upscale-height: editor-page.out-upscale-height;
+    out property <string> ed-out-upscale-text: editor-page.out-upscale-text;
+    out property <string> ed-out-estimate-text: editor-page.out-estimate-text;
+    out property <length> ed-out-estimate-height: editor-page.out-estimate-height;
+    out property <Pt> ed-out-card-br: editor-page.out-card-br;
+    out property <string> ed-sub-status-text: editor-page.sub-status-text;
+    out property <string> ed-sub-warning-text: editor-page.sub-warning-text;
+    out property <length> ed-sub-warning-height: editor-page.sub-warning-height;
+    out property <Pt> ed-sub-card-br: editor-page.sub-card-br;
+    public pure function ed-out-ctl-tl(i: int) -> Pt { return editor-page.out-ctl-tl(i); }
+    public pure function ed-out-ctl-br(i: int) -> Pt { return editor-page.out-ctl-br(i); }
+    public pure function ed-out-ctl-focused(i: int) -> bool { return editor-page.out-ctl-focused(i); }
+    public pure function ed-out-ctl-enabled(i: int) -> bool { return editor-page.out-ctl-enabled(i); }
     out property <Pt> ed-adj-reset-all-at: editor-page.adj-reset-all-at;
     out property <bool> ed-adj-reset-all-enabled: editor-page.adj-reset-all-enabled;
     out property <Pt> ed-adj-light-reset-at: editor-page.adj-light-reset-at;
@@ -474,6 +510,23 @@ export component App inherits Window {
                     exporting: root.exporting;
                     adjust-changed => { root.adjust-changed(); }
                     reset-adjust(name) => { root.reset-adjust(name); }
+                    out-fps-index <=> root.out-fps-index;
+                    out-smooth <=> root.out-smooth;
+                    out-res-index <=> root.out-res-index;
+                    out-codec-index <=> root.out-codec-index;
+                    out-quality-index <=> root.out-quality-index;
+                    out-estimate: root.out-estimate;
+                    out-upscale: root.out-upscale;
+                    sub-mode-index <=> root.sub-mode-index;
+                    sub-lang-index <=> root.sub-lang-index;
+                    sub-model-index <=> root.sub-model-index;
+                    sub-model-status: root.sub-model-status;
+                    sub-model-present: root.sub-model-present;
+                    sub-downloading: root.sub-downloading;
+                    sub-warning: root.sub-warning;
+                    output-changed => { root.output-changed(); }
+                    download-model => { root.download-model(); }
+                    cancel-download => { root.cancel-download(); }
                     add-clips => { root.add-clips(); }
                     remove-clip(i) => { root.remove-clip(i); }
                     move-clip(a, b) => { root.move-clip(a, b); }

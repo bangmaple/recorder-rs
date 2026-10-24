@@ -7,28 +7,11 @@ import { Timeline, TimelineSeg } from "../components/timeline.slint";
 import { ClipStrip, ClipRow } from "../components/clip-strip.slint";
 import { PreviewPane } from "../components/preview-pane.slint";
 import { AdjustPanel, Adj } from "editor-adjust.slint";
+import { OutputPanel, SubtitlesPanel } from "editor-output.slint";
 import { ScrollView } from "std-widgets.slint";
 
-// Stand-in for a panel that a later step fills (output, subtitles).
-component PlaceholderCard inherits Rectangle {
-    in property <string> title;
-    height: 72px;
-    background: Tokens.color-card;
-    border-width: 1px;
-    border-color: Tokens.color-border-hairline;
-    border-radius: Tokens.radius-lg;
-    VerticalLayout {
-        padding: 12px;
-        spacing: 4px;
-        alignment: center;
-        Text { text: root.title; font-size: Tokens.typography-body-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-foreground; overflow: elide; }
-        Text { text: "Coming in the next steps"; font-size: Tokens.typography-label-size; color: Tokens.color-muted-foreground; wrap: word-wrap; }
-    }
-    NotYet { }
-}
-
 // The Editor page. Left: preview, time readout, timeline, Split / Remove part / Undo cuts, the clip strip.
-// Right: the Adjustments panel, then panels that later steps fill; the column scrolls. Bottom: the export row (a later step). Without a session
+// Right: the Adjustments, Output and Subtitles panels; the column scrolls. Bottom: the export row (a later step). Without a session
 // (`editor-open` false) the page shows an empty state instead.
 export component EditorPage inherits Rectangle {
     in property <bool> editor-open;
@@ -45,10 +28,29 @@ export component EditorPage inherits Rectangle {
     in-out property <bool> compare-original;
     in-out property <bool> scrubbing;
     in-out property <Adj> adjust;
-    // true while an export runs: the adjustment controls are locked (the export step drives it; false until then)
+    // true while an export runs: the adjustment, output and subtitle controls are locked (the export step drives it; false until then)
     in property <bool> exporting: false;
     callback adjust-changed();
     callback reset-adjust(string);
+    // the Output card (indices as in the Select rows, see editor-output.slint) and the Subtitles card; Rust pushes the
+    // session's drafts, a user's pick is stored here first and then announced once with `output-changed()` (both cards)
+    in-out property <int> out-fps-index;
+    in-out property <bool> out-smooth;
+    in-out property <int> out-res-index;
+    in-out property <int> out-codec-index;
+    in-out property <int> out-quality-index;
+    in property <string> out-estimate;
+    in property <bool> out-upscale;
+    in-out property <int> sub-mode-index;
+    in-out property <int> sub-lang-index;
+    in-out property <int> sub-model-index;
+    in property <string> sub-model-status;
+    in property <bool> sub-model-present;
+    in property <bool> sub-downloading;
+    in property <string> sub-warning;
+    callback output-changed();
+    callback download-model();
+    callback cancel-download();
     callback scrub-end();
     callback compare-changed(bool);
     callback add-clips();
@@ -109,7 +111,21 @@ export component EditorPage inherits Rectangle {
     out property <string> undo-text: undo-btn.text;
     // right edge of the Undo button: the three buttons must end inside the left column
     out property <length> controls-right: undo-btn.absolute-position.x + undo-btn.width;
-    out property <Pt> output-card-at: { x: ph-output.absolute-position.x + ph-output.width / 2, y: ph-output.absolute-position.y + ph-output.height / 2 };
+    // the Output and Subtitles cards: controls 0..4 are the Output card's (frame rate, smooth, resolution, codec,
+    // quality), 5..9 the Subtitles card's (mode, language, model, Download, Cancel)
+    out property <length> out-upscale-height: output-panel.upscale-height;
+    out property <string> out-upscale-text: output-panel.upscale-text;
+    out property <string> out-estimate-text: output-panel.estimate-text;
+    out property <length> out-estimate-height: output-panel.estimate-height;
+    out property <Pt> out-card-br: output-panel.card-br;
+    out property <string> sub-status-text: subtitles-panel.status-text;
+    out property <string> sub-warning-text: subtitles-panel.warning-text;
+    out property <length> sub-warning-height: subtitles-panel.warning-height;
+    out property <Pt> sub-card-br: subtitles-panel.card-br;
+    public pure function out-ctl-tl(i: int) -> Pt { return i < 5 ? output-panel.ctl-tl(i) : subtitles-panel.ctl-tl(i - 5); }
+    public pure function out-ctl-br(i: int) -> Pt { return i < 5 ? output-panel.ctl-br(i) : subtitles-panel.ctl-br(i - 5); }
+    public pure function out-ctl-focused(i: int) -> bool { return i < 5 ? output-panel.ctl-focused(i) : subtitles-panel.ctl-focused(i - 5); }
+    public pure function out-ctl-enabled(i: int) -> bool { return i < 5 ? output-panel.ctl-enabled(i) : subtitles-panel.ctl-enabled(i - 5); }
     // the Adjustments panel and the scrolling column around it
     out property <Pt> adj-reset-all-at: adjust-panel.reset-all-at;
     out property <bool> adj-reset-all-enabled: adjust-panel.reset-all-enabled;
@@ -276,7 +292,7 @@ export component EditorPage inherits Rectangle {
                     }
                 }
                 // the right column scrolls as a whole: the 14 sliders need more height than the page has at the minimum
-                // window size. Later steps replace the two placeholders with the output and subtitle settings.
+                // window size, and the Output and Subtitles cards come after them
                 right-sv := ScrollView {
                     width: root.right-w;
                     horizontal-scrollbar-policy: always-off;
@@ -290,8 +306,36 @@ export component EditorPage inherits Rectangle {
                             reset-adjust(name) => { root.reset-adjust(name); }
                             ensure-visible(t, b) => { root.reveal(t, b); }
                         }
-                        ph-output := PlaceholderCard { title: "Output"; opacity: 0.6; }
-                        PlaceholderCard { title: "Subtitles"; opacity: 0.6; }
+                        output-panel := OutputPanel {
+                            fps-index <=> root.out-fps-index;
+                            smooth <=> root.out-smooth;
+                            res-index <=> root.out-res-index;
+                            codec-index <=> root.out-codec-index;
+                            quality-index <=> root.out-quality-index;
+                            estimate: root.out-estimate;
+                            upscale: root.out-upscale;
+                            exporting: root.exporting;
+                            bounds-top: root.absolute-position.y;
+                            bounds-bottom: root.absolute-position.y + root.height;
+                            changed => { root.output-changed(); }
+                            ensure-visible(t, b) => { root.reveal(t, b); }
+                        }
+                        subtitles-panel := SubtitlesPanel {
+                            mode-index <=> root.sub-mode-index;
+                            lang-index <=> root.sub-lang-index;
+                            model-index <=> root.sub-model-index;
+                            model-status: root.sub-model-status;
+                            model-present: root.sub-model-present;
+                            downloading: root.sub-downloading;
+                            warning: root.sub-warning;
+                            exporting: root.exporting;
+                            bounds-top: root.absolute-position.y;
+                            bounds-bottom: root.absolute-position.y + root.height;
+                            changed => { root.output-changed(); }
+                            download-model => { root.download-model(); }
+                            cancel-download => { root.cancel-download(); }
+                            ensure-visible(t, b) => { root.reveal(t, b); }
+                        }
                     }
                 }
             }

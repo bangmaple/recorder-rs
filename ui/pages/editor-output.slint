@@ -1,0 +1,411 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Icons } from "../icons.slint";
+import { Pt } from "../pt.slint";
+import { Button, ButtonVariant, ButtonSize } from "../components/button.slint";
+import { Select, SelectItem } from "../components/select.slint";
+import { Switch } from "../components/switch.slint";
+import { AccordionSection } from "../components/accordion-section.slint";
+
+// A caption over a control.
+component Field inherits VerticalLayout {
+    in property <string> label;
+    spacing: 3px;
+    Text {
+        text: root.label;
+        font-size: Tokens.typography-label-size;
+        color: Tokens.color-muted-foreground;
+        overflow: elide;
+    }
+    @children
+}
+
+// The Output card: frame rate (+ smooth), resolution, codec, quality and the read-only estimate. The owner keeps the
+// values (Rust pushes the session's drafts; a user's pick lands here first and is announced once with `changed()`, a
+// programmatic update announces nothing). While `exporting` every control is locked (pointer, keys, an open list).
+// Test hooks number the controls 0..4: frame rate, smooth, resolution, codec, quality.
+export component OutputPanel inherits Rectangle {
+    // 0 keep, 1 24, 2 30, 3 60, 4 120
+    in-out property <int> fps-index;
+    in-out property <bool> smooth;
+    // 0 keep, 1 2160p, 2 1440p, 3 1080p, 4 720p, 5 480p
+    in-out property <int> res-index;
+    // 0 HEVC, 1 H.264
+    in-out property <int> codec-index;
+    // 0 Small, 1 Balanced, 2 High
+    in-out property <int> quality-index;
+    // "Estimated output: ..." (computed by the owner from the session)
+    in property <string> estimate;
+    // the chosen height is above the first clip's
+    in property <bool> upscale;
+    in property <bool> exporting: false;
+    // window coordinates the open lists stay inside
+    in property <length> bounds-top;
+    in property <length> bounds-bottom;
+    callback changed();
+    // a control got keyboard focus: its top and bottom (window coordinates); the owner scrolls it into view
+    callback ensure-visible(length, length);
+
+    property <[SelectItem]> fps-items: [
+        { value: "keep", label: "Keep original" },
+        { value: "24", label: "24 fps" },
+        { value: "30", label: "30 fps" },
+        { value: "60", label: "60 fps" },
+        { value: "120", label: "120 fps" },
+    ];
+    property <[SelectItem]> res-items: [
+        { value: "keep", label: "Keep original" },
+        { value: "2160", label: "2160p (4K)" },
+        { value: "1440", label: "1440p" },
+        { value: "1080", label: "1080p" },
+        { value: "720", label: "720p" },
+        { value: "480", label: "480p" },
+    ];
+    property <[SelectItem]> codec-items: [
+        { value: "hevc", label: "HEVC" },
+        { value: "h264", label: "H.264" },
+    ];
+    property <[SelectItem]> quality-items: [
+        { value: "small", label: "Small" },
+        { value: "balanced", label: "Balanced" },
+        { value: "high", label: "High" },
+    ];
+    // smooth interpolation needs a chosen frame rate
+    property <bool> smooth-enabled: root.fps-index != 0 && !root.exporting;
+
+    // test hooks (tests/ui_editor.rs); nothing in the app reads them
+    out property <length> upscale-height: upscale-label.height;
+    out property <string> upscale-text: upscale-label.text;
+    out property <string> estimate-text: estimate-label.text;
+    out property <length> estimate-height: estimate-label.height;
+    out property <Pt> card-br: { x: root.absolute-position.x + root.width, y: root.absolute-position.y + root.height };
+    public pure function ctl-tl(i: int) -> Pt {
+        return i == 0 ? { x: s-fps.absolute-position.x, y: s-fps.absolute-position.y } : i == 1 ? { x: sw-smooth.absolute-position.x, y: sw-smooth.absolute-position.y } : i == 2 ? { x: s-res.absolute-position.x, y: s-res.absolute-position.y } : i == 3 ? { x: s-codec.absolute-position.x, y: s-codec.absolute-position.y } : { x: s-quality.absolute-position.x, y: s-quality.absolute-position.y };
+    }
+    public pure function ctl-br(i: int) -> Pt {
+        return i == 0 ? { x: s-fps.absolute-position.x + s-fps.width, y: s-fps.absolute-position.y + s-fps.height } : i == 1 ? { x: sw-smooth.absolute-position.x + sw-smooth.width, y: sw-smooth.absolute-position.y + sw-smooth.height } : i == 2 ? { x: s-res.absolute-position.x + s-res.width, y: s-res.absolute-position.y + s-res.height } : i == 3 ? { x: s-codec.absolute-position.x + s-codec.width, y: s-codec.absolute-position.y + s-codec.height } : { x: s-quality.absolute-position.x + s-quality.width, y: s-quality.absolute-position.y + s-quality.height };
+    }
+    public pure function ctl-focused(i: int) -> bool {
+        return i == 0 ? s-fps.has-focus : i == 1 ? sw-smooth.has-focus : i == 2 ? s-res.has-focus : i == 3 ? s-codec.has-focus : s-quality.has-focus;
+    }
+    public pure function ctl-enabled(i: int) -> bool {
+        return i == 0 ? s-fps.enabled : i == 1 ? sw-smooth.enabled : i == 2 ? s-res.enabled : i == 3 ? s-codec.enabled : s-quality.enabled;
+    }
+
+    background: Tokens.color-card;
+    border-width: 1px;
+    border-color: Tokens.color-border-hairline;
+    border-radius: Tokens.radius-lg;
+
+    VerticalLayout {
+        padding: 10px;
+        AccordionSection {
+            title: "Output";
+            has-reset: false;
+            header-focus-gained(t, b) => { root.ensure-visible(t, b); }
+            Field {
+                label: "Frame rate";
+                s-fps := Select {
+                    items: root.fps-items;
+                    selected-index <=> root.fps-index;
+                    enabled: !root.exporting;
+                    min-width: 0px;
+                    preferred-width: 100px;
+                    font-size: Tokens.typography-body-sm-size;
+                    compact: true;
+                    bounds-top: root.bounds-top;
+                    bounds-bottom: root.bounds-bottom;
+                    changed(i) => {
+                        // smooth means nothing without a frame rate: the owner stores it off for Keep, show it off at once
+                        if (i == 0) { root.smooth = false; }
+                        root.changed();
+                    }
+                    focus-gained => { root.ensure-visible(self.absolute-position.y, self.absolute-position.y + self.height); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                sw-smooth := Switch {
+                    checked <=> root.smooth;
+                    enabled: root.smooth-enabled;
+                    toggled(v) => { root.changed(); }
+                    focus-gained => { root.ensure-visible(self.absolute-position.y, self.absolute-position.y + self.height); }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "Smooth (motion interpolation)";
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                        font-size: Tokens.typography-body-sm-size;
+                        color: root.smooth-enabled ? Tokens.color-foreground : Tokens.color-muted-foreground;
+                    }
+                    TouchArea {
+                        enabled: root.smooth-enabled;
+                        mouse-cursor: root.smooth-enabled ? pointer : default;
+                        clicked => {
+                            root.smooth = !root.smooth;
+                            root.changed();
+                        }
+                    }
+                }
+            }
+            Text {
+                text: "Slow, can smear fast motion";
+                font-size: Tokens.typography-label-size;
+                color: Tokens.color-muted-foreground;
+                wrap: word-wrap;
+            }
+            Field {
+                label: "Resolution";
+                s-res := Select {
+                    items: root.res-items;
+                    selected-index <=> root.res-index;
+                    enabled: !root.exporting;
+                    min-width: 0px;
+                    preferred-width: 100px;
+                    font-size: Tokens.typography-body-sm-size;
+                    compact: true;
+                    bounds-top: root.bounds-top;
+                    bounds-bottom: root.bounds-bottom;
+                    changed(i) => { root.changed(); }
+                    focus-gained => { root.ensure-visible(self.absolute-position.y, self.absolute-position.y + self.height); }
+                }
+            }
+            // no room (and no gap) unless the picture is enlarged
+            upscale-label := Text {
+                visible: root.upscale;
+                height: root.upscale ? self.preferred-height : 0px;
+                text: "Upscaling";
+                font-size: Tokens.typography-label-size;
+                font-weight: Tokens.typography-weight-semibold;
+                color: Tokens.color-foreground;
+            }
+            Field {
+                // the reason for each choice is in the caption: the column is too narrow for it inside the Select
+                label: root.codec-index == 0 ? "Codec (smaller files)" : "Codec (most compatible)";
+                s-codec := Select {
+                    items: root.codec-items;
+                    selected-index <=> root.codec-index;
+                    enabled: !root.exporting;
+                    min-width: 0px;
+                    preferred-width: 100px;
+                    font-size: Tokens.typography-body-sm-size;
+                    compact: true;
+                    bounds-top: root.bounds-top;
+                    bounds-bottom: root.bounds-bottom;
+                    changed(i) => { root.changed(); }
+                    focus-gained => { root.ensure-visible(self.absolute-position.y, self.absolute-position.y + self.height); }
+                }
+            }
+            Field {
+                label: "Quality";
+                s-quality := Select {
+                    items: root.quality-items;
+                    selected-index <=> root.quality-index;
+                    enabled: !root.exporting;
+                    min-width: 0px;
+                    preferred-width: 100px;
+                    font-size: Tokens.typography-body-sm-size;
+                    compact: true;
+                    bounds-top: root.bounds-top;
+                    bounds-bottom: root.bounds-bottom;
+                    changed(i) => { root.changed(); }
+                    focus-gained => { root.ensure-visible(self.absolute-position.y, self.absolute-position.y + self.height); }
+                }
+            }
+            estimate-label := Text {
+                text: root.estimate;
+                wrap: word-wrap;
+                font-size: Tokens.typography-label-size;
+                color: Tokens.color-muted-foreground;
+            }
+        }
+    }
+}
+
+// The Subtitles card: when and how subtitles are made after the export, the language, and the Whisper model (status,
+// Download / Cancel). The download itself is the owner's (`download-model()` / `cancel-download()`); this card only
+// shows `model-status` and `downloading`. While `exporting` every control is locked.
+// Test hooks number the controls 0..4: mode, language, model, Download, Cancel.
+export component SubtitlesPanel inherits Rectangle {
+    // 0 off, 1 sidecar .srt, 2 embed, 3 burn in
+    in-out property <int> mode-index;
+    // 0 auto, 1 en, 2 vi, 3 ja, 4 ko, 5 zh, 6 es, 7 fr, 8 de
+    in-out property <int> lang-index;
+    // 0 tiny.en, 1 base.en
+    in-out property <int> model-index;
+    // "Not downloaded" / "Ready (74 MiB)" / "Downloading…" / "Download failed: ..."
+    in property <string> model-status;
+    // the chosen model is on disk
+    in property <bool> model-present;
+    in property <bool> downloading;
+    // "Download the <name> model to make subtitles" while subtitles are on and the model is missing; else empty
+    in property <string> warning;
+    in property <bool> exporting: false;
+    in property <length> bounds-top;
+    in property <length> bounds-bottom;
+    callback changed();
+    callback download-model();
+    callback cancel-download();
+    callback ensure-visible(length, length);
+
+    property <[SelectItem]> mode-items: [
+        { value: "off", label: "Off" },
+        { value: "sidecar", label: "Sidecar .srt" },
+        { value: "embed", label: "Embed in video" },
+        { value: "burn", label: "Burn in" },
+    ];
+    property <[SelectItem]> lang-items: [
+        { value: "auto", label: "Auto-detect" },
+        { value: "en", label: "English" },
+        { value: "vi", label: "Vietnamese" },
+        { value: "ja", label: "Japanese" },
+        { value: "ko", label: "Korean" },
+        { value: "zh", label: "Chinese" },
+        { value: "es", label: "Spanish" },
+        { value: "fr", label: "French" },
+        { value: "de", label: "German" },
+    ];
+    property <[SelectItem]> model-items: [
+        { value: "tiny.en", label: "tiny.en" },
+        { value: "base.en", label: "base.en" },
+    ];
+
+    // test hooks (tests/ui_editor.rs); nothing in the app reads them
+    out property <string> status-text: status-label.text;
+    out property <string> warning-text: warning-label.text;
+    out property <length> warning-height: warning-label.height;
+    out property <Pt> card-br: { x: root.absolute-position.x + root.width, y: root.absolute-position.y + root.height };
+    public pure function ctl-tl(i: int) -> Pt {
+        return i == 0 ? { x: s-mode.absolute-position.x, y: s-mode.absolute-position.y } : i == 1 ? { x: s-lang.absolute-position.x, y: s-lang.absolute-position.y } : i == 2 ? { x: s-model.absolute-position.x, y: s-model.absolute-position.y } : i == 3 ? { x: download-btn.absolute-position.x, y: download-btn.absolute-position.y } : { x: cancel-btn.absolute-position.x, y: cancel-btn.absolute-position.y };
+    }
+    public pure function ctl-br(i: int) -> Pt {
+        return i == 0 ? { x: s-mode.absolute-position.x + s-mode.width, y: s-mode.absolute-position.y + s-mode.height } : i == 1 ? { x: s-lang.absolute-position.x + s-lang.width, y: s-lang.absolute-position.y + s-lang.height } : i == 2 ? { x: s-model.absolute-position.x + s-model.width, y: s-model.absolute-position.y + s-model.height } : i == 3 ? { x: download-btn.absolute-position.x + download-btn.width, y: download-btn.absolute-position.y + download-btn.height } : { x: cancel-btn.absolute-position.x + cancel-btn.width, y: cancel-btn.absolute-position.y + cancel-btn.height };
+    }
+    public pure function ctl-focused(i: int) -> bool {
+        return i == 0 ? s-mode.has-focus : i == 1 ? s-lang.has-focus : i == 2 ? s-model.has-focus : i == 3 ? download-btn.has-focus : cancel-btn.has-focus;
+    }
+    public pure function ctl-enabled(i: int) -> bool {
+        return i == 0 ? s-mode.enabled : i == 1 ? s-lang.enabled : i == 2 ? s-model.enabled : i == 3 ? download-btn.enabled : cancel-btn.enabled;
+    }
+
+    background: Tokens.color-card;
+    border-width: 1px;
+    border-color: Tokens.color-border-hairline;
+    border-radius: Tokens.radius-lg;
+
+    VerticalLayout {
+        padding: 10px;
+        AccordionSection {
+            title: "Subtitles";
+            has-reset: false;
+            header-focus-gained(t, b) => { root.ensure-visible(t, b); }
+            Field {
+                label: "Make subtitles";
+                s-mode := Select {
+                    items: root.mode-items;
+                    selected-index <=> root.mode-index;
+                    enabled: !root.exporting;
+                    min-width: 0px;
+                    preferred-width: 100px;
+                    font-size: Tokens.typography-body-sm-size;
+                    compact: true;
+                    bounds-top: root.bounds-top;
+                    bounds-bottom: root.bounds-bottom;
+                    changed(i) => { root.changed(); }
+                    focus-gained => { root.ensure-visible(self.absolute-position.y, self.absolute-position.y + self.height); }
+                }
+            }
+            Field {
+                label: "Language";
+                s-lang := Select {
+                    items: root.lang-items;
+                    selected-index <=> root.lang-index;
+                    enabled: !root.exporting;
+                    min-width: 0px;
+                    preferred-width: 100px;
+                    font-size: Tokens.typography-body-sm-size;
+                    compact: true;
+                    bounds-top: root.bounds-top;
+                    bounds-bottom: root.bounds-bottom;
+                    changed(i) => { root.changed(); }
+                    focus-gained => { root.ensure-visible(self.absolute-position.y, self.absolute-position.y + self.height); }
+                }
+            }
+            Field {
+                // size and character of the model in the caption: the column is too narrow for them inside the Select
+                label: root.model-index == 0 ? "Model (74 MiB, fast)" : "Model (141 MiB, better)";
+                s-model := Select {
+                    items: root.model-items;
+                    selected-index <=> root.model-index;
+                    enabled: !root.exporting;
+                    min-width: 0px;
+                    preferred-width: 100px;
+                    font-size: Tokens.typography-body-sm-size;
+                    compact: true;
+                    bounds-top: root.bounds-top;
+                    bounds-bottom: root.bounds-bottom;
+                    changed(i) => { root.changed(); }
+                    focus-gained => { root.ensure-visible(self.absolute-position.y, self.absolute-position.y + self.height); }
+                }
+            }
+            status-label := Text {
+                text: root.model-status;
+                wrap: word-wrap;
+                font-size: Tokens.typography-label-size;
+                color: root.model-present ? Tokens.color-foreground : Tokens.color-muted-foreground;
+            }
+            // one under the other: side by side they do not fit the narrowest column
+            HorizontalLayout {
+                alignment: start;
+                download-btn := Button {
+                    variant: ButtonVariant.outline;
+                    size: ButtonSize.sm;
+                    height: 28px;
+                    icon: Icons.download;
+                    text: "Download";
+                    enabled: !root.model-present && !root.downloading && !root.exporting;
+                    clicked => { root.download-model(); }
+                    focus-gained => { root.ensure-visible(self.absolute-position.y, self.absolute-position.y + self.height); }
+                }
+            }
+            // takes no room until a download runs
+            Rectangle {
+                height: root.downloading ? 28px : 0px;
+                HorizontalLayout {
+                    alignment: start;
+                    cancel-btn := Button {
+                        variant: ButtonVariant.outline;
+                        size: ButtonSize.sm;
+                        height: 28px;
+                        icon: Icons.x;
+                        text: "Cancel";
+                        visible: root.downloading;
+                        enabled: root.downloading && !root.exporting;
+                        clicked => { root.cancel-download(); }
+                        focus-gained => { root.ensure-visible(self.absolute-position.y, self.absolute-position.y + self.height); }
+                    }
+                }
+            }
+            // no room (and no gap) unless there is something to say
+            warning-label := Text {
+                text: root.warning;
+                visible: root.warning != "";
+                height: root.warning != "" ? self.preferred-height : 0px;
+                wrap: word-wrap;
+                font-size: Tokens.typography-label-size;
+                font-weight: Tokens.typography-weight-medium;
+                color: Tokens.color-destructive-text;
+            }
+            Text {
+                text: "Subtitles are made from the exported video.";
+                wrap: word-wrap;
+                font-size: Tokens.typography-label-size;
+                color: Tokens.color-muted-foreground;
+            }
+        }
+    }
+}

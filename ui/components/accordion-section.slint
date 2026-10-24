@@ -11,6 +11,10 @@ export component AccordionSection inherits Rectangle {
     in property <bool> reset-enabled: true;
     in-out property <bool> expanded: true;
     callback reset();
+    // false: the header has no reset button (the group has no neutral state to go back to)
+    in property <bool> has-reset: true;
+    // the fold button got keyboard focus: its top and bottom in window coordinates
+    callback header-focus-gained(length, length);
 
     // test hooks: window coordinates of the reset button and the chevron
     out property <Pt> reset-at: { x: reset-btn.absolute-position.x + reset-btn.width / 2, y: reset-btn.absolute-position.y + reset-btn.height / 2 };
@@ -43,8 +47,10 @@ export component AccordionSection inherits Rectangle {
                         variant: ButtonVariant.ghost;
                         size: ButtonSize.icon;
                         height: 24px;
+                        width: root.has-reset ? self.height : 0px;
+                        visible: root.has-reset;
                         icon: Icons.rotate-ccw;
-                        enabled: root.reset-enabled;
+                        enabled: root.has-reset && root.reset-enabled;
                         clicked => { root.reset(); }
                     }
                 }
@@ -56,6 +62,7 @@ export component AccordionSection inherits Rectangle {
                         height: 24px;
                         icon: root.expanded ? Icons.chevron-down : Icons.chevron-right;
                         clicked => { root.expanded = !root.expanded; }
+                        focus-gained => { root.header-focus-gained(self.absolute-position.y, self.absolute-position.y + self.height); }
                     }
                 }
             }
