@@ -78,8 +78,15 @@ export component EditorPage inherits Rectangle {
     out property <bool> preview-placeholder: preview.placeholder-visible && preview.visible;
     out property <string> preview-text: preview.placeholder-text;
     out property <string> readout: readout-text.text;
-    out property <bool> compare-enabled: preview.compare-enabled;
-    out property <Pt> compare-at: { x: preview.compare-x, y: preview.compare-y };
+    out property <bool> compare-enabled: compare-btn.enabled;
+    out property <Pt> compare-at: { x: compare-btn.absolute-position.x + compare-btn.width / 2, y: compare-btn.absolute-position.y + compare-btn.height / 2 };
+    out property <Pt> compare-tl: { x: compare-btn.absolute-position.x, y: compare-btn.absolute-position.y };
+    out property <Pt> compare-br: { x: compare-btn.absolute-position.x + compare-btn.width, y: compare-btn.absolute-position.y + compare-btn.height };
+    out property <Pt> frame-tl: preview.frame-tl;
+    out property <Pt> frame-br: preview.frame-br;
+    out property <Pt> note-tl: preview.note-tl;
+    out property <Pt> note-br: preview.note-br;
+    out property <length> note-height: preview.note-height;
     out property <bool> export-enabled: export-btn.enabled;
     out property <bool> handles-visible: timeline.handles-visible && body.visible;
     out property <length> track-left: timeline.track-left;
@@ -148,15 +155,32 @@ export component EditorPage inherits Rectangle {
                         image: root.preview-image;
                         busy: root.preview-busy;
                         note: root.preview-note;
-                        compare-original <=> root.compare-original;
-                        compare-changed(down) => { root.compare-changed(down); }
                     }
-                    readout-text := Text {
-                        text: root.playhead-text + " / " + root.duration-text;
-                        font-size: Tokens.typography-body-sm-size;
-                        font-weight: Tokens.typography-weight-medium;
-                        color: Tokens.color-foreground;
-                        overflow: elide;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        readout-text := Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            vertical-alignment: center;
+                            text: root.playhead-text + " / " + root.duration-text;
+                            font-size: Tokens.typography-body-sm-size;
+                            font-weight: Tokens.typography-weight-medium;
+                            color: Tokens.color-foreground;
+                            overflow: elide;
+                        }
+                        // hold to see the frame without the adjustments
+                        compare-btn := Button {
+                            variant: ButtonVariant.ghost;
+                            size: ButtonSize.sm;
+                            height: 24px;
+                            icon: Icons.eye;
+                            text: "Compare";
+                            enabled: root.preview-image.width > 0;
+                            press-changed(down) => {
+                                root.compare-original = down;
+                                root.compare-changed(down);
+                            }
+                        }
                     }
                     timeline := Timeline {
                         segments: root.segments;

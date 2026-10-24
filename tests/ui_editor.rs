@@ -844,3 +844,58 @@ fn render_editor_with_a_real_preview_frame() {
         r.f.shot().save_png(&format!("editor-preview-busy-{name}"));
     }
 }
+
+fn intersects(a: &(Pt, Pt), b: &(Pt, Pt)) -> bool {
+    a.0.x < b.1.x && b.0.x < a.1.x && a.0.y < b.1.y && b.0.y < a.1.y
+}
+
+const NOISE_NOTE: &str = "Noise reduction is not shown accurately in the preview. Export a short section to judge it.";
+
+#[test]
+fn compare_button_is_beside_the_readout_not_on_the_picture() {
+    for (w, h) in [(720, 520), (640, 480)] {
+        let r = Rig::new(true, w, h, &[("a.mp4", 10.0)]);
+        let ui = &r.f.ui;
+        ui.set_preview_image(slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(4, 2)));
+        r.f.shot();
+        let frame = (ui.get_ed_frame_tl(), ui.get_ed_frame_br());
+        let button = (ui.get_ed_compare_tl(), ui.get_ed_compare_br());
+        assert!(frame.1.x > frame.0.x + 100.0 && frame.1.y > frame.0.y + 40.0, "{w}x{h}: the picture area has a size");
+        assert!(!intersects(&frame, &button), "{w}x{h}: the Compare button covers the picture: {frame:?} vs {button:?}");
+        assert!(button.1.x <= frame.1.x + 1.0 && button.0.x >= frame.0.x, "{w}x{h}: it stays in the left column");
+        assert!(button.0.y >= frame.1.y, "{w}x{h}: it is below the picture, in the readout row");
+        assert!(ui.get_ed_compare_enabled());
+        // the readout text is on the same row and the button is at its right
+        let readout_y = ui.get_ed_track_top();
+        assert!(button.1.y < readout_y, "{w}x{h}: above the timeline");
+    }
+}
+
+#[test]
+fn a_long_note_wraps_inside_the_pane_and_an_empty_one_takes_no_room() {
+    for (w, h) in [(720, 520), (640, 480)] {
+        let r = Rig::new(true, w, h, &[("a.mp4", 10.0)]);
+        let ui = &r.f.ui;
+        r.f.shot();
+        let frame_empty = ui.get_ed_frame_br().y;
+        ui.set_preview_note("Short".into());
+        r.f.shot();
+        let one_line = ui.get_ed_note_height();
+        assert!(one_line > 4.0, "{w}x{h}: a line has a height");
+        assert!(ui.get_ed_frame_br().y < frame_empty, "{w}x{h}: a note takes room from the picture");
+        ui.set_preview_note(NOISE_NOTE.into());
+        r.f.shot();
+        let (tl, br) = (ui.get_ed_note_tl(), ui.get_ed_note_br());
+        assert!(ui.get_ed_note_height() > one_line * 1.5, "{w}x{h}: the sentence wraps ({} vs one line {one_line})", ui.get_ed_note_height());
+        let frame = (ui.get_ed_frame_tl(), ui.get_ed_frame_br());
+        assert!(tl.x >= frame.0.x && br.x <= frame.1.x + 1.0, "{w}x{h}: inside the pane horizontally: {tl:?} {br:?} vs {frame:?}");
+        assert!(tl.y >= frame.1.y, "{w}x{h}: under the picture");
+        assert!(br.y <= ui.get_ed_compare_tl().y, "{w}x{h}: above the readout row ({} vs {})", br.y, ui.get_ed_compare_tl().y);
+        ui.set_preview_busy(true);
+        r.f.shot();
+        assert!(ui.get_ed_note_br().x <= frame.1.x + 1.0 && ui.get_ed_note_height() > one_line * 1.5, "{w}x{h}: busy marker keeps the text inside");
+        ui.set_preview_note("".into());
+        r.f.shot();
+        assert!((ui.get_ed_frame_br().y - frame_empty).abs() < 0.5, "{w}x{h}: an empty note takes no room");
+    }
+}

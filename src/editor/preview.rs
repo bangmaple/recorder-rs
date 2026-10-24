@@ -26,6 +26,13 @@ fn run_ffmpeg(args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
 fn run_program(program: &str, args: &[&str], stdin: Option<&[u8]>, timeout: Duration) -> Result<Vec<u8>, String> {
     let mut c = cmd::command(program);
     c.args(args);
+    // a preview must not slow a recording that is running (editing is allowed meanwhile)
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        c.creation_flags(crate::engine::CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
     let (status, out, err) = cmd::run_captured(c, stdin, timeout, "preview timed out")?;
     if status.success() {
         return Ok(out);

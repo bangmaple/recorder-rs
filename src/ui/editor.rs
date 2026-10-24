@@ -137,26 +137,48 @@ fn land_clip(
 }
 
 /// A replace request whose probe returns after the session became dirty must not wipe it: the files go through the
-/// "Replace the current edit?" question like a fresh Edit would. True when that happened (nothing else may land).
+/// "Replace the current edit?" question like a fresh Edit would (a lone file the session already holds is only
+/// selected). True when that happened (nothing else may land). Only files that probed fine count: a failure has
+/// nothing to replace the session with.
 fn ask_before_replacing(ui: &App, ticket: Ticket, results: &[(PathBuf, Result<MediaInfo, String>)]) -> bool {
-    if !results.iter().any(|(_, info)| info.is_ok()) {
+    let readable: Vec<PathBuf> = results.iter().filter(|(_, info)| info.is_ok()).map(|(p, _)| p.clone()).collect();
+    if readable.is_empty() {
         return false; // nothing would replace the session: the failures show as usual
     }
-    let asked = EDITOR.with(|e| {
+    let decision = EDITOR.with(|e| {
         let mut e = e.borrow_mut();
         let e = &mut *e;
         let ask = ticket.is_replace() && replace_needs_question(e.loader.land(ticket, e.session.is_some()), ticket, e.session.as_ref());
-        if ask {
-            e.pending.request(e.session.as_ref(), results.iter().map(|(p, _)| p.clone()).collect());
-            e.opening_gen = None;
-        }
-        ask
+        ask.then(|| {
+            let decision = e.pending.request(e.session.as_ref(), readable);
+            if let (Open::Select(i), Some(s)) = (&decision, e.session.as_mut()) {
+                s.select(*i);
+            }
+            (decision, e.opening_gen.take())
+        })
     });
-    if asked {
-        set_status(ui, ""); // "Opening <name>…" is over; the question is on screen
-        ui.set_replace_edit_open(true);
+    let Some((decision, opening)) = decision else { return false };
+    match decision {
+        Open::Replace(_) => false,
+        Open::Select(_) => {
+            refresh(ui);
+            ui.set_page(4);
+            clear_opening_status(ui, opening);
+            true
+        }
+        Open::Ask => {
+            clear_opening_status(ui, opening);
+            ui.set_replace_edit_open(true);
+            true
+        }
     }
-    asked
+}
+
+/// "Opening <name>…" is done, unless something else has been said since it was shown (`opening` = its generation).
+fn clear_opening_status(ui: &App, opening: Option<u64>) {
+    if opening == Some(status_generation()) {
+        set_status(ui, "");
+    }
 }
 
 /// Probe results arrived on the UI thread. Unreadable clips are skipped and named in the status line. The first clip
@@ -191,11 +213,8 @@ fn landed(ui: &App, ticket: Ticket, results: Vec<(PathBuf, Result<MediaInfo, Str
     refresh(ui);
     if opened && ticket.is_replace() {
         ui.set_page(4);
-        // "Opening <name>…" is done, unless something else has been said since
         let opening = EDITOR.with(|e| e.borrow_mut().opening_gen.take());
-        if opening == Some(status_generation()) {
-            set_status(ui, "");
-        }
+        clear_opening_status(ui, opening);
     }
 }
 
@@ -522,10 +541,11 @@ mod tests {
 
     #[test]
     fn a_click_loads_its_frame_at_once_while_a_drag_and_held_keys_wait_for_the_release() {
+        use preview::fakes::{land_loads, take_counts, tick_after};
         let ui = app_with_session();
-        assert_eq!(preview::fakes::take_counts(), (1, 0), "opening the clip loads the frame at 0 s");
+        assert_eq!(land_loads(&ui, RED), 1, "opening the clip loads the frame at 0 s");
         ui.invoke_seek(0.4); // a click on the timeline: not scrubbing
-        assert_eq!(preview::fakes::take_counts(), (1, 0));
+        assert_eq!(land_loads(&ui, RED), 1);
         ui.set_scrubbing(true); // the press moved: a drag
         ui.invoke_seek(0.5);
         ui.invoke_seek(0.6);
@@ -534,20 +554,21 @@ mod tests {
         ui.invoke_trim_segment(1, true, 0.75);
         ui.invoke_step_playhead(0.1);
         ui.invoke_step_playhead(0.1);
-        assert_eq!(preview::fakes::take_counts(), (1, 0), "only the split (not part of the stream) loads; the stream waits");
+        assert_eq!(land_loads(&ui, RED), 1, "only the split (not part of the stream) loads; the stream waits");
+        assert_eq!(take_counts(), (0, 0));
         ui.set_scrubbing(false);
         ui.invoke_scrub_end(); // the release loads the last position
-        assert_eq!(preview::fakes::take_counts(), (1, 0));
+        assert_eq!(land_loads(&ui, RED), 1);
         ui.invoke_scrub_end();
-        assert_eq!(preview::fakes::take_counts(), (0, 0), "nothing left to load");
+        assert_eq!(take_counts(), (0, 0), "nothing left to load");
         ui.invoke_select_clip(0); // same clip, same frame: no reload
-        assert_eq!(preview::fakes::take_counts(), (0, 0));
+        assert_eq!(take_counts(), (0, 0));
         // held arrow keys: one load after they rest
         ui.invoke_step_playhead(1.0);
         ui.invoke_step_playhead(1.0);
-        assert_eq!(preview::fakes::take_counts(), (0, 0));
-        preview::fakes::tick_after(&ui, 1000);
-        assert_eq!(preview::fakes::take_counts(), (1, 0));
+        assert_eq!(take_counts(), (0, 0));
+        tick_after(&ui, 1000);
+        assert_eq!(land_loads(&ui, RED), 1);
     }
 
     #[test]
@@ -560,7 +581,7 @@ mod tests {
         EDITOR.with(|e| e.borrow_mut().session.as_mut().map(|s| s.adjust.brightness = 40));
         schedule_render(&ui);
         schedule_render(&ui);
-        preview::fakes::tick_after(&ui, 100);
+        preview::fakes::tick_after(&ui, 10);
         assert_eq!(preview::fakes::take_counts(), (0, 0), "the sliders have not rested yet");
         preview::fakes::tick_after(&ui, 1000);
         assert_eq!(preview::fakes::take_counts(), (0, 1), "one render of the frame already loaded, no new load");
@@ -573,6 +594,41 @@ mod tests {
         EDITOR.with(|e| e.borrow_mut().session = None);
         refresh(&ui);
         assert_eq!((ui.get_preview_image().size().width, ui.get_preview_note().as_str()), (0, ""));
+    }
+
+    #[test]
+    fn a_late_landing_asks_only_for_readable_files_and_never_overwrites_a_newer_status() {
+        let ui = app_with_session();
+        open_editor_with(&ui, vec![PathBuf::from("D:/v/new.mp4")]);
+        assert_eq!(ui.get_status().as_str(), "Opening new.mp4…");
+        ui.invoke_seek(0.4);
+        ui.invoke_split();
+        super::set_status(&ui, "something newer");
+        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        landed(&ui, t, vec![(PathBuf::from("D:/v/bad.mp4"), Err("Could not read bad.mp4: x".into())), (PathBuf::from("D:/v/new.mp4"), Ok(info(5.0)))]);
+        assert!(ui.get_replace_edit_open());
+        assert_eq!(ui.get_status().as_str(), "something newer", "the question must not wipe a newer status");
+        assert_eq!(EDITOR.with(|e| e.borrow_mut().pending.confirm()), Some(vec![PathBuf::from("D:/v/new.mp4")]), "the unreadable file is not offered");
+        // the Opening status, when still the latest, ends with the question
+        ui.set_replace_edit_open(false);
+        ui.invoke_replace_edit_cancelled();
+        super::set_status(&ui, "Opening new.mp4…");
+        EDITOR.with(|e| e.borrow_mut().opening_gen = Some(status_generation()));
+        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        landed(&ui, t, vec![(PathBuf::from("D:/v/new.mp4"), Ok(info(5.0)))]);
+        assert_eq!(ui.get_status().as_str(), "", "the Opening status ends with the question");
+    }
+
+    #[test]
+    fn a_late_landing_of_a_file_the_dirty_session_already_holds_selects_it_without_asking() {
+        let ui = app_with_session();
+        let add = EDITOR.with(|e| e.borrow().loader.begin_add());
+        landed(&ui, add, vec![(PathBuf::from("D:/v/b.mp4"), Ok(info(20.0)))]);
+        ui.set_page(0);
+        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        landed(&ui, t, vec![(PathBuf::from("D:/v/b.mp4"), Ok(info(20.0)))]);
+        assert!(!ui.get_replace_edit_open(), "no question for a file that is already open");
+        assert_eq!((ui.get_page(), ui.get_selected_clip(), EDITOR.with(|e| e.borrow().clips.row_count())), (4, 1, 2));
     }
 
     #[test]

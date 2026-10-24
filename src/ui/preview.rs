@@ -27,6 +27,9 @@ const ADJUST_DELAY: Duration = Duration::from_millis(150);
 /// How often the debounce timers are looked at while one is pending.
 const TICK: Duration = Duration::from_millis(20);
 
+/// Largest picture `decode_png` accepts (a preview is 960 px wide; this only stops a corrupt header from asking for gigabytes).
+const MAX_PIXELS: u64 = 64_000_000;
+
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
 /// Decodes a PNG into RGBA8 pixels (palette, gray, alpha-less and 16-bit images are expanded).
@@ -34,6 +37,10 @@ fn decode_png(data: &[u8]) -> Result<Pixels, String> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|e| format!("not a PNG: {e}"))?;
+    let (w, h) = reader.info().size();
+    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return Err("the picture is too large".to_string()); // before anything is allocated for it
+    }
     let mut raw = vec![0u8; reader.output_buffer_size().ok_or("the picture is too large")?];
     let frame = reader.next_frame(&mut raw).map_err(|e| format!("bad PNG: {e}"))?;
     if frame.width == 0 || frame.height == 0 {
@@ -158,9 +165,15 @@ struct Ctl {
     frame: Option<(FrameKey, Arc<FrameCache>, Image)>,
     /// The frame run through the adjustments it was rendered with.
     rendered: Option<(Adjustments, Image)>,
-    /// The render in flight, with the adjustments it was started for.
+    /// The render asked for last (running or waiting), with the adjustments it is for.
     rendering: Option<(u64, Adjustments)>,
-    in_flight: usize,
+    /// At most one load and one render run at a time (ffmpeg on a 4K source is heavy and a recording may be going on):
+    /// the generation of the one running, and the newest request that arrived meanwhile (it starts when the running one
+    /// returns, whether or not that one is still wanted).
+    load_running: Option<u64>,
+    render_running: Option<u64>,
+    want_load: Option<(u64, FrameKey)>,
+    want_render: Option<(u64, Arc<FrameCache>, Adjustments)>,
     error: Option<String>,
     timer: Timer,
     spawner: Spawner,
@@ -180,7 +193,10 @@ impl Ctl {
             frame: None,
             rendered: None,
             rendering: None,
-            in_flight: 0,
+            load_running: None,
+            render_running: None,
+            want_load: None,
+            want_render: None,
             error: None,
             timer: Timer::default(),
             spawner: default_spawner(),
@@ -192,10 +208,31 @@ impl Ctl {
         self.pending = None;
         self.seek_wait.reset();
         self.requested = Some(key.clone());
-        let gen = self.gen.begin_load();
-        self.in_flight += 1;
+        let gen = self.gen.begin_load(); // the load that is running (if any) is stale from now on
+        if self.load_running.is_some() {
+            self.want_load = Some((gen, key));
+        } else {
+            self.start_load(fx, gen, key);
+        }
+    }
+
+    fn start_load(&mut self, fx: &mut Effects, gen: u64, key: FrameKey) {
+        self.load_running = Some(gen);
         let have = self.frames.get(&key);
         fx.spawn.push(Work::Load { gen, key, have });
+    }
+
+    fn start_render(&mut self, fx: &mut Effects, gen: u64, cache: Arc<FrameCache>, adj: Adjustments) {
+        self.render_running = Some(gen);
+        fx.spawn.push(Work::Render { gen, cache, adj });
+    }
+
+    /// Something is running or waiting whose result would still be shown.
+    fn busy(&self) -> bool {
+        self.load_running.is_some_and(|g| self.gen.accept_load(g))
+            || self.render_running.is_some_and(|g| self.gen.accept_render(g))
+            || self.want_load.is_some()
+            || self.want_render.is_some()
     }
 
     /// Shows what the current frame, adjustments and compare state call for; starts a render when one is missing.
@@ -212,9 +249,12 @@ impl Ctl {
             fx.image = Some(image.clone());
         } else if !self.rendering.as_ref().is_some_and(|(g, a)| self.gen.accept_render(*g) && *a == self.adj) {
             let gen = self.gen.begin_render();
-            self.in_flight += 1;
             self.rendering = Some((gen, self.adj.clone()));
-            fx.spawn.push(Work::Render { gen, cache, adj: self.adj.clone() });
+            if self.render_running.is_some() {
+                self.want_render = Some((gen, cache, self.adj.clone()));
+            } else {
+                self.start_render(fx, gen, cache, self.adj.clone());
+            }
         }
     }
 
@@ -247,6 +287,8 @@ impl Ctl {
         self.frame = None;
         self.rendered = None;
         self.rendering = None;
+        self.want_load = None;
+        self.want_render = None;
         self.error = None;
         self.timer.stop();
         fx.image = Some(Image::default());
@@ -276,7 +318,7 @@ fn with<R>(f: impl FnOnce(&mut Ctl, &mut Effects) -> R) -> (R, Effects) {
 fn apply(ui: &App, fx: Effects) {
     let (busy, note, spawner, ticking) = CTL.with(|c| {
         let c = c.borrow();
-        (c.in_flight > 0, c.note(), c.spawner, c.seek_wait.pending() || c.render_wait.pending())
+        (c.busy(), c.note(), c.spawner, c.seek_wait.pending() || c.render_wait.pending())
     });
     if let Some(image) = fx.image {
         ui.set_preview_image(image);
@@ -392,25 +434,35 @@ pub fn set_compare(ui: &App, on: bool) {
 
 fn load_landed(ui: &App, done: LoadDone) {
     let ((), fx) = with(|c, fx| {
-        c.in_flight = c.in_flight.saturating_sub(1);
+        c.load_running = None;
         if let (true, Ok((cache, _))) = (done.fresh, &done.result) {
             c.frames.insert(done.key.clone(), cache.clone()); // a frame the user has moved on from is still worth keeping
         }
-        if !c.gen.accept_load(done.gen) {
-            return;
+        if c.gen.accept_load(done.gen) {
+            match done.result {
+                Ok((cache, pixels)) => {
+                    c.frame = Some((done.key, cache, Image::from_rgba8(pixels)));
+                    c.rendered = None;
+                    c.rendering = None;
+                    c.error = None;
+                    c.show(fx);
+                }
+                Err(e) => {
+                    c.error = Some(e);
+                    c.requested = None; // asking for this frame again must try again
+                    // a frame of another clip must not stay behind the next slider change
+                    if c.frame.as_ref().is_some_and(|(k, _, _)| k.path != done.key.path) {
+                        c.frame = None;
+                        c.rendered = None;
+                        c.rendering = None;
+                        c.gen.begin_render();
+                        fx.image = Some(Image::default());
+                    }
+                }
+            }
         }
-        match done.result {
-            Ok((cache, pixels)) => {
-                c.frame = Some((done.key, cache, Image::from_rgba8(pixels)));
-                c.rendered = None;
-                c.rendering = None;
-                c.error = None;
-                c.show(fx);
-            }
-            Err(e) => {
-                c.error = Some(e);
-                c.requested = None; // asking for this frame again must try again
-            }
+        if let Some((gen, key)) = c.want_load.take() {
+            c.start_load(fx, gen, key); // the newest request, made while that one ran
         }
     });
     apply(ui, fx);
@@ -418,22 +470,24 @@ fn load_landed(ui: &App, done: LoadDone) {
 
 fn render_landed(ui: &App, done: RenderDone) {
     let ((), fx) = with(|c, fx| {
-        c.in_flight = c.in_flight.saturating_sub(1);
-        if !c.gen.accept_render(done.gen) {
-            return;
-        }
-        c.rendering = None;
-        match done.result {
-            Ok(pixels) => {
-                let image = Image::from_rgba8(pixels);
-                c.error = None;
-                // adjustments that moved on meanwhile render again when their debounce is over
-                c.rendered = Some((done.adj, image.clone()));
-                if !c.compare {
-                    fx.image = Some(image);
+        c.render_running = None;
+        if c.gen.accept_render(done.gen) {
+            c.rendering = None;
+            match done.result {
+                Ok(pixels) => {
+                    let image = Image::from_rgba8(pixels);
+                    c.error = None;
+                    // adjustments that moved on meanwhile render again when their debounce is over
+                    c.rendered = Some((done.adj, image.clone()));
+                    if !c.compare {
+                        fx.image = Some(image);
+                    }
                 }
+                Err(e) => c.error = Some(e),
             }
-            Err(e) => c.error = Some(e),
+        }
+        if let Some((gen, cache, adj)) = c.want_render.take().filter(|(g, _, _)| c.gen.accept_render(*g)) {
+            c.start_render(fx, gen, cache, adj);
         }
     });
     apply(ui, fx);
@@ -586,6 +640,52 @@ mod tests {
         assert!(png_to_image(&[]).is_err());
     }
 
+    /// A PNG with this header size and a stub of image data (enough for the decoder to start on it).
+    fn png_with_header_size(w: u32, h: u32) -> Vec<u8> {
+        fn crc(bytes: &[u8]) -> u32 {
+            let mut c = 0xFFFF_FFFFu32;
+            for &b in bytes {
+                c ^= u32::from(b);
+                for _ in 0..8 {
+                    c = if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                }
+            }
+            !c
+        }
+        fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+            out.extend((data.len() as u32).to_be_bytes());
+            let body: Vec<u8> = kind.iter().chain(data).copied().collect();
+            out.extend(&body);
+            out.extend(crc(&body).to_be_bytes());
+        }
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let mut ihdr = Vec::new();
+        ihdr.extend(w.to_be_bytes());
+        ihdr.extend(h.to_be_bytes());
+        ihdr.extend([8, 6, 0, 0, 0]); // 8 bit RGBA
+        chunk(&mut out, b"IHDR", &ihdr);
+        chunk(&mut out, b"IDAT", &[0x78, 0x01, 0x00]);
+        out
+    }
+
+    #[test]
+    fn a_corrupt_or_absurd_png_is_an_error_not_a_crash_or_a_huge_allocation() {
+        // the header claims 100000 x 100000 RGBA (40 GB): refused before any buffer is made
+        let e = decode_png(&png_with_header_size(100_000, 100_000)).err().unwrap_or_default();
+        assert_eq!(e, "the picture is too large");
+        let e = decode_png(&png_with_header_size(8_001, 8_000)).err().unwrap_or_default();
+        assert!(!e.is_empty(), "just over 64 Mpx");
+        // a real PNG cut short
+        let full = encode(64, 64, png::ColorType::Rgba, png::BitDepth::Eight, &vec![7u8; 64 * 64 * 4], None);
+        for cut in [4, 20, full.len() / 2, full.len() - 20] {
+            assert!(decode_png(&full[..cut]).is_err(), "cut at {cut} of {}", full.len());
+        }
+        // bytes that are not a PNG at all
+        assert!(decode_png(&[0x89, b'P', b'N', b'G', 0, 0, 0, 0]).is_err());
+        // and a small valid one still decodes
+        assert!(decode_png(&full).is_ok());
+    }
+
     fn app() -> App {
         install_platform();
         let ui = App::new().unwrap_or_else(|e| panic!("{e}"));
@@ -680,49 +780,127 @@ mod tests {
         assert_eq!(ui.get_preview_note().as_str(), "");
     }
 
+    fn no_picture(ui: &App) -> bool {
+        ui.get_preview_image().size().width == 0
+    }
+
     #[test]
-    fn stale_preview_results_are_dropped() {
+    fn stale_preview_results_are_dropped_and_only_the_latest_request_follows_the_running_one() {
         let ui = app();
         let neutral = Adjustments::default;
-        // two loads in flight: the newest lands first, the older one is late
+        // three requests while a load runs: one worker only; the newest is started when the running one returns
         update(&ui, Some(tgt("a.mp4", 1.0, neutral())), false);
         update(&ui, Some(tgt("a.mp4", 2.0, neutral())), false);
+        update(&ui, Some(tgt("a.mp4", 3.0, neutral())), false);
         let w = spawned();
-        assert_eq!(loads(&w), 2);
-        land_load(&ui, &w[1], RED);
-        land_load(&ui, &w[0], BLUE);
-        assert_eq!(shown_pixel(&ui), RED, "the older frame must not show over the newer one");
+        assert_eq!(loads(&w), 1, "at most one load runs: {w:?}");
+        assert!(ui.get_preview_busy());
+        land_load(&ui, &w[0], BLUE); // the running one is stale (two newer requests): nothing of it shows
+        assert!(no_picture(&ui));
+        let next = spawned();
+        assert!(matches!(next.as_slice(), [Work::Load { key, .. }] if key.time_ms == 3000), "exactly one more load, of the latest key: {next:?}");
+        assert!(ui.get_preview_busy(), "still busy: the newest request is running");
+        land_load(&ui, &next[0], RED);
+        assert_eq!(shown_pixel(&ui), RED);
+        assert!(spawned().is_empty() && !ui.get_preview_busy());
+        // the same for renders: three adjustments while one renders
+        let at = || Instant::now() + Duration::from_secs(1);
+        for b in [10, 60, 90] {
+            update_at(&ui, Some(tgt("a.mp4", 3.0, Adjustments { brightness: b, ..neutral() })), false, Instant::now());
+            tick(&ui, at());
+        }
+        let w = spawned();
+        assert!(matches!(w.as_slice(), [Work::Render { adj, .. }] if adj.brightness == 10), "one render runs: {w:?}");
+        land_render(&ui, &w[0], BLUE);
+        assert_eq!(shown_pixel(&ui), RED, "the stale render must not show");
+        let next = spawned();
+        assert!(matches!(next.as_slice(), [Work::Render { adj, .. }] if adj.brightness == 90), "one more render, of the latest adjustments: {next:?}");
+        land_render(&ui, &next[0], GREEN);
+        assert_eq!(shown_pixel(&ui), GREEN);
         assert!(spawned().is_empty());
-        // two renders in flight: the older one is late
-        let at = |t: Instant| t + Duration::from_secs(1);
-        update_at(&ui, Some(tgt("a.mp4", 2.0, Adjustments { brightness: 10, ..neutral() })), false, Instant::now());
-        tick(&ui, at(Instant::now()));
-        let first = spawned();
-        update_at(&ui, Some(tgt("a.mp4", 2.0, Adjustments { brightness: 60, ..neutral() })), false, Instant::now());
-        tick(&ui, at(Instant::now()));
-        let second = spawned();
-        assert_eq!((first.len(), second.len()), (1, 1));
-        land_render(&ui, &second[0], GREEN);
-        land_render(&ui, &first[0], BLUE);
-        assert_eq!(shown_pixel(&ui), GREEN, "the older render must not show over the newer one");
-        // a new frame load makes the renders of the old frame stale
-        update_at(&ui, Some(tgt("a.mp4", 2.0, Adjustments { brightness: 30, ..neutral() })), false, Instant::now());
-        tick(&ui, at(Instant::now()));
+        // a new frame load makes the render of the old frame stale
+        update_at(&ui, Some(tgt("a.mp4", 3.0, Adjustments { brightness: 30, ..neutral() })), false, Instant::now());
+        tick(&ui, at());
         let old_frame_render = spawned();
+        assert_eq!(old_frame_render.len(), 1);
         update(&ui, Some(tgt("a.mp4", 5.0, Adjustments { brightness: 30, ..neutral() })), false);
         let load = spawned();
+        assert_eq!(loads(&load), 1, "a load is not held back by a running render");
         land_render(&ui, &old_frame_render[0], BLUE);
         assert_eq!(shown_pixel(&ui), GREEN, "a render of the frame the playhead left must not show");
         land_load(&ui, &load[0], RED);
         let render_of_new = spawned();
         assert!(matches!(render_of_new.as_slice(), [Work::Render { cache, .. }] if (cache.time_s - 5.0).abs() < 1e-9), "{render_of_new:?}");
-        // a failure of a stale request is not shown either
+        // a failure of a stale request is not shown either, and the slot is free for the newest one
         update(&ui, Some(tgt("a.mp4", 6.0, neutral())), false);
         update(&ui, Some(tgt("a.mp4", 7.0, neutral())), false);
         let w = spawned();
+        assert_eq!(loads(&w), 1);
         let Work::Load { gen, key, .. } = &w[0] else { panic!("load expected") };
         load_landed(&ui, LoadDone { gen: *gen, key: key.clone(), fresh: true, result: Err("late boom".into()) });
         assert_eq!(ui.get_preview_note().as_str(), "");
+        assert!(matches!(spawned().as_slice(), [Work::Load { key, .. }] if key.time_ms == 7000));
+    }
+
+    #[test]
+    fn a_failed_worker_still_frees_its_slot_for_the_waiting_request() {
+        let ui = app();
+        update(&ui, Some(tgt("a.mp4", 1.0, Adjustments::default())), false);
+        update(&ui, Some(tgt("a.mp4", 2.0, Adjustments::default())), false);
+        let w = spawned();
+        let Work::Load { gen, key, .. } = &w[0] else { panic!("load expected") };
+        load_landed(&ui, LoadDone { gen: *gen, key: key.clone(), fresh: true, result: Err("boom".into()) });
+        assert_eq!(loads(&spawned()), 1, "the waiting load started although the running one failed");
+        // a worker that could not even start: its failure lands at once and frees the slot
+        CTL.with(|c| *c.borrow_mut() = Ctl::new());
+        CTL.with(|c| c.borrow_mut().spawner = |_, _| false);
+        update(&ui, Some(tgt("a.mp4", 3.0, Adjustments::default())), false);
+        assert!(!ui.get_preview_busy(), "busy must not stick");
+        CTL.with(|c| assert!(c.borrow().load_running.is_none()));
+        // a panicking worker body is an error result, not a lost one
+        let r: Result<(), String> = guarded(|| panic!("worker bug"));
+        assert_eq!(r, Err("the preview worker crashed".to_string()));
+    }
+
+    #[test]
+    fn busy_only_counts_work_whose_result_would_still_show() {
+        let ui = app();
+        update(&ui, Some(tgt("a.mp4", 1.0, Adjustments::default())), false);
+        assert!(ui.get_preview_busy());
+        update(&ui, None, false); // the session closed while the load runs
+        assert!(!ui.get_preview_busy(), "the running load is stale");
+        let w = spawned();
+        land_load(&ui, &w[0], RED);
+        assert!(!ui.get_preview_busy() && no_picture(&ui));
+    }
+
+    #[test]
+    fn a_failed_load_of_another_clip_drops_the_old_frame() {
+        let ui = app();
+        update(&ui, Some(tgt("a.mp4", 1.0, bright())), false);
+        land_load(&ui, &spawned()[0], RED);
+        land_render(&ui, &spawned()[0], GREEN);
+        assert_eq!(shown_pixel(&ui), GREEN);
+        update(&ui, Some(tgt("b.mp4", 0.0, bright())), false);
+        let Work::Load { gen, key, .. } = spawned().remove(0) else { panic!("load expected") };
+        load_landed(&ui, LoadDone { gen, key, fresh: true, result: Err("no video stream".into()) });
+        assert_eq!(ui.get_preview_note().as_str(), "Preview failed: no video stream");
+        assert!(no_picture(&ui), "the picture of the other clip must not stay");
+        // a slider change must not render the old clip's frame
+        update_at(&ui, Some(tgt("b.mp4", 0.0, Adjustments { brightness: 70, ..Adjustments::default() })), false, Instant::now());
+        tick(&ui, Instant::now() + Duration::from_secs(1));
+        let retry = spawned();
+        assert!(matches!(retry.as_slice(), [Work::Load { .. }]), "only a retry of the load, no render of the old frame: {retry:?}");
+        let Work::Load { gen, key, .. } = &retry[0] else { panic!("load expected") };
+        load_landed(&ui, LoadDone { gen: *gen, key: key.clone(), fresh: true, result: Err("still no video stream".into()) });
+        // the same clip failing at another time keeps its picture
+        update(&ui, Some(tgt("c.mp4", 0.0, bright())), false);
+        land_load(&ui, &spawned()[0], RED);
+        land_render(&ui, &spawned()[0], GREEN);
+        update(&ui, Some(tgt("c.mp4", 2.0, bright())), false);
+        let Work::Load { gen, key, .. } = spawned().remove(0) else { panic!("load expected") };
+        load_landed(&ui, LoadDone { gen, key, fresh: true, result: Err("no frame at 2 s".into()) });
+        assert_eq!(shown_pixel(&ui), GREEN);
     }
 
     #[test]
@@ -757,9 +935,12 @@ mod tests {
         flush(&ui);
         let w = spawned();
         assert!(matches!(w.as_slice(), [Work::Load { key, .. }] if key.time_ms == 5000), "{w:?}");
-        // a click (not a drag) loads at once
+        // a click (not a drag) asks at once: it waits only for the load that is still running
         update(&ui, Some(tgt("a.mp4", 7.0, Adjustments::default())), false);
-        assert_eq!(loads(&spawned()), 1);
+        assert!(spawned().is_empty());
+        land_load(&ui, &w[0], BLUE);
+        let next = spawned();
+        assert!(matches!(next.as_slice(), [Work::Load { key, .. }] if key.time_ms == 7000), "{next:?}");
     }
 
     #[test]
