@@ -41,7 +41,8 @@ pub fn filter_chain(adj: &Adjustments, frame_width: u32, for_preview: bool) -> O
     (!parts.is_empty()).then(|| parts.join(","))
 }
 
-fn clamped(adj: &Adjustments) -> Adjustments {
+/// `adj` with every slider inside its range.
+pub fn clamped(adj: &Adjustments) -> Adjustments {
     let bi = |v: i32| v.clamp(-100, 100);
     let uni = |v: i32| v.clamp(0, 100);
     Adjustments {
