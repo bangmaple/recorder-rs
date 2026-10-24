@@ -61,10 +61,22 @@ impl Default for Settings {
 impl Settings {
     /// Any read or parse failure yields defaults so the app always starts.
     pub fn load(path: &Path) -> Settings {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        Settings::load_with_report(path).0
+    }
+
+    /// Like `load`, plus a status message when an existing file could not be used. The unreadable file is moved
+    /// to `settings.json.bad` (`.bad.1`, `.bad.2`, ... if one exists: earlier backups are never overwritten, the
+    /// last slot is reused when all are taken) so the next save does not destroy it. A missing file is normal: no message.
+    pub fn load_with_report(path: &Path) -> (Settings, Option<String>) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Settings::default(), None),
+            Err(_) => return (Settings::default(), Some(unreadable_message(back_up(path)))),
+        };
+        match serde_json::from_str(&text) {
+            Ok(s) => (s, None),
+            Err(_) => (Settings::default(), Some(unreadable_message(back_up(path)))),
+        }
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -87,12 +99,45 @@ impl Settings {
         res
     }
 
+    /// Saves only when `self` differs from `last` (what is on disk, as far as this process knows); on success
+    /// `last` becomes `self`. Ok(true) when a file was written. A failed save leaves `last` alone, so it is retried.
+    pub fn save_if_changed(&self, path: &Path, last: &mut Settings) -> Result<bool, String> {
+        if self == last {
+            return Ok(false);
+        }
+        self.save(path)?;
+        *last = self.clone();
+        Ok(true)
+    }
+
     pub fn default_path() -> PathBuf {
         std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_default()
             .join("recorder-rs")
             .join("settings.json")
+    }
+}
+
+const BACKUP_SLOTS: u32 = 5;
+
+/// Moves `path` to the first free `<path>.bad`, `.bad.1`, ...; Ok(file name of the backup).
+fn back_up(path: &Path) -> Result<String, String> {
+    let name = |n: u32| {
+        let mut s = path.as_os_str().to_owned();
+        s.push(if n == 0 { ".bad".to_string() } else { format!(".bad.{n}") });
+        PathBuf::from(s)
+    };
+    let slot = (0..BACKUP_SLOTS).find(|n| !name(*n).exists()).unwrap_or(BACKUP_SLOTS - 1);
+    let to = name(slot);
+    std::fs::rename(path, &to).map_err(|e| e.to_string())?;
+    Ok(to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+}
+
+fn unreadable_message(backup: Result<String, String>) -> String {
+    match backup {
+        Ok(name) => format!("Settings file was unreadable — defaults loaded (backup: {name})"),
+        Err(e) => format!("Settings file was unreadable — defaults loaded (could not back it up: {e})"),
     }
 }
 
@@ -207,11 +252,71 @@ mod tests {
     }
 
     #[test]
+    fn save_if_changed_writes_only_differences_and_retries_after_a_failure() {
+        let dir = temp_dir("ifchanged");
+        let path = dir.join("settings.json");
+        let mut last = Settings::default();
+        // unchanged (a typed folder that was never committed would differ; the same value must not rewrite the file)
+        assert_eq!(Settings::default().save_if_changed(&path, &mut last), Ok(false));
+        assert!(!path.exists());
+        let typed = Settings { output_dir: PathBuf::from("D:\typed"), ..Settings::default() };
+        assert_eq!(typed.save_if_changed(&path, &mut last), Ok(true));
+        assert_eq!((Settings::load(&path), &last), (typed.clone(), &typed));
+        assert_eq!(typed.save_if_changed(&path, &mut last), Ok(false), "saved twice");
+        // a failing save (target is a directory) keeps `last`, so the next call tries again
+        let blocked = dir.join("blocked.json");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let newer = Settings { fps: 30, ..typed.clone() };
+        assert!(newer.save_if_changed(&blocked, &mut last).is_err());
+        assert_eq!(last, typed);
+        assert!(newer.save_if_changed(&blocked, &mut last).is_err(), "must retry, not assume it was saved");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn corrupt_settings_fall_back_to_default() {
         let dir = temp_dir("corrupt");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         std::fs::write(&path, "{not json").unwrap();
+        assert_eq!(Settings::load(&path), Settings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_with_report_valid_and_missing_say_nothing() {
+        let dir = temp_dir("report-ok");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let (s, msg) = Settings::load_with_report(&path);
+        assert_eq!((s, msg), (Settings::default(), None), "missing file is normal");
+        let want = Settings { fps: 30, ..Settings::default() };
+        want.save(&path).unwrap();
+        assert_eq!(Settings::load_with_report(&path), (want, None));
+        assert!(!dir.join("settings.json.bad").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_settings_are_backed_up_and_reported() {
+        let dir = temp_dir("report-bad");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "{not json").unwrap();
+        let (s, msg) = Settings::load_with_report(&path);
+        assert_eq!(s, Settings::default());
+        assert_eq!(msg.as_deref(), Some("Settings file was unreadable — defaults loaded (backup: settings.json.bad)"));
+        assert!(!path.exists(), "bad file must be moved away so the next save cannot overwrite it silently");
+        assert_eq!(std::fs::read_to_string(dir.join("settings.json.bad")).unwrap(), "{not json");
+        // a second corrupt file keeps the first backup and goes to .bad.1, then .bad.2
+        for (i, want) in [("second", "settings.json.bad.1"), ("third", "settings.json.bad.2")] {
+            std::fs::write(&path, i).unwrap();
+            let msg = Settings::load_with_report(&path).1.unwrap();
+            assert!(msg.ends_with(&format!("(backup: {want})")), "{msg}");
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("settings.json.bad")).unwrap(), "{not json", "first backup was clobbered");
+        // `load` stays compatible and also yields defaults
+        std::fs::write(&path, "[]").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
         let _ = std::fs::remove_dir_all(&dir);
     }

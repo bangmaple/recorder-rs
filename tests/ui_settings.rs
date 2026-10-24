@@ -353,14 +353,41 @@ fn output_folder_commit_needs_a_difference_and_no_lock() {
     f.click(|ui| ui.get_tab_at().row_data(1).expect("tab"));
     f.ui.set_page(1);
     assert_eq!(changed.get(), 0, "locked field saved settings");
-    // unlocked again: the pending edit is still saved by the next Enter, exactly once
+    // unlocked again: the pending edit is saved at once (nobody may have to press Enter), exactly once
     f.ui.set_recording(false);
+    f.shot();
+    assert_eq!((changed.get(), f.ui.get_out_dir().as_str()), (1, "D:/clipsz"), "edit typed before the lock was not saved when it ended");
     f.click(|ui| ui.get_dir_at());
     key(&f.win, "\n");
     f.shot();
-    assert_eq!((changed.get(), f.ui.get_out_dir().as_str()), (1, "D:/clipsz"));
-    key(&f.win, "\n");
     assert_eq!(changed.get(), 1);
+}
+
+#[test]
+fn typing_alone_saves_nothing_even_across_a_lock_and_unlock() {
+    // typing while unlocked emits only on Enter or focus loss, as before
+    let f = Fixture::new(1, 1);
+    let changed = counter(&f.ui);
+    f.ui.set_out_dir("D:/clips".into());
+    f.click(|ui| ui.get_dir_at());
+    key(&f.win, "q");
+    f.shot();
+    assert_eq!(changed.get(), 0, "typing alone saved");
+    // locked and unlocked again while the field still has focus: no save until focus is lost or Enter
+    f.ui.set_recording(true);
+    f.shot();
+    f.ui.set_recording(false);
+    f.shot();
+    assert_eq!(changed.get(), 0, "unlock saved while the field is still being edited");
+    key(&f.win, "\n");
+    f.shot();
+    assert_eq!(changed.get(), 1);
+    // an unlock with nothing pending saves nothing
+    f.ui.set_recording(true);
+    f.shot();
+    f.ui.set_recording(false);
+    f.shot();
+    assert_eq!(changed.get(), 1, "unlock without an edit emitted");
 }
 
 /// A path of exactly 120 characters ending in `tail`.

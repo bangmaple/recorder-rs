@@ -26,6 +26,8 @@ export component GeneralPage inherits Rectangle {
             root.changed();
         }
     }
+    // typed while the lock began (F12 pressed, then the field was left): save it as soon as the lock ends
+    changed locked => { if (!root.locked && !dir.focused) { root.commit-dir(); } }
     changed out-dir => { if (!dir.focused) { root.committed-dir = root.out-dir; } }
 
     // centres for the offscreen tests
