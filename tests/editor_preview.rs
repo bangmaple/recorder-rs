@@ -78,3 +78,25 @@ fn seek_beyond_clip_end_is_an_error() {
     assert!(e.contains("no frame at"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn narrow_source_is_not_upscaled() {
+    let dir = scratch("narrow");
+    let src = dir.join("small.mp4");
+    let ok = Command::new("ffmpeg")
+        .args(["-y", "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .arg(&src)
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(ok, "ffmpeg failed generating the clip");
+    let cache = load_frame(&src, 0.2, 960).unwrap_or_else(|e| panic!("load_frame: {e}"));
+    assert_eq!(cache.width, 320, "cache width is the real width, not the requested one");
+    // The chain must see 320 (definition's matrix size depends on it) and still render.
+    let out = render(&cache, &Adjustments { definition: 50, noise_reduction: 50, ..Adjustments::default() });
+    assert!(out.is_ok(), "{:?}", out.err());
+    // A wider source is still reduced to the requested width.
+    let big = make_4k(&dir);
+    assert_eq!(load_frame(&big, 0.2, 960).map(|c| c.width), Ok(960));
+    let _ = std::fs::remove_dir_all(&dir);
+}

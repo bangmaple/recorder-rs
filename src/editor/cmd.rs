@@ -75,3 +75,20 @@ pub(crate) fn run_captured(
     });
     Ok((status?, out, err))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deadline_error_text_is_the_callers() {
+        let mut c = if cfg!(windows) { command("ping") } else { command("sleep") };
+        if cfg!(windows) {
+            c.args(["-n", "30", "127.0.0.1"]);
+        } else {
+            c.arg("30");
+        }
+        let r = run_captured(c, None, Duration::from_millis(200), "ffprobe timed out");
+        assert_eq!(r.err().as_deref(), Some("ffprobe timed out"));
+    }
+}
