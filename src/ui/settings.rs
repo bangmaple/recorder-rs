@@ -1,10 +1,10 @@
 //! Settings page glue: UI <-> `Settings` mapping, the saved-copy bookkeeping, autosave, and the summary line.
 
-use super::set_status;
+use super::{dialogs, set_status};
 use crate::App;
 use slint::ComponentHandle;
 use recorder::settings::{AudioSource, Codec, Engine, Quality, Settings};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
 const ENGINES: [Engine; 2] = [Engine::Ffmpeg, Engine::Native];
@@ -83,6 +83,7 @@ pub fn load(ui: &App) -> Option<String> {
 /// Shows the summary line and autosaves on every settings change. `display` is fixed for the session.
 pub fn wire(ui: &App, display: Option<(u32, u32)>) {
     refresh_summary(ui, display);
+    wire_browse(ui, dialogs::native_folder);
     let weak = ui.as_weak();
     ui.on_settings_changed(move || {
         if let Some(ui) = weak.upgrade() {
@@ -92,6 +93,48 @@ pub fn wire(ui: &App, display: Option<(u32, u32)>) {
             }
         }
     });
+}
+
+/// The lock the General page shows (`settings-locked` in app.slint): recording, or a start/stop in flight.
+fn settings_locked(ui: &App) -> bool {
+    ui.get_recording() || ui.get_busy()
+}
+
+thread_local! {
+    /// A folder dialog is up (UI thread). The dialog has no owner window, so a second Browse click could stack one.
+    static DIALOG_OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Browse: the folder dialog opens at the current folder on a worker thread, and the pick returns to the UI thread.
+pub fn wire_browse(ui: &App, opener: fn(Option<PathBuf>) -> Option<PathBuf>) {
+    let weak = ui.as_weak();
+    ui.on_browse_folder(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if settings_locked(&ui) || DIALOG_OPEN.with(Cell::get) {
+            return;
+        }
+        DIALOG_OPEN.with(|open| open.set(true));
+        let current = ui.get_out_dir().to_string();
+        let start = (!current.trim().is_empty()).then(|| PathBuf::from(&current));
+        let weak = weak.clone();
+        dialogs::pick_folder_with(opener, start, move |picked| {
+            let _ = weak.upgrade_in_event_loop(move |ui| apply_pick(&ui, picked));
+        });
+    });
+}
+
+/// Applies a folder the dialog returned (UI thread). It goes through the General page's Enter path, so it is saved once.
+fn apply_pick(ui: &App, picked: Option<PathBuf>) {
+    DIALOG_OPEN.with(|open| open.set(false));
+    // recording may have started while the dialog was open: the pick is dropped, REC must not change folder mid-recording
+    if settings_locked(ui) {
+        return;
+    }
+    let current = PathBuf::from(ui.get_out_dir().as_str());
+    if let Some(dir) = dialogs::apply_picked_dir(&current, picked) {
+        ui.set_out_dir(dir.to_string_lossy().as_ref().into());
+        ui.invoke_commit_out_dir();
+    }
 }
 
 /// A typed output folder that was never committed (closed with X right after typing) is still saved.
@@ -121,5 +164,55 @@ mod tests {
         s.codec = Codec::H264;
         assert_eq!(summary_text(&s, Some((1920, 1080))), "Fullscreen · 1920×1080 · 30 fps · H.264");
         assert_eq!(summary_text(&s, None), "Fullscreen · 30 fps · H.264");
+    }
+
+    static SEEN_START: std::sync::Mutex<Option<Option<PathBuf>>> = std::sync::Mutex::new(None);
+    static OPENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn fake_opener(start: Option<PathBuf>) -> Option<PathBuf> {
+        *SEEN_START.lock().unwrap_or_else(|e| e.into_inner()) = Some(start);
+        OPENS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(PathBuf::from("E:/picked"))
+    }
+
+    /// Waits (at most 5 s) until the fake dialog has been opened `n` times, on its worker thread.
+    fn wait_for_opens(n: usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while OPENS.load(std::sync::atomic::Ordering::SeqCst) < n {
+            assert!(std::time::Instant::now() < deadline, "the dialog did not open");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn browse_result_commits_once() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        ui.set_out_dir("D:/clips".into());
+        let changed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let c = changed.clone();
+        ui.on_settings_changed(move || c.set(c.get() + 1));
+        wire_browse(&ui, fake_opener);
+        ui.invoke_browse_folder();
+        // a second click while the dialog is up opens nothing (the window stays clickable)
+        ui.invoke_browse_folder();
+        wait_for_opens(1);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(OPENS.load(std::sync::atomic::Ordering::SeqCst), 1, "a second dialog stacked");
+        // the dialog starts at the current folder
+        assert_eq!(*SEEN_START.lock().unwrap_or_else(|e| e.into_inner()), Some(Some(PathBuf::from("D:/clips"))));
+        // a result is applied on the UI thread; tests have no event loop, so it is applied directly
+        apply_pick(&ui, Some(PathBuf::from("E:/picked")));
+        assert_eq!((ui.get_out_dir().to_string(), changed.get()), ("E:/picked".to_string(), 1));
+        apply_pick(&ui, Some(PathBuf::from("E:/picked")));
+        apply_pick(&ui, None);
+        assert_eq!(changed.get(), 1, "same folder or cancel must not commit");
+        ui.set_recording(true);
+        apply_pick(&ui, Some(PathBuf::from("F:/late")));
+        assert_eq!((ui.get_out_dir().to_string(), changed.get()), ("E:/picked".to_string(), 1), "a pick that lands while recording is dropped");
+        ui.set_recording(false);
+        // the dialog is free again once the result is in
+        ui.invoke_browse_folder();
+        wait_for_opens(2);
     }
 }

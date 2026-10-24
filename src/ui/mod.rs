@@ -1,5 +1,6 @@
 //! UI glue for the generated `App`: each module owns one page's state and callbacks; `main.rs` only wires them.
 
+mod dialogs;
 mod errlog;
 pub mod record;
 pub mod settings;
@@ -85,5 +86,25 @@ mod tests {
         assert_eq!(applied, 1, "a newer status must not be overwritten");
         apply_if_status_unchanged_since(status_generation(), || applied += 1);
         assert_eq!(applied, 2);
+    }
+}
+
+/// Offscreen platform for unit tests that create an `App`: no window is shown and there is no event loop.
+#[cfg(test)]
+pub mod test_support {
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{Platform, WindowAdapter};
+    use std::rc::Rc;
+
+    struct Headless;
+    impl Platform for Headless {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+        }
+    }
+
+    /// Installs the headless platform once per process (later calls are ignored).
+    pub fn install_platform() {
+        let _ = slint::platform::set_platform(Box::new(Headless));
     }
 }

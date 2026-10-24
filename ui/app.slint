@@ -51,6 +51,9 @@ export component App inherits Window {
     in property <string> ffmpeg-version;
     in property <string> app-version;
     callback browse-folder();
+    // Rust sets out-dir from a picked folder, then calls this: the General page's Enter path saves it once
+    callback commit-out-dir();
+    commit-out-dir => { general-page.commit-dir(); }
 
     // Videos page: `selected-video` is -1 for none; `sort-index` 0 date, 1 name, 2 size.
     in property <[VideoRow]> videos;
@@ -311,6 +314,7 @@ export component App inherits Window {
                     locked: root.settings-locked;
                     lock-text: root.lock-text;
                     changed => { root.settings-changed(); }
+                    browse-folder => { root.browse-folder(); }
                 }
                 video-page := VideoPage {
                     visible: root.page == 2;

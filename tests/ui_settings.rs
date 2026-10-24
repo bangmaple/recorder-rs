@@ -170,11 +170,33 @@ fn general_input_switch_and_browse() {
     f.click(|ui| ui.get_auto_play_at());
     assert!(!f.ui.get_auto_play());
     assert_eq!(changed.get(), 2);
-    // Browse is faded until a folder picker exists
+    // Browse is enabled: a click asks for the folder dialog and shows no tooltip
     f.click(|ui| ui.get_browse_at());
-    assert_eq!(browsed.get(), 0, "faded Browse fired");
+    assert_eq!(browsed.get(), 1, "idle Browse did not fire");
     f.hover_at(f.ui.get_browse_at());
-    assert_eq!(f.tip(), (true, "Not available yet".to_string()));
+    assert!(!f.tip().0, "idle Browse shows a tooltip");
+}
+
+#[test]
+fn browse_button_is_enabled_and_locks() {
+    for (recording, busy, want_tip) in [(false, false, ""), (true, false, "Locked while recording"), (false, true, "Locked while working")] {
+        let f = Fixture::new(1, 1);
+        f.ui.set_recording(recording);
+        f.ui.set_busy(busy);
+        let browsed = Rc::new(Cell::new(0));
+        let b = browsed.clone();
+        f.ui.on_browse_folder(move || b.set(b.get() + 1));
+        f.click(|ui| ui.get_browse_at());
+        if want_tip.is_empty() {
+            assert_eq!(browsed.get(), 1, "idle Browse did not fire");
+            f.hover_at(f.ui.get_browse_at());
+            assert!(!f.tip().0, "idle Browse shows a tooltip");
+        } else {
+            assert_eq!(browsed.get(), 0, "locked Browse fired ({want_tip})");
+            f.hover_at(f.ui.get_browse_at());
+            assert_eq!(f.tip(), (true, want_tip.to_string()), "locked Browse tooltip");
+        }
+    }
 }
 
 #[test]

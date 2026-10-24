@@ -16,11 +16,12 @@ export component GeneralPage inherits Rectangle {
     in property <bool> locked;
     in property <string> lock-text: "Locked while recording";
     callback changed();
+    callback browse-folder();
 
     // The folder text as last saved, or as pushed in from Rust while the field was not being edited.
     // Enter and focus loss save only when the text differs from it (and never while locked).
     property <string> committed-dir;
-    function commit-dir() {
+    public function commit-dir() {
         if (!root.locked && root.out-dir != root.committed-dir) {
             root.committed-dir = root.out-dir;
             root.changed();
@@ -63,14 +64,14 @@ export component GeneralPage inherits Rectangle {
                         clicked => { dir.focus-from-pointer(); }
                     }
                 }
-                // No native folder picker is available yet: faded, the text field stays editable.
+                // Opens the native folder dialog (App wires it); locked while recording, with the reason on hover.
                 browse := Button {
                     variant: ButtonVariant.outline;
                     icon: Icons.folder-open;
                     text: "Browse";
-                    enabled: false;
-                    opacity: 0.4;
-                    NotYet { }
+                    enabled: !root.locked;
+                    clicked => { root.browse-folder(); }
+                    NotYet { active: root.locked; text: root.lock-text; }
                 }
             }
         }
