@@ -1,4 +1,4 @@
-// Vendored from slintcn 0.35.0 (MIT, see ../theme/LICENSE-slintcn). Owned code. Local changes: `focus-lost()` callback.
+// Vendored from slintcn 0.35.0 (MIT, see ../theme/LICENSE-slintcn). Owned code. Local changes: `focus-lost()` callback, `elide-middle` display.
 import { Tokens } from "../theme/tokens.slint";
 import { FocusRing } from "focus-ring.slint";
 
@@ -21,6 +21,17 @@ export component Input inherits Rectangle {
     callback accepted(string);
     // Fired when the field loses keyboard focus.
     callback focus-lost();
+    // When true, a text wider than the field is shown as `head…tail` while the field is not focused, so the
+    // end (the folder name of a path) stays visible; focusing the field shows the real text again.
+    in property <bool> elide-middle: false;
+    out property <bool> focused: input.has-focus;
+    // The unfocused display is the middle-elided form (the text does not fit).
+    out property <bool> elided: root.elide-middle && root.text != "" && input.preferred-width > input.width;
+    // Focus from a pointer click on something laid over the field: like a click, no keyboard ring.
+    public function focus-from-pointer() {
+        root.pointer-focus = true;
+        input.focus();
+    }
 
     // True while focus arrived from a pointer press — suppresses the ring so it
     // is keyboard-only (focus-visible emulation). Set on pointer down, cleared
@@ -66,7 +77,8 @@ export component Input inherits Rectangle {
         width: parent.width - 24px;
         height: parent.height;
         text <=> root.text;
-        color: Tokens.color-foreground;
+        // the elided overlay below is drawn instead of the clipped text
+        color: root.elided && !self.has-focus ? transparent : Tokens.color-foreground;
         font-size: Tokens.typography-body-size;
         single-line: true;
         read-only: root.read-only || !root.enabled;
@@ -76,6 +88,29 @@ export component Input inherits Rectangle {
         accepted => { root.accepted(self.text); }
         changed has-focus => { if (!self.has-focus) { root.focus-lost(); } }
         init => { if (root.auto-focus) { self.focus(); } }
+    }
+
+    if root.elided && !input.has-focus: Rectangle {
+        x: input.x;
+        y: 0;
+        width: input.width;
+        height: parent.height;
+        property <length> ell-w: ell.preferred-width;
+        // the tail is the informative part, so it gets the larger share
+        property <length> head-w: (self.width - self.ell-w) * 0.4;
+        Rectangle {
+            x: 0;
+            width: parent.head-w;
+            clip: true;
+            Text { x: 0; width: self.preferred-width; height: parent.height; text: root.text; color: Tokens.color-foreground; font-size: Tokens.typography-body-size; vertical-alignment: center; }
+        }
+        ell := Text { x: parent.head-w; height: parent.height; text: "…"; color: Tokens.color-foreground; font-size: Tokens.typography-body-size; vertical-alignment: center; }
+        Rectangle {
+            x: parent.head-w + parent.ell-w;
+            width: parent.width - self.x;
+            clip: true;
+            Text { x: parent.width - self.width; width: self.preferred-width; height: parent.height; text: root.text; color: Tokens.color-foreground; font-size: Tokens.typography-body-size; vertical-alignment: center; }
+        }
     }
 
     if root.text == "": Text {

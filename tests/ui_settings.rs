@@ -2,6 +2,7 @@
 mod common;
 use common::ui::{capture, click, hover, install_platform, key, window, Shot};
 use slint::platform::Key;
+use slint::Model;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -317,5 +318,112 @@ fn settings_pages_fit_at_minimum_size() {
         f.ui.set_ffmpeg_version("ffmpeg version 7.1 Copyright (c) 2000-2024 the FFmpeg developers built with gcc".into());
         f.shot();
         assert!(f.ui.get_page_bottom() <= f.ui.get_content_bottom(), "page {page}: content bottom {} below the area bottom {}", f.ui.get_page_bottom(), f.ui.get_content_bottom());
+    }
+}
+
+#[test]
+fn output_folder_commit_needs_a_difference_and_no_lock() {
+    let f = Fixture::new(1, 1);
+    let changed = counter(&f.ui);
+    f.ui.set_out_dir("D:/clips".into());
+    f.click(|ui| ui.get_dir_at());
+    // type a, Backspace, Enter: the text is back to what was saved, so nothing is emitted
+    key(&f.win, "a");
+    key(&f.win, Key::Backspace);
+    f.shot();
+    assert_eq!(f.ui.get_out_dir().as_str(), "D:/clips");
+    key(&f.win, "\n");
+    f.shot();
+    assert_eq!(changed.get(), 0, "Enter on unchanged text emitted");
+    key(&f.win, "\t");
+    f.shot();
+    assert_eq!(changed.get(), 0, "focus loss on unchanged text emitted");
+
+    // an edit made, then the settings lock (recording starts): losing focus must not save while locked
+    f.click(|ui| ui.get_dir_at());
+    key(&f.win, "z");
+    f.ui.set_recording(true);
+    f.shot();
+    key(&f.win, "\t");
+    f.shot();
+    key(&f.win, "\n");
+    f.shot();
+    // the user goes Home and clicks a tab (focusable): the field loses focus while locked
+    f.ui.set_page(0);
+    f.click(|ui| ui.get_tab_at().row_data(1).expect("tab"));
+    f.ui.set_page(1);
+    assert_eq!(changed.get(), 0, "locked field saved settings");
+    // unlocked again: the pending edit is still saved by the next Enter, exactly once
+    f.ui.set_recording(false);
+    f.click(|ui| ui.get_dir_at());
+    key(&f.win, "\n");
+    f.shot();
+    assert_eq!((changed.get(), f.ui.get_out_dir().as_str()), (1, "D:/clipsz"));
+    key(&f.win, "\n");
+    assert_eq!(changed.get(), 1);
+}
+
+/// A path of exactly 120 characters ending in `tail`.
+fn long_path(tail: &str) -> String {
+    let head = r"C:\Users\Administrator\Videos\recorder-rs\".to_string();
+    let fill = 120 - head.len() - tail.len();
+    format!("{head}{}{tail}", "d".repeat(fill))
+}
+
+#[test]
+fn long_output_folder_shows_its_end_and_the_full_path_in_the_tooltip() {
+    for (force, name) in [(1, "light"), (2, "dark")] {
+        let (a, b) = (long_path(r"\Videos"), long_path(r"\Zzzzzz"));
+        assert_eq!((a.len(), b.len()), (120, 120));
+        let render = |path: &str| {
+            let f = Fixture::new(force, 1);
+            f.ui.set_out_dir(path.into());
+            let s = f.shot();
+            (f, s)
+        };
+        let (fa, sa) = render(&a);
+        let (_fb, sb) = render(&b);
+        let (left, right) = (fa.ui.get_dir_left() as u32, fa.ui.get_dir_right() as u32);
+        let mid = fa.ui.get_dir_at().y as u32;
+        let band = mid - 12..mid + 12;
+        // 1. nothing is painted in the field's right padding (text stops at the 12 px inset) or in the gap after it
+        sa.save_png(&format!("page-general-long-{name}"));
+        let (_fe, empty) = render("");
+        for y in band.clone() {
+            for x in right - 11..right + 8 {
+                assert_eq!(sa.pixel(x, y), empty.pixel(x, y), "{name}: ink in the right padding or gap at ({x},{y})");
+            }
+        }
+        // 2. the END of the path is visible: two paths that differ only in the last characters render differently
+        //    in the right part of the field (a clipped start would look the same)
+        let tail_x = left + (right - left) * 3 / 5..right - 12;
+        let differs = band.clone().any(|y| tail_x.clone().any(|x| sa.pixel(x, y) != sb.pixel(x, y)));
+        assert!(differs, "{name}: the end of a long path is not visible in the unfocused field");
+        // 3. the start is still there, too: the paths share it, so the left part is identical and has ink
+        let head_x = left + 14..left + (right - left) / 3;
+        assert!(band.clone().all(|y| head_x.clone().all(|x| sa.pixel(x, y) == sb.pixel(x, y))), "{name}: head differs");
+        assert!(band.clone().any(|y| head_x.clone().any(|x| sa.pixel(x, y) != sa.pixel(left + 6, mid - 15))), "{name}: no head text drawn");
+        // 4. hover shows the complete path
+        let p = fa.ui.get_dir_at();
+        fa.hover_at(p);
+        assert_eq!(fa.tip(), (true, a.clone()), "{name}: tooltip");
+        hover(&fa.win, 1.0, 1.0);
+        fa.shot();
+
+        // 5. a click focuses the real field (the overlay goes away) and typing edits the full text
+        let before = fa.ui.get_out_dir().to_string();
+        fa.click(|ui| ui.get_dir_at());
+        assert!(!fa.tip().0, "{name}: tooltip stuck after the click");
+        key(&fa.win, "q");
+        fa.shot();
+        let after = fa.ui.get_out_dir().to_string();
+        assert!(after.len() == before.len() + 1 && after.contains('q'), "{name}: click did not focus the field: {after}");
+        assert_ne!(fa.shot().rgba, sa.rgba, "{name}: focused field looks like the unfocused one");
+
+        // 6. a short path is shown as is: no tooltip
+        let short = Fixture::new(force, 1);
+        short.ui.set_out_dir("C:/Users/Administrator/Videos".into());
+        short.hover_at(short.ui.get_dir_at());
+        assert_eq!(short.tip().0, false, "{name}: short path got a tooltip");
     }
 }

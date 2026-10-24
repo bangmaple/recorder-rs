@@ -17,15 +17,20 @@ export component GeneralPage inherits Rectangle {
     in property <string> lock-text: "Locked while recording";
     callback changed();
 
-    property <bool> dir-dirty: false;
+    // The folder text as last saved, or as pushed in from Rust while the field was not being edited.
+    // Enter and focus loss save only when the text differs from it (and never while locked).
+    property <string> committed-dir;
     function commit-dir() {
-        if (root.dir-dirty) {
-            root.dir-dirty = false;
+        if (!root.locked && root.out-dir != root.committed-dir) {
+            root.committed-dir = root.out-dir;
             root.changed();
         }
     }
+    changed out-dir => { if (!dir.focused) { root.committed-dir = root.out-dir; } }
 
     // centres for the offscreen tests
+    out property <length> dir-left: dir.absolute-position.x;
+    out property <length> dir-right: dir.absolute-position.x + dir.width;
     out property <Pt> dir-at: { x: dir.absolute-position.x + dir.width / 2, y: dir.absolute-position.y + dir.height / 2 };
     out property <Pt> auto-play-at: { x: auto-play-switch.absolute-position.x + 18px, y: auto-play-switch.absolute-position.y + auto-play-switch.height / 2 };
     out property <Pt> browse-at: { x: browse.absolute-position.x + browse.width / 2, y: browse.absolute-position.y + browse.height / 2 };
@@ -44,12 +49,17 @@ export component GeneralPage inherits Rectangle {
                 dir := Input {
                     text <=> root.out-dir;
                     enabled: !root.locked;
+                    elide-middle: true;
                     placeholder: "Default recordings folder";
                     // live text feeds REC at once; settings.json is written on Enter or focus loss only
-                    edited(t) => { root.dir-dirty = true; }
                     accepted(t) => { root.commit-dir(); }
                     focus-lost => { root.commit-dir(); }
-                    NotYet { active: root.locked; text: root.lock-text; }
+                    // hover: the lock reason, else the full path while it is shown elided; a click then focuses the field
+                    NotYet {
+                        active: root.locked || (dir.elided && !dir.focused);
+                        text: root.locked ? root.lock-text : root.out-dir;
+                        clicked => { dir.focus-from-pointer(); }
+                    }
                 }
                 // No native folder picker is available yet: faded, the text field stays editable.
                 browse := Button {
