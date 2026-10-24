@@ -38,6 +38,11 @@ pub fn scratch(tag: &str) -> Scratch {
     Scratch(d)
 }
 
+/// Removes the whole per-process scratch tree (rm may be denied in the shell, so tests do it themselves).
+pub fn cleanup(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Runs ffmpeg, panics with stderr on failure, returns stdout.
 pub fn ffmpeg(args: &[&str]) -> Vec<u8> {
     let o = Command::new("ffmpeg")

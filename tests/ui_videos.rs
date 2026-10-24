@@ -77,7 +77,7 @@ fn to_rows(entries: &[videos::VideoEntry]) -> ModelRc<VideoRow> {
     ModelRc::new(VecModel::from(v))
 }
 
-fn scratch(tag: &str) -> PathBuf {
+fn scratch(tag: &str) -> common::Scratch {
     common::scratch(&format!("ui-videos-{tag}"))
 }
 

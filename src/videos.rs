@@ -262,7 +262,7 @@ mod tests {
     }
 
     fn info(fps: f64, acodec: Option<&str>, bit_rate: Option<u64>) -> MediaInfo {
-        MediaInfo { duration_s: 7.0, width: 3840, height: 2160, fps, vcodec: "hevc".into(), acodec: acodec.map(str::to_string), bit_rate, size_bytes: 0 }
+        MediaInfo { duration_s: 7.0, width: 3840, height: 2160, fps, fps_num: fps.round() as u32, fps_den: 1, pix_fmt: "yuv420p".into(), vcodec: "hevc".into(), acodec: acodec.map(str::to_string), bit_rate, size_bytes: 0 }
     }
 
     #[test]
