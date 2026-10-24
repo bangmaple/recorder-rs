@@ -153,7 +153,7 @@ fn act(ui: &App, d: &Disp, req: Request, rt: ReplyTx) {
                 recording: ui.get_recording(),
                 elapsed_s: s.as_ref().map_or(0, |s| s.0),
                 engine: engine.unwrap_or_default(),
-                output_path: s.map(|s| s.1),
+                output_name: s.map(|s| s.1),
                 started_by_agent: d.ctx.origin() == Some(Origin::Agent),
             })))
         }
@@ -464,7 +464,7 @@ mod tests {
         assert!(name.ends_with(".mp4"));
         assert_eq!(h.ctx.origin(), Some(Origin::Agent));
         match direct(&h.ui, Request::Status) {
-            Ok(Response::Status(s)) => assert!(s.started_by_agent && s.output_path.as_deref() == Some(name.as_str())),
+            Ok(Response::Status(s)) => assert!(s.started_by_agent && s.output_name.as_deref() == Some(name.as_str())),
             r => panic!("{r:?}"),
         }
         assert_eq!(direct(&h.ui, Request::StopRecording), Ok(Response::Stopped { name }));

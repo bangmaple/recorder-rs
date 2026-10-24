@@ -81,7 +81,8 @@ pub struct Status {
     pub recording: bool,
     pub elapsed_s: u64,
     pub engine: String,
-    pub output_path: Option<String>,
+    /// Bare file name of the running recording in the Videos folder (never a path).
+    pub output_name: Option<String>,
     pub started_by_agent: bool,
 }
 
@@ -163,7 +164,7 @@ mod tests {
 
     #[test]
     fn replies_round_trip_and_pin_result_shape() {
-        let st = Status { gui_running: true, recording: true, elapsed_s: 3, engine: "ffmpeg".into(), output_path: Some("x".into()), started_by_agent: false };
+        let st = Status { gui_running: true, recording: true, elapsed_s: 3, engine: "ffmpeg".into(), output_name: Some("x".into()), started_by_agent: false };
         let all: Vec<Reply> = vec![
             Ok(Response::Status(st)),
             Ok(Response::Recordings(vec![RecInfo { name: "a.mp4".into(), size_bytes: 9, modified_unix: -1 }])),
