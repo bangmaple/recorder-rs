@@ -17,3 +17,68 @@ impl MeetingApp {
         }
     }
 }
+
+pub struct MicUser {
+    pub key: String,
+    pub in_use: bool,
+}
+
+pub struct Proc {
+    pub pid: u32,
+    pub exe: String,
+}
+
+pub struct Win {
+    pub pid: u32,
+    pub title: String,
+    pub hwnd: isize,
+}
+
+pub trait Sources {
+    fn mic_users(&self) -> Vec<MicUser>;
+    fn processes(&self) -> Vec<Proc>;
+    fn windows(&self) -> Vec<Win>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Meeting {
+    pub app: MeetingApp,
+    pub pid: u32,
+    pub hwnd: Option<isize>,
+}
+
+pub fn exe_of_key(key: &str) -> Option<String> {
+    if key.starts_with("MSTeams_") {
+        return Some("ms-teams.exe".into());
+    }
+    let exe = key.rsplit('#').next()?.to_lowercase();
+    (exe.len() > 4 && exe.ends_with(".exe")).then_some(exe)
+}
+
+pub fn detect(s: &dyn Sources) -> Option<Meeting> {
+    let in_use: Vec<String> = s.mic_users().iter().filter(|u| u.in_use).filter_map(|u| exe_of_key(&u.key)).collect();
+    let uses = |names: &[&str]| in_use.iter().any(|e| names.contains(&e.as_str()));
+    let procs = s.processes();
+    let wins = s.windows();
+    let of = |names: &'static [&'static str]| procs.iter().filter(move |p| names.contains(&p.exe.to_lowercase().as_str()));
+    let win_of = |pid: u32| wins.iter().find(|w| w.pid == pid).map(|w| w.hwnd);
+
+    const TEAMS: &[&str] = &["ms-teams.exe", "teams.exe"];
+    if uses(TEAMS) {
+        let all: Vec<&Proc> = of(TEAMS).collect();
+        if let Some(p) = all.iter().find(|p| win_of(p.pid).is_some()).or(all.first()) {
+            return Some(Meeting { app: MeetingApp::Teams, pid: p.pid, hwnd: win_of(p.pid) });
+        }
+    }
+    if uses(&["zoom.exe"]) {
+        if let Some(p) = of(&["zoom.exe"]).next() {
+            return Some(Meeting { app: MeetingApp::Zoom, pid: p.pid, hwnd: win_of(p.pid) });
+        }
+    }
+    const BROWSERS: &[&str] = &["chrome.exe", "msedge.exe"];
+    if uses(BROWSERS) {
+        let w = wins.iter().find(|w| w.title.starts_with("Meet - ") && of(BROWSERS).any(|p| p.pid == w.pid))?;
+        return Some(Meeting { app: MeetingApp::Meet, pid: w.pid, hwnd: Some(w.hwnd) });
+    }
+    None
+}
