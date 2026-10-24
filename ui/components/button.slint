@@ -47,7 +47,7 @@ export component Button inherits Rectangle {
     property <bool> bordered: variant == ButtonVariant.outline;
     property <color> fg-rest:
         variant == ButtonVariant.default ? Tokens.color-primary-foreground :
-        variant == ButtonVariant.destructive ? Tokens.color-destructive :
+        variant == ButtonVariant.destructive ? Tokens.color-destructive-text :
         variant == ButtonVariant.danger ? Tokens.color-on-accent :
         Tokens.color-muted-foreground;
     property <color> fg-hover:

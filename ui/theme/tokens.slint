@@ -44,6 +44,9 @@ export global Tokens {
     // Retuned: red-400 washes out on light backgrounds, so light mode uses red-600.
     out property <color> color-destructive:
         Theme.mode == ThemeMode.light ? Palette.red-600 : Palette.red-400;
+    // Red TEXT on the tinted destructive fill (button, badge): red-600 on that fill is only ~3.4:1 in light mode.
+    out property <color> color-destructive-text:
+        Theme.mode == ThemeMode.light ? Palette.red-800 : Palette.red-300;
     // Fill of a solid destructive button (white on it is 4.8:1), identical in both modes.
     out property <color> color-destructive-solid:  Palette.red-600;
     // Record button red, identical in both modes.

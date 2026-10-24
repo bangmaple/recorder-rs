@@ -1,10 +1,13 @@
 import { Tokens } from "../theme/tokens.slint";
 import { Pt } from "../pt.slint";
 import { Button, ButtonVariant } from "button.slint";
+import { FocusRing } from "focus-ring.slint";
 
 // Modal confirmation. Put it as the last child of the Window so it covers everything; it stays in the
 // tree while closed (hidden) so the button positions can be read by tests. Escape or a click on the
-// dimmed backdrop cancels; the card absorbs clicks so nothing reaches the page behind.
+// dimmed backdrop cancels; the card absorbs clicks so nothing reaches the page behind. Keyboard: focus starts on
+// Cancel, Tab / Shift+Tab (or Left/Right) switch between Cancel and the confirm button and never leave the
+// dialog, Enter or Space activates the focused button, Escape cancels.
 export component ConfirmDialog inherits Rectangle {
     in property <bool> open;
     in property <string> title;
@@ -28,6 +31,9 @@ export component ConfirmDialog inherits Rectangle {
     out property <length> message-height: max(before.height, max(name.height, after.height));
     out property <Pt> cancel-at: { x: cancel.absolute-position.x + cancel.width / 2, y: cancel.absolute-position.y + cancel.height / 2 };
 
+    // which button the keyboard focus is on (Cancel each time the dialog opens)
+    out property <bool> confirm-focused: false;
+
     visible: root.open;
 
     Rectangle {
@@ -38,10 +44,17 @@ export component ConfirmDialog inherits Rectangle {
     if root.open: FocusScope {
         width: 0px;
         height: 0px;
-        init => { self.focus(); }
+        init => {
+            root.confirm-focused = false;
+            self.focus();
+        }
         key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.cancelled();
+            } else if (event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                root.confirm-focused = !root.confirm-focused;
+            } else if (event.text == Key.Return || event.text == " ") {
+                if (root.confirm-focused) { root.confirmed(); } else { root.cancelled(); }
             }
             // modal: no key (Tab, Enter, arrows) may reach the controls behind the backdrop
             return accept;
@@ -83,8 +96,18 @@ export component ConfirmDialog inherits Rectangle {
                 padding-top: 12px;
                 alignment: end;
                 spacing: 8px;
-                cancel := Button { variant: ButtonVariant.outline; text: root.cancel-text; clicked => { root.cancelled(); } }
-                confirm := Button { variant: ButtonVariant.danger; text: root.confirm-text; clicked => { root.confirmed(); } }
+                cancel := Button {
+                    variant: ButtonVariant.outline;
+                    text: root.cancel-text;
+                    clicked => { root.cancelled(); }
+                    if root.open && !root.confirm-focused: FocusRing { host-width: parent.width; host-height: parent.height; }
+                }
+                confirm := Button {
+                    variant: ButtonVariant.danger;
+                    text: root.confirm-text;
+                    clicked => { root.confirmed(); }
+                    if root.open && root.confirm-focused: FocusRing { host-width: parent.width; host-height: parent.height; }
+                }
             }
         }
     }

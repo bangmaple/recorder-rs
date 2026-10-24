@@ -76,7 +76,9 @@ export component App inherits Window {
     property <string> confirm-file: root.confirm-index >= 0 && root.confirm-index < root.videos.length ? root.videos[root.confirm-index].name : "";
     out property <string> confirm-message: root.confirm-file == "" ? "" : "Move \"" + root.confirm-file + "\" to the Recycle Bin?";
     // the dialog closes only when its own row is gone; row updates (a growing recording) leave it open
-    changed confirm-valid => { if (!root.confirm-valid) { root.confirm-open = false; videos-page.focus-delete(); } }
+    changed confirm-valid => { if (root.confirm-open && !root.confirm-valid) { root.confirm-open = false; videos-page.focus-delete(); } }
+    // a closed dialog keeps no stale target: later list changes must not look like "its row vanished"
+    changed confirm-open => { if (!root.confirm-open) { root.confirm-index = -1; root.confirm-name = ""; } }
     changed selected-video => { root.selection-changed(root.selected-video); }
 
     // Only Screen / Fullscreen exist so far; the other modes are faded and cannot change these.
@@ -121,6 +123,7 @@ export component App inherits Window {
     out property <Pt> vid-link-at: videos-page.link-at;
     out property <Pt> vid-sort-at: videos-page.sort-at;
     out property <bool> vid-delete-enabled: videos-page.delete-enabled;
+    out property <bool> confirm-focused: confirm.confirm-focused;
     out property <Pt> vid-confirm-at: confirm.confirm-at;
     out property <Pt> vid-cancel-at: confirm.cancel-at;
     out property <length> vid-card-left: confirm.card-left;

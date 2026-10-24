@@ -487,8 +487,9 @@ fn modal_swallows_keys_and_focus_returns_to_delete() {
     f.click_row(0);
     f.click_at(f.ui.get_vid_delete_at());
     assert!(f.ui.get_confirm_open());
-    // Tab and Enter/Space must not reach the Play / Open folder / Delete buttons behind the backdrop
-    for k in [Key::Tab.into(), "\n".into(), " ".into(), Key::DownArrow.into()] {
+    // Tab and the arrows must not reach the Play / Open folder / Delete buttons behind the backdrop
+    // (Enter and Space activate the dialog's own focused button: see dialog_is_keyboard_operable...)
+    for k in [Key::Tab.into(), Key::Tab.into(), Key::DownArrow.into(), Key::Backtab.into(), Key::Backtab.into()] {
         let k: slint::SharedString = k;
         key(&f.win, k);
         f.shot();
@@ -807,4 +808,103 @@ fn enter_plays_the_selected_row() {
     key(&f.win, Key::Return);
     f.shot();
     assert_eq!(played.borrow().len(), 2);
+}
+
+/// Contrast of the label against the fill inside a box around `c`: the fill is the most common colour, the label is the farthest pixel.
+fn label_contrast(s: &Shot, c: (f32, f32), half_w: u32, half_h: u32) -> (f64, [u8; 3], [u8; 3]) {
+    let (cx, cy) = (c.0 as u32, c.1 as u32);
+    let px: Vec<[u8; 3]> = (cy - half_h..cy + half_h).flat_map(|y| (cx - half_w..cx + half_w).map(move |x| (x, y))).map(|(x, y)| s.pixel(x, y)).collect();
+    let bg = *px.iter().max_by_key(|p| px.iter().filter(|q| q == p).count()).expect("pixels");
+    let fg = *px.iter().max_by(|a, b| contrast(**a, bg).total_cmp(&contrast(**b, bg))).expect("pixels");
+    (contrast(bg, fg), fg, bg)
+}
+
+#[test]
+fn quiet_delete_button_label_meets_wcag_aa_in_both_schemes_and_on_hover() {
+    for (light, name) in [(true, "light"), (false, "dark")] {
+        let f = Fixture::new(light);
+        f.ui.set_videos(rows(&["a.mp4", "b.mp4"]));
+        f.click_row(0);
+        let d = f.ui.get_vid_delete_at();
+        for hovered in [false, true] {
+            if hovered {
+                hover(&f.win, d.x, d.y);
+            } else {
+                hover(&f.win, 1.0, 1.0);
+            }
+            let s = f.shot();
+            let (ratio, fg, bg) = label_contrast(&s, (d.x, d.y), 36, 8);
+            assert!(ratio >= 4.5, "{name} (hover {hovered}): Delete label {fg:?} on {bg:?} is {ratio:.2}:1, below WCAG AA 4.5:1");
+        }
+    }
+}
+
+#[test]
+fn closed_dialog_does_not_steal_focus_on_later_list_changes() {
+    let f = Fixture::new(true);
+    f.ui.set_videos(rows(&["a.mp4", "b.mp4", "c.mp4"]));
+    f.click_row(1);
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(f.ui.get_confirm_open());
+    f.click_at(f.ui.get_vid_cancel_at());
+    f.shot();
+    assert!(!f.ui.get_confirm_open());
+    assert_eq!(f.ui.get_confirm_index(), -1, "a closed dialog keeps its old target");
+    // the user goes back to the list; then a rescan removes the row the dialog was once opened for
+    f.click_row(0);
+    f.ui.set_videos(rows(&["a.mp4", "c.mp4"]));
+    f.shot();
+    key(&f.win, Key::DownArrow);
+    f.shot();
+    assert_eq!(f.ui.get_selected_video(), 1, "the list lost the keyboard focus to the Delete button");
+    assert!(!f.ui.get_confirm_open());
+}
+
+#[test]
+fn dialog_is_keyboard_operable_with_default_focus_on_cancel() {
+    let f = Fixture::new(true);
+    f.ui.set_videos(rows(&["a.mp4", "b.mp4"]));
+    let deleted = counter(|cb| f.ui.on_delete_video(move |i, n| cb((i, n.to_string()))));
+    let open = |f: &Fixture| {
+        f.click_row(1);
+        f.click_at(f.ui.get_vid_delete_at());
+        assert!(f.ui.get_confirm_open());
+        assert!(!f.ui.get_confirm_focused(), "default focus must be Cancel");
+    };
+    let press = |f: &Fixture, k: slint::SharedString| {
+        key(&f.win, k);
+        f.shot();
+    };
+    // Enter on the default button cancels: nothing is deleted
+    open(&f);
+    press(&f, "\n".into());
+    assert!(!f.ui.get_confirm_open());
+    assert!(deleted.borrow().is_empty(), "Enter on the default focus deleted the file");
+    // Escape cancels
+    open(&f);
+    press(&f, Key::Escape.into());
+    assert!(!f.ui.get_confirm_open() && deleted.borrow().is_empty());
+    // Tab moves to the confirm button, Enter activates it
+    open(&f);
+    press(&f, Key::Tab.into());
+    assert!(f.ui.get_confirm_focused() && f.ui.get_confirm_open());
+    press(&f, "\n".into());
+    assert!(!f.ui.get_confirm_open());
+    assert_eq!(*deleted.borrow(), [(1, "b.mp4".to_string())]);
+    // Tab twice cycles back to Cancel; Shift+Tab goes the other way; Space activates too
+    open(&f);
+    press(&f, Key::Tab.into());
+    press(&f, Key::Tab.into());
+    assert!(!f.ui.get_confirm_focused(), "Tab does not cycle");
+    press(&f, Key::Backtab.into());
+    assert!(f.ui.get_confirm_focused(), "Shift+Tab does not move to the confirm button");
+    press(&f, Key::Backtab.into());
+    assert!(!f.ui.get_confirm_focused());
+    press(&f, Key::Tab.into());
+    press(&f, " ".into());
+    assert!(!f.ui.get_confirm_open());
+    assert_eq!(deleted.borrow().len(), 2);
+    // it starts on Cancel again each time it opens
+    open(&f);
+    assert!(!f.ui.get_confirm_focused());
 }
