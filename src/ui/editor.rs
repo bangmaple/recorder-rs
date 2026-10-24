@@ -5,7 +5,9 @@
 use super::preview::{self, Target};
 use super::settings::effective_dir;
 use super::{dialogs, set_status, status_generation};
-use crate::{App, ClipRow, TimelineSeg};
+use crate::{Adj, App, ClipRow, TimelineSeg};
+use recorder::editor::adjust::Adjustments;
+use recorder::editor::adjust_ui;
 use recorder::editor::preview_state::frame_key;
 use recorder::editor::open::{opening, read_clip, replace_needs_question, unreadable, Landing, Loader, Open, PendingReplace, Ticket};
 use recorder::editor::probe::MediaInfo;
@@ -54,10 +56,10 @@ fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, new: Vec<T>) 
 /// Copies the session into the page properties and brings the preview along. `drag`: the change is one of a stream
 /// (a drag on the timeline, held arrow keys), so the preview waits for it to rest.
 fn refresh_with(ui: &App, drag: bool) {
-    let (v, target, segments, clips) = EDITOR.with(|e| {
+    let (v, target, adjust, segments, clips) = EDITOR.with(|e| {
         let e = e.borrow();
         let target = e.session.as_ref().map(|s| Target { key: frame_key(s), adjust: s.adjust.clone() });
-        (e.session.as_ref().map(view), target, e.segments.clone(), e.clips.clone())
+        (e.session.as_ref().map(view), target, e.session.as_ref().map(|s| adj_of(&s.adjust)), e.segments.clone(), e.clips.clone())
     });
     preview::update(ui, target, drag);
     let Some(v) = v else {
@@ -70,6 +72,9 @@ fn refresh_with(ui: &App, drag: bool) {
     ui.set_playhead_text(v.playhead_text.into());
     ui.set_duration_text(v.duration_text.into());
     ui.set_selected_clip(v.selected as i32);
+    if let Some(adjust) = adjust {
+        ui.set_adjust(adjust); // the session is the source of truth: opening or switching a clip shows its sliders
+    }
     sync_model(&segments, v.segments.into_iter().map(|(from, to)| TimelineSeg { from, to }).collect());
     sync_model(&clips, v.clips.into_iter().map(|(name, duration)| ClipRow { name: name.into(), duration: duration.into() }).collect());
 }
@@ -80,9 +85,79 @@ fn refresh(ui: &App) {
 
 /// The adjustments in the session changed: the preview is rendered again once the sliders rest (150 ms). The
 /// Adjustments panel calls this after every slider change.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn schedule_render(ui: &App) {
     refresh(ui);
+}
+
+/// The page's sliders as session values (what a user change stores), every slider inside its engine range.
+fn adjustments_of(a: &Adj) -> Adjustments {
+    adjust_ui::clamped(&Adjustments {
+        exposure: a.exposure,
+        highlights: a.highlights,
+        shadows: a.shadows,
+        contrast: a.contrast,
+        brightness: a.brightness,
+        black_point: a.black_point,
+        saturation: a.saturation,
+        vibrance: a.vibrance,
+        warmth: a.warmth,
+        tint: a.tint,
+        sharpness: a.sharpness,
+        definition: a.definition,
+        noise_reduction: a.noise_reduction,
+        vignette: a.vignette,
+    })
+}
+
+/// The session's adjustments as the page's sliders.
+fn adj_of(a: &Adjustments) -> Adj {
+    Adj {
+        exposure: a.exposure,
+        highlights: a.highlights,
+        shadows: a.shadows,
+        contrast: a.contrast,
+        brightness: a.brightness,
+        black_point: a.black_point,
+        saturation: a.saturation,
+        vibrance: a.vibrance,
+        warmth: a.warmth,
+        tint: a.tint,
+        sharpness: a.sharpness,
+        definition: a.definition,
+        noise_reduction: a.noise_reduction,
+        vignette: a.vignette,
+    }
+}
+
+/// A slider moved (`adjust-changed`, once per user change): the page's values go into the session (clamped; being
+/// different from the defaults is what makes the session dirty) and `schedule` brings the preview along. While an
+/// export runs the sliders are locked: nothing is stored and the page gets the session's values back. Nothing
+/// happens without a session.
+fn adjust_changed_with(ui: &App, schedule: impl FnOnce(&App)) {
+    if ui.get_exporting() {
+        refresh(ui);
+        return;
+    }
+    let adjust = adjustments_of(&ui.get_adjust());
+    let stored = EDITOR.with(|e| e.borrow_mut().session.as_mut().map(|s| s.adjust = adjust.clone()).is_some());
+    if stored {
+        ui.set_adjust(adj_of(&adjust));
+        schedule(ui);
+    }
+}
+
+/// `reset-adjust(target)`: `"all"`, a section id or one slider's name goes back to 0 in the session, then the page
+/// shows the session's values and `schedule` brings the preview along. An unknown target or a locked panel changes
+/// nothing.
+fn reset_adjust_with(ui: &App, target: &str, schedule: impl FnOnce(&App)) {
+    if ui.get_exporting() {
+        refresh(ui);
+        return;
+    }
+    let done = EDITOR.with(|e| e.borrow_mut().session.as_mut().map(|s| adjust_ui::reset(&mut s.adjust, target)));
+    if done == Some(true) {
+        schedule(ui);
+    }
 }
 
 /// Applies `op` to the session (nothing without one); a refusal goes to the status line. The page is refreshed either
@@ -371,6 +446,8 @@ pub fn wire(ui: &App) {
         Ok(())
     }));
     on!(on_undo_cuts, |ui| apply(&ui, Session::undo_cuts));
+    on!(on_adjust_changed, |ui| adjust_changed_with(&ui, schedule_render));
+    on!(on_reset_adjust, |ui, name| reset_adjust_with(&ui, name.as_str(), schedule_render));
     on!(on_select_clip, |ui, i| edit(&ui, |s| {
         s.select(index(i, "clip")?);
         Ok(())
@@ -594,6 +671,131 @@ mod tests {
         EDITOR.with(|e| e.borrow_mut().session = None);
         refresh(&ui);
         assert_eq!((ui.get_preview_image().size().width, ui.get_preview_note().as_str()), (0, ""));
+    }
+
+    fn all(v: i32) -> Adj {
+        Adj { exposure: v, highlights: v, shadows: v, contrast: v, brightness: v, black_point: v, saturation: v, vibrance: v, warmth: v, tint: v, sharpness: v, definition: v, noise_reduction: v, vignette: v }
+    }
+
+    fn session_adjust() -> Adjustments {
+        EDITOR.with(|e| e.borrow().session.as_ref().map(|s| s.adjust.clone())).expect("a session")
+    }
+
+    #[test]
+    fn adj_and_adjustments_map_field_for_field_and_clamp() {
+        let mut a = Adjustments::default();
+        for (i, f) in adjust_ui::ADJ_FIELDS.iter().enumerate() {
+            adjust_ui::set(&mut a, f.0, i as i32 + 1);
+        }
+        let adj = adj_of(&a);
+        assert_eq!((adj.exposure, adj.black_point, adj.tint, adj.sharpness, adj.noise_reduction, adj.vignette), (1, 6, 10, 11, 13, 14));
+        assert_eq!(adjustments_of(&adj), a, "round trip");
+        let wild = Adj { exposure: 500, tint: -500, sharpness: -20, vignette: 101, ..Default::default() };
+        let c = adjustments_of(&wild);
+        assert_eq!((c.exposure, c.tint, c.sharpness, c.vignette), (100, -100, 0, 100));
+        assert_eq!(adjustments_of(&all(i32::MAX)), adjustments_of(&all(1000)));
+        assert_eq!(adjustments_of(&all(0)), Adjustments::default());
+    }
+
+    #[test]
+    fn a_user_change_is_stored_clamped_and_schedules_exactly_one_render() {
+        let ui = app_with_session();
+        let calls = Cell::new(0);
+        ui.set_adjust(Adj { exposure: 40, sharpness: -5, vignette: 130, ..Default::default() });
+        adjust_changed_with(&ui, |_| calls.set(calls.get() + 1));
+        assert_eq!(calls.get(), 1);
+        let a = session_adjust();
+        assert_eq!((a.exposure, a.sharpness, a.vignette), (40, 0, 100), "the Session holds engine values");
+        let shown = ui.get_adjust();
+        assert_eq!((shown.exposure, shown.sharpness, shown.vignette), (40, 0, 100), "the page shows what the session kept");
+        // the change makes the session dirty (it has work worth asking about)
+        assert!(EDITOR.with(|e| e.borrow().session.as_ref().is_some_and(|s| s.is_dirty())));
+        // no session: nothing to store, nothing to schedule
+        EDITOR.with(|e| e.borrow_mut().session = None);
+        adjust_changed_with(&ui, |_| calls.set(calls.get() + 1));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn a_locked_panel_stores_and_schedules_nothing_and_gets_the_session_back() {
+        let ui = app_with_session();
+        let calls = Cell::new(0);
+        ui.set_adjust(Adj { exposure: 40, ..Default::default() });
+        adjust_changed_with(&ui, |_| calls.set(calls.get() + 1));
+        ui.set_exporting(true);
+        ui.set_adjust(Adj { exposure: -70, tint: 9, ..Default::default() });
+        adjust_changed_with(&ui, |_| calls.set(calls.get() + 1));
+        reset_adjust_with(&ui, "all", |_| calls.set(calls.get() + 1));
+        assert_eq!(calls.get(), 1);
+        assert_eq!((session_adjust().exposure, session_adjust().tint), (40, 0));
+        assert_eq!((ui.get_adjust().exposure, ui.get_adjust().tint), (40, 0), "the page shows the session again");
+        // editing stays possible while a recording runs: only `exporting` locks
+        ui.set_exporting(false);
+        ui.set_recording(true);
+        ui.set_adjust(Adj { exposure: 12, ..Default::default() });
+        adjust_changed_with(&ui, |_| calls.set(calls.get() + 1));
+        assert_eq!((calls.get(), session_adjust().exposure), (2, 12));
+    }
+
+    #[test]
+    fn resets_happen_in_the_session_and_unknown_targets_change_nothing() {
+        let ui = app_with_session();
+        let calls = Cell::new(0);
+        let count = |_: &App| calls.set(calls.get() + 1);
+        ui.set_adjust(all(30));
+        adjust_changed_with(&ui, count);
+        assert_eq!(calls.get(), 1);
+        reset_adjust_with(&ui, "tint", count);
+        assert_eq!((session_adjust().tint, session_adjust().warmth), (0, 30));
+        reset_adjust_with(&ui, "detail", count);
+        assert_eq!((session_adjust().sharpness, session_adjust().vignette, session_adjust().saturation), (0, 0, 30));
+        reset_adjust_with(&ui, "bogus", count);
+        reset_adjust_with(&ui, "Light", count);
+        assert_eq!(calls.get(), 3, "an unknown target schedules nothing");
+        assert_eq!(session_adjust().saturation, 30);
+        reset_adjust_with(&ui, "all", count);
+        assert_eq!((calls.get(), session_adjust()), (4, Adjustments::default()));
+        // no session: nothing
+        EDITOR.with(|e| e.borrow_mut().session = None);
+        reset_adjust_with(&ui, "all", count);
+        assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn the_wired_callbacks_render_once_after_the_sliders_rest() {
+        use preview::fakes::{land_loads, take_counts, tick_after};
+        let ui = app_with_session();
+        assert_eq!(land_loads(&ui, RED), 1);
+        // a drag: several changes in a row, one render after they rest
+        for v in [10, 20, 30] {
+            ui.set_adjust(Adj { brightness: v, ..Default::default() });
+            ui.invoke_adjust_changed();
+        }
+        assert_eq!(session_adjust().brightness, 30);
+        tick_after(&ui, 10);
+        assert_eq!(take_counts(), (0, 0), "still moving");
+        tick_after(&ui, 1000);
+        assert_eq!(take_counts(), (0, 1), "one render of the loaded frame");
+        // a reset through the page renders the neutral frame again (no render needed, the cache shows it)
+        ui.invoke_reset_adjust("all".into());
+        assert_eq!((session_adjust(), ui.get_adjust().brightness), (Adjustments::default(), 0));
+        tick_after(&ui, 1000);
+        assert_eq!(take_counts(), (0, 0));
+    }
+
+    #[test]
+    fn opening_or_switching_clips_shows_the_sessions_sliders() {
+        let ui = app_with_session();
+        assert_eq!(ui.get_adjust().exposure, 0);
+        EDITOR.with(|e| e.borrow_mut().session.as_mut().map(|s| s.adjust.exposure = 25));
+        ui.set_adjust(Adj { exposure: -90, ..Default::default() }); // a stale page
+        ui.invoke_select_clip(0);
+        assert_eq!(ui.get_adjust().exposure, 25);
+        // a replaced session starts from neutral sliders
+        EDITOR.with(|e| e.borrow_mut().session = None);
+        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        landed(&ui, t, vec![(PathBuf::from("D:/v/new.mp4"), Ok(info(5.0)))]);
+        assert_eq!(ui.get_adjust().exposure, 0);
     }
 
     #[test]

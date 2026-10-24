@@ -4,6 +4,8 @@
 //! One test (`open_probes_a_generated_clip`, ignored) needs ffmpeg/ffprobe on PATH.
 mod common;
 use common::ui::{capture, click, hover, install_platform, key, window, Shot};
+use recorder::editor::adjust::Adjustments;
+use recorder::editor::adjust_ui::{self, ADJ_FIELDS};
 use recorder::editor::open::{open_session_from_path, Landing, Loader};
 use recorder::editor::probe::MediaInfo;
 use recorder::editor::session::Session;
@@ -16,9 +18,9 @@ use std::rc::Rc;
 
 slint::slint! {
     import { Palette } from "std-widgets.slint";
-    import { App, Pt, VideoRow, ClipRow, TimelineSeg } from "../ui/app.slint";
+    import { App, Pt, VideoRow, ClipRow, TimelineSeg, Adj } from "../ui/app.slint";
     import { NotYetState } from "../ui/components/not-yet.slint";
-    export { App, Pt, Palette, NotYetState, VideoRow, ClipRow, TimelineSeg }
+    export { App, Pt, Palette, NotYetState, VideoRow, ClipRow, TimelineSeg, Adj }
 }
 
 const W: u32 = 720;
@@ -112,6 +114,46 @@ fn session(clips: &[(&str, f64)]) -> Session {
     s
 }
 
+/// The page's `Adj` for the session's adjustments (what the glue pushes).
+fn adj_of(a: &Adjustments) -> Adj {
+    Adj {
+        exposure: a.exposure,
+        highlights: a.highlights,
+        shadows: a.shadows,
+        contrast: a.contrast,
+        brightness: a.brightness,
+        black_point: a.black_point,
+        saturation: a.saturation,
+        vibrance: a.vibrance,
+        warmth: a.warmth,
+        tint: a.tint,
+        sharpness: a.sharpness,
+        definition: a.definition,
+        noise_reduction: a.noise_reduction,
+        vignette: a.vignette,
+    }
+}
+
+/// What the glue reads back on `adjust-changed`: the page's `Adj` as engine values, inside their ranges.
+fn adjustments_of(a: &Adj) -> Adjustments {
+    adjust_ui::clamped(&Adjustments {
+        exposure: a.exposure,
+        highlights: a.highlights,
+        shadows: a.shadows,
+        contrast: a.contrast,
+        brightness: a.brightness,
+        black_point: a.black_point,
+        saturation: a.saturation,
+        vibrance: a.vibrance,
+        warmth: a.warmth,
+        tint: a.tint,
+        sharpness: a.sharpness,
+        definition: a.definition,
+        noise_reduction: a.noise_reduction,
+        vignette: a.vignette,
+    })
+}
+
 /// What `src/ui/editor.rs` does after every operation.
 fn refresh(ui: &App, s: &Session, segs: &VecModel<TimelineSeg>, clips: &VecModel<ClipRow>) {
     let v = view(s);
@@ -121,6 +163,7 @@ fn refresh(ui: &App, s: &Session, segs: &VecModel<TimelineSeg>, clips: &VecModel
     ui.set_playhead_text(v.playhead_text.into());
     ui.set_duration_text(v.duration_text.into());
     ui.set_selected_clip(v.selected as i32);
+    ui.set_adjust(adj_of(&s.adjust));
     segs.set_vec(v.segments.iter().map(|&(from, to)| TimelineSeg { from, to }).collect::<Vec<_>>());
     clips.set_vec(v.clips.into_iter().map(|(name, duration)| ClipRow { name: name.into(), duration: duration.into() }).collect::<Vec<_>>());
 }
@@ -176,6 +219,28 @@ impl Rig {
         wire!(on_move_clip, |s, a, b| s.move_clip(a as usize, b as usize), |a: i32, b: i32| format!("move {a} {b}"));
         let l = log.clone();
         f.ui.on_add_clips(move || l.borrow_mut().push("add".into()));
+        // the Adjustments panel like the glue: a change is read into the session, a reset happens in the session and
+        // the page gets the session's values back
+        {
+            let (session, log, segs, cl, weak) = (session.clone(), log.clone(), segs.clone(), cl.clone(), f.ui.as_weak());
+            f.ui.on_adjust_changed(move || {
+                log.borrow_mut().push("adjust-changed".into());
+                if let Some(ui) = weak.upgrade() {
+                    session.borrow_mut().adjust = adjustments_of(&ui.get_adjust());
+                    refresh(&ui, &session.borrow(), &segs, &cl);
+                }
+            });
+        }
+        {
+            let (session, log, segs, cl, weak) = (session.clone(), log.clone(), segs.clone(), cl.clone(), f.ui.as_weak());
+            f.ui.on_reset_adjust(move |name| {
+                log.borrow_mut().push(format!("reset {name}"));
+                if let Some(ui) = weak.upgrade() {
+                    adjust_ui::reset(&mut session.borrow_mut().adjust, name.as_str());
+                    refresh(&ui, &session.borrow(), &segs, &cl);
+                }
+            });
+        }
         Rig { f, session, log }
     }
     fn log(&self) -> Vec<String> {
@@ -186,6 +251,64 @@ impl Rig {
     }
     fn segs(&self) -> Vec<(f32, f32)> {
         view(&self.session.borrow()).segments
+    }
+    /// The session's value of slider `name`.
+    fn adj(&self, name: &str) -> i32 {
+        adjust_ui::get(&self.session.borrow().adjust, name).expect("a slider")
+    }
+    fn adj_all(&self) -> Adjustments {
+        self.session.borrow().adjust.clone()
+    }
+    /// Sets slider `name` in the session and pushes it to the page, like Rust does (no callback fires).
+    fn put(&self, name: &str, v: i32) {
+        assert!(adjust_ui::set(&mut self.session.borrow_mut().adjust, name, v), "{name}");
+        self.f.ui.set_adjust(adj_of(&self.session.borrow().adjust));
+        self.f.shot();
+    }
+    fn put_all(&self, v: i32) {
+        for (name, ..) in ADJ_FIELDS {
+            assert!(adjust_ui::set(&mut self.session.borrow_mut().adjust, name, v));
+        }
+        self.f.ui.set_adjust(adj_of(&self.session.borrow().adjust));
+        self.f.shot();
+    }
+    /// Scrolls the right column until slider row `i` is inside it (a layout pass first).
+    fn reveal(&self, i: usize) {
+        let ui = &self.f.ui;
+        self.f.shot();
+        let i = i as i32;
+        let (top, bottom) = (ui.get_ed_adj_view_top(), ui.get_ed_adj_view_bottom());
+        let (tl, br) = (ui.invoke_ed_adj_row_tl(i), ui.invoke_ed_adj_row_br(i));
+        if tl.y < top + 2.0 || br.y > bottom - 2.0 {
+            let lowest = -(ui.get_ed_adj_content_height() - (bottom - top)).max(0.0);
+            ui.set_ed_adj_scroll_y((ui.get_ed_adj_scroll_y() - (tl.y - top - 4.0)).clamp(lowest, 0.0));
+            self.f.shot();
+        }
+    }
+    /// Window position at `r` (0..1 of the range) along slider `i`, scrolled into view.
+    fn slider_pos(&self, i: usize, r: f32) -> (f32, f32) {
+        self.reveal(i);
+        let p = self.f.ui.invoke_ed_adj_slider_at(i as i32, r);
+        (p.x, p.y)
+    }
+    fn click_slider(&self, i: usize, r: f32) {
+        let (x, y) = self.slider_pos(i, r);
+        click(&self.f.win, x, y);
+        self.f.shot();
+    }
+    /// Two clicks in a row at a spot (no time passes between them: a double click).
+    fn double_click(&self, x: f32, y: f32) {
+        click(&self.f.win, x, y);
+        click(&self.f.win, x, y);
+        self.f.shot();
+    }
+    fn press(&self, text: impl Into<slint::SharedString>) {
+        key(&self.f.win, text);
+        self.f.shot();
+    }
+    fn shift(&self, down: bool) {
+        let ev = if down { WindowEvent::KeyPressed { text: Key::Shift.into() } } else { WindowEvent::KeyReleased { text: Key::Shift.into() } };
+        self.f.win.dispatch_event(ev);
     }
 }
 
@@ -477,7 +600,10 @@ fn placeholder_cards_say_not_available_yet_and_compact_buttons_have_labels() {
     let r = Rig::new(true, W, H, &[("C:/v/a.mp4", 10.0)]);
     let f = &r.f;
     f.shot();
-    let p = f.ui.get_ed_adjust_card_at();
+    // the Output card sits under the Adjustments panel in the scrolling right column: scroll to the end
+    f.ui.set_ed_adj_scroll_y(-(f.ui.get_ed_adj_content_height() - (f.ui.get_ed_adj_view_bottom() - f.ui.get_ed_adj_view_top())));
+    f.shot();
+    let p = f.ui.get_ed_output_card_at();
     hover(&f.win, p.x, p.y);
     f.shot();
     assert_eq!(f.tip(), (true, "Not available yet".to_string()));
@@ -897,5 +1023,465 @@ fn a_long_note_wraps_inside_the_pane_and_an_empty_one_takes_no_room() {
         ui.set_preview_note("".into());
         r.f.shot();
         assert!((ui.get_ed_frame_br().y - frame_empty).abs() < 0.5, "{w}x{h}: an empty note takes no room");
+    }
+}
+
+// ---- Adjustments panel (Task 5) ----
+
+impl Rig {
+    /// Scrolls the right column until the point `at` returns is inside it, then returns the point.
+    fn bring(&self, at: impl Fn(&App) -> Pt) -> (f32, f32) {
+        let ui = &self.f.ui;
+        self.f.shot();
+        let (top, bottom) = (ui.get_ed_adj_view_top(), ui.get_ed_adj_view_bottom());
+        let p = at(ui);
+        if p.y < top + 8.0 || p.y > bottom - 8.0 {
+            let lowest = -(ui.get_ed_adj_content_height() - (bottom - top)).max(0.0);
+            ui.set_ed_adj_scroll_y((ui.get_ed_adj_scroll_y() - (p.y - top - 30.0)).clamp(lowest, 0.0));
+            self.f.shot();
+        }
+        let p = at(ui);
+        (p.x, p.y)
+    }
+    fn click_button(&self, at: impl Fn(&App) -> Pt) {
+        let (x, y) = self.bring(at);
+        click(&self.f.win, x, y);
+        self.f.shot();
+    }
+    fn scroll_to_end(&self) {
+        let ui = &self.f.ui;
+        self.f.shot();
+        ui.set_ed_adj_scroll_y(-(ui.get_ed_adj_content_height() - (ui.get_ed_adj_view_bottom() - ui.get_ed_adj_view_top())).max(0.0));
+        self.f.shot();
+    }
+}
+
+const EXPOSURE: usize = 0;
+const HIGHLIGHTS: usize = 1;
+const BLACK_POINT: usize = 5;
+const TINT: usize = 9;
+const SHARPNESS: usize = 10;
+const VIGNETTE: usize = 13;
+
+fn clip_rig() -> Rig {
+    Rig::new(true, W, H, &[("C:/v/a.mp4", 10.0)])
+}
+
+#[test]
+fn slider_ranges_match_engine() {
+    let r = clip_rig();
+    for (i, (name, _, min, max, _)) in ADJ_FIELDS.iter().enumerate() {
+        // the two ends of the track
+        r.click_slider(i, 0.0);
+        assert_eq!(r.adj(name), *min, "{name}: left end");
+        r.click_slider(i, 1.0);
+        assert_eq!(r.adj(name), *max, "{name}: right end");
+        // a drag that runs far past either end stays at the end
+        let (x, y) = r.slider_pos(i, 0.5);
+        let at = |x: f32| slint::LogicalPosition::new(x, y);
+        r.f.win.dispatch_event(WindowEvent::PointerMoved { position: at(x) });
+        r.f.win.dispatch_event(WindowEvent::PointerPressed { position: at(x), button: PointerEventButton::Left });
+        r.f.win.dispatch_event(WindowEvent::PointerMoved { position: at(x - 3000.0) });
+        assert_eq!(r.adj(name), *min, "{name}: dragged past the left end");
+        r.f.win.dispatch_event(WindowEvent::PointerMoved { position: at(x + 3000.0) });
+        assert_eq!(r.adj(name), *max, "{name}: dragged past the right end");
+        r.f.win.dispatch_event(WindowEvent::PointerReleased { position: at(x + 3000.0), button: PointerEventButton::Left });
+        r.f.shot();
+        // the keyboard (the slider has focus now): the ends, and one more step past them changes nothing
+        r.take_log();
+        r.press(Key::Home);
+        assert_eq!(r.adj(name), *min, "{name}: Home");
+        r.take_log();
+        r.press(Key::LeftArrow);
+        r.f.win.dispatch_event(WindowEvent::KeyPressed { text: Key::Shift.into() });
+        r.press(Key::LeftArrow);
+        r.f.win.dispatch_event(WindowEvent::KeyReleased { text: Key::Shift.into() });
+        assert_eq!((r.adj(name), r.take_log().len()), (*min, 0), "{name}: stepping past the minimum");
+        r.press(Key::End);
+        assert_eq!(r.adj(name), *max, "{name}: End");
+        r.take_log();
+        r.press(Key::RightArrow);
+        assert_eq!((r.adj(name), r.take_log().len()), (*max, 0), "{name}: stepping past the maximum");
+        // a value pushed through the property from outside the range (Rust never does that): the next user step lands inside it
+        r.f.ui.set_adjust(adj_of(&Adjustments { exposure: 777, highlights: 777, shadows: 777, contrast: 777, brightness: 777, black_point: 777, saturation: 777, vibrance: 777, warmth: 777, tint: 777, sharpness: 777, definition: 777, noise_reduction: 777, vignette: 777 }));
+        r.f.shot();
+        assert!(r.take_log().is_empty(), "{name}: a push is not a user change");
+        r.press(Key::RightArrow);
+        assert_eq!(r.adj(name), *max, "{name}: a stale out-of-range value is clamped by the next step");
+        r.f.ui.set_adjust(adj_of(&Adjustments { exposure: -777, highlights: -777, shadows: -777, contrast: -777, brightness: -777, black_point: -777, saturation: -777, vibrance: -777, warmth: -777, tint: -777, sharpness: -777, definition: -777, noise_reduction: -777, vignette: -777 }));
+        r.f.shot();
+        r.take_log();
+        r.press(Key::LeftArrow);
+        assert_eq!(r.adj(name), *min, "{name}: the same below the range");
+        r.take_log();
+    }
+    // the glue's read-back clamps like the engine does
+    assert_eq!(adjustments_of(&Adj { exposure: 500, sharpness: -20, ..Default::default() }), Adjustments { exposure: 100, ..Default::default() });
+    // and the page shows the ranges: the first ten rows signed, the last four from 0
+    r.reveal(0);
+    r.click_slider(EXPOSURE, 1.0);
+    assert_eq!(r.f.ui.invoke_ed_adj_row_value_text(EXPOSURE as i32).as_str(), "+100");
+    r.click_slider(EXPOSURE, 0.0);
+    assert_eq!(r.f.ui.invoke_ed_adj_row_value_text(EXPOSURE as i32).as_str(), "-100");
+    r.click_slider(SHARPNESS, 1.0);
+    assert_eq!(r.f.ui.invoke_ed_adj_row_value_text(SHARPNESS as i32).as_str(), "100");
+}
+
+#[test]
+fn double_click_resets_one_slider() {
+    let r = clip_rig();
+    r.put("exposure", 40);
+    r.put("tint", -20);
+    r.put("sharpness", 15);
+    r.take_log();
+    // on the slider (the first click moves the value, the second one resets): ends at 0 with one reset
+    let (x, y) = r.slider_pos(EXPOSURE, 0.9);
+    r.double_click(x, y);
+    assert_eq!(r.adj("exposure"), 0);
+    assert_eq!(r.take_log().iter().filter(|l| l.as_str() == "reset exposure").count(), 1);
+    assert_eq!((r.adj("tint"), r.adj("sharpness")), (-20, 15), "the other sliders stay");
+    // on the number: only the reset
+    r.reveal(TINT);
+    let p = r.f.ui.invoke_ed_adj_value_at(TINT as i32);
+    r.double_click(p.x, p.y);
+    assert_eq!(r.take_log(), ["reset tint"]);
+    assert_eq!((r.adj("tint"), r.adj("sharpness")), (0, 15));
+    // a single click on the number changes nothing
+    r.reveal(SHARPNESS);
+    let p = r.f.ui.invoke_ed_adj_value_at(SHARPNESS as i32);
+    click(&r.f.win, p.x, p.y);
+    r.f.shot();
+    assert!(r.take_log().is_empty());
+    assert_eq!(r.adj("sharpness"), 15);
+    r.double_click(p.x, p.y);
+    assert_eq!((r.take_log(), r.adj("sharpness")), (vec!["reset sharpness".to_string()], 0));
+    // an unchanged slider has nothing to reset: no callback
+    let (x, y) = r.slider_pos(HIGHLIGHTS, 0.5);
+    r.double_click(x, y);
+    let p = r.f.ui.invoke_ed_adj_value_at(HIGHLIGHTS as i32);
+    r.double_click(p.x, p.y);
+    assert!(r.take_log().is_empty());
+    // the page followed the session
+    assert_eq!(r.f.ui.invoke_ed_adj_row_value_text(EXPOSURE as i32).as_str(), "0");
+}
+
+#[test]
+fn section_and_all_reset() {
+    let r = clip_rig();
+    let busy = |r: &Rig| {
+        r.put_all(30);
+        r.take_log();
+    };
+    busy(&r);
+    r.click_button(|ui| ui.get_ed_adj_light_reset_at());
+    assert_eq!(r.take_log(), ["reset light"]);
+    let a = r.adj_all();
+    assert_eq!((a.exposure, a.highlights, a.shadows, a.contrast, a.brightness, a.black_point), (0, 0, 0, 0, 0, 0));
+    assert_eq!((a.saturation, a.tint, a.sharpness, a.vignette), (30, 30, 30, 30));
+    r.click_button(|ui| ui.get_ed_adj_color_reset_at());
+    assert_eq!(r.take_log(), ["reset color"]);
+    let a = r.adj_all();
+    assert_eq!((a.saturation, a.vibrance, a.warmth, a.tint, a.sharpness, a.definition, a.noise_reduction, a.vignette), (0, 0, 0, 0, 30, 30, 30, 30));
+    r.click_button(|ui| ui.get_ed_adj_detail_reset_at());
+    assert_eq!(r.take_log(), ["reset detail"]);
+    assert_eq!(r.adj_all(), Adjustments::default());
+    // all at once
+    busy(&r);
+    r.click_button(|ui| ui.get_ed_adj_reset_all_at());
+    assert_eq!(r.take_log(), ["reset all"]);
+    assert_eq!(r.adj_all(), Adjustments::default());
+    // the page shows it
+    for i in 0..14 {
+        assert_eq!(r.f.ui.invoke_ed_adj_row_value_text(i).as_str(), "0");
+    }
+    assert_eq!(r.f.ui.get_adjust().exposure, 0);
+}
+
+#[test]
+fn reset_all_disabled_when_neutral() {
+    let r = clip_rig();
+    r.f.shot();
+    let ui = &r.f.ui;
+    assert!(!ui.get_ed_adj_reset_all_enabled());
+    assert!(!ui.get_ed_adj_light_reset_enabled() && !ui.get_ed_adj_color_reset_enabled() && !ui.get_ed_adj_detail_reset_enabled());
+    r.click_button(|ui| ui.get_ed_adj_reset_all_at());
+    r.click_button(|ui| ui.get_ed_adj_light_reset_at());
+    assert!(r.take_log().is_empty(), "a disabled button does nothing");
+    // a slider in one section enables Reset all and that section only
+    r.put("tint", 5);
+    let ui = &r.f.ui;
+    assert!(ui.get_ed_adj_reset_all_enabled());
+    assert!((ui.get_ed_adj_color_reset_enabled(), ui.get_ed_adj_light_reset_enabled(), ui.get_ed_adj_detail_reset_enabled()) == (true, false, false));
+    r.click_button(|ui| ui.get_ed_adj_detail_reset_at());
+    assert!(r.take_log().is_empty(), "the neutral section's reset is disabled");
+    r.click_button(|ui| ui.get_ed_adj_reset_all_at());
+    assert_eq!(r.take_log(), ["reset all"]);
+    assert!(!r.f.ui.get_ed_adj_reset_all_enabled(), "neutral again");
+    // every slider counts, not only the first of a section
+    for (name, ..) in ADJ_FIELDS {
+        r.put(name, 1);
+        assert!(r.f.ui.get_ed_adj_reset_all_enabled(), "{name}");
+        r.put(name, 0);
+        assert!(!r.f.ui.get_ed_adj_reset_all_enabled(), "{name}");
+    }
+}
+
+#[test]
+fn adjust_changed_emits_once_per_user_change_and_not_for_programmatic_updates() {
+    let r = clip_rig();
+    // a click: one
+    r.click_slider(EXPOSURE, 0.75);
+    assert_eq!(r.take_log(), ["adjust-changed"]);
+    assert_eq!(r.adj("exposure"), 50);
+    // the same spot again: the value does not change, nothing is announced
+    r.click_slider(EXPOSURE, 0.75);
+    assert!(r.take_log().is_empty());
+    // a drag: one per new value, none for a move that stays on the value, none at the release
+    let (x, y) = r.slider_pos(HIGHLIGHTS, 0.25);
+    let at = |x: f32| slint::LogicalPosition::new(x, y);
+    r.f.win.dispatch_event(WindowEvent::PointerMoved { position: at(x) });
+    r.f.win.dispatch_event(WindowEvent::PointerPressed { position: at(x), button: PointerEventButton::Left });
+    assert_eq!(r.take_log().len(), 1, "the press");
+    let (x2, _) = r.slider_pos(HIGHLIGHTS, 0.5);
+    r.f.win.dispatch_event(WindowEvent::PointerMoved { position: at(x2) });
+    r.f.win.dispatch_event(WindowEvent::PointerMoved { position: at(x2) });
+    assert_eq!(r.take_log().len(), 1, "a move to a new value, then a move that stays");
+    r.f.win.dispatch_event(WindowEvent::PointerReleased { position: at(x2), button: PointerEventButton::Left });
+    r.f.shot();
+    assert!(r.take_log().is_empty(), "the release adds nothing");
+    // each key press: one
+    r.press(Key::RightArrow);
+    r.press(Key::RightArrow);
+    assert_eq!(r.take_log(), ["adjust-changed", "adjust-changed"]);
+    // pushed values: none, however often and whatever they are
+    r.f.ui.set_adjust(Adj { exposure: 10, tint: -30, vignette: 70, ..Default::default() });
+    r.f.shot();
+    r.f.ui.set_adjust(Adj { exposure: -10, ..Default::default() });
+    r.f.shot();
+    r.f.ui.set_exporting(true);
+    r.f.ui.set_exporting(false);
+    r.f.shot();
+    assert!(r.take_log().is_empty(), "{:?}", r.log());
+    // and the slider follows what was pushed
+    assert_eq!(r.f.ui.invoke_ed_adj_row_value_text(EXPOSURE as i32).as_str(), "-10");
+    // a reset is one `reset-adjust` and no `adjust-changed`
+    r.put("vignette", 70);
+    r.take_log();
+    r.click_button(|ui| ui.get_ed_adj_reset_all_at());
+    assert_eq!(r.take_log(), ["reset all"]);
+    r.put("tint", 9);
+    r.take_log();
+    r.reveal(TINT);
+    let p = r.f.ui.invoke_ed_adj_value_at(TINT as i32);
+    r.double_click(p.x, p.y);
+    assert_eq!(r.take_log(), ["reset tint"]);
+    // the keyboard reset too
+    r.put("shadows", 4);
+    r.click_slider(2, 0.5); // focus it (the click lands on 0: that is one change)
+    r.take_log();
+    r.put("shadows", 4);
+    r.press("0");
+    assert_eq!(r.take_log(), ["reset shadows"]);
+}
+
+#[test]
+fn sliders_locked_while_exporting() {
+    let r = clip_rig();
+    r.put("exposure", 40);
+    r.put("sharpness", 10);
+    r.click_slider(BLACK_POINT, 0.5); // focus a slider (no change: it is at 0), then lock
+    r.take_log();
+    assert!(r.f.ui.invoke_ed_adj_row_focused(BLACK_POINT as i32));
+    let before = r.adj_all();
+    r.f.ui.set_exporting(true);
+    r.f.shot();
+    // keys: nothing, with and without Shift
+    for k in [Key::RightArrow, Key::LeftArrow, Key::UpArrow, Key::DownArrow, Key::Home, Key::End] {
+        r.press(k);
+    }
+    r.press("0");
+    r.shift(true);
+    r.press(Key::RightArrow);
+    r.shift(false);
+    // pointer: a click, a drag, a double click on a slider and on a number
+    for i in [EXPOSURE, BLACK_POINT, SHARPNESS, VIGNETTE] {
+        r.click_slider(i, 0.9);
+        let (x, y) = r.slider_pos(i, 0.2);
+        let at = |x: f32| slint::LogicalPosition::new(x, y);
+        r.f.win.dispatch_event(WindowEvent::PointerMoved { position: at(x) });
+        r.f.win.dispatch_event(WindowEvent::PointerPressed { position: at(x), button: PointerEventButton::Left });
+        r.f.win.dispatch_event(WindowEvent::PointerMoved { position: at(x + 40.0) });
+        r.f.win.dispatch_event(WindowEvent::PointerReleased { position: at(x + 40.0), button: PointerEventButton::Left });
+        r.f.shot();
+        let (x, y) = r.slider_pos(i, 0.7);
+        r.double_click(x, y);
+        let p = r.f.ui.invoke_ed_adj_value_at(i as i32);
+        r.double_click(p.x, p.y);
+    }
+    // the resets
+    assert!(!r.f.ui.get_ed_adj_reset_all_enabled(), "Reset all is locked too, although there is something to reset");
+    assert!(!r.f.ui.get_ed_adj_light_reset_enabled() && !r.f.ui.get_ed_adj_detail_reset_enabled());
+    r.click_button(|ui| ui.get_ed_adj_reset_all_at());
+    r.click_button(|ui| ui.get_ed_adj_light_reset_at());
+    r.click_button(|ui| ui.get_ed_adj_detail_reset_at());
+    assert!(r.log().is_empty(), "something reached the session while exporting: {:?}", r.log());
+    assert_eq!(r.adj_all(), before);
+    assert_eq!(r.f.ui.get_adjust().exposure, 40);
+    // the editor's other controls still work while exporting (only the sliders are locked)
+    // and unlocking brings everything back
+    r.f.ui.set_exporting(false);
+    r.f.shot();
+    assert!(r.f.ui.get_ed_adj_reset_all_enabled());
+    r.click_slider(EXPOSURE, 1.0);
+    assert_eq!((r.take_log(), r.adj("exposure")), (vec!["adjust-changed".to_string()], 100));
+}
+
+#[test]
+fn keyboard_steps() {
+    let r = clip_rig();
+    r.click_slider(HIGHLIGHTS, 0.5); // focus; it is at 0 already
+    assert!(r.f.ui.invoke_ed_adj_row_focused(HIGHLIGHTS as i32));
+    assert!(r.take_log().is_empty());
+    let step = |k: Key, want: i32| {
+        r.press(k);
+        assert_eq!(r.adj("highlights"), want);
+        assert_eq!(r.f.ui.invoke_ed_adj_row_value_text(HIGHLIGHTS as i32).as_str(), if want > 0 { format!("+{want}") } else { want.to_string() });
+    };
+    step(Key::RightArrow, 1);
+    step(Key::RightArrow, 2);
+    step(Key::LeftArrow, 1);
+    step(Key::UpArrow, 2);
+    step(Key::DownArrow, 1);
+    r.shift(true);
+    step(Key::RightArrow, 11);
+    step(Key::RightArrow, 21);
+    step(Key::LeftArrow, 11);
+    step(Key::DownArrow, 1);
+    step(Key::LeftArrow, -9);
+    r.shift(false);
+    step(Key::LeftArrow, -10);
+    step(Key::Home, -100);
+    step(Key::End, 100);
+    r.shift(true);
+    step(Key::LeftArrow, 90);
+    r.shift(false);
+    assert_eq!(r.take_log().len(), 14, "one adjust-changed per key");
+    // `0` resets (one reset-adjust); at 0 already it does nothing
+    r.press("0");
+    assert_eq!((r.take_log(), r.adj("highlights")), (vec!["reset highlights".to_string()], 0));
+    r.press("0");
+    r.press("x");
+    r.press(Key::Return);
+    assert!(r.take_log().is_empty());
+    // a 0..100 slider: arrows from the minimum, Shift from near the top
+    r.click_slider(SHARPNESS, 0.0);
+    r.take_log();
+    r.press(Key::LeftArrow);
+    assert_eq!((r.adj("sharpness"), r.take_log().len()), (0, 0));
+    r.press(Key::RightArrow);
+    assert_eq!(r.adj("sharpness"), 1);
+    r.shift(true);
+    r.press(Key::RightArrow);
+    r.shift(false);
+    assert_eq!(r.adj("sharpness"), 11);
+    assert_eq!(r.f.ui.invoke_ed_adj_row_value_text(SHARPNESS as i32).as_str(), "11", "no plus sign on a 0..100 slider");
+    r.press(Key::End);
+    r.shift(true);
+    r.press(Key::RightArrow);
+    r.shift(false);
+    assert_eq!(r.adj("sharpness"), 100);
+    // the keys go to the focused slider only
+    assert_eq!(r.adj("highlights"), 0);
+    r.take_log();
+}
+
+#[test]
+fn panel_scrolls_and_nothing_clips_at_720x520_and_640x480() {
+    for (w, h) in [(720, 520), (640, 480)] {
+        let r = Rig::new(true, w, h, &[("C:/v/a.mp4", 10.0)]);
+        r.f.shot();
+        let ui = &r.f.ui;
+        let (top, bottom, right) = (ui.get_ed_adj_view_top(), ui.get_ed_adj_view_bottom(), ui.get_ed_adj_view_right());
+        let (content, visible) = (ui.get_ed_adj_content_height(), bottom - top);
+        assert!(content > visible + 100.0, "{w}x{h}: {content} px of controls in {visible} px: the column must scroll");
+        assert!(right <= w as f32 && bottom <= h as f32, "{w}x{h}: the column ends inside the window");
+        // not wider than the column, whatever the row
+        for i in 0..14 {
+            let (tl, br) = (ui.invoke_ed_adj_row_tl(i), ui.invoke_ed_adj_row_br(i));
+            assert!(tl.x >= 0.0 && br.x <= right + 0.5 && br.x - tl.x > 100.0, "{w}x{h}: row {i} spans {}..{} in a column ending at {right}", tl.x, br.x);
+        }
+        // the first row is inside at the start
+        let tl = ui.invoke_ed_adj_row_tl(0);
+        assert!(tl.y >= top && ui.invoke_ed_adj_row_br(0).y <= bottom, "{w}x{h}: first row inside");
+        // every row can be scrolled into view and used there
+        for i in 0..14 {
+            r.reveal(i);
+            let ui = &r.f.ui;
+            let (tl, br) = (ui.invoke_ed_adj_row_tl(i as i32), ui.invoke_ed_adj_row_br(i as i32));
+            assert!(tl.y >= top - 0.5 && br.y <= bottom + 0.5, "{w}x{h}: row {i} at {}..{} outside {top}..{bottom}", tl.y, br.y);
+            r.click_slider(i, 1.0);
+            assert_eq!(r.adj(ADJ_FIELDS[i].0), ADJ_FIELDS[i].3, "{w}x{h}: row {i} cannot be used where it was scrolled to");
+        }
+        // the end of the content can be reached: the last row, and the cards below it
+        r.scroll_to_end();
+        let ui = &r.f.ui;
+        assert!((ui.get_ed_adj_scroll_y() + (content - visible)).abs() < 1.0, "{w}x{h}: scrolled to {} of {}", ui.get_ed_adj_scroll_y(), content - visible);
+        assert!(ui.invoke_ed_adj_row_br(13).y <= bottom && ui.get_ed_adj_card_br().y <= bottom + 0.5, "{w}x{h}: the panel's end is reachable");
+        // and back
+        ui.set_ed_adj_scroll_y(0.0);
+        r.f.shot();
+        assert!(r.f.ui.invoke_ed_adj_row_tl(0).y >= top);
+    }
+}
+
+#[test]
+fn sections_fold_and_unfold() {
+    let r = clip_rig();
+    r.f.shot();
+    let full = r.f.ui.get_ed_adj_content_height();
+    r.click_slider(EXPOSURE, 0.6); // focus it (exposure 20)
+    r.take_log();
+    assert_eq!(r.adj("exposure"), 20);
+    // fold Light: the content shrinks by its rows, no callback, the session is untouched
+    r.click_button(|ui| ui.get_ed_adj_light_toggle_at());
+    let folded = r.f.ui.get_ed_adj_content_height();
+    assert!(full - folded > 6.0 * 36.0, "{full} -> {folded}");
+    assert!(r.take_log().is_empty());
+    assert_eq!(r.adj("exposure"), 20);
+    // a slider that had the focus when its section folded does not answer keys any more
+    r.press(Key::RightArrow);
+    r.press("0");
+    assert_eq!(r.adj("exposure"), 20);
+    assert!(r.take_log().is_empty(), "{:?}", r.log());
+    // its values survive and its reset works folded
+    r.click_button(|ui| ui.get_ed_adj_light_reset_at());
+    assert_eq!((r.take_log(), r.adj("exposure")), (vec!["reset light".to_string()], 0));
+    // the other sections fold independently; the header unfolds too
+    r.click_button(|ui| ui.get_ed_adj_color_toggle_at());
+    let both = r.f.ui.get_ed_adj_content_height();
+    assert!(both < folded - 4.0 * 36.0, "{full} -> {folded} -> {both}");
+    r.click_button(|ui| ui.get_ed_adj_light_toggle_at());
+    r.click_button(|ui| ui.get_ed_adj_color_toggle_at());
+    assert!((r.f.ui.get_ed_adj_content_height() - full).abs() < 0.5, "unfolded again");
+    assert!(r.take_log().is_empty());
+}
+
+#[test]
+fn render_adjust_panel_light_dark() {
+    for (name, light) in [("light", true), ("dark", false)] {
+        for (w, h, suffix) in [(W, H, ""), (640, 480, "-640x480")] {
+            let r = Rig::new(light, w, h, &[("C:/Videos/2026-10-24 03-31-12.mp4", 12.5)]);
+            for (field, v) in [("exposure", 35), ("contrast", -20), ("brightness", 10), ("highlights", -60), ("saturation", 40), ("warmth", -30), ("sharpness", 25), ("vignette", 60)] {
+                r.put(field, v);
+            }
+            let top = r.f.shot();
+            assert_eq!(r.f.ui.get_ed_adj_scroll_y(), 0.0);
+            top.save_png(&format!("editor-adjust{suffix}-{name}"));
+            // scrolled to the end: the last rows and the cards below them
+            r.scroll_to_end();
+            let end = r.f.shot();
+            end.save_png(&format!("editor-adjust-end{suffix}-{name}"));
+            assert!(luma_mean(&top) != luma_mean(&end), "scrolling changed nothing");
+        }
     }
 }

@@ -1,0 +1,68 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Slider } from "slider.slint";
+
+// One adjustment: its label and number on the first line, the slider under them. A double click on the slider or the
+// number asks for a reset to 0. `changed` / `reset` only say what the user did; the owner keeps `value`.
+export component SliderRow inherits Rectangle {
+    in property <string> label;
+    in property <int> value;
+    in property <int> minimum: -100;
+    in property <int> maximum: 100;
+    // false: pointer, keys and double click do nothing
+    in property <bool> enabled: true;
+    callback changed(int);
+    callback reset();
+
+    height: 40px;
+    // test hooks: window coordinates of the slider at `r` (0..1 of its range), the number's centre, the row's box
+    public pure function slider-at(r: float) -> Pt {
+        return { x: slider.x-at(r), y: slider.absolute-position.y + slider.height / 2 };
+    }
+    out property <Pt> value-at: { x: number.absolute-position.x + number.width / 2, y: number.absolute-position.y + number.height / 2 };
+    out property <Pt> tl: { x: root.absolute-position.x, y: root.absolute-position.y };
+    out property <Pt> br: { x: root.absolute-position.x + root.width, y: root.absolute-position.y + root.height };
+    out property <bool> focused: slider.has-focus;
+    out property <string> value-text: number.text;
+
+    VerticalLayout {
+        spacing: 2px;
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                vertical-alignment: center;
+                text: root.label;
+                font-size: Tokens.typography-label-size;
+                color: Tokens.color-foreground;
+                overflow: elide;
+            }
+            Rectangle {
+                width: 32px;
+                number := Text {
+                    width: parent.width;
+                    height: parent.height;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    text: (root.minimum < 0 && root.value > 0 ? "+" : "") + root.value;
+                    font-size: Tokens.typography-body-sm-size;
+                    font-weight: root.value != 0 ? Tokens.typography-weight-semibold : Tokens.typography-weight-medium;
+                    color: root.value != 0 ? Tokens.color-foreground : Tokens.color-muted-foreground;
+                }
+                TouchArea {
+                    enabled: root.enabled;
+                    double-clicked => { if (root.enabled && root.value != 0) { root.reset(); } }
+                }
+            }
+        }
+        slider := Slider {
+            value: root.value;
+            minimum: root.minimum;
+            maximum: root.maximum;
+            enabled: root.enabled;
+            changed(v) => { root.changed(v); }
+            reset => { root.reset(); }
+        }
+    }
+}

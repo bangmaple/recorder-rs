@@ -1,0 +1,221 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Icons } from "../icons.slint";
+import { Pt } from "../pt.slint";
+import { Button, ButtonVariant, ButtonSize } from "../components/button.slint";
+import { SliderRow } from "../components/slider-row.slint";
+import { AccordionSection } from "../components/accordion-section.slint";
+
+// The 14 adjustments, field for field the engine's `Adjustments` (src/editor/adjust.rs): -100..100 except sharpness,
+// definition, noise reduction and vignette (0..100).
+export struct Adj {
+    exposure: int,
+    highlights: int,
+    shadows: int,
+    contrast: int,
+    brightness: int,
+    black-point: int,
+    saturation: int,
+    vibrance: int,
+    warmth: int,
+    tint: int,
+    sharpness: int,
+    definition: int,
+    noise-reduction: int,
+    vignette: int,
+}
+
+// The Adjustments card: three folding sections of sliders and a "Reset all". The owner keeps `adjust` (Rust pushes the
+// session's values into it; nothing here calls `adjust-changed` for that). A change made by the user is stored in
+// `adjust` first and then announced once with `adjust-changed()`; a reset is only announced with `reset-adjust(name)`
+// (`"all"`, a section id `"light"` / `"color"` / `"detail"`, or a slider's name) and the owner answers by pushing the
+// new `adjust`. The card does not scroll itself: it takes the height its rows need.
+export component AdjustPanel inherits Rectangle {
+    in-out property <Adj> adjust;
+    // while true every control is locked (an export is running)
+    in property <bool> exporting: false;
+    callback adjust-changed();
+    callback reset-adjust(string);
+
+    property <bool> light-neutral: root.adjust.exposure == 0 && root.adjust.highlights == 0 && root.adjust.shadows == 0 && root.adjust.contrast == 0 && root.adjust.brightness == 0 && root.adjust.black-point == 0;
+    property <bool> color-neutral: root.adjust.saturation == 0 && root.adjust.vibrance == 0 && root.adjust.warmth == 0 && root.adjust.tint == 0;
+    property <bool> detail-neutral: root.adjust.sharpness == 0 && root.adjust.definition == 0 && root.adjust.noise-reduction == 0 && root.adjust.vignette == 0;
+    out property <bool> all-neutral: root.light-neutral && root.color-neutral && root.detail-neutral;
+
+    // test hooks (tests/ui_editor.rs); nothing in the app reads them. Rows are numbered in panel order, 0..13.
+    out property <Pt> reset-all-at: { x: reset-all.absolute-position.x + reset-all.width / 2, y: reset-all.absolute-position.y + reset-all.height / 2 };
+    out property <bool> reset-all-enabled: reset-all.enabled;
+    out property <Pt> light-reset-at: light.reset-at;
+    out property <Pt> color-reset-at: color.reset-at;
+    out property <Pt> detail-reset-at: detail.reset-at;
+    out property <Pt> light-toggle-at: light.toggle-at;
+    out property <Pt> color-toggle-at: color.toggle-at;
+    out property <Pt> detail-toggle-at: detail.toggle-at;
+    out property <bool> light-reset-enabled: light.reset-button-enabled;
+    out property <bool> color-reset-enabled: color.reset-button-enabled;
+    out property <bool> detail-reset-enabled: detail.reset-button-enabled;
+    out property <Pt> card-br: { x: root.absolute-position.x + root.width, y: root.absolute-position.y + root.height };
+    public pure function slider-at(i: int, r: float) -> Pt {
+        return i == 0 ? r0.slider-at(r) : i == 1 ? r1.slider-at(r) : i == 2 ? r2.slider-at(r) : i == 3 ? r3.slider-at(r) : i == 4 ? r4.slider-at(r) : i == 5 ? r5.slider-at(r) : i == 6 ? r6.slider-at(r) : i == 7 ? r7.slider-at(r) : i == 8 ? r8.slider-at(r) : i == 9 ? r9.slider-at(r) : i == 10 ? r10.slider-at(r) : i == 11 ? r11.slider-at(r) : i == 12 ? r12.slider-at(r) : r13.slider-at(r);
+    }
+    public pure function value-at(i: int) -> Pt {
+        return i == 0 ? r0.value-at : i == 1 ? r1.value-at : i == 2 ? r2.value-at : i == 3 ? r3.value-at : i == 4 ? r4.value-at : i == 5 ? r5.value-at : i == 6 ? r6.value-at : i == 7 ? r7.value-at : i == 8 ? r8.value-at : i == 9 ? r9.value-at : i == 10 ? r10.value-at : i == 11 ? r11.value-at : i == 12 ? r12.value-at : r13.value-at;
+    }
+    public pure function row-tl(i: int) -> Pt {
+        return i == 0 ? r0.tl : i == 1 ? r1.tl : i == 2 ? r2.tl : i == 3 ? r3.tl : i == 4 ? r4.tl : i == 5 ? r5.tl : i == 6 ? r6.tl : i == 7 ? r7.tl : i == 8 ? r8.tl : i == 9 ? r9.tl : i == 10 ? r10.tl : i == 11 ? r11.tl : i == 12 ? r12.tl : r13.tl;
+    }
+    public pure function row-br(i: int) -> Pt {
+        return i == 0 ? r0.br : i == 1 ? r1.br : i == 2 ? r2.br : i == 3 ? r3.br : i == 4 ? r4.br : i == 5 ? r5.br : i == 6 ? r6.br : i == 7 ? r7.br : i == 8 ? r8.br : i == 9 ? r9.br : i == 10 ? r10.br : i == 11 ? r11.br : i == 12 ? r12.br : r13.br;
+    }
+    public pure function row-value-text(i: int) -> string {
+        return i == 0 ? r0.value-text : i == 1 ? r1.value-text : i == 2 ? r2.value-text : i == 3 ? r3.value-text : i == 4 ? r4.value-text : i == 5 ? r5.value-text : i == 6 ? r6.value-text : i == 7 ? r7.value-text : i == 8 ? r8.value-text : i == 9 ? r9.value-text : i == 10 ? r10.value-text : i == 11 ? r11.value-text : i == 12 ? r12.value-text : r13.value-text;
+    }
+    public pure function row-focused(i: int) -> bool {
+        return i == 0 ? r0.focused : i == 1 ? r1.focused : i == 2 ? r2.focused : i == 3 ? r3.focused : i == 4 ? r4.focused : i == 5 ? r5.focused : i == 6 ? r6.focused : i == 7 ? r7.focused : i == 8 ? r8.focused : i == 9 ? r9.focused : i == 10 ? r10.focused : i == 11 ? r11.focused : i == 12 ? r12.focused : r13.focused;
+    }
+
+    background: Tokens.color-card;
+    border-width: 1px;
+    border-color: Tokens.color-border-hairline;
+    border-radius: Tokens.radius-lg;
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        Text {
+            text: "Adjustments";
+            font-size: Tokens.typography-body-size;
+            font-weight: Tokens.typography-weight-semibold;
+            color: Tokens.color-foreground;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            alignment: start;
+            reset-all := Button {
+                variant: ButtonVariant.outline;
+                size: ButtonSize.sm;
+                height: 28px;
+                icon: Icons.rotate-ccw;
+                text: "Reset all";
+                enabled: !root.all-neutral && !root.exporting;
+                clicked => { root.reset-adjust("all"); }
+            }
+        }
+        light := AccordionSection {
+            title: "Light";
+            reset-enabled: !root.light-neutral && !root.exporting;
+            reset => { root.reset-adjust("light"); }
+            r0 := SliderRow {
+                label: "Exposure";
+                value: root.adjust.exposure;
+                enabled: !root.exporting;
+                changed(v) => { root.adjust.exposure = v; root.adjust-changed(); }
+                reset => { root.reset-adjust("exposure"); }
+            }
+            r1 := SliderRow {
+                label: "Highlights";
+                value: root.adjust.highlights;
+                enabled: !root.exporting;
+                changed(v) => { root.adjust.highlights = v; root.adjust-changed(); }
+                reset => { root.reset-adjust("highlights"); }
+            }
+            r2 := SliderRow {
+                label: "Shadows";
+                value: root.adjust.shadows;
+                enabled: !root.exporting;
+                changed(v) => { root.adjust.shadows = v; root.adjust-changed(); }
+                reset => { root.reset-adjust("shadows"); }
+            }
+            r3 := SliderRow {
+                label: "Contrast";
+                value: root.adjust.contrast;
+                enabled: !root.exporting;
+                changed(v) => { root.adjust.contrast = v; root.adjust-changed(); }
+                reset => { root.reset-adjust("contrast"); }
+            }
+            r4 := SliderRow {
+                label: "Brightness";
+                value: root.adjust.brightness;
+                enabled: !root.exporting;
+                changed(v) => { root.adjust.brightness = v; root.adjust-changed(); }
+                reset => { root.reset-adjust("brightness"); }
+            }
+            r5 := SliderRow {
+                label: "Black point";
+                value: root.adjust.black-point;
+                enabled: !root.exporting;
+                changed(v) => { root.adjust.black-point = v; root.adjust-changed(); }
+                reset => { root.reset-adjust("black-point"); }
+            }
+        }
+        color := AccordionSection {
+            title: "Color";
+            reset-enabled: !root.color-neutral && !root.exporting;
+            reset => { root.reset-adjust("color"); }
+            r6 := SliderRow {
+                label: "Saturation";
+                value: root.adjust.saturation;
+                enabled: !root.exporting;
+                changed(v) => { root.adjust.saturation = v; root.adjust-changed(); }
+                reset => { root.reset-adjust("saturation"); }
+            }
+            r7 := SliderRow {
+                label: "Vibrance";
+                value: root.adjust.vibrance;
+                enabled: !root.exporting;
+                changed(v) => { root.adjust.vibrance = v; root.adjust-changed(); }
+                reset => { root.reset-adjust("vibrance"); }
+            }
+            r8 := SliderRow {
+                label: "Warmth";
+                value: root.adjust.warmth;
+                enabled: !root.exporting;
+                changed(v) => { root.adjust.warmth = v; root.adjust-changed(); }
+                reset => { root.reset-adjust("warmth"); }
+            }
+            r9 := SliderRow {
+                label: "Tint";
+                value: root.adjust.tint;
+                enabled: !root.exporting;
+                changed(v) => { root.adjust.tint = v; root.adjust-changed(); }
+                reset => { root.reset-adjust("tint"); }
+            }
+        }
+        detail := AccordionSection {
+            title: "Detail";
+            reset-enabled: !root.detail-neutral && !root.exporting;
+            reset => { root.reset-adjust("detail"); }
+            r10 := SliderRow {
+                label: "Sharpness";
+                minimum: 0;
+                value: root.adjust.sharpness;
+                enabled: !root.exporting;
+                changed(v) => { root.adjust.sharpness = v; root.adjust-changed(); }
+                reset => { root.reset-adjust("sharpness"); }
+            }
+            r11 := SliderRow {
+                label: "Definition";
+                minimum: 0;
+                value: root.adjust.definition;
+                enabled: !root.exporting;
+                changed(v) => { root.adjust.definition = v; root.adjust-changed(); }
+                reset => { root.reset-adjust("definition"); }
+            }
+            r12 := SliderRow {
+                label: "Noise reduction";
+                minimum: 0;
+                value: root.adjust.noise-reduction;
+                enabled: !root.exporting;
+                changed(v) => { root.adjust.noise-reduction = v; root.adjust-changed(); }
+                reset => { root.reset-adjust("noise-reduction"); }
+            }
+            r13 := SliderRow {
+                label: "Vignette";
+                minimum: 0;
+                value: root.adjust.vignette;
+                enabled: !root.exporting;
+                changed(v) => { root.adjust.vignette = v; root.adjust-changed(); }
+                reset => { root.reset-adjust("vignette"); }
+            }
+        }
+    }
+}

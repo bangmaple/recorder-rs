@@ -6,8 +6,10 @@ import { NotYet } from "../components/not-yet.slint";
 import { Timeline, TimelineSeg } from "../components/timeline.slint";
 import { ClipStrip, ClipRow } from "../components/clip-strip.slint";
 import { PreviewPane } from "../components/preview-pane.slint";
+import { AdjustPanel, Adj } from "editor-adjust.slint";
+import { ScrollView } from "std-widgets.slint";
 
-// Stand-in for a panel that a later step fills (adjustments, output, subtitles).
+// Stand-in for a panel that a later step fills (output, subtitles).
 component PlaceholderCard inherits Rectangle {
     in property <string> title;
     height: 72px;
@@ -26,7 +28,7 @@ component PlaceholderCard inherits Rectangle {
 }
 
 // The Editor page. Left: preview, time readout, timeline, Split / Remove part / Undo cuts, the clip strip.
-// Right: panels that later steps fill. Bottom: the export row (a later step). Without a session
+// Right: the Adjustments panel, then panels that later steps fill; the column scrolls. Bottom: the export row (a later step). Without a session
 // (`editor-open` false) the page shows an empty state instead.
 export component EditorPage inherits Rectangle {
     in property <bool> editor-open;
@@ -42,6 +44,11 @@ export component EditorPage inherits Rectangle {
     in property <string> preview-note;
     in-out property <bool> compare-original;
     in-out property <bool> scrubbing;
+    in-out property <Adj> adjust;
+    // true while an export runs: the adjustment controls are locked (the export step drives it; false until then)
+    in property <bool> exporting: false;
+    callback adjust-changed();
+    callback reset-adjust(string);
     callback scrub-end();
     callback compare-changed(bool);
     callback add-clips();
@@ -102,7 +109,31 @@ export component EditorPage inherits Rectangle {
     out property <string> undo-text: undo-btn.text;
     // right edge of the Undo button: the three buttons must end inside the left column
     out property <length> controls-right: undo-btn.absolute-position.x + undo-btn.width;
-    out property <Pt> adjust-card-at: { x: ph-adjust.absolute-position.x + ph-adjust.width / 2, y: ph-adjust.absolute-position.y + ph-adjust.height / 2 };
+    out property <Pt> output-card-at: { x: ph-output.absolute-position.x + ph-output.width / 2, y: ph-output.absolute-position.y + ph-output.height / 2 };
+    // the Adjustments panel and the scrolling column around it
+    out property <Pt> adj-reset-all-at: adjust-panel.reset-all-at;
+    out property <bool> adj-reset-all-enabled: adjust-panel.reset-all-enabled;
+    out property <Pt> adj-light-reset-at: adjust-panel.light-reset-at;
+    out property <Pt> adj-color-reset-at: adjust-panel.color-reset-at;
+    out property <Pt> adj-detail-reset-at: adjust-panel.detail-reset-at;
+    out property <Pt> adj-light-toggle-at: adjust-panel.light-toggle-at;
+    out property <Pt> adj-color-toggle-at: adjust-panel.color-toggle-at;
+    out property <Pt> adj-detail-toggle-at: adjust-panel.detail-toggle-at;
+    out property <bool> adj-light-reset-enabled: adjust-panel.light-reset-enabled;
+    out property <bool> adj-color-reset-enabled: adjust-panel.color-reset-enabled;
+    out property <bool> adj-detail-reset-enabled: adjust-panel.detail-reset-enabled;
+    out property <Pt> adj-card-br: adjust-panel.card-br;
+    out property <length> adj-view-top: right-sv.absolute-position.y;
+    out property <length> adj-view-bottom: right-sv.absolute-position.y + right-sv.visible-height;
+    out property <length> adj-view-right: right-sv.absolute-position.x + right-sv.visible-width;
+    out property <length> adj-content-height: right-sv.content-height;
+    in-out property <length> adj-scroll-y <=> right-sv.content-y;
+    public pure function adj-slider-at(i: int, r: float) -> Pt { return adjust-panel.slider-at(i, r); }
+    public pure function adj-value-at(i: int) -> Pt { return adjust-panel.value-at(i); }
+    public pure function adj-row-tl(i: int) -> Pt { return adjust-panel.row-tl(i); }
+    public pure function adj-row-br(i: int) -> Pt { return adjust-panel.row-br(i); }
+    public pure function adj-row-value-text(i: int) -> string { return adjust-panel.row-value-text(i); }
+    public pure function adj-row-focused(i: int) -> bool { return adjust-panel.row-focused(i); }
     out property <Pt> add-at: strip.add-at;
     out property <Pt> empty-add-at: { x: empty-add.absolute-position.x + empty-add.width / 2, y: empty-add.absolute-position.y + empty-add.height / 2 };
     out property <Pt> export-at: { x: export-btn.absolute-position.x + export-btn.width / 2, y: export-btn.absolute-position.y + export-btn.height / 2 };
@@ -231,14 +262,23 @@ export component EditorPage inherits Rectangle {
                         select(i) => { root.select-clip(i); }
                     }
                 }
-                // later steps replace these three with the adjustment sliders, output and subtitle settings
-                VerticalLayout {
+                // the right column scrolls as a whole: the 14 sliders need more height than the page has at the minimum
+                // window size. Later steps replace the two placeholders with the output and subtitle settings.
+                right-sv := ScrollView {
                     width: root.right-w;
-                    spacing: 8px;
-                    alignment: start;
-                    ph-adjust := PlaceholderCard { title: "Adjustments"; opacity: 0.6; }
-                    PlaceholderCard { title: "Output"; opacity: 0.6; }
-                    PlaceholderCard { title: "Subtitles"; opacity: 0.6; }
+                    horizontal-scrollbar-policy: always-off;
+                    VerticalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        adjust-panel := AdjustPanel {
+                            adjust <=> root.adjust;
+                            exporting: root.exporting;
+                            adjust-changed => { root.adjust-changed(); }
+                            reset-adjust(name) => { root.reset-adjust(name); }
+                        }
+                        ph-output := PlaceholderCard { title: "Output"; opacity: 0.6; }
+                        PlaceholderCard { title: "Subtitles"; opacity: 0.6; }
+                    }
                 }
             }
             // the export row (progress, cancel and result line come with the export step)

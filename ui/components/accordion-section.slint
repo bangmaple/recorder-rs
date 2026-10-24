@@ -1,0 +1,77 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Icons } from "../icons.slint";
+import { Pt } from "../pt.slint";
+import { Button, ButtonVariant, ButtonSize } from "button.slint";
+
+// A titled group that folds away: the name, a reset button for the group and a chevron. Whether it is open is only
+// view state (nothing outside reads or keeps it). The children are the group's rows.
+export component AccordionSection inherits Rectangle {
+    in property <string> title;
+    // the reset button works (false: the group is neutral already, or editing is locked)
+    in property <bool> reset-enabled: true;
+    in-out property <bool> expanded: true;
+    callback reset();
+
+    // test hooks: window coordinates of the reset button and the chevron
+    out property <Pt> reset-at: { x: reset-btn.absolute-position.x + reset-btn.width / 2, y: reset-btn.absolute-position.y + reset-btn.height / 2 };
+    out property <Pt> toggle-at: { x: chevron-btn.absolute-position.x + chevron-btn.width / 2, y: chevron-btn.absolute-position.y + chevron-btn.height / 2 };
+    out property <bool> reset-button-enabled: reset-btn.enabled;
+
+    VerticalLayout {
+        Rectangle {
+            height: 28px;
+            // the whole header folds the group; the two buttons on top keep their own clicks
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.expanded = !root.expanded; }
+            }
+            HorizontalLayout {
+                spacing: 2px;
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    vertical-alignment: center;
+                    text: root.title;
+                    font-size: Tokens.typography-body-size;
+                    font-weight: Tokens.typography-weight-semibold;
+                    color: Tokens.color-foreground;
+                    overflow: elide;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    reset-btn := Button {
+                        variant: ButtonVariant.ghost;
+                        size: ButtonSize.icon;
+                        height: 24px;
+                        icon: Icons.rotate-ccw;
+                        enabled: root.reset-enabled;
+                        clicked => { root.reset(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    chevron-btn := Button {
+                        variant: ButtonVariant.ghost;
+                        size: ButtonSize.icon;
+                        height: 24px;
+                        icon: root.expanded ? Icons.chevron-down : Icons.chevron-right;
+                        clicked => { root.expanded = !root.expanded; }
+                    }
+                }
+            }
+        }
+        // @children cannot sit under an `if`: a folded body has no height, is clipped and is invisible (so it takes
+        // no pointer and focus either)
+        Rectangle {
+            visible: root.expanded;
+            clip: true;
+            height: root.expanded ? body.preferred-height + 4px : 0px;
+            body := VerticalLayout {
+                y: 4px;
+                height: self.preferred-height;
+                spacing: 6px;
+                @children
+            }
+        }
+    }
+}

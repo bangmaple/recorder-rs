@@ -1,0 +1,137 @@
+// Vendored from slintcn 0.35.0 (MIT, see ../theme/LICENSE-slintcn). Owned code. Local changes: whole-number
+// `value` / `minimum` / `maximum`; `value` is `in` only (the parent owns it and updates it from `changed`, so a Rust
+// `set_` on the parent's property still moves the thumb: an `in-out` value that the slider assigned itself would
+// lose its binding); `changed` fires once per user change (only when the whole number differs); the press itself
+// sets the value (no extra change when it is released); Up/Down as well as Left/Right, Shift = 10, Home/End, `0` and
+// a double click ask for a `reset`; the track uses the strong hairline color (`color-muted` vanishes on a card in light mode); `enabled` instead of `disabled` (a disabled slider ignores pointer and keys); the
+// fill starts at 0 when the range has a negative side.
+import { Tokens } from "../theme/tokens.slint";
+import { FocusRing } from "focus-ring.slint";
+
+export component Slider inherits Rectangle {
+    in property <int> value: 0;
+    in property <int> minimum: 0;
+    in property <int> maximum: 100;
+    in property <bool> enabled: true;
+    // The user moved the value to this whole number (never for a change the parent made itself).
+    callback changed(int);
+    // The user asked for 0 (double click, key `0`); not sent when the value is 0 already.
+    callback reset();
+
+    // The thumb's width; the track runs between its centres at both ends.
+    property <length> thumb: 16px;
+    property <bool> pointer-focus: false;
+    property <float> span: max(1.0, root.maximum - root.minimum);
+    property <float> ratio: clamp((root.value - root.minimum) / root.span, 0.0, 1.0);
+    property <float> zero-ratio: clamp((0 - root.minimum) / root.span, 0.0, 1.0);
+    out property <bool> has-focus: focus-scope.has-focus;
+
+    height: 20px; // hit area
+    horizontal-stretch: 1;
+    min-width: 40px;
+    opacity: root.enabled ? 1.0 : 0.5;
+
+    // window x of the thumb's centre when the value sits `r` (0..1) along the range (test hook)
+    public pure function x-at(r: float) -> length {
+        return root.absolute-position.x + root.thumb / 2 + r * (root.width - root.thumb);
+    }
+
+    function commit(v: int) {
+        if (!root.enabled) { return; }
+        let c = clamp(v, root.minimum, root.maximum);
+        if (c != root.value) { root.changed(c); }
+    }
+    function from-x(px: length) {
+        root.commit(root.minimum + Math.round(clamp((px - root.thumb / 2) / max(1px, root.width - root.thumb), 0.0, 1.0) * root.span));
+    }
+    function ask-reset() {
+        if (root.enabled && root.value != 0) { root.reset(); }
+    }
+
+    // track
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 6px;
+        width: parent.width;
+        background: Tokens.color-border-hairline-strong; // color-muted is as light as the card in light mode
+        border-radius: 3px;
+
+        // fill between 0 and the value
+        Rectangle {
+            x: root.thumb / 2 + (parent.width - root.thumb) * min(root.zero-ratio, root.ratio);
+            y: 0;
+            width: (parent.width - root.thumb) * abs(root.ratio - root.zero-ratio);
+            height: parent.height;
+            background: Tokens.color-primary;
+        }
+    }
+
+    // thumb
+    Rectangle {
+        width: root.thumb;
+        height: root.thumb;
+        x: (parent.width - self.width) * root.ratio;
+        y: (parent.height - self.height) / 2;
+        background: Tokens.color-background;
+        border-width: 2px;
+        border-color: Tokens.color-primary;
+        border-radius: 8px;
+
+        if focus-scope.has-focus && !root.pointer-focus : FocusRing {
+            host-width: parent.width;
+            host-height: parent.height;
+            offset: 2px;
+            ring-width: 2px;
+            radius: 10px;
+            ring-color: Tokens.color-ring-muted;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        pointer-event(ev) => {
+            if (root.enabled && ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                root.pointer-focus = true;
+                focus-scope.focus();
+                root.from-x(self.mouse-x);
+            }
+        }
+        moved => { if (self.pressed) { root.from-x(self.mouse-x); } }
+        double-clicked => { root.ask-reset(); }
+    }
+
+    forward-focus: focus-scope;
+    focus-scope := FocusScope {
+        // Zero-size so the scope cannot intercept the first pointer press.
+        width: 0px;
+        height: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            root.pointer-focus = false;
+            if (!root.enabled) { return reject; }
+            let step = event.modifiers.shift ? 10 : 1;
+            if (event.text == Key.RightArrow || event.text == Key.UpArrow) {
+                root.commit(root.value + step);
+                return accept;
+            }
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) {
+                root.commit(root.value - step);
+                return accept;
+            }
+            if (event.text == Key.Home) {
+                root.commit(root.minimum);
+                return accept;
+            }
+            if (event.text == Key.End) {
+                root.commit(root.maximum);
+                return accept;
+            }
+            if (event.text == "0") {
+                root.ask-reset();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}

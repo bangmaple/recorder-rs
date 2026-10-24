@@ -16,10 +16,11 @@ import { AboutPage } from "pages/about.slint";
 import { EditorPage } from "pages/editor.slint";
 import { TimelineSeg } from "components/timeline.slint";
 import { ClipRow } from "components/clip-strip.slint";
+import { Adj } from "pages/editor-adjust.slint";
 import { VideosPage, VideoRow } from "pages/videos.slint";
 import { ConfirmDialog } from "components/confirm-dialog.slint";
 
-export { Pt, VideoRow, ClipRow, TimelineSeg }
+export { Pt, VideoRow, ClipRow, TimelineSeg, Adj }
 
 export component App inherits Window {
     title: "recorder-rs";
@@ -118,6 +119,13 @@ export component App inherits Window {
     // true while the Compare button is held (the preview then shows the unadjusted frame)
     in-out property <bool> compare-original: false;
     callback compare-changed(bool);
+    // the 14 sliders (Rust pushes the session's values; the page stores a user's change here first, then calls
+    // `adjust-changed`; a reset only calls `reset-adjust`: "all", "light" / "color" / "detail" or a slider's name)
+    in-out property <Adj> adjust;
+    callback adjust-changed();
+    callback reset-adjust(string);
+    // true while an export runs: the adjustment sliders are locked. Placeholder until the export step drives it.
+    in property <bool> exporting: false;
     // true from the first move of a press on the timeline to its release: a drag, not a click
     in-out property <bool> scrubbing: false;
     // a drag on the timeline ended
@@ -221,7 +229,30 @@ export component App inherits Window {
     out property <string> ed-remove-text: editor-page.remove-text;
     out property <string> ed-undo-text: editor-page.undo-text;
     out property <length> ed-controls-right: editor-page.controls-right;
-    out property <Pt> ed-adjust-card-at: editor-page.adjust-card-at;
+    out property <Pt> ed-output-card-at: editor-page.output-card-at;
+    out property <Pt> ed-adj-reset-all-at: editor-page.adj-reset-all-at;
+    out property <bool> ed-adj-reset-all-enabled: editor-page.adj-reset-all-enabled;
+    out property <Pt> ed-adj-light-reset-at: editor-page.adj-light-reset-at;
+    out property <Pt> ed-adj-color-reset-at: editor-page.adj-color-reset-at;
+    out property <Pt> ed-adj-detail-reset-at: editor-page.adj-detail-reset-at;
+    out property <Pt> ed-adj-light-toggle-at: editor-page.adj-light-toggle-at;
+    out property <Pt> ed-adj-color-toggle-at: editor-page.adj-color-toggle-at;
+    out property <Pt> ed-adj-detail-toggle-at: editor-page.adj-detail-toggle-at;
+    out property <bool> ed-adj-light-reset-enabled: editor-page.adj-light-reset-enabled;
+    out property <bool> ed-adj-color-reset-enabled: editor-page.adj-color-reset-enabled;
+    out property <bool> ed-adj-detail-reset-enabled: editor-page.adj-detail-reset-enabled;
+    out property <Pt> ed-adj-card-br: editor-page.adj-card-br;
+    out property <length> ed-adj-view-top: editor-page.adj-view-top;
+    out property <length> ed-adj-view-bottom: editor-page.adj-view-bottom;
+    out property <length> ed-adj-view-right: editor-page.adj-view-right;
+    out property <length> ed-adj-content-height: editor-page.adj-content-height;
+    in-out property <length> ed-adj-scroll-y <=> editor-page.adj-scroll-y;
+    public pure function ed-adj-slider-at(i: int, r: float) -> Pt { return editor-page.adj-slider-at(i, r); }
+    public pure function ed-adj-value-at(i: int) -> Pt { return editor-page.adj-value-at(i); }
+    public pure function ed-adj-row-tl(i: int) -> Pt { return editor-page.adj-row-tl(i); }
+    public pure function ed-adj-row-br(i: int) -> Pt { return editor-page.adj-row-br(i); }
+    public pure function ed-adj-row-value-text(i: int) -> string { return editor-page.adj-row-value-text(i); }
+    public pure function ed-adj-row-focused(i: int) -> bool { return editor-page.adj-row-focused(i); }
     out property <bool> ed-replace-focused: replace-confirm.confirm-focused;
     out property <string> ed-replace-title: replace-confirm.title;
     out property <string> ed-replace-message: replace-confirm.message-before;
@@ -438,6 +469,10 @@ export component App inherits Window {
                     compare-changed(down) => { root.compare-changed(down); }
                     scrubbing <=> root.scrubbing;
                     scrub-end => { root.scrub-end(); }
+                    adjust <=> root.adjust;
+                    exporting: root.exporting;
+                    adjust-changed => { root.adjust-changed(); }
+                    reset-adjust(name) => { root.reset-adjust(name); }
                     add-clips => { root.add-clips(); }
                     remove-clip(i) => { root.remove-clip(i); }
                     move-clip(a, b) => { root.move-clip(a, b); }
