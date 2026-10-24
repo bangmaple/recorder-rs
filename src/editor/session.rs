@@ -27,9 +27,16 @@ struct ClipState {
 }
 
 impl ClipState {
-    fn new(path: PathBuf, info: MediaInfo) -> Self {
+    /// A clip shorter than `MIN_SEG` (or without a duration) could not hold a valid part, so it cannot be edited.
+    fn new(path: PathBuf, info: MediaInfo) -> Result<Self, String> {
+        if !info.duration_s.is_finite() || info.duration_s <= 0.0 {
+            return Err("Clip has no readable duration".into());
+        }
+        if info.duration_s < MIN_SEG {
+            return Err("Clip is too short to edit".into());
+        }
         let segs = vec![(0.0, info.duration_s)];
-        ClipState { path, info, segs }
+        Ok(ClipState { path, info, segs })
     }
 }
 
@@ -49,9 +56,9 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn open(path: PathBuf, info: MediaInfo) -> Session {
-        Session {
-            clips: vec![ClipState::new(path, info)],
+    pub fn open(path: PathBuf, info: MediaInfo) -> Result<Session, String> {
+        Ok(Session {
+            clips: vec![ClipState::new(path, info)?],
             selected: 0,
             playhead: 0.0,
             adjust: Adjustments::default(),
@@ -61,7 +68,7 @@ impl Session {
             codec: Codec::Hevc,
             quality: Quality::Balanced,
             subtitles_after_export: None,
-        }
+        })
     }
 
     fn cur(&self) -> &ClipState {
@@ -81,8 +88,9 @@ impl Session {
         self.playhead = self.playhead.max(0.0).min(self.duration());
     }
 
-    pub fn add_clip(&mut self, path: PathBuf, info: MediaInfo) {
-        self.clips.push(ClipState::new(path, info));
+    pub fn add_clip(&mut self, path: PathBuf, info: MediaInfo) -> Result<(), String> {
+        self.clips.push(ClipState::new(path, info)?);
+        Ok(())
     }
 
     pub fn remove_clip(&mut self, i: usize) -> Result<(), String> {
@@ -94,7 +102,9 @@ impl Session {
         }
         self.clips.remove(i);
         if i < self.selected {
-            self.selected -= 1;
+            self.selected -= 1; // same clip, new index
+        } else if i == self.selected {
+            self.playhead = 0.0; // a different clip is selected now
         }
         self.selected = self.selected.min(self.clips.len() - 1);
         self.clamp_playhead();
@@ -118,9 +128,9 @@ impl Session {
     }
 
     pub fn select(&mut self, i: usize) {
-        if i < self.clips.len() {
+        if i < self.clips.len() && i != self.selected {
             self.selected = i;
-            self.clamp_playhead();
+            self.playhead = 0.0;
         }
     }
 
@@ -133,6 +143,9 @@ impl Session {
     }
 
     pub fn set_playhead(&mut self, t: f64) {
+        if !t.is_finite() {
+            return;
+        }
         self.playhead = t;
         self.clamp_playhead();
     }
@@ -166,19 +179,29 @@ impl Session {
         Ok(())
     }
 
-    /// Moves one edge of part `i` to `t`, clamped to keep the part at least `MIN_SEG` and clear of its neighbours.
+    /// Moves one edge of part `i` to `t`, clamped to keep the part at least `MIN_SEG`, clear of its neighbours and
+    /// inside the clip. A part that is already `MIN_SEG` long, or a non-finite `t`, changes nothing.
     pub fn trim_segment(&mut self, i: usize, start_handle: bool, t: f64) {
         let dur = self.duration();
         let segs = &mut self.cur_mut().segs;
         let Some(&(s, e)) = segs.get(i) else {
             return;
         };
+        if !t.is_finite() || e - s <= MIN_SEG + 1e-9 {
+            return;
+        }
         if start_handle {
-            let lo = if i > 0 { segs[i - 1].1 } else { 0.0 };
-            segs[i].0 = t.max(lo).min(e - MIN_SEG);
+            let lo = if i > 0 { segs[i - 1].1.max(0.0) } else { 0.0 };
+            let hi = (e - MIN_SEG).min(dur);
+            if lo <= hi {
+                segs[i].0 = t.max(lo).min(hi);
+            }
         } else {
-            let hi = segs.get(i + 1).map_or(dur, |n| n.0);
-            segs[i].1 = t.min(hi).max(s + MIN_SEG);
+            let hi = segs.get(i + 1).map_or(dur, |n| n.0.min(dur));
+            let lo = (s + MIN_SEG).max(0.0);
+            if lo <= hi {
+                segs[i].1 = t.max(lo).min(hi);
+            }
         }
     }
 
@@ -188,9 +211,12 @@ impl Session {
         self.clamp_playhead();
     }
 
-    /// Kept parts of the selected clip as fractions (0..1) of its duration.
+    /// Kept parts of the selected clip as fractions (0..1) of its duration (empty if it has none).
     pub fn segments_view(&self) -> Vec<(f64, f64)> {
         let d = self.duration();
+        if !(d.is_finite() && d > 0.0) {
+            return Vec::new();
+        }
         self.cur().segs.iter().map(|&(s, e)| (s / d, e / d)).collect()
     }
 
@@ -278,7 +304,29 @@ mod tests {
     }
 
     fn sess() -> Session {
-        Session::open(PathBuf::from("a.mp4"), info(1920, 1080, 10.0))
+        Session::open(PathBuf::from("a.mp4"), info(1920, 1080, 10.0)).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn add(s: &mut Session, name: &str, dur: f64) {
+        assert_eq!(s.add_clip(name.into(), info(1280, 720, dur)), Ok(()));
+    }
+
+    fn sel(s: &Session) -> String {
+        s.cur().path.to_string_lossy().into_owned()
+    }
+
+    fn order(s: &Session) -> String {
+        s.clips.iter().map(|c| c.path.to_string_lossy().into_owned()).collect::<Vec<_>>().join("")
+    }
+
+    /// a, b, c, d (names are the letters), `pick` selected.
+    fn four(pick: usize) -> Session {
+        let mut s = Session::open("a".into(), info(1280, 720, 10.0)).unwrap_or_else(|e| panic!("{e}"));
+        for n in ["b", "c", "d"] {
+            add(&mut s, n, 10.0);
+        }
+        s.select(pick);
+        s
     }
 
     fn segs(s: &Session) -> Vec<(f64, f64)> {
@@ -373,7 +421,6 @@ mod tests {
         assert_eq!(segs(&s)[0].0, 0.0);
         let before = segs(&s);
         s.trim_segment(9, true, 1.0); // out of range: no-op
-        s.trim_segment(0, true, f64::NAN);
         assert_eq!(segs(&s), before);
     }
 
@@ -388,45 +435,151 @@ mod tests {
     }
 
     #[test]
-    fn move_and_remove_clips() {
-        let mut s = sess();
-        s.add_clip("b.mp4".into(), info(1280, 720, 4.0));
-        s.add_clip("c.mp4".into(), info(1280, 720, 6.0));
-        let names = |s: &Session| s.clips.iter().map(|c| c.path.to_string_lossy().into_owned()).collect::<Vec<_>>();
-        s.select(1);
-        s.set_playhead(3.5);
-        s.move_clip(1, 99); // clamps to the end; selection follows
-        assert_eq!((names(&s), s.selected()), (vec!["a.mp4".into(), "c.mp4".into(), "b.mp4".into()], 2));
-        s.move_clip(0, 1); // an unselected clip moves across the selected one
-        assert_eq!((names(&s)[0].as_str(), s.selected()), ("c.mp4", 2));
-        s.move_clip(2, 0);
-        assert_eq!((names(&s)[0].as_str(), s.selected()), ("b.mp4", 0));
-        s.move_clip(7, 0); // out of range: no-op
-        assert_eq!(names(&s)[0], "b.mp4");
-        // remove: selection stays valid
-        s.select(2);
-        assert_eq!(s.remove_clip(0), Ok(()));
-        assert_eq!(s.selected(), 1);
-        assert_eq!(s.remove_clip(1), Ok(()));
-        assert_eq!((s.selected(), s.clip_count()), (0, 1));
-        assert_eq!(err(s.remove_clip(0)), "Keep at least one clip");
-        s.select(5); // ignored
-        assert_eq!(s.selected(), 0);
+    fn open_and_add_reject_clips_too_short_or_unreadable() {
+        for (d, msg) in [
+            (0.05, "Clip is too short to edit"),
+            (0.099, "Clip is too short to edit"),
+            (0.0, "Clip has no readable duration"),
+            (-1.0, "Clip has no readable duration"),
+            (f64::NAN, "Clip has no readable duration"),
+            (f64::INFINITY, "Clip has no readable duration"),
+        ] {
+            assert_eq!(err(Session::open("x".into(), info(10, 10, d))), msg, "open {d}");
+            let mut s = sess();
+            assert_eq!(err(s.add_clip("x".into(), info(10, 10, d))), msg, "add {d}");
+            assert_eq!(s.clip_count(), 1);
+        }
+        assert!(Session::open("x".into(), info(10, 10, 0.1)).is_ok());
     }
 
     #[test]
-    fn selecting_a_shorter_clip_clamps_the_playhead() {
+    fn remove_clip_keeps_the_selected_clip_selected() {
+        // (selected, removed) -> clip selected afterwards
+        for (pick, i, want) in [
+            (2, 0, "c"), // removed before the selection: same clip, lower index
+            (2, 1, "c"),
+            (2, 2, "d"), // the selected clip itself: the one that took its place
+            (2, 3, "c"), // removed after the selection
+            (3, 3, "c"), // selected last clip removed: the new last one
+            (0, 0, "b"),
+            (0, 2, "a"),
+            (1, 0, "b"),
+        ] {
+            let mut s = four(pick);
+            s.set_playhead(4.0);
+            assert_eq!(s.remove_clip(i), Ok(()));
+            assert_eq!(sel(&s), want, "selected {pick}, removed {i}");
+            assert_eq!(s.clips[s.selected()].path.to_string_lossy(), want);
+            // a different clip is selected now: playhead resets; the same clip keeps it
+            assert_eq!(s.playhead(), if i == pick { 0.0 } else { 4.0 }, "selected {pick}, removed {i}");
+        }
+        let mut s = four(1);
+        assert_eq!(err(s.remove_clip(9)), "No such clip");
+        assert_eq!(order(&s), "abcd");
         let mut s = sess();
-        s.add_clip("b.mp4".into(), info(1280, 720, 4.0));
-        s.set_playhead(8.0);
-        s.select(1);
+        assert_eq!(err(s.remove_clip(0)), "Keep at least one clip");
+    }
+
+    #[test]
+    fn move_clip_keeps_the_selected_clip_selected() {
+        // (selected, from, to) -> (order, clip selected afterwards)
+        for (pick, from, to, ord, want) in [
+            (1, 1, 3, "acdb", "b"),  // the selected clip moves forward
+            (1, 1, 0, "bacd", "b"),  // ... backward
+            (1, 1, 99, "acdb", "b"), // `to` clamps
+            (1, 0, 3, "bcda", "b"),  // another clip jumps over the selection, forward
+            (2, 3, 0, "dabc", "c"),  // ... backward
+            (1, 0, 1, "bacd", "b"),  // lands exactly on the selected index
+            (1, 3, 1, "adbc", "b"),
+            (2, 0, 1, "bacd", "c"),  // does not reach the selection
+            (1, 2, 3, "abdc", "b"),  // after the selection
+            (3, 0, 0, "abcd", "d"),  // no move
+            (2, 7, 0, "abcd", "c"),  // out of range: no-op
+        ] {
+            let mut s = four(pick);
+            s.set_playhead(4.0);
+            s.move_clip(from, to);
+            assert_eq!(order(&s), ord, "selected {pick}, {from}->{to}");
+            assert_eq!(sel(&s), want, "selected {pick}, {from}->{to}");
+            assert_eq!(s.playhead(), 4.0, "moving never resets the playhead");
+        }
+    }
+
+    #[test]
+    fn selecting_another_clip_resets_the_playhead() {
+        let mut s = four(0);
+        s.set_playhead(4.0);
+        s.select(0); // same clip
         assert_eq!(s.playhead(), 4.0);
+        s.select(9); // invalid
+        assert_eq!((s.selected(), s.playhead()), (0, 4.0));
+        s.select(2);
+        assert_eq!((sel(&s).as_str(), s.playhead()), ("c", 0.0));
+        s.set_playhead(99.0); // still clamps to the selected clip
+        assert_eq!(s.playhead(), 10.0);
+    }
+
+    #[test]
+    fn non_finite_input_is_ignored() {
+        let mut s = sess();
+        s.set_playhead(3.0);
+        for t in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            s.set_playhead(t);
+            assert_eq!(s.playhead(), 3.0);
+        }
+        // a middle part with a non-trivial start, both handles
+        for t in [3.0, 6.0] {
+            s.set_playhead(t);
+            assert_eq!(s.split_at_playhead(), Ok(()));
+        }
+        let before = segs(&s);
+        assert_eq!(before[1], (3.0, 6.0));
+        for t in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            s.trim_segment(1, true, t);
+            s.trim_segment(1, false, t);
+        }
+        assert_eq!(segs(&s), before);
+    }
+
+    #[test]
+    fn trimming_a_minimum_length_part_changes_nothing() {
+        let mut s = sess();
+        s.cur_mut().segs = vec![(0.0, 4.0), (4.0, 4.1), (4.1, 10.0)];
+        let before = segs(&s);
+        for (h, t) in [(true, 3.0), (true, 4.05), (false, 6.0), (false, 4.0)] {
+            s.trim_segment(1, h, t);
+        }
+        assert_eq!(segs(&s), before);
+    }
+
+    #[test]
+    fn trim_never_leaves_the_clip_even_if_neighbours_say_otherwise() {
+        let mut s = sess();
+        s.cur_mut().segs = vec![(-2.0, -1.0), (1.0, 5.0), (20.0, 25.0)];
+        s.trim_segment(1, true, -9.0);
+        assert_eq!(segs(&s)[1].0, 0.0);
+        s.trim_segment(1, false, 99.0);
+        assert_eq!(segs(&s)[1].1, 10.0);
+        // a neighbour that already overlaps the part leaves no room: nothing moves
+        s.cur_mut().segs = vec![(0.0, 8.0), (6.0, 6.5), (7.0, 9.0)];
+        let before = segs(&s);
+        s.trim_segment(1, true, 5.0);
+        assert_eq!(segs(&s), before);
+    }
+
+    #[test]
+    fn segments_view_is_safe_without_a_duration() {
+        let mut s = sess();
+        s.cur_mut().info.duration_s = 0.0;
+        assert!(s.segments_view().is_empty());
+        s.cur_mut().info.duration_s = f64::NAN;
+        assert!(s.segments_view().is_empty());
     }
 
     #[test]
     fn to_project_whole_clip_has_no_segments() {
         let mut s = sess();
-        s.add_clip("b.mp4".into(), info(1280, 720, 4.0));
+        add(&mut s, "b.mp4", 4.0);
         let p = s.to_project().unwrap_or_else(|e| panic!("{e}"));
         assert!(p.clips.iter().all(|c| c.segments.is_empty()));
         assert_eq!(p.output.subtitles, SubtitleMode::None);
@@ -466,7 +619,7 @@ mod tests {
     #[test]
     fn total_duration_matches_project() {
         let mut s = sess();
-        s.add_clip("b.mp4".into(), info(1280, 720, 4.0));
+        add(&mut s, "b.mp4", 4.0);
         s.set_playhead(2.0);
         assert_eq!(s.split_at_playhead(), Ok(()));
         assert_eq!(s.remove_segment(0), Ok(()));
@@ -510,60 +663,134 @@ mod tests {
         }
     }
 
+    fn names(s: &Session) -> Vec<String> {
+        s.clips.iter().map(|c| c.path.to_string_lossy().into_owned()).collect()
+    }
+
     fn check(s: &Session, step: usize) {
         for (ci, c) in s.clips.iter().enumerate() {
             assert!(!c.segs.is_empty(), "step {step} clip {ci}: no parts");
             let mut prev_end = 0.0;
             for &(a, b) in &c.segs {
                 assert!(a >= prev_end - 1e-9, "step {step} clip {ci}: unsorted/overlap {:?}", c.segs);
-                assert!(b - a >= MIN_SEG - 1e-9 || c.segs.len() == 1, "step {step} clip {ci}: short {:?}", c.segs);
+                assert!(b - a >= MIN_SEG - 1e-9, "step {step} clip {ci}: short {:?}", c.segs);
                 assert!(a >= 0.0 && b <= c.info.duration_s + 1e-9, "step {step} clip {ci}: outside {:?}", c.segs);
                 prev_end = b;
             }
         }
         assert!(s.selected() < s.clip_count(), "step {step}: selection out of range");
         assert!(s.playhead() >= 0.0 && s.playhead() <= s.duration(), "step {step}: playhead");
-        assert!(s.to_project().is_ok(), "step {step}: {:?}", s.to_project().err());
-        let p = s.to_project().unwrap_or_else(|e| panic!("{e}"));
+        let view = s.segments_view();
+        let mut prev = 0.0;
+        for &(f, t) in &view {
+            assert!((0.0..=1.0 + 1e-9).contains(&f) && (0.0..=1.0 + 1e-9).contains(&t), "step {step}: view {view:?}");
+            assert!(f < t && f >= prev - 1e-9, "step {step}: view {view:?}");
+            prev = t;
+        }
+        let p = s.to_project().unwrap_or_else(|e| panic!("step {step}: {e}"));
         assert!((s.total_duration_s() - project::total_duration_s(&p)).abs() < 1e-9, "step {step}: total");
+    }
+
+    fn run_random(seed: u64) {
+        let mut r = Lcg(seed);
+        let mut s = sess();
+        let mut next_id = 0;
+        let durs = [0.15, 0.2, 0.25, 0.3, 0.5, 1.0, 3.0, 7.5, 15.0];
+        for step in 0..500 {
+            let n = s.clip_count();
+            let nseg = segs(&s).len();
+            let (id, pos, head, before) = (sel(&s), s.selected(), s.playhead(), names(&s));
+            match r.below(13) {
+                0..=2 => {
+                    let _ = s.split_at_playhead();
+                }
+                3 => {
+                    // a second split at the same playhead is always refused and changes nothing
+                    let _ = s.split_at_playhead();
+                    let after = segs(&s);
+                    assert_eq!(err(s.split_at_playhead()), "Nothing to split here", "step {step}");
+                    assert_eq!(segs(&s), after);
+                }
+                4 => {
+                    let _ = s.remove_segment(r.below(nseg + 1));
+                }
+                5 => {
+                    let (i, start) = (r.below(nseg + 1), r.below(2) == 0);
+                    let t = if r.below(4) == 0 { f64::NAN } else { r.time() };
+                    let segs_before = segs(&s);
+                    s.trim_segment(i, start, t);
+                    if !t.is_finite() {
+                        assert_eq!(segs(&s), segs_before, "step {step}: non-finite trim");
+                    }
+                }
+                6 => s.undo_cuts(),
+                7 => {
+                    let t = r.time();
+                    s.set_playhead(t);
+                }
+                8 => {
+                    // an edge (or neighbour boundary) of a kept part, +- 0.05 / 0.1
+                    let (a, b) = segs(&s)[r.below(nseg)];
+                    let edge = if r.below(2) == 0 { a } else { b };
+                    s.set_playhead(edge + [0.0, 0.05, -0.05, 0.1, -0.1][r.below(5)]);
+                }
+                9 => {
+                    let i = r.below(n + 1);
+                    s.select(i);
+                    assert_eq!(names(&s), before);
+                    if i >= n {
+                        assert_eq!((sel(&s), s.playhead()), (id, head), "step {step}: invalid select");
+                    } else {
+                        assert_eq!(sel(&s), before[i], "step {step}: select({i})");
+                        let want = if i == pos { head } else { 0.0 };
+                        assert_eq!(s.playhead(), want, "step {step}: playhead on select({i}) from {pos}");
+                    }
+                }
+                10 => {
+                    if n < 6 {
+                        let d = durs[r.below(durs.len())];
+                        next_id += 1;
+                        assert_eq!(s.add_clip(format!("c{next_id}").into(), info(1280, 720, d)), Ok(()));
+                        assert_eq!((sel(&s), s.playhead()), (id, head), "step {step}: add keeps the selection");
+                    }
+                }
+                11 => {
+                    let i = r.below(n + 1);
+                    if s.remove_clip(i).is_ok() {
+                        let mut rest = before.clone();
+                        rest.remove(i);
+                        assert_eq!(names(&s), rest, "step {step}");
+                        // documented rule: removing another clip keeps the selected clip; removing the selected one
+                        // selects whichever took its index (the new last one if it was last), playhead 0.
+                        let want = if i == pos { rest[pos.min(rest.len() - 1)].clone() } else { id.clone() };
+                        assert_eq!(sel(&s), want, "step {step}: remove({i}) with selection {pos}");
+                        assert_eq!(s.playhead(), if i == pos { 0.0 } else { head }, "step {step}");
+                    } else {
+                        assert!(i >= n || n == 1, "step {step}");
+                        assert_eq!((sel(&s), s.playhead(), names(&s)), (id, head, before));
+                    }
+                }
+                _ => {
+                    let (from, to) = (r.below(n + 1), r.below(n + 1));
+                    s.move_clip(from, to);
+                    let mut want = before.clone();
+                    if from < n {
+                        let c = want.remove(from);
+                        want.insert(to.min(n - 1), c);
+                    }
+                    assert_eq!(names(&s), want, "step {step}: move({from},{to})");
+                    assert_eq!(sel(&s), id, "step {step}: move({from},{to}) must keep the selected clip");
+                    assert_eq!(s.playhead(), head);
+                }
+            }
+            check(&s, step);
+        }
     }
 
     #[test]
     fn invariants_hold_for_random_edit_sequences() {
-        let mut r = Lcg(0x5EED_1234);
-        let mut s = sess();
-        for step in 0..500 {
-            let n = s.clip_count();
-            let nseg = segs(&s).len();
-            match r.below(9) {
-                0 => {
-                    let _ = s.split_at_playhead();
-                }
-                1 => {
-                    let _ = s.remove_segment(r.below(nseg + 1));
-                }
-                2 => {
-                    let t = r.time();
-                    s.trim_segment(r.below(nseg + 1), r.below(2) == 0, t);
-                }
-                3 => s.undo_cuts(),
-                4 => {
-                    let t = r.time();
-                    s.set_playhead(t);
-                }
-                5 => s.select(r.below(n + 1)),
-                6 => {
-                    if n < 6 {
-                        let d = 1.0 + r.below(30) as f64 / 2.0;
-                        s.add_clip(format!("c{step}.mp4").into(), info(1280, 720, d));
-                    }
-                }
-                7 => {
-                    let _ = s.remove_clip(r.below(n + 1));
-                }
-                _ => s.move_clip(r.below(n + 1), r.below(n + 1)),
-            }
-            check(&s, step);
+        for seed in [0x5EED_1234, 1, 0xDEAD_BEEF, 987_654_321, 0x0123_4567_89AB_CDEF] {
+            run_random(seed);
         }
     }
 }
