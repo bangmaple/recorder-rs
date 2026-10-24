@@ -13,6 +13,8 @@ const TICK: Duration = Duration::from_millis(10);
 const EVENT_TIMEOUT_MS: u32 = 100;
 pub const FALLBACK_NOTE: &str = "meeting audio: all system sound (app-only capture unavailable)";
 // Fixed because get_device_period is not implemented for process loopback clients.
+// wasapi waits on the activation callback with no timeout of its own.
+const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(5);
 const PROCESS_BUFFER_HNS: i64 = 200_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,7 +65,7 @@ impl AudioPipeline {
         pid: Option<u32>,
         sink: Box<dyn FnMut(&[f32]) + Send>,
     ) -> Result<AudioPipeline, String> {
-        Self::start_with(src, pid, Arc::new(WasapiOpener), sink)
+        Self::start_with(src, pid, Arc::new(WasapiOpener), ACTIVATION_TIMEOUT, sink)
     }
 
     pub fn note(&self) -> Option<&'static str> {
@@ -74,6 +76,7 @@ impl AudioPipeline {
         src: AudioSource,
         pid: Option<u32>,
         opener: Arc<dyn Opener>,
+        activation_timeout: Duration,
         mut sink: Box<dyn FnMut(&[f32]) + Send>,
     ) -> Result<AudioPipeline, String> {
         let devices = plan_devices(src, pid);
@@ -84,11 +87,11 @@ impl AudioPipeline {
         let mut pipeline = AudioPipeline { stop: Arc::new(AtomicBool::new(false)), threads: vec![], note: None };
 
         for (idx, &dev) in devices.iter().enumerate() {
-            let mut r = pipeline.spawn_capture(dev, idx, &opener, &mixer);
+            let mut r = pipeline.spawn_capture(dev, idx, &opener, &mixer, activation_timeout);
             if r.is_err() && matches!(dev, Device::Process(_)) {
-                
+                // A pid that dies mid-recording just goes silent: no mid-stream fallback (Task 7/8 may surface it).
                 pipeline.note = Some(FALLBACK_NOTE);
-                r = pipeline.spawn_capture(Device::Loopback, idx, &opener, &mixer);
+                r = pipeline.spawn_capture(Device::Loopback, idx, &opener, &mixer, activation_timeout);
             }
             r?;
         }
@@ -127,17 +130,35 @@ impl AudioPipeline {
         idx: usize,
         opener: &Arc<dyn Opener>,
         mixer: &Arc<Mutex<Mixer>>,
+        activation_timeout: Duration,
     ) -> Result<(), String> {
         let (ready_tx, ready_rx) = mpsc::channel();
-        let (stop, mixer, opener) = (self.stop.clone(), mixer.clone(), opener.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (stop, mixer, opener, c) = (self.stop.clone(), mixer.clone(), opener.clone(), cancel.clone());
         let handle = thread::Builder::new()
             .name("audio-capture".into())
-            .spawn(move || capture_thread(dev, idx, opener, mixer, stop, ready_tx))
+            .spawn(move || capture_thread(dev, idx, opener, mixer, stop, c, ready_tx))
             .map_err(|e| format!("cannot spawn audio capture thread: {e}"))?;
-        self.threads.push(handle);
-        match ready_rx.recv() {
-            Ok(r) => r,
-            Err(_) => Err("audio capture thread died during startup".into()),
+        // Only process activation can hang. On timeout the thread is detached (not joined, it may never
+        // return) and cancelled: if the open ever completes, the stream is dropped without capturing.
+        let got = if matches!(dev, Device::Process(_)) {
+            ready_rx.recv_timeout(activation_timeout).map_err(|e| e == mpsc::RecvTimeoutError::Timeout)
+        } else {
+            ready_rx.recv().map_err(|_| false)
+        };
+        match got {
+            Ok(r) => {
+                self.threads.push(handle);
+                r
+            }
+            Err(true) => {
+                cancel.store(true, Ordering::Relaxed);
+                Err("app audio activation timed out".into())
+            }
+            Err(false) => {
+                self.threads.push(handle);
+                Err("audio capture thread died during startup".into())
+            }
         }
     }
 
@@ -165,15 +186,22 @@ fn capture_thread(
     opener: Arc<dyn Opener>,
     mixer: Arc<Mutex<Mixer>>,
     stop: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
     ready: mpsc::Sender<Result<(), String>>,
 ) {
     match opener.open(dev) {
         Ok(mut stream) => {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let _ = ready.send(Ok(()));
             while !stop.load(Ordering::Relaxed) {
                 let Ok(samples) = stream.read() else { return };
                 if samples.is_empty() {
                     continue;
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    return;
                 }
                 if let Ok(mut m) = mixer.lock() {
                     m.push(idx, &samples);
@@ -283,6 +311,14 @@ mod tests {
     struct Fake {
         fail: Vec<Device>,
         opened: Mutex<Vec<Device>>,
+        slow_process: Option<Duration>,
+    }
+    struct Loud;
+    impl Stream for Loud {
+        fn read(&mut self) -> Result<Vec<f32>, ()> {
+            thread::sleep(Duration::from_millis(5));
+            Ok(vec![1.0; 960])
+        }
     }
     struct Silent;
     impl Stream for Silent {
@@ -294,6 +330,10 @@ mod tests {
     impl Opener for Fake {
         fn open(&self, d: Device) -> Result<Box<dyn Stream>, String> {
             self.opened.lock().unwrap().push(d);
+            if let (Device::Process(_), Some(t)) = (d, self.slow_process) {
+                thread::sleep(t);
+                return Ok(Box::new(Loud));
+            }
             if self.fail.iter().any(|f| std::mem::discriminant(f) == std::mem::discriminant(&d)) {
                 Err("no".into())
             } else {
@@ -302,8 +342,8 @@ mod tests {
         }
     }
     fn run(src: AudioSource, pid: Option<u32>, fail: Vec<Device>) -> (Result<AudioPipeline, String>, Vec<Device>) {
-        let f = Arc::new(Fake { fail, opened: Mutex::new(vec![]) });
-        let r = AudioPipeline::start_with(src, pid, f.clone(), Box::new(|_| {}));
+        let f = Arc::new(Fake { fail, opened: Mutex::new(vec![]), slow_process: None });
+        let r = AudioPipeline::start_with(src, pid, f.clone(), ACTIVATION_TIMEOUT, Box::new(|_| {}));
         let opened = f.opened.lock().unwrap().clone();
         (r, opened)
     }
@@ -346,6 +386,36 @@ mod tests {
         assert!(r.is_err());
         let (r, _) = run(AudioSource::None, None, vec![]);
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn hung_process_activation_times_out_to_loopback_and_a_late_stream_never_captures() {
+        let (done_tx, done_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let f = Arc::new(Fake {
+                fail: vec![],
+                opened: Mutex::new(vec![]),
+                slow_process: Some(Duration::from_millis(400)),
+            });
+            let peak = Arc::new(Mutex::new(0.0f32));
+            let p2 = peak.clone();
+            let sink = Box::new(move |s: &[f32]| {
+                let m = s.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+                let mut g = p2.lock().unwrap();
+                *g = g.max(m);
+            });
+            let p = AudioPipeline::start_with(AudioSource::System, Some(7), f.clone(), Duration::from_millis(50), sink)
+                .unwrap();
+            thread::sleep(Duration::from_millis(700)); // the late open completes meanwhile
+            let note = p.note();
+            p.stop();
+            let opened = f.opened.lock().unwrap().clone();
+            let _ = done_tx.send((note, opened, *peak.lock().unwrap()));
+        });
+        let (note, opened, peak) = done_rx.recv_timeout(Duration::from_secs(10)).expect("start hung");
+        assert_eq!(note, Some(FALLBACK_NOTE));
+        assert_eq!(opened, [Device::Process(7), Device::Loopback]);
+        assert_eq!(peak, 0.0, "late app stream leaked samples");
     }
 
     #[test]
