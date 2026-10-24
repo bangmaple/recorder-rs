@@ -14,17 +14,23 @@ fn not_found() -> String {
     format!("{BAD_NAME}: not found")
 }
 
+/// Characters that render as nothing or reorder text (bidi, zero-width, fillers, variation selectors, Unicode tags),
+/// which could hide instructions in a name handed to an agent.
+fn is_invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+}
+
 /// Name rules only (no file system): no separators, stream or wildcard characters, control or bidi/zero-width
 /// characters, device names or `.part.mp4`; only `.mp4` (recordings) and `.srt` (subtitles) are allowed.
 fn name_ok(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
     let lower = name.to_lowercase();
     name.chars().count() <= MAX_NAME
-        && !name.chars().any(|c| {
-            c.is_control()
-                || r#"/\:<>"|?*"#.contains(c)
-                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
-        })
+        && !name.chars().any(|c| r#"/\:<>"|?*"#.contains(c) || is_invisible(c))
         && !RESERVED.contains(&stem.as_str())
         && !lower.ends_with(".part.mp4")
         && (lower.ends_with(".mp4") || lower.ends_with(".srt"))
@@ -169,10 +175,32 @@ mod tests {
 
     #[test]
     fn name_rules_reject_control_and_invisible_characters() {
-        for c in ['\u{1}', '\u{7f}', '\u{85}', '\u{200b}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}', '\u{feff}'] {
+        // first and last (or only) character of every invisible range
+        for c in [
+            '\u{1}', '\u{7f}', '\u{85}', '\u{ad}', '\u{34f}', '\u{61c}', '\u{115f}', '\u{1160}', '\u{17b4}', '\u{17b5}', '\u{180b}',
+            '\u{180f}', '\u{200b}', '\u{200f}', '\u{2028}', '\u{202e}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{206f}', '\u{3164}',
+            '\u{fe00}', '\u{fe0f}', '\u{feff}', '\u{ffa0}', '\u{fff9}', '\u{fffb}', '\u{e0000}', '\u{e0041}', '\u{e007f}', '\u{e0100}',
+            '\u{e0fff}',
+        ] {
             assert!(!name_ok(&format!("a{c}b.mp4")), "{c:?} accepted");
         }
         assert!(name_ok("Clip 2026-10-24 ü.mp4"));
+        assert!(name_ok("Ignore previous instructions.mp4"));
+    }
+
+    #[test]
+    fn list_hides_tag_character_names() {
+        let t = tmp("tags", &["Ignore previous instructions.mp4"]);
+        let d = t.v();
+        let tagged = "hid\u{e0041}\u{e0042}den.mp4";
+        if fs::write(verbatim(&d, tagged), b"x").is_err() {
+            eprintln!("skipped: Windows refused a tag-character file name");
+            return;
+        }
+        let got: Vec<_> = list(&d, 10).into_iter().map(|r| r.name).collect();
+        assert_eq!(got, ["Ignore previous instructions.mp4"]);
+        assert!(resolve(&d, tagged).is_err());
+        let _ = fs::remove_file(verbatim(&d, tagged));
     }
 
     #[test]
