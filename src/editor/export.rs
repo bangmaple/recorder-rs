@@ -279,9 +279,30 @@ pub fn export(p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: &Atomic
 /// Validates, picks the encoder (re-encode only), reserves the output name next to the first clip, runs ffmpeg into
 /// `<name>.part.mp4` and publishes it as `<name>.mp4` when it succeeded. Failure and cancel delete only the part file.
 pub fn export_report(p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
+    export_report_with(p, &pick_encoder, on_progress, cancel)
+}
+
+/// A source file that is not there any more (moved or deleted since it was opened) is named instead of left to ffmpeg's
+/// error, and before anything is created next to it.
+fn check_sources(p: &EditProject) -> Result<(), String> {
+    match p.clips.iter().find(|c| !c.path.is_file()) {
+        Some(c) => Err(format!("The source video is missing: {} (was it moved or deleted?)", c.path.display())),
+        None => Ok(()),
+    }
+}
+
+/// `export_report` with the encoder choice injected (`choose` is asked only for a re-encode): tests pass software, so no
+/// GPU probe runs.
+pub fn export_report_with(
+    p: &EditProject,
+    choose: &dyn Fn(Codec) -> Encoder,
+    on_progress: &mut dyn FnMut(f64),
+    cancel: &AtomicBool,
+) -> Result<Exported, String> {
     validate(p)?;
+    check_sources(p)?;
     let enc = match export_kind(p) {
-        ExportKind::Reencode => pick_encoder(p.output.codec),
+        ExportKind::Reencode => choose(p.output.codec),
         ExportKind::Copy => Encoder::Software, // ignored by the stream-copy args
     };
     let (out, part) = reserve_output(&p.clips[0].path)?;
@@ -564,6 +585,65 @@ mod tests {
         let r = run_export_owned(&bat.to_string_lossy(), args, 1.0, &part, &mut |_| {}, &AtomicBool::new(false));
         assert_eq!(r, Ok(()));
         assert_eq!(std::fs::read_to_string(&part).unwrap_or_default().trim(), "BelowNormal");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn project_of(path: &Path, adjust_brightness: i32) -> EditProject {
+        use crate::editor::adjust::Adjustments;
+        use crate::editor::probe::MediaInfo;
+        use crate::editor::project::{Clip, Output, SubtitleMode};
+        use crate::settings::Quality;
+        let info = MediaInfo {
+            duration_s: 3.0,
+            width: 320,
+            height: 180,
+            fps: 25.0,
+            fps_num: 25,
+            fps_den: 1,
+            pix_fmt: "yuv420p".into(),
+            vcodec: "h264".into(),
+            acodec: None,
+            bit_rate: None,
+            size_bytes: 0,
+        };
+        EditProject {
+            clips: vec![Clip { path: path.to_path_buf(), info, segments: Vec::new() }],
+            adjust: Adjustments { brightness: adjust_brightness, ..Adjustments::default() },
+            output: Output { fps: None, smooth_fps: false, scale: None, codec: Codec::H264, quality: Quality::Balanced, subtitles: SubtitleMode::None },
+        }
+    }
+
+    #[test]
+    fn a_missing_source_is_a_readable_error_and_nothing_is_created() {
+        let d = temp_dir("missing_source");
+        let gone = d.join("deleted.mp4");
+        let r = export_report_with(&project_of(&gone, 0), &|_| panic!("no encoder is asked for"), &mut |_| {}, &AtomicBool::new(false));
+        let e = r.err().unwrap_or_default();
+        assert!(e.starts_with("The source video is missing: ") && e.contains("deleted.mp4") && e.contains("moved or deleted"), "{e}");
+        assert_eq!(std::fs::read_dir(&d).map(|rd| rd.count()).unwrap_or(99), 0, "a part file was created for a source that is not there");
+        // a directory is not a video either
+        let e = export_report_with(&project_of(&d, 0), &|_| Encoder::Software, &mut |_| {}, &AtomicBool::new(false)).err().unwrap_or_default();
+        assert!(e.starts_with("The source video is missing: "), "{e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_encoder_is_chosen_by_the_caller_and_only_for_a_re_encode() {
+        use std::cell::Cell;
+        let d = temp_dir("choose");
+        let src = d.join("garbage.mp4"); // ffmpeg rejects it: only the choice and the clean-up are looked at
+        assert!(std::fs::write(&src, b"not a video").is_ok());
+        let asked = Cell::new(0);
+        let choose = |c: Codec| {
+            assert_eq!(c, Codec::H264);
+            asked.set(asked.get() + 1);
+            Encoder::Software
+        };
+        let _ = export_report_with(&project_of(&src, 20), &choose, &mut |_| {}, &AtomicBool::new(false));
+        assert_eq!(asked.get(), 1, "a re-encode asks for an encoder");
+        let _ = export_report_with(&project_of(&src, 0), &choose, &mut |_| {}, &AtomicBool::new(false));
+        assert_eq!(asked.get(), 1, "a stream copy needs none");
+        assert_eq!(std::fs::read_dir(&d).map(|rd| rd.count()).unwrap_or(99), 1, "only the source is left");
         let _ = std::fs::remove_dir_all(&d);
     }
 
