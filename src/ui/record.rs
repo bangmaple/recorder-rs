@@ -4,11 +4,13 @@ use super::settings::{effective_dir, persist_settings, read_settings};
 use super::set_status;
 use super::videos::{refresh_videos, set_active, shell_off_ui, shell_open_worker};
 use crate::App;
+pub use recorder::control::policy::Origin;
+use recorder::control::{Reply, Response, BUSY};
 use recorder::engine::{self, Recorder};
-use recorder::settings::{ensure_output_dir, file_name, AfterRecord};
+use recorder::settings::{ensure_output_dir, file_name, AfterRecord, AudioSource, Settings};
 use slint::{ComponentHandle, Timer, TimerMode, Weak};
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -19,17 +21,84 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 type Rec = Box<dyn Recorder>;
+/// Starts the capture (the real engine, or a fake in tests).
+pub type StartFn = Arc<dyn Fn(&Settings, &Path) -> Result<Rec, String> + Send + Sync>;
+/// Answers the agent request that started or stopped the recording in flight.
+pub type ReplyFn = Box<dyn FnOnce(Reply) + Send>;
+
+pub const NOT_RECORDING: &str = "Not recording";
 
 /// `busy` gates the UI (cleared on the UI thread); `working` marks a live worker so shutdown can wait for it.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Ctx {
     rec: Arc<Mutex<Option<Rec>>>,
     busy: Arc<AtomicBool>,
     working: Arc<AtomicBool>,
     session: Arc<Mutex<Option<(Instant, PathBuf)>>>,
+    /// Who started the running recording and its `max_seconds` deadline; None while idle.
+    origin: Arc<Mutex<Option<(Origin, Option<Instant>)>>>,
+    reply: Arc<Mutex<Option<ReplyFn>>>,
+    start: StartFn,
+    persist: fn(&App) -> Result<bool, String>,
+}
+
+impl Default for Ctx {
+    fn default() -> Self {
+        Ctx::with_engine(Arc::new(engine::start), persist_settings)
+    }
 }
 
 impl Ctx {
+    pub fn with_engine(start: StartFn, persist: fn(&App) -> Result<bool, String>) -> Self {
+        Ctx {
+            rec: Default::default(),
+            busy: Default::default(),
+            working: Default::default(),
+            session: Default::default(),
+            origin: Default::default(),
+            reply: Default::default(),
+            start,
+            persist,
+        }
+    }
+
+    pub fn origin(&self) -> Option<Origin> {
+        lock(&self.origin).map(|(o, _)| o)
+    }
+
+    pub fn set_origin(&self, o: Origin, max_seconds: Option<u32>, now: Instant) {
+        *lock(&self.origin) = Some((o, max_seconds.map(|s| now + Duration::from_secs(s.into()))));
+    }
+
+    pub fn clear_origin(&self) {
+        lock(&self.origin).take();
+    }
+
+    pub fn max_reached(&self, now: Instant) -> bool {
+        lock(&self.origin).is_some_and(|(_, d)| d.is_some_and(|d| now >= d))
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(SeqCst)
+    }
+
+    /// Seconds recorded and the file name of the running recording.
+    pub fn session(&self) -> Option<(u64, String)> {
+        lock(&self.session).as_ref().map(|(t, p)| (t.elapsed().as_secs(), file_name_of(p)))
+    }
+
+    /// Set right after a successful `start_from`/`stop_from` (same UI step); taken by `finish_start`/`finish_stop`.
+    pub fn set_reply(&self, f: ReplyFn) {
+        *lock(&self.reply) = Some(f);
+    }
+
+    fn answer(&self, r: Reply) {
+        let f = lock(&self.reply).take();
+        if let Some(f) = f {
+            f(r);
+        }
+    }
+
     /// Closing mid-start/stop: let the worker finish so no ffmpeg child is orphaned.
     pub fn shutdown(&self) {
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -43,63 +112,95 @@ impl Ctx {
     }
 }
 
+fn file_name_of(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// REC button and F12: always a user recording.
 fn toggle(ui: &App, c: &Ctx) {
+    let _ = if lock(&c.rec).is_some() { stop_from(ui, c) } else { start_from(ui, c, Origin::User, None, None) };
+}
+
+/// Spawns the start worker; `finish_start` records `origin` in the UI step that sets recording=true.
+/// `audio` overrides the saved audio source for this recording only.
+pub fn start_from(ui: &App, c: &Ctx, origin: Origin, audio: Option<AudioSource>, max_seconds: Option<u32>) -> Result<(), String> {
     if c.busy.swap(true, SeqCst) {
-        return;
+        return Err(BUSY.into());
+    }
+    if lock(&c.rec).is_some() {
+        c.busy.store(false, SeqCst);
+        return Err(BUSY.into());
     }
     ui.set_busy(true);
     let weak = ui.as_weak();
     let c = c.clone();
-    let taken = lock(&c.rec).take();
     c.working.store(true, SeqCst);
-    match taken {
-        Some(rec) => {
-            set_status(ui, "Saving…");
-            std::thread::spawn(move || {
-                let res = rec.stop();
-                c.working.store(false, SeqCst);
-                finish_stop(weak, c, res);
-            });
-        }
-        None => {
-            set_status(ui, "Starting…");
-            if let Err(e) = persist_settings(ui) {
-                eprintln!("{e}"); // not fatal for recording; the same save is retried on the next change and at exit
-            }
-            let mut s = read_settings(ui);
-            s.output_dir = effective_dir(s.output_dir);
-            let path = s.output_dir.join(file_name(SystemTime::now()));
-            std::thread::spawn(move || {
-                let res = ensure_output_dir(&s.output_dir)
-                    .and_then(|_| engine::start(&s, &path))
-                    .map(|r| {
-                        let info = r.info();
-                        *lock(&c.rec) = Some(r);
-                        (path, info)
-                    });
-                c.working.store(false, SeqCst);
-                finish_start(weak, c, res);
-            });
-        }
+    set_status(ui, "Starting…");
+    if let Err(e) = (c.persist)(ui) {
+        eprintln!("{e}"); // not fatal for recording; the same save is retried on the next change and at exit
     }
+    let mut s = read_settings(ui);
+    s.output_dir = effective_dir(s.output_dir);
+    if let Some(a) = audio {
+        s.audio = a;
+    }
+    let path = s.output_dir.join(file_name(SystemTime::now()));
+    std::thread::spawn(move || {
+        let res = ensure_output_dir(&s.output_dir).and_then(|_| (c.start)(&s, &path)).map(|r| {
+            let info = r.info();
+            *lock(&c.rec) = Some(r);
+            (path, info)
+        });
+        c.working.store(false, SeqCst);
+        finish_start(weak, c, res, origin, max_seconds);
+    });
+    Ok(())
 }
 
-fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>) {
+/// Spawns the stop worker; `Err(NOT_RECORDING)` (nothing touched) when no capture runs.
+pub fn stop_from(ui: &App, c: &Ctx) -> Result<(), String> {
+    if c.busy.swap(true, SeqCst) {
+        return Err(BUSY.into());
+    }
+    let Some(rec) = lock(&c.rec).take() else {
+        c.busy.store(false, SeqCst);
+        return Err(NOT_RECORDING.into());
+    };
+    ui.set_busy(true);
+    let weak = ui.as_weak();
+    let c = c.clone();
+    c.working.store(true, SeqCst);
+    set_status(ui, "Saving…");
+    std::thread::spawn(move || {
+        let res = rec.stop();
+        c.working.store(false, SeqCst);
+        finish_stop(weak, c, res);
+    });
+    Ok(())
+}
+
+fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>, origin: Origin, max_seconds: Option<u32>) {
     let _ = weak.upgrade_in_event_loop(move |ui| {
         c.busy.store(false, SeqCst);
         ui.set_busy(false);
         match res {
             Ok((path, info)) => {
+                let name = file_name_of(&path);
                 *lock(&c.session) = Some((Instant::now(), path.clone()));
                 set_active(Some(path.clone()));
-                ui.set_recording_name(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into());
+                ui.set_recording_name(name.clone().into());
                 ui.set_elapsed("00:00:00".into());
                 ui.set_file_size("0.0".into());
+                c.set_origin(origin, max_seconds, Instant::now());
                 ui.set_recording(true);
                 set_status(&ui, format!("Recording {} · {info}", path.display()));
                 ui.set_encoder_line(info.into());
+                c.answer(Ok(Response::Started { name }));
             }
-            Err(e) => set_status(&ui, e),
+            Err(e) => {
+                set_status(&ui, e.clone());
+                c.answer(Err(e));
+            }
         }
     });
 }
@@ -121,15 +222,23 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
         ui.set_recording(false);
         ui.set_recording_name("".into());
         set_active(None);
+        c.clear_origin();
         let session = lock(&c.session).take();
         let Some((_, path)) = session else {
-            if let Err(e) = res {
-                set_status(&ui, e);
+            match res {
+                Err(e) => {
+                    set_status(&ui, e.clone());
+                    c.answer(Err(e));
+                }
+                Ok(()) => c.answer(Err(NOT_RECORDING.into())),
             }
             return;
         };
         let len = std::fs::metadata(&path).ok().map(|m| m.len());
-        set_status(&ui, stop_status(&res, &path, len));
+        let status = stop_status(&res, &path, len);
+        set_status(&ui, status.clone());
+        let usable = res.is_ok() || len.is_some_and(|n| n > 0);
+        c.answer(if usable { Ok(Response::Stopped { name: file_name_of(&path) }) } else { Err(status) });
         if len.is_some_and(|n| n > 0) {
             refresh_videos(&ui, Some(path.clone()));
         }
@@ -167,6 +276,11 @@ fn tick(ui: &App, c: &Ctx) {
     // Capture died by itself (ffmpeg exited, native worker ended): take the normal stop path so the reason is shown.
     if lock(&c.rec).as_ref().is_some_and(|r| !r.alive()) {
         toggle(ui, c);
+        return;
+    }
+    // `max_seconds` reached: the normal stop path, as if the user pressed REC.
+    if ui.get_recording() && c.max_reached(Instant::now()) {
+        let _ = stop_from(ui, c);
         return;
     }
     if let Some((start, path)) = lock(&c.session).as_ref() {
@@ -219,8 +333,80 @@ pub fn wire(ui: &App, ctx: &Ctx) -> [Timer; 2] {
     [timer, key_timer]
 }
 
+/// A recorder that captures nothing, for tests that drive start/stop without GPU or devices.
+#[cfg(test)]
+pub(in crate::ui) mod fake {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Clone, Default)]
+    pub struct Counts {
+        starts: Arc<AtomicUsize>,
+        stops: Arc<AtomicUsize>,
+    }
+    impl Counts {
+        pub fn starts(&self) -> usize {
+            self.starts.load(SeqCst)
+        }
+        pub fn stops(&self) -> usize {
+            self.stops.load(SeqCst)
+        }
+    }
+
+    struct Fake(Arc<AtomicUsize>);
+    impl Recorder for Fake {
+        fn stop(self: Box<Self>) -> Result<(), String> {
+            self.0.fetch_add(1, SeqCst);
+            Ok(())
+        }
+        fn alive(&self) -> bool {
+            true
+        }
+        fn info(&self) -> String {
+            "fake".into()
+        }
+    }
+
+    /// Never writes settings.json.
+    fn no_persist(_: &App) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    pub fn ctx() -> (Ctx, Counts) {
+        let c = Counts::default();
+        let cc = c.clone();
+        let start: StartFn = Arc::new(move |_, _| {
+            cc.starts.fetch_add(1, SeqCst);
+            Ok(Box::new(Fake(cc.stops.clone())) as Rec)
+        });
+        (Ctx::with_engine(start, no_persist), c)
+    }
+
+    /// Offscreen App whose recordings go to a temp folder and trigger nothing after stop.
+    pub fn app() -> (App, Ctx, Counts) {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        let dir = std::env::temp_dir().join(format!("rec-fake-{}", std::process::id()));
+        ui.set_out_dir(dir.to_string_lossy().as_ref().into());
+        ui.set_after_record_index(2); // Nothing
+        let (ctx, c) = ctx();
+        (ui, ctx, c)
+    }
+
+    /// Pumps posted closures until `done` (5 s cap).
+    pub fn pump_until(mut done: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < end, "timed out pumping");
+            super::super::test_support::pump();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::test_support;
     use super::*;
     use std::path::Path;
 
@@ -240,6 +426,54 @@ mod tests {
             );
             assert_eq!(calls.borrow().join(","), want, "{action:?}");
         }
+    }
+
+    #[test]
+    fn ctx_tracks_origin_and_deadline() {
+        let ctx = Ctx::default();
+        let t0 = Instant::now();
+        assert_eq!(ctx.origin(), None);
+        ctx.set_origin(Origin::Agent, Some(60), t0);
+        assert_eq!(ctx.origin(), Some(Origin::Agent));
+        assert!(ctx.max_reached(t0 + Duration::from_secs(61)));
+        assert!(!ctx.max_reached(t0 + Duration::from_secs(59)));
+        ctx.set_origin(Origin::User, None, t0);
+        assert!(!ctx.max_reached(t0 + Duration::from_secs(1_000_000)), "no max_seconds, no deadline");
+        ctx.clear_origin();
+        assert_eq!(ctx.origin(), None);
+    }
+
+    #[test]
+    fn rec_button_records_as_user_and_stop_clears_origin() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, f) = fake::app();
+        toggle(&ui, &ctx);
+        fake::pump_until(|| ui.get_recording());
+        assert_eq!(ctx.origin(), Some(Origin::User));
+        assert_eq!(f.starts(), 1);
+        toggle(&ui, &ctx);
+        fake::pump_until(|| !ui.get_recording() && !ui.get_busy());
+        assert_eq!((ctx.origin(), f.stops()), (None, 1));
+    }
+
+    #[test]
+    fn max_seconds_stops_through_the_normal_stop_path() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, f) = fake::app();
+        start_from(&ui, &ctx, Origin::Agent, None, Some(0)).unwrap();
+        fake::pump_until(|| ui.get_recording());
+        tick(&ui, &ctx);
+        fake::pump_until(|| !ui.get_recording() && !ui.get_busy());
+        assert_eq!(f.stops(), 1);
+        assert_eq!(ctx.origin(), None);
+    }
+
+    #[test]
+    fn stop_from_while_idle_touches_nothing() {
+        let (ui, ctx, f) = fake::app();
+        assert_eq!(stop_from(&ui, &ctx), Err(NOT_RECORDING.into()));
+        assert!(!ctx.is_busy() && !ui.get_busy());
+        assert_eq!(f.stops(), 0);
     }
 
     #[test]

@@ -94,21 +94,58 @@ mod tests {
 }
 
 /// Offscreen platform for unit tests that create an `App`: no window is shown and there is no event loop.
+/// Closures posted with `upgrade_in_event_loop` are queued; a test runs them on its own thread with `pump`.
 #[cfg(test)]
 pub mod test_support {
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-    use slint::platform::{Platform, WindowAdapter};
+    use slint::platform::{EventLoopProxy, Platform, WindowAdapter};
     use std::rc::Rc;
+    use std::sync::{Mutex, MutexGuard};
+
+    type Job = Box<dyn FnOnce() + Send>;
+    static QUEUE: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+    static PUMP: Mutex<()> = Mutex::new(());
 
     struct Headless;
     impl Platform for Headless {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
             Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
         }
+        // Slint keeps the proxy process-wide but the platform per thread: hand it out once, or every later
+        // test thread's `set_platform` fails with AlreadySet.
+        fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+            static GIVEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            (!GIVEN.swap(true, std::sync::atomic::Ordering::SeqCst)).then(|| Box::new(Proxy) as Box<dyn EventLoopProxy>)
+        }
+    }
+
+    struct Proxy;
+    impl EventLoopProxy for Proxy {
+        fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+            Ok(())
+        }
+        fn invoke_from_event_loop(&self, f: Job) -> Result<(), slint::EventLoopError> {
+            QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push(f);
+            Ok(())
+        }
     }
 
     /// Installs the headless platform once per process (later calls are ignored).
     pub fn install_platform() {
         let _ = slint::platform::set_platform(Box::new(Headless));
+    }
+
+    /// Held by tests that `pump`: the queue is shared, and a closure for another thread's `App` is a no-op
+    /// there (its `Weak` does not upgrade), so two pumping tests at once could eat each other's work.
+    pub fn pump_lock() -> MutexGuard<'static, ()> {
+        PUMP.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Runs every queued closure on this thread (the test's UI thread).
+    pub fn pump() {
+        let jobs = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
+        for j in jobs {
+            j();
+        }
     }
 }
