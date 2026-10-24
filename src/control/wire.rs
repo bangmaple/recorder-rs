@@ -66,13 +66,21 @@ fn token_ok(t: &str) -> bool {
     t.len() == TOKEN_LEN && t.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-/// 256 bits from the OS CSPRNG. Panics if the OS RNG fails: no token is better than a weak one.
-pub fn new_token() -> String {
+fn os_fill(b: &mut [u8]) -> Result<(), String> {
     use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPTGENRANDOM_FLAGS, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+    let st = unsafe { BCryptGenRandom(None, b, BCRYPTGENRANDOM_FLAGS(BCRYPT_USE_SYSTEM_PREFERRED_RNG.0)) };
+    if st.is_ok() { Ok(()) } else { Err("OS random generator failed".into()) }
+}
+
+fn token_from(fill: impl FnOnce(&mut [u8]) -> Result<(), String>) -> Result<String, String> {
     let mut b = [0u8; TOKEN_LEN / 2];
-    let st = unsafe { BCryptGenRandom(None, &mut b, BCRYPTGENRANDOM_FLAGS(BCRYPT_USE_SYSTEM_PREFERRED_RNG.0)) };
-    assert!(st.is_ok(), "BCryptGenRandom failed");
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    fill(&mut b)?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// 256 bits from the OS CSPRNG; an RNG failure is an error, never a weak token.
+pub fn new_token() -> Result<String, String> {
+    token_from(os_fill)
 }
 
 pub fn token_path() -> PathBuf {
@@ -104,7 +112,7 @@ pub fn read_token(path: &Path) -> Result<String, String> {
 
 /// New token to the file first, then in memory: a failed write keeps the old token valid.
 pub fn regenerate_token(path: &Path, current: &std::sync::Mutex<String>) -> Result<(), String> {
-    let t = new_token();
+    let t = new_token()?;
     write_token(path, &t)?;
     *current.lock().unwrap_or_else(|e| e.into_inner()) = t;
     Ok(())
@@ -135,7 +143,7 @@ mod tests {
 
     #[test]
     fn oversized_frame_is_an_error_without_buffering_it_all() {
-        assert!(rd(&vec![b'x'; MAX_FRAME + 10]).is_err());
+        assert_eq!(rd(&vec![b'x'; MAX_FRAME + 10]), Err("frame too large".to_string()));
         let mut with_nl = vec![b'x'; MAX_FRAME + 1];
         with_nl.push(b'\n');
         assert!(rd(&with_nl).is_err());
@@ -203,10 +211,16 @@ mod tests {
 
     #[test]
     fn token_is_64_lower_hex_and_unique() {
-        let (a, b) = (new_token(), new_token());
+        let (a, b) = (new_token().unwrap(), new_token().unwrap());
         assert_eq!(a.len(), 64);
         assert!(a.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn rng_failure_is_an_error_and_fill_bytes_become_hex() {
+        assert_eq!(token_from(|_| Err("x".into())), Err("x".into()));
+        assert_eq!(token_from(|b| { b.fill(0xab); Ok(()) }).unwrap(), "ab".repeat(32));
     }
 
     #[test]
@@ -242,10 +256,10 @@ mod tests {
         let d = tmp("rt");
         let p = d.join("sub").join("mcp.token");
         assert!(read_token(&p).is_err());
-        let t = new_token();
+        let t = new_token().unwrap();
         write_token(&p, &t).unwrap();
         assert_eq!(read_token(&p).unwrap(), t);
-        let t2 = new_token();
+        let t2 = new_token().unwrap();
         write_token(&p, &t2).unwrap();
         assert_eq!(read_token(&p).unwrap(), t2);
         assert!(!p.with_extension("token.tmp").exists());
@@ -280,7 +294,7 @@ mod tests {
     fn regenerate_changes_memory_and_file_together_and_keeps_old_on_failure() {
         let d = tmp("regen");
         let p = d.join("mcp.token");
-        let old = new_token();
+        let old = new_token().unwrap();
         write_token(&p, &old).unwrap();
         let cur = std::sync::Mutex::new(old.clone());
         regenerate_token(&p, &cur).unwrap();
@@ -300,7 +314,7 @@ mod tests {
 
     #[test]
     fn debug_never_prints_the_token() {
-        let t = new_token();
+        let t = new_token().unwrap();
         let e = Envelope { token: t.clone(), request: Request::Status };
         assert!(!format!("{e:?}").contains(&t));
         assert!(!format!("{e:#?}").contains(&t));
