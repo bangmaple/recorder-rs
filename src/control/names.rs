@@ -4,8 +4,6 @@ use super::{RecInfo, BAD_NAME};
 use crate::videos::{self, SortBy};
 use std::path::{Path, PathBuf};
 
-// Mirrors `ui::dialogs::VIDEO_EXTENSIONS` (binary crate, not reachable from here); `srt` is for `subtitles`.
-const NAME_EXT: [&str; 7] = ["mp4", "mkv", "mov", "webm", "avi", "m4v", "srt"];
 const MAX_NAME: usize = 255;
 const RESERVED: [&str; 28] = [
     "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
@@ -16,25 +14,34 @@ fn not_found() -> String {
     format!("{BAD_NAME}: not found")
 }
 
-/// Canonical path of an existing file named `name` directly inside `dir`. Errors never contain `name`.
-pub fn resolve(dir: &Path, name: &str) -> Result<PathBuf, String> {
+/// Name rules only (no file system): no separators, stream or wildcard characters, control or bidi/zero-width
+/// characters, device names or `.part.mp4`; only `.mp4` (recordings) and `.srt` (subtitles) are allowed.
+fn name_ok(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
-    let ext_ok = Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| NAME_EXT.iter().any(|x| e.eq_ignore_ascii_case(x)));
-    let bad = name.chars().count() > MAX_NAME
-        || name.chars().any(|c| c.is_control() || r#"/\:<>"|?*"#.contains(c))
-        || RESERVED.contains(&stem.as_str())
-        || !ext_ok;
-    if bad {
-        return Err(BAD_NAME.to_string());
+    let lower = name.to_lowercase();
+    name.chars().count() <= MAX_NAME
+        && !name.chars().any(|c| {
+            c.is_control()
+                || r#"/\:<>"|?*"#.contains(c)
+                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+        })
+        && !RESERVED.contains(&stem.as_str())
+        && !lower.ends_with(".part.mp4")
+        && (lower.ends_with(".mp4") || lower.ends_with(".srt"))
+}
+
+/// Canonical path of an existing file named `name` directly inside `dir`. Every failure is the same error, so it
+/// cannot probe which files exist. Callers must open the returned path (a swap between this check and the open
+/// needs write access to the Videos folder; accepted).
+pub fn resolve(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    if !name_ok(name) {
+        return Err(not_found());
     }
     let dir = dir.canonicalize().map_err(|_| not_found())?;
     let file = dir.join(name).canonicalize().map_err(|_| not_found())?;
     // A symlink or junction named like a recording resolves elsewhere and fails these checks.
     if file.parent() != Some(dir.as_path()) || !file.is_file() {
-        return Err(BAD_NAME.to_string());
+        return Err(not_found());
     }
     Ok(file)
 }
@@ -42,6 +49,7 @@ pub fn resolve(dir: &Path, name: &str) -> Result<PathBuf, String> {
 /// Newest first. `limit` is clamped to 1..=200.
 pub fn list(dir: &Path, limit: u32) -> Vec<RecInfo> {
     let mut v = videos::scan(dir);
+    v.retain(|e| name_ok(&e.name));
     videos::sort(&mut v, SortBy::Date);
     v.into_iter()
         .take(limit.clamp(1, 200) as usize)
@@ -129,12 +137,70 @@ mod tests {
         }
     }
 
+    fn verbatim(d: &Path, n: &str) -> PathBuf {
+        PathBuf::from(format!(r"\\?\{}", d.join(n).display()))
+    }
+
     #[test]
     fn resolve_rejects_stream_names_of_existing_files() {
-        let t = tmp("ads", &["a"]);
+        let t = tmp("ads", &["a.mp4"]);
         let d = t.v();
-        let w = fs::write(PathBuf::from(format!(r"\\?\{}:b.mp4", d.join("a").display())), b"x"); assert!(w.is_ok(), "no ADS support {w:?}");
-        assert!(resolve(&d, "a:b.mp4").is_err());
+        let w = fs::write(verbatim(&d, "a.mp4:z.mp4"), b"x");
+        assert!(w.is_ok(), "no ADS support {w:?}");
+        for bad in ["a.mp4:z.mp4", "a.mp4::$DATA", "a.mp4:Zone.Identifier", "a.mp4:z.mp4:$DATA"] {
+            assert!(resolve(&d, bad).is_err(), "{bad:?} accepted");
+        }
+        assert!(resolve(&d, "a.mp4").is_ok());
+    }
+
+    #[test]
+    fn resolve_rejects_part_files_and_other_extensions_that_exist() {
+        let t = tmp("parts", &["x.part.mp4", "X.PART.MP4", "x.txt", "x.mkv", "x.mp4"]);
+        let d = t.v();
+        for bad in ["x.part.mp4", "x.PART.mp4", "X.PART.MP4", "x.txt", "x.mkv"] {
+            assert!(resolve(&d, bad).is_err(), "{bad:?} accepted");
+        }
+        assert!(resolve(&d, "x.mp4").is_ok());
+        let missing = resolve(&d, "zz.txt").unwrap_err();
+        assert_eq!(resolve(&d, "x.txt").unwrap_err(), missing, "existence oracle");
+        assert_eq!(resolve(&d, "x.mkv").unwrap_err(), missing);
+        assert_eq!(resolve(&d, "x.part.mp4").unwrap_err(), resolve(&d, "zz.part.mp4").unwrap_err());
+    }
+
+    #[test]
+    fn name_rules_reject_control_and_invisible_characters() {
+        for c in ['\u{1}', '\u{7f}', '\u{85}', '\u{200b}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}', '\u{feff}'] {
+            assert!(!name_ok(&format!("a{c}b.mp4")), "{c:?} accepted");
+        }
+        assert!(name_ok("Clip 2026-10-24 ü.mp4"));
+    }
+
+    #[test]
+    fn every_resolve_failure_is_the_same_error() {
+        let t = tmp("uniform", &["x.txt"]);
+        let d = t.v();
+        fs::create_dir(d.join("d.mp4")).unwrap();
+        let want = resolve(&d, "missing.mp4").unwrap_err();
+        for bad in ["d.mp4", "x.txt", "../x.mp4", "nul.mp4", "x.part.mp4", "a:b.mp4"] {
+            assert_eq!(resolve(&d, bad).unwrap_err(), want, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn list_only_returns_names_resolve_accepts() {
+        let t = tmp("listok", &["good.mp4"]);
+        let d = t.v();
+        let weird = ["rtl\u{202e}4pm.mp4", "bell\u{1}.mp4", "nul.mp4", "zw\u{200b}.mp4", "x.part.mp4"];
+        let made = weird.iter().filter(|n| fs::write(verbatim(&d, n), b"x").is_ok()).count();
+        assert!(made >= 3, "could not create weird names");
+        let got = list(&d, 50);
+        assert_eq!(got.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["good.mp4"]);
+        for r in &got {
+            assert!(resolve(&d, &r.name).is_ok());
+        }
+        for n in weird {
+            let _ = fs::remove_file(verbatim(&d, n));
+        }
     }
 
     #[test]
