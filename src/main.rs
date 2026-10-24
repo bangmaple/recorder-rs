@@ -18,7 +18,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // a settings file that could not be read is the first thing the user must see
     // (and so is an exit-save that failed last time)
-    ui::set_status(&ui, ui::startup_status(load_report, ui::take_exit_save_failure(&ui::app_dir())));
+    ui::set_status(&ui, ui::startup_status(load_report, ui::take_exit_failure()));
 
     ui.run()?;
     ui::settings::save_at_exit(&ui);

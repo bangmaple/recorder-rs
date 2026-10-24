@@ -1,7 +1,7 @@
 //! Videos page glue: the listed entries, rescans, selection + details probe, delete, play / open folder.
 
 use super::settings::{effective_dir, pick};
-use super::{set_status, status_generation, status_unchanged_since};
+use super::{apply_if_status_unchanged_since, set_status, status_generation};
 use crate::{App, VideoRow};
 use recorder::settings::ensure_output_dir;
 use recorder::videos::{self, SortBy, VideoEntry};
@@ -29,13 +29,19 @@ fn shell_open(path: &std::path::Path) -> Result<(), usize> {
 /// run asynchronously on this thread and is cut off by CoUninitialize.
 const SHELL_LINGER: Duration = Duration::from_secs(2);
 
+/// After a successful open, `sleep` for `SHELL_LINGER` (nothing on error: no handler is pending then).
+fn linger_after(r: Result<(), usize>, sleep: impl FnOnce(Duration)) -> Result<(), usize> {
+    if r.is_ok() {
+        sleep(SHELL_LINGER);
+    }
+    r
+}
+
 /// `shell_open` for a worker thread: ShellExecute wants COM initialised on the calling thread.
 pub fn shell_open_worker(path: &std::path::Path) -> Result<(), usize> {
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
-    let r = shell_open(path);
-    if com && r.is_ok() {
-        std::thread::sleep(SHELL_LINGER); // on the worker, never the UI thread
-    }
+    // sleeps on the worker, never the UI thread
+    let r = linger_after(shell_open(path), |d| if com { std::thread::sleep(d) });
     if com {
         unsafe { CoUninitialize() };
     }
@@ -50,11 +56,7 @@ pub fn shell_off_ui(ui: &App, work: impl FnOnce() -> Result<(), String> + Send +
     let started = run_off_thread("shell", work, move |res| {
         if let Err(e) = res {
             // a newer status (another action, a recording) is not overwritten by this late error
-            let _ = weak.upgrade_in_event_loop(move |ui| {
-                if status_unchanged_since(requested_at) {
-                    set_status(&ui, e);
-                }
-            });
+            let _ = weak.upgrade_in_event_loop(move |ui| apply_if_status_unchanged_since(requested_at, || set_status(&ui, e)));
         }
     });
     if !started {
@@ -382,7 +384,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shell_worker_lingers_at_least_two_seconds_before_com_teardown() {
-        assert!(SHELL_LINGER >= Duration::from_secs(2));
+    fn shell_worker_lingers_at_least_two_seconds_after_success_only() {
+        let slept = Cell::new(None::<Duration>);
+        assert_eq!(linger_after(Ok(()), |d| slept.set(Some(d))), Ok(()));
+        assert!(slept.get().is_some_and(|d| d >= Duration::from_secs(2)), "{:?}", slept.get());
+        slept.set(None);
+        assert_eq!(linger_after(Err(31), |d| slept.set(Some(d))), Err(31));
+        assert_eq!(slept.get(), None, "an error must not delay the worker");
     }
 }

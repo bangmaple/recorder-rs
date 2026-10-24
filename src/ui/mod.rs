@@ -11,7 +11,7 @@ use slint::{ComponentHandle, SharedString};
 use std::cell::Cell;
 use std::os::windows::process::CommandExt;
 
-pub use errlog::{app_dir, record_exit_save_failure, startup_status, take_exit_save_failure};
+pub use errlog::{record_exit_failure, startup_status, take_exit_failure};
 
 thread_local! {
     /// Bumped by every status change (UI thread), so a late async result can tell its request is stale.
@@ -22,13 +22,15 @@ fn bump_status_generation() {
     STATUS_GEN.with(|g| g.set(g.get() + 1));
 }
 
-pub fn status_generation() -> u64 {
+fn status_generation() -> u64 {
     STATUS_GEN.with(Cell::get)
 }
 
-/// True when no status was set since `generation` was read.
-pub fn status_unchanged_since(generation: u64) -> bool {
-    status_generation() == generation
+/// Runs `apply` (a late async result, e.g. a shell error) only if no status was set since `generation` was read.
+fn apply_if_status_unchanged_since(generation: u64, apply: impl FnOnce()) {
+    if status_generation() == generation {
+        apply();
+    }
 }
 
 pub fn set_status(ui: &App, s: impl Into<SharedString>) {
@@ -70,5 +72,18 @@ mod tests {
         assert_eq!(version_line("ffmpeg version 7.1 Copyright\nbuilt with gcc\n"), "ffmpeg version 7.1 Copyright");
         assert_eq!(version_line(""), "ffmpeg not found");
         assert_eq!(version_line("\n\nx"), "ffmpeg not found");
+    }
+
+    #[test]
+    fn a_status_change_invalidates_earlier_requests() {
+        let at_request = status_generation();
+        let mut applied = 0;
+        apply_if_status_unchanged_since(at_request, || applied += 1);
+        assert_eq!(applied, 1, "status untouched: the late error is shown");
+        bump_status_generation(); // what set_status does
+        apply_if_status_unchanged_since(at_request, || applied += 1);
+        assert_eq!(applied, 1, "a newer status must not be overwritten");
+        apply_if_status_unchanged_since(status_generation(), || applied += 1);
+        assert_eq!(applied, 2);
     }
 }
