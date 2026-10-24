@@ -68,6 +68,9 @@ fn defaults_off_and_rows_disabled_while_off() {
     assert!(f.ui.get_meeting_audio_only());
     assert!(f.ui.get_meeting_detect_enabled(), "the master switch itself must be usable");
     assert!(!f.ui.get_meeting_rows_enabled(), "per-app rows and audio switch enabled while detection is off");
+    // the audio switch is dead while detection is off
+    f.click(|ui| ui.get_meeting_audio_at());
+    assert!(f.ui.get_meeting_audio_only(), "audio switch toggled while detection was off");
     f.ui.set_meeting_detect(true);
     f.shot();
     assert!(f.ui.get_meeting_rows_enabled());
@@ -144,7 +147,7 @@ fn locked_while_recording_incl_open_popups_and_keyboard() {
 #[test]
 fn tab_reaches_the_last_control_and_scrolls_it_into_view() {
     // shorter than the minimum window so the last switch starts below the fold
-    let f = Fixture::sized(1, 640, 400);
+    let f = Fixture::sized(1, 640, 330);
     f.ui.set_meeting_detect(true);
     f.shot();
     let mut reached = false;
@@ -158,7 +161,7 @@ fn tab_reaches_the_last_control_and_scrolls_it_into_view() {
     }
     assert!(reached, "Tab never reached the audio switch");
     let at = f.ui.get_meeting_audio_at();
-    assert!(at.y <= f.ui.get_meeting_view_bottom(), "focused switch at y {} below the view bottom {}", at.y, f.ui.get_meeting_view_bottom());
+    assert!(at.y + 10.0 <= f.ui.get_meeting_view_bottom(), "focused switch at y {} below the view bottom {}", at.y, f.ui.get_meeting_view_bottom());
     assert!(f.ui.get_meeting_scroll_y() < 0.0, "nothing scrolled, so the test did not need to");
 }
 
