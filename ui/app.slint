@@ -155,6 +155,7 @@ export component App inherits Window {
     // `export-blocked`: the session cannot be exported now, its reason is the result line
     in property <float> export-progress;
     in property <string> export-stage;
+    in property <bool> export-cancelling;
     in property <string> export-result;
     in property <string> export-warning;
     in property <bool> export-failed;
@@ -256,6 +257,7 @@ export component App inherits Window {
     out property <string> ed-export-warning-text: editor-page.export-warning-text;
     out property <length> ed-export-warning-height: editor-page.export-warning-height;
     out property <bool> ed-export-cancel-visible: editor-page.export-cancel-visible;
+    out property <bool> ed-export-cancel-enabled: editor-page.export-cancel-enabled;
     out property <bool> ed-export-reveal-visible: editor-page.export-reveal-visible;
     out property <Pt> ed-export-cancel-at: editor-page.export-cancel-at;
     out property <Pt> ed-export-reveal-at: editor-page.export-reveal-at;
@@ -546,6 +548,7 @@ export component App inherits Window {
                     recording: root.recording;
                     export-progress: root.export-progress;
                     export-stage: root.export-stage;
+                    export-cancelling: root.export-cancelling;
                     export-result: root.export-result;
                     export-warning: root.export-warning;
                     export-failed: root.export-failed;

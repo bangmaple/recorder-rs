@@ -220,7 +220,7 @@ pub fn page_of(s: &Session, status: ModelStatus, downloading: bool, error: Optio
         upscale: is_upscaling(s),
         model_status: status_text(status, downloading, error),
         model_present: status != ModelStatus::Missing,
-        warning: missing_model_message(s, status).unwrap_or_default(),
+        warning: if downloading { String::new() } else { missing_model_message(s, status).unwrap_or_default() },
     }
 }
 
@@ -475,5 +475,8 @@ mod tests {
         assert_eq!((p.model_status.as_str(), p.warning.as_str()), ("Ready (74 MiB)", ""));
         let p = page_of(&s, ModelStatus::Missing, true, None);
         assert_eq!(p.model_status, "Downloading\u{2026}");
+        assert_eq!(p.warning, "", "no red hint while the model is on its way");
+        // Export's own check does not look at the download: it still refuses a missing model
+        assert_eq!(missing_model_message(&s, ModelStatus::Missing).as_deref(), Some("Download the tiny.en model to make subtitles"));
     }
 }

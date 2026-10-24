@@ -2223,6 +2223,7 @@ impl Rig {
         ui.set_export_warning(warning.into());
         ui.set_export_failed(failed);
         ui.set_export_can_reveal(reveal);
+        ui.set_export_cancelling(false);
         self.f.shot();
     }
 }
@@ -2277,8 +2278,17 @@ fn export_button_states_and_callbacks() {
     assert!(track > 100.0 && (fill / track - 0.42).abs() < 0.01, "fill {fill} of {track}");
     f.click_at(f.ui.get_ed_export_at());
     assert!(r.log().is_empty(), "Export while exporting: {:?}", r.log());
+    assert!(f.ui.get_ed_export_cancel_enabled());
     f.click_at(f.ui.get_ed_export_cancel_at());
     assert_eq!(r.take_log(), ["cancel-export"]);
+    // cancelling: Cancel is dead (disabled look, no second request) until the worker stops
+    f.ui.set_export_cancelling(true);
+    f.shot();
+    assert!(f.ui.get_ed_export_cancel_visible() && !f.ui.get_ed_export_cancel_enabled());
+    f.click_at(f.ui.get_ed_export_cancel_at());
+    assert!(r.log().is_empty(), "Cancel while cancelling: {:?}", r.log());
+    f.ui.set_export_cancelling(false);
+    f.shot();
     for (p, want) in [(0.0, 0.0), (1.0, 1.0), (7.0, 1.0), (-1.0, 0.0)] {
         r.bar(true, p, "Exporting", "", "", false, false);
         let (fill, track) = (f.ui.get_ed_export_progress_width(), f.ui.get_ed_export_progress_track());
@@ -2399,6 +2409,7 @@ fn render_export_bar_states() {
             r.bar(true, 0.5, "Transcribing\u{2026}", "", "", false, false);
             state("transcribing", &r);
             r.bar(true, 0.5, "Cancelling\u{2026}", "", "", false, false);
+            r.f.ui.set_export_cancelling(true); // Cancel is dimmed
             state("cancelling", &r);
             r.bar(false, 0.0, "", "Saved C:/Videos/2026-10-24 03-31-12_edited.mp4 (12.3 MB)", "", false, true);
             state("done", &r);

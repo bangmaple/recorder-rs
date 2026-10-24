@@ -37,6 +37,8 @@ export component EditorPage inherits Rectangle {
     // cannot be exported (the reason is the result line)
     in property <float> export-progress;
     in property <string> export-stage;
+    // true from the Cancel click until the worker stops: Cancel is disabled meanwhile
+    in property <bool> export-cancelling;
     in property <string> export-result;
     in property <string> export-warning;
     in property <bool> export-failed;
@@ -121,6 +123,7 @@ export component EditorPage inherits Rectangle {
     out property <string> export-warning-text: warning-text.text;
     out property <length> export-warning-height: warning-text.height;
     out property <bool> export-cancel-visible: cancel-btn.visible;
+    out property <bool> export-cancel-enabled: cancel-btn.enabled;
     out property <bool> export-reveal-visible: reveal-btn.visible;
     out property <Pt> export-cancel-at: { x: cancel-btn.absolute-position.x + cancel-btn.width / 2, y: cancel-btn.absolute-position.y + cancel-btn.height / 2 };
     out property <Pt> export-reveal-at: { x: reveal-btn.absolute-position.x + reveal-btn.width / 2, y: reveal-btn.absolute-position.y + reveal-btn.height / 2 };
@@ -462,6 +465,7 @@ export component EditorPage inherits Rectangle {
                         y: (parent.height - self.height) / 2;
                         variant: ButtonVariant.outline;
                         text: "Cancel";
+                        enabled: !root.export-cancelling;
                         clicked => { root.cancel-export(); }
                     }
                 }

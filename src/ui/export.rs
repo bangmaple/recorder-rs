@@ -115,6 +115,7 @@ pub fn start_with(ui: &App, steps: Arc<dyn Steps + Send + Sync>, spawn: Spawner,
     let (cancel, working) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(true)));
     STATE.with(|s| s.borrow_mut().run = Some(Run { cancel: cancel.clone(), working: working.clone() }));
     ui.set_exporting(true);
+    ui.set_export_cancelling(false);
     ui.set_export_progress(0.0);
     ui.set_export_stage("Exporting 0 %".into());
     ui.set_export_result("".into());
@@ -158,6 +159,7 @@ pub fn apply(ui: &App, update: Update, list: Lister) {
 fn finished(ui: &App, out: Outcome, list: Lister) {
     STATE.with(|s| s.borrow_mut().run = None);
     ui.set_exporting(false);
+    ui.set_export_cancelling(false);
     ui.set_export_progress(0.0);
     ui.set_export_stage("".into());
     match out.result {
@@ -187,6 +189,7 @@ pub fn cancel(ui: &App) {
     let asked = STATE.with(|s| s.borrow().run.as_ref().map(|r| r.cancel.store(true, Ordering::SeqCst)).is_some());
     if asked {
         ui.set_export_stage("Cancelling\u{2026}".into());
+        ui.set_export_cancelling(true);
     }
 }
 
@@ -710,10 +713,13 @@ mod tests {
             }
         }
         cancel(&ui); // nothing runs: nothing to say
-        assert_eq!(ui.get_export_stage().as_str(), "");
+        assert_eq!((ui.get_export_stage().as_str(), ui.get_export_cancelling()), ("", false));
+        ui.set_export_cancelling(true); // a leftover from an earlier run does not survive a new start
         start(&ui, &mail, Arc::new(Waits(flag.clone())));
+        assert!(!ui.get_export_cancelling(), "start must clear it");
         cancel(&ui);
         assert_eq!(ui.get_export_stage().as_str(), "Cancelling\u{2026}");
+        assert!(ui.get_export_cancelling(), "Cancel is disabled until the worker stops");
         // a late stage message does not replace it
         apply(&ui, Update::Stage("Exporting 40 %".into()), list);
         assert_eq!(ui.get_export_stage().as_str(), "Cancelling\u{2026}");
@@ -721,6 +727,7 @@ mod tests {
         assert!(flag.load(Ordering::SeqCst), "the worker did not see the cancel flag");
         mail.deliver(&ui);
         assert_eq!((ui.get_export_result().as_str(), ui.get_exporting()), ("Export cancelled", false));
+        assert!(!ui.get_export_cancelling(), "finished must clear it");
     }
 
     #[test]
