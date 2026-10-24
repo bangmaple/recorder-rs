@@ -6,3 +6,5 @@ pub mod project;
 pub mod session;
 pub(crate) mod cmd;
 pub mod subtitles;
+pub mod open;
+pub mod view;

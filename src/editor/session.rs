@@ -1,7 +1,7 @@
 //! Edit session model: clips, kept segments, playhead and output drafts. Pure (no UI, no I/O); `to_project` hands the
 //! result to the export engine.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::adjust::Adjustments;
 use super::probe::MediaInfo;
@@ -136,6 +136,27 @@ impl Session {
 
     pub fn selected(&self) -> usize {
         self.selected
+    }
+
+    /// Full length of the selected clip (the scale the playhead and the part fractions are measured on).
+    pub fn selected_duration_s(&self) -> f64 {
+        self.duration()
+    }
+
+    /// File name and full length of every clip, in order.
+    pub fn clip_list(&self) -> Vec<(String, f64)> {
+        self.clips
+            .iter()
+            .map(|c| {
+                let name = c.path.file_name().map_or_else(|| c.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                (name, c.info.duration_s)
+            })
+            .collect()
+    }
+
+    /// Position of the clip made from `path`, if it is in the session.
+    pub fn index_of(&self, path: &Path) -> Option<usize> {
+        self.clips.iter().position(|c| c.path == path)
     }
 
     pub fn clip_count(&self) -> usize {

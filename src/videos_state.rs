@@ -61,6 +61,12 @@ pub fn resolve_delete(
     Ok(e.clone())
 }
 
+/// Re-resolves the Edit target (row index + file name from the click) against the current list. Same rules as delete,
+/// except that a busy recorder does not matter: the file being recorded or being moved to the Recycle Bin is refused.
+pub fn resolve_edit(entries: &[VideoEntry], index: i32, name: &str, active: Option<&Path>, in_flight: &HashSet<PathBuf>) -> Result<VideoEntry, DeleteError> {
+    resolve_delete(entries, index, name, active, in_flight, false)
+}
+
 /// Row of the dialog's file after a list change; `None` when that file is gone or was replaced (dialog closes).
 /// The file is found by name; when the previous list knew it, size and modified time must match too, so a file
 /// deleted and recreated under the same name within one scan is a different file, not the one the user confirmed.
@@ -213,6 +219,19 @@ mod tests {
         assert_eq!(resolve_delete(&l, 1, "b.mp4", None, &HashSet::new(), true), Err(DeleteError::Busy));
         assert_eq!(resolve_delete(&l, 1, "b.mp4", None, &HashSet::from([b.clone()]), false), Err(DeleteError::InFlight));
         assert!(resolve_delete(&l, 0, "a.mp4", None, &HashSet::from([b.clone()]), false).is_ok(), "another file may be deleted meanwhile");
+    }
+
+    #[test]
+    fn resolve_edit_never_acts_on_a_stale_row_and_refuses_the_live_recording() {
+        let l = vec![e("a.mp4", 1, 0), e("b.mp4", 2, 10)];
+        let none = HashSet::new();
+        assert_eq!(resolve_edit(&l, 1, "b.mp4", None, &none).map(|x| x.name), Ok("b.mp4".to_string()));
+        // the list shifted under the click: index and name no longer agree
+        assert_eq!(resolve_edit(&l, 0, "b.mp4", None, &none), Err(DeleteError::Changed));
+        assert_eq!(resolve_edit(&l, 7, "b.mp4", None, &none), Err(DeleteError::Changed));
+        assert_eq!(resolve_edit(&l, -1, "b.mp4", None, &none), Err(DeleteError::Changed));
+        assert_eq!(resolve_edit(&l, 0, "a.mp4", Some(&l[0].path), &none), Err(DeleteError::Recording));
+        assert_eq!(resolve_edit(&l, 0, "a.mp4", None, &HashSet::from([l[0].path.clone()])), Err(DeleteError::InFlight));
     }
 
     #[test]
