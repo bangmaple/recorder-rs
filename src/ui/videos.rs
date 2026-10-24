@@ -334,8 +334,8 @@ pub fn wire(ui: &App) -> Timer {
             });
             match resolved {
                 Ok(e) => {
+                    // the page switches to the editor when the first clip has landed (or at once if it is open)
                     super::editor::open_editor_with(&ui, vec![e.path]);
-                    ui.set_page(4);
                 }
                 Err(err) => {
                     if let Some(msg) = edit_refusal(&err, name.as_str()) {

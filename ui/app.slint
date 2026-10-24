@@ -115,6 +115,11 @@ export component App inherits Window {
     in property <image> preview-image;
     in property <bool> preview-busy;
     in property <string> preview-note;
+    // "Replace the current edit?": Edit in Videos asked to open a file while the session holds work; Rust opens the
+    // question, the answer comes back through these two callbacks (Escape = keep editing)
+    in-out property <bool> replace-edit-open: false;
+    callback replace-edit-confirmed();
+    callback replace-edit-cancelled();
 
     // Only Screen / Fullscreen exist so far; the other modes are faded and cannot change these.
     in-out property <int> capture-mode: 0;
@@ -196,6 +201,18 @@ export component App inherits Window {
     public pure function ed-card-left-at(i: int) -> Pt { return editor-page.card-left-at(i); }
     public pure function ed-card-right-at(i: int) -> Pt { return editor-page.card-right-at(i); }
     public pure function ed-card-remove-at(i: int) -> Pt { return editor-page.card-remove-at(i); }
+    out property <string> ed-split-text: editor-page.split-text;
+    out property <string> ed-remove-text: editor-page.remove-text;
+    out property <string> ed-undo-text: editor-page.undo-text;
+    out property <length> ed-controls-right: editor-page.controls-right;
+    out property <Pt> ed-adjust-card-at: editor-page.adjust-card-at;
+    out property <bool> ed-replace-focused: replace-confirm.confirm-focused;
+    out property <string> ed-replace-title: replace-confirm.title;
+    out property <string> ed-replace-message: replace-confirm.message-before;
+    out property <string> ed-replace-keep-text: replace-confirm.cancel-text;
+    out property <string> ed-replace-confirm-text: replace-confirm.confirm-text;
+    out property <Pt> ed-replace-confirm-at: replace-confirm.confirm-at;
+    out property <Pt> ed-replace-keep-at: replace-confirm.cancel-at;
     out property <Pt> tip-edge: { x: tip.right, y: tip.bottom };
 
     // Settings are locked while recording or while a start/stop is in flight; navigation only while busy.
@@ -435,5 +452,17 @@ export component App inherits Window {
         confirm-text: "Move to Recycle Bin";
         confirmed => { root.confirm-open = false; root.delete-video(root.confirm-index, root.confirm-name); videos-page.focus-delete(); }
         cancelled => { root.confirm-open = false; videos-page.focus-delete(); }
+    }
+
+    replace-confirm := ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        open: root.replace-edit-open;
+        title: "Replace the current edit?";
+        message-before: "Your cuts and changes will be lost.";
+        cancel-text: "Keep editing";
+        confirm-text: "Replace";
+        confirmed => { root.replace-edit-open = false; root.replace-edit-confirmed(); }
+        cancelled => { root.replace-edit-open = false; root.replace-edit-cancelled(); }
     }
 }

@@ -363,10 +363,7 @@ fn trim_handle_drag_changes_segment() {
     assert!((last - 0.5).abs() < 0.01, "last trim fraction {last}");
     assert!((r.segs()[1].0 - 0.5).abs() < 0.01, "{:?}", r.segs());
     assert!((r.segs()[0].1 - 0.4).abs() < 0.01, "the neighbour does not move");
-    // the playhead now sits at the end of part 0, next to the gap the trim opened. Into part 1, its end handle: 1.0 to 0.9
-    assert_eq!(f.ui.get_playhead_seg(), 0);
-    f.click_track(0.7);
-    r.take_log();
+    // the playhead followed the handle, so the handles stayed on part 1: now its end handle, 1.0 to 0.9
     assert_eq!(f.ui.get_playhead_seg(), 1);
     let seg_end = r.segs()[1].1;
     f.drag_track(seg_end, &[0.95, 0.9]);
@@ -378,6 +375,122 @@ fn trim_handle_drag_changes_segment() {
     let log = r.take_log();
     assert!(log.iter().all(|l| l.starts_with("seek ")), "{log:?}");
     assert!((r.session.borrow().playhead() - 2.5).abs() < 0.05, "the press away from the handles moved the playhead");
+}
+
+/// Presses at `from`, moves through `to` one step at a time and checks after each move.
+fn drag_steps(f: &Fixture, from: f32, to: &[f32], mut check: impl FnMut(f32)) {
+    let (x, y) = f.at_fraction(from);
+    let pos = |x: f32| slint::LogicalPosition::new(x, y);
+    f.win.dispatch_event(WindowEvent::PointerMoved { position: pos(x) });
+    f.win.dispatch_event(WindowEvent::PointerPressed { position: pos(x), button: PointerEventButton::Left });
+    let mut last = x;
+    for &t in to {
+        last = f.at_fraction(t).0;
+        f.win.dispatch_event(WindowEvent::PointerMoved { position: pos(last) });
+        f.shot();
+        check(t);
+    }
+    f.win.dispatch_event(WindowEvent::PointerReleased { position: pos(last), button: PointerEventButton::Left });
+    f.shot();
+}
+
+#[test]
+fn dragging_a_handle_past_the_playhead_keeps_the_handles() {
+    // a fresh single-part clip, playhead at 0: drag the start handle right in steps
+    let r = Rig::new(true, W, H, &[("C:/v/a.mp4", 10.0)]);
+    let f = &r.f;
+    f.shot();
+    assert_eq!((f.ui.get_playhead(), f.ui.get_playhead_seg()), (0.0, 0));
+    let mut last = 0.0f32;
+    drag_steps(f, 0.0, &[0.1, 0.3, 0.55, 0.8], |t| {
+        assert!(f.ui.get_ed_handles_visible(), "handles vanished at {t}");
+        let start = r.segs()[0].0;
+        assert!((start - t).abs() < 0.01, "the part start is {start}, the handle was dragged to {t}");
+        assert!(start > last, "the part keeps shrinking");
+        last = start;
+    });
+    assert_eq!(f.ui.get_segments().row_count(), 1);
+    // the end handle, symmetric: playhead at the end, drag left in steps
+    let r = Rig::new(true, W, H, &[("C:/v/a.mp4", 10.0)]);
+    let f = &r.f;
+    f.shot();
+    f.click_track(1.0);
+    r.take_log();
+    assert_eq!(f.ui.get_playhead_seg(), 0);
+    let mut last = 1.0f32;
+    drag_steps(f, 1.0, &[0.9, 0.6, 0.35, 0.15], |t| {
+        assert!(f.ui.get_ed_handles_visible(), "handles vanished at {t}");
+        let end = r.segs()[0].1;
+        assert!((end - t).abs() < 0.01, "the part end is {end}, the handle was dragged to {t}");
+        assert!(end < last, "the part keeps shrinking");
+        last = end;
+    });
+}
+
+#[test]
+fn replace_confirmation_dialog_texts_and_outcomes() {
+    let f = Fixture::new(true);
+    let (kept, replaced) = (Rc::new(RefCell::new(0)), Rc::new(RefCell::new(0)));
+    let (k, p) = (kept.clone(), replaced.clone());
+    f.ui.on_replace_edit_cancelled(move || *k.borrow_mut() += 1);
+    f.ui.on_replace_edit_confirmed(move || *p.borrow_mut() += 1);
+    // closed: its buttons are not reachable
+    f.click_at(f.ui.get_ed_replace_keep_at());
+    assert_eq!((*kept.borrow(), *replaced.borrow()), (0, 0));
+    let open = || {
+        f.ui.set_replace_edit_open(true);
+        f.shot();
+    };
+    open();
+    assert_eq!(f.ui.get_ed_replace_title().as_str(), "Replace the current edit?");
+    assert_eq!(f.ui.get_ed_replace_message().as_str(), "Your cuts and changes will be lost.");
+    assert_eq!((f.ui.get_ed_replace_keep_text().as_str(), f.ui.get_ed_replace_confirm_text().as_str()), ("Keep editing", "Replace"));
+    assert!(!f.ui.get_ed_replace_focused(), "focus starts on Keep editing");
+    // Keep editing
+    f.click_at(f.ui.get_ed_replace_keep_at());
+    assert_eq!((*kept.borrow(), *replaced.borrow(), f.ui.get_replace_edit_open()), (1, 0, false));
+    // Replace
+    open();
+    f.click_at(f.ui.get_ed_replace_confirm_at());
+    assert_eq!((*kept.borrow(), *replaced.borrow(), f.ui.get_replace_edit_open()), (1, 1, false));
+    // Escape keeps the edit
+    open();
+    key(&f.win, Key::Escape);
+    f.shot();
+    assert_eq!((*kept.borrow(), *replaced.borrow(), f.ui.get_replace_edit_open()), (2, 1, false));
+    // Enter on the default focus keeps it too; Tab then Enter replaces
+    open();
+    key(&f.win, "
+");
+    f.shot();
+    assert_eq!((*kept.borrow(), *replaced.borrow()), (3, 1));
+    open();
+    key(&f.win, Key::Tab);
+    key(&f.win, "
+");
+    f.shot();
+    assert_eq!((*kept.borrow(), *replaced.borrow()), (3, 2));
+}
+
+#[test]
+fn placeholder_cards_say_not_available_yet_and_compact_buttons_have_labels() {
+    let r = Rig::new(true, W, H, &[("C:/v/a.mp4", 10.0)]);
+    let f = &r.f;
+    f.shot();
+    let p = f.ui.get_ed_adjust_card_at();
+    hover(&f.win, p.x, p.y);
+    f.shot();
+    assert_eq!(f.tip(), (true, "Not available yet".to_string()));
+    // wide: full labels; at the minimum size short labels, no icon-only buttons, and they stay inside the column
+    assert_eq!((f.ui.get_ed_split_text().as_str(), f.ui.get_ed_remove_text().as_str(), f.ui.get_ed_undo_text().as_str()), ("Split", "Remove part", "Undo cuts"));
+    for light in [true, false] {
+        let small = Rig::new(light, 640, 480, &[("C:/v/a.mp4", 10.0)]);
+        small.f.shot();
+        let ui = &small.f.ui;
+        assert_eq!((ui.get_ed_split_text().as_str(), ui.get_ed_remove_text().as_str(), ui.get_ed_undo_text().as_str()), ("Split", "Remove", "Undo"));
+        let column_right = ui.get_ed_track_left() + ui.get_ed_track_width() + 8.0;
+        assert!(ui.get_ed_controls_right() <= column_right, "buttons end at {} past the column at {column_right}", ui.get_ed_controls_right());
+    }
 }
 
 #[test]
@@ -564,6 +677,10 @@ fn render_editor_light_dark() {
         let empty = f.shot();
         assert!(f.ui.get_ed_empty_visible());
         empty.save_png(&format!("editor-empty-{name}"));
+        // the "Replace the current edit?" question over the page
+        f.ui.set_replace_edit_open(true);
+        f.shot().save_png(&format!("editor-replace-{name}"));
+        f.ui.set_replace_edit_open(false);
         // loaded: 3 parts with a gap, 3 clips, preview placeholder
         let r = Rig::new(light, W, H, &[("C:/Videos/2026-10-24 03-31-12.mp4", 12.5), ("C:/Videos/intro.mp4", 4.0), ("C:/Videos/a-rather-long-recording-name.mkv", 75.0)]);
         {

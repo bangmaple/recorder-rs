@@ -22,6 +22,7 @@ component PlaceholderCard inherits Rectangle {
         Text { text: root.title; font-size: Tokens.typography-body-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-foreground; overflow: elide; }
         Text { text: "Coming in the next steps"; font-size: Tokens.typography-label-size; color: Tokens.color-muted-foreground; wrap: word-wrap; }
     }
+    NotYet { }
 }
 
 // The Editor page. Left: preview, time readout, timeline, Split / Remove part / Undo cuts, the clip strip.
@@ -65,6 +66,8 @@ export component EditorPage inherits Rectangle {
     // result), so the buttons can switch to icons-only without a layout loop.
     property <length> right-w: max(150px, min(220px, root.width * 0.3));
     property <bool> compact: root.width - root.right-w - 12px < 340px;
+    // never set: the compact buttons show their label only (there is no room for the icon too)
+    property <image> no-icon;
 
     // test hooks (tests/ui_editor.rs); nothing in the app reads them
     out property <bool> empty-visible: empty.visible;
@@ -81,6 +84,12 @@ export component EditorPage inherits Rectangle {
     out property <Pt> split-at: { x: split-btn.absolute-position.x + split-btn.width / 2, y: split-btn.absolute-position.y + split-btn.height / 2 };
     out property <Pt> remove-at: { x: remove-btn.absolute-position.x + remove-btn.width / 2, y: remove-btn.absolute-position.y + remove-btn.height / 2 };
     out property <Pt> undo-at: { x: undo-btn.absolute-position.x + undo-btn.width / 2, y: undo-btn.absolute-position.y + undo-btn.height / 2 };
+    out property <string> split-text: split-btn.text;
+    out property <string> remove-text: remove-btn.text;
+    out property <string> undo-text: undo-btn.text;
+    // right edge of the Undo button: the three buttons must end inside the left column
+    out property <length> controls-right: undo-btn.absolute-position.x + undo-btn.width;
+    out property <Pt> adjust-card-at: { x: ph-adjust.absolute-position.x + ph-adjust.width / 2, y: ph-adjust.absolute-position.y + ph-adjust.height / 2 };
     out property <Pt> add-at: strip.add-at;
     out property <Pt> empty-add-at: { x: empty-add.absolute-position.x + empty-add.width / 2, y: empty-add.absolute-position.y + empty-add.height / 2 };
     out property <Pt> export-at: { x: export-btn.absolute-position.x + export-btn.width / 2, y: export-btn.absolute-position.y + export-btn.height / 2 };
@@ -158,23 +167,23 @@ export component EditorPage inherits Rectangle {
                         split-btn := Button {
                             variant: ButtonVariant.outline;
                             size: ButtonSize.sm;
-                            icon: Icons.split;
-                            text: root.compact ? "" : "Split";
+                            icon: root.compact ? root.no-icon : Icons.split;
+                            text: "Split";
                             clicked => { root.split(); }
                         }
                         remove-btn := Button {
                             variant: ButtonVariant.outline;
                             size: ButtonSize.sm;
-                            icon: Icons.scissors;
-                            text: root.compact ? "" : "Remove part";
+                            icon: root.compact ? root.no-icon : Icons.scissors;
+                            text: root.compact ? "Remove" : "Remove part";
                             enabled: timeline.can-remove;
                             clicked => { root.remove-segment(root.playhead-seg); }
                         }
                         undo-btn := Button {
                             variant: ButtonVariant.outline;
                             size: ButtonSize.sm;
-                            icon: Icons.rotate-ccw;
-                            text: root.compact ? "" : "Undo cuts";
+                            icon: root.compact ? root.no-icon : Icons.rotate-ccw;
+                            text: root.compact ? "Undo" : "Undo cuts";
                             enabled: timeline.is-cut;
                             clicked => { root.undo-cuts(); }
                         }
@@ -193,7 +202,7 @@ export component EditorPage inherits Rectangle {
                     width: root.right-w;
                     spacing: 8px;
                     alignment: start;
-                    PlaceholderCard { title: "Adjustments"; opacity: 0.6; }
+                    ph-adjust := PlaceholderCard { title: "Adjustments"; opacity: 0.6; }
                     PlaceholderCard { title: "Output"; opacity: 0.6; }
                     PlaceholderCard { title: "Subtitles"; opacity: 0.6; }
                 }
