@@ -8,7 +8,8 @@
 import { Tokens } from "../theme/tokens.slint";
 import { FocusRing } from "focus-ring.slint";
 
-export enum ButtonVariant { default, outline, ghost, destructive }
+// `danger` is the solid red confirm button (white on red-600, 4.8:1 in both color schemes); `destructive` is the quiet tinted one.
+export enum ButtonVariant { default, outline, ghost, destructive, danger }
 export enum ButtonSize { default, sm, icon }
 
 export component Button inherits Rectangle {
@@ -36,15 +37,18 @@ export component Button inherits Rectangle {
     property <color> bg-rest:
         variant == ButtonVariant.outline || variant == ButtonVariant.ghost ? transparent :
         variant == ButtonVariant.destructive ? Tokens.color-destructive.with-alpha(0.2) :
+        variant == ButtonVariant.danger ? Tokens.color-destructive-solid :
         Tokens.color-foreground;
     property <color> bg-hover:
         variant == ButtonVariant.outline || variant == ButtonVariant.ghost ? Tokens.color-accent :
         variant == ButtonVariant.destructive ? Tokens.color-destructive.with-alpha(0.3) :
+        variant == ButtonVariant.danger ? Tokens.color-destructive-solid.darker(0.1) :
         Tokens.color-foreground.with-alpha(0.95);
     property <bool> bordered: variant == ButtonVariant.outline;
     property <color> fg-rest:
         variant == ButtonVariant.default ? Tokens.color-primary-foreground :
         variant == ButtonVariant.destructive ? Tokens.color-destructive :
+        variant == ButtonVariant.danger ? Tokens.color-on-accent :
         Tokens.color-muted-foreground;
     property <color> fg-hover:
         variant == ButtonVariant.ghost || variant == ButtonVariant.outline ? Tokens.color-foreground : fg-rest;

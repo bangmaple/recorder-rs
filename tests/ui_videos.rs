@@ -187,7 +187,7 @@ fn delete_requires_confirmation() {
     // Delete only opens the dialog
     f.click_at(f.ui.get_vid_delete_at());
     assert!(f.ui.get_confirm_open());
-    assert_eq!(f.ui.get_confirm_message().as_str(), "Move b.mp4 to the Recycle Bin?");
+    assert_eq!(f.ui.get_confirm_message().as_str(), r#"Move "b.mp4" to the Recycle Bin?"#);
     assert!(deleted.borrow().is_empty());
 
     // Cancel
@@ -448,7 +448,7 @@ fn dialog_survives_row_updates_and_closes_only_when_its_row_is_gone() {
     model.set_row_data(0, changed_row("a.mp4", "9.0 MB"));
     f.shot();
     assert!(f.ui.get_confirm_open(), "row update closed the dialog");
-    assert_eq!(f.ui.get_confirm_message().as_str(), "Move b.mp4 to the Recycle Bin?");
+    assert_eq!(f.ui.get_confirm_message().as_str(), r#"Move "b.mp4" to the Recycle Bin?"#);
 
     // a rescan that only changes content (same files) must not dismiss it either, even as a new model
     f.ui.set_videos(rows(&["a.mp4", "b.mp4", "c.mp4"]));
@@ -525,4 +525,76 @@ fn delete_disabled_while_moving_to_recycle_bin() {
     f.click_row(1);
     assert!(f.ui.get_vid_delete_enabled());
     assert!(deleted.borrow().is_empty());
+}
+
+/// WCAG 2.x relative luminance of an sRGB pixel.
+fn rel_lum(p: [u8; 3]) -> f64 {
+    let lin = |c: u8| {
+        let c = c as f64 / 255.0;
+        if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(p[0]) + 0.7152 * lin(p[1]) + 0.0722 * lin(p[2])
+}
+
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let (la, lb) = (rel_lum(a), rel_lum(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+#[test]
+fn contrast_helper_matches_wcag_reference_values() {
+    assert!((contrast([0, 0, 0], [255, 255, 255]) - 21.0).abs() < 1e-9);
+    assert!((contrast([255, 255, 255], [255, 255, 255]) - 1.0).abs() < 1e-9);
+    // white on #dc2626 (red-600) is 4.83:1
+    assert!((contrast([255, 255, 255], [0xdc, 0x26, 0x26]) - 4.83).abs() < 0.01);
+}
+
+#[test]
+fn confirm_button_label_meets_wcag_aa_in_both_schemes() {
+    for (light, name) in [(true, "light"), (false, "dark")] {
+        let f = Fixture::new(light);
+        f.ui.set_videos(rows(&["a.mp4", "b.mp4"]));
+        f.click_row(0);
+        f.click_at(f.ui.get_vid_delete_at());
+        assert!(f.ui.get_confirm_open());
+        hover(&f.win, 1.0, 1.0); // no hover tint on the button
+        let s = f.shot();
+        let c = f.ui.get_vid_confirm_at();
+        let (cx, cy) = (c.x as u32, c.y as u32);
+        let px: Vec<[u8; 3]> = (cy - 8..cy + 8).flat_map(|y| (cx - 60..cx + 60).map(move |x| (x, y))).map(|(x, y)| s.pixel(x, y)).collect();
+        // the button fill is the most common colour in the box; the label pixel is the one farthest from it
+        let bg = *px.iter().max_by_key(|p| px.iter().filter(|q| q == p).count()).expect("pixels");
+        let fg = *px.iter().max_by(|a, b| contrast(**a, bg).total_cmp(&contrast(**b, bg))).expect("pixels");
+        let ratio = contrast(bg, fg);
+        assert!(ratio >= 4.5, "{name}: confirm label {fg:?} on {bg:?} is {ratio:.2}:1, below WCAG AA 4.5:1");
+        s.save_png(&format!("videos-{name}-confirm-button"));
+    }
+}
+
+#[test]
+fn long_file_name_stays_on_one_line_inside_the_dialog_card() {
+    let name = format!("rec_2026-10-24_03-31-26_{}.mp4", "x".repeat(62));
+    assert_eq!(name.len(), 90);
+    for (light, shot_name) in [(true, "videos-light-confirm-long"), (false, "videos-dark-confirm-long")] {
+        let f = Fixture::new(light);
+        f.ui.set_videos(rows(&[&name, "b.mp4"]));
+        f.click_row(0);
+        f.click_at(f.ui.get_vid_delete_at());
+        let s = f.shot();
+        s.save_png(shot_name);
+        assert_eq!(f.ui.get_confirm_message().to_string(), format!(r#"Move "{name}" to the Recycle Bin?"#));
+        let (l, r, t, b) = (f.ui.get_vid_card_left(), f.ui.get_vid_card_right(), f.ui.get_vid_card_top(), f.ui.get_vid_card_bottom());
+        assert!(l >= 0.0 && r <= W as f32 && t >= 0.0 && b <= H as f32, "card {l},{t}..{r},{b} outside the {W}x{H} window");
+        // one clean line: no wrapping, nothing left alone on a line
+        assert!(f.ui.get_vid_message_height() < 24.0, "message is {}px tall: it wrapped", f.ui.get_vid_message_height());
+        // the text stops inside the card's padding (20 px)
+        assert!(f.ui.get_vid_message_right() <= r - 20.0 + 0.5, "message ends at {} past the card padding (card right {r})", f.ui.get_vid_message_right());
+        // and nothing is painted in the right padding of the card
+        let (r, t, b) = (r as u32, t as u32, b as u32);
+        for y in t + 12..b - 12 {
+            for x in r - 19..r - 3 {
+                assert_eq!(s.pixel(x, y), s.pixel(r - 10, y), "ink in the card's right padding at ({x},{y})");
+            }
+        }
+    }
 }

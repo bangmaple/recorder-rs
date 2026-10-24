@@ -8,13 +8,24 @@ import { Button, ButtonVariant } from "button.slint";
 export component ConfirmDialog inherits Rectangle {
     in property <bool> open;
     in property <string> title;
-    in property <string> message;
+    // One line, `message-before` + `message-name` + `message-after`: only the (possibly very long) name
+    // is shortened with an ellipsis, so the text never wraps mid-token or leaves a word alone on a line.
+    in property <string> message-before;
+    in property <string> message-name;
+    in property <string> message-after;
     in property <string> confirm-text: "OK";
     in property <string> cancel-text: "Cancel";
     callback confirmed();
     callback cancelled();
 
     out property <Pt> confirm-at: { x: confirm.absolute-position.x + confirm.width / 2, y: confirm.absolute-position.y + confirm.height / 2 };
+    // card and message edges in window coordinates, for the offscreen tests
+    out property <length> card-left: card.absolute-position.x;
+    out property <length> card-right: card.absolute-position.x + card.width;
+    out property <length> card-top: card.absolute-position.y;
+    out property <length> card-bottom: card.absolute-position.y + card.height;
+    out property <length> message-right: after.absolute-position.x + after.width;
+    out property <length> message-height: max(before.height, max(name.height, after.height));
     out property <Pt> cancel-at: { x: cancel.absolute-position.x + cancel.width / 2, y: cancel.absolute-position.y + cancel.height / 2 };
 
     visible: root.open;
@@ -36,9 +47,9 @@ export component ConfirmDialog inherits Rectangle {
             return accept;
         }
     }
-    Rectangle {
-        width: min(400px, parent.width - 32px);
-        height: col.preferred-height + 40px;
+    card := Rectangle {
+        width: min(440px, parent.width - 32px);
+        height: col.preferred-height; // includes the 20 px padding
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         background: Tokens.color-card;
@@ -52,22 +63,28 @@ export component ConfirmDialog inherits Rectangle {
         TouchArea { }
         col := VerticalLayout {
             padding: 20px;
-            spacing: 8px;
+            spacing: 12px;
             Text { text: root.title; font-size: Tokens.typography-title-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-card-foreground; }
-            Text {
-                text: root.message;
-                wrap: word-wrap;
-                overflow: elide;
-                max-height: 64px;
-                font-size: Tokens.typography-body-size;
-                color: Tokens.color-muted-foreground;
+            // laid out by hand (not a layout): a layout's preferred height grew with the long name
+            message-row := Rectangle {
+                height: before.preferred-height;
+                before := Text { x: 0; text: root.message-before; font-size: Tokens.typography-body-size; color: Tokens.color-muted-foreground; }
+                name := Text {
+                    x: before.width;
+                    width: min(self.preferred-width, max(parent.width - before.width - after.width, 0px));
+                    text: root.message-name;
+                    overflow: elide;
+                    font-size: Tokens.typography-body-size;
+                    color: Tokens.color-muted-foreground;
+                }
+                after := Text { x: name.x + name.width; text: root.message-after; font-size: Tokens.typography-body-size; color: Tokens.color-muted-foreground; }
             }
             HorizontalLayout {
                 padding-top: 12px;
                 alignment: end;
                 spacing: 8px;
                 cancel := Button { variant: ButtonVariant.outline; text: root.cancel-text; clicked => { root.cancelled(); } }
-                confirm := Button { variant: ButtonVariant.destructive; text: root.confirm-text; clicked => { root.confirmed(); } }
+                confirm := Button { variant: ButtonVariant.danger; text: root.confirm-text; clicked => { root.confirmed(); } }
             }
         }
     }
