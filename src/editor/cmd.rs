@@ -134,15 +134,18 @@ mod tests {
         assert_eq!(priority_of_sleeper(export_command("ping")), BELOW_NORMAL_PRIORITY_CLASS, "an export child runs below normal");
     }
 
-    /// The probe and the subtitle children keep their flags: their modules take their `Command` from `command` and
-    /// never ask for the lower priority (source level: a process handle for them would need ffprobe/whisper running).
+    /// Source level (a process handle would need ffprobe/whisper/curl running): the whisper child is lowered like the
+    /// export, while the model download (curl) and the probe keep the default flags.
     #[test]
-    fn probe_and_subtitle_children_keep_the_default_flags() {
-        for (name, src) in [("probe.rs", include_str!("probe.rs")), ("subtitles.rs", include_str!("subtitles.rs"))] {
-            let code = src.split("#[cfg(test)]").next().unwrap_or_default();
-            assert!(code.contains("command(\""), "{name} no longer builds its child with `command`");
-            assert!(!code.contains("export_command") && !code.contains("BELOW_NORMAL") && !code.contains("EXPORT_FLAGS"), "{name} lowered its child's priority");
-        }
+    fn only_the_whisper_child_is_lowered_curl_and_probe_keep_the_default_flags() {
+        let code_of = |src: &'static str| src.split("#[cfg(test)]").next().unwrap_or_default();
+        let subs = code_of(include_str!("subtitles.rs"));
+        assert!(subs.contains("= export_command(\"ffmpeg\")"), "the whisper child must run below normal");
+        assert!(subs.contains("= command(\"curl\")"), "the model download keeps the default flags");
+        assert_eq!(subs.matches("export_command(").count(), 1, "only the whisper child is lowered");
+        let probe = code_of(include_str!("probe.rs"));
+        assert!(probe.contains("command(\""), "probe.rs no longer builds its child with `command`");
+        assert!(!probe.contains("export_command") && !probe.contains("BELOW_NORMAL") && !probe.contains("EXPORT_FLAGS"), "the probe lowered its child's priority");
     }
 
     #[test]

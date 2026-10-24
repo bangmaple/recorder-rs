@@ -5,7 +5,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use super::cmd::command;
+use super::cmd::{command, export_command};
 use super::project::escape_filter_path;
 use crate::engine::ffmpeg::assign_to_kill_on_close_job;
 
@@ -162,7 +162,7 @@ pub fn transcribe(
         return Err(format!("whisper model not found: {} \u{2014} download it first", model.display()));
     }
     remove_stale(out_srt)?;
-    let mut cmd = command("ffmpeg");
+    let mut cmd = export_command("ffmpeg");
     cmd.args(whisper_args(src, model, language, use_gpu, out_srt));
     match run_polled(cmd, "ffmpeg", cancel)? {
         Outcome::Cancelled => {

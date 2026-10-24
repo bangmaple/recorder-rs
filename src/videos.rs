@@ -32,7 +32,10 @@ pub fn scan(dir: &Path) -> Vec<VideoEntry> {
                 .extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
-            if !is_mp4 {
+            // shortcut: `.part.mp4` is an export still being written; parts left behind by a
+            // killed app are not listed either, and nothing cleans them up. Upgrade when a "recover/clean up" action exists.
+            let is_part = entry.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".part.mp4");
+            if !is_mp4 || is_part {
                 return None;
             }
             let meta = entry.metadata().ok()?;
@@ -208,7 +211,7 @@ mod tests {
     fn scan_only_mp4_non_recursive() {
         let tmp = TempDir::new();
         let dir = tmp.path();
-        for name in ["a.mp4", "B.MP4", "c.txt", "d.mp4.part", "e.tmp"] {
+        for name in ["a.mp4", "B.MP4", "c.txt", "d.mp4.part", "e.tmp", "f.part.mp4", "G.PART.MP4"] {
             write_file(dir, name, 4, None);
         }
         fs::create_dir(dir.join("sub")).expect("mkdir sub");
