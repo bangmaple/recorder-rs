@@ -4,6 +4,7 @@ use super::{Request, BUSY, JOB_BUSY, NOT_AGENTS};
 use std::time::{Duration, Instant};
 
 pub const NEEDS_CONFIRM: &str = "confirm must be true";
+pub const EDITOR_DIRTY: &str = "The recording has unsaved edits in the editor";
 const MIN_GAP: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +22,8 @@ pub struct GuiState {
     pub current_origin: Option<Origin>,
     pub can_stop_user: bool,
     pub active_name: Option<String>,
+    pub editor_dirty: bool,
+    pub editor_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +31,18 @@ pub enum Decision {
     Run,
     AskConsent,
     Refuse(&'static str),
+}
+
+/// Same-file test for names that should already be `names::resolve` canonical file
+/// names; this only absorbs Windows aliases (case, trailing dots/spaces, `\\?\`
+/// prefix, directory part). Callers must still pass resolved names.
+pub fn same_file_name(a: &str, b: &str) -> bool {
+    fn norm(s: &str) -> String {
+        let last = s.rsplit(['\\', '/']).next().unwrap_or("");
+        last.trim_end_matches(['.', ' ']).to_lowercase()
+    }
+    let (a, b) = (norm(a), norm(b));
+    !a.is_empty() && a == b
 }
 
 pub fn is_mutating(req: &Request) -> bool {
@@ -62,7 +77,10 @@ pub fn decide(req: &Request, s: &GuiState) -> Decision {
             Decision::Refuse(NOT_AGENTS)
         }
         Request::StopRecording => Decision::Run,
-        Request::OpenInEditor { .. } if locked => Decision::Refuse(BUSY),
+        Request::OpenInEditor { .. } if locked || s.exporting || s.agent_job => {
+            Decision::Refuse(BUSY)
+        }
+        Request::OpenInEditor { .. } if s.editor_dirty => Decision::AskConsent,
         Request::OpenInEditor { .. } => Decision::Run,
         Request::ExportVideo(_) | Request::TranscribeToSrt { .. } if s.agent_job => {
             Decision::Refuse(JOB_BUSY)
@@ -73,12 +91,11 @@ pub fn decide(req: &Request, s: &GuiState) -> Decision {
         Request::ExportVideo(_) | Request::TranscribeToSrt { .. } => Decision::Run,
         Request::DeleteRecording { confirm: false, .. } => Decision::Refuse(NEEDS_CONFIRM),
         Request::DeleteRecording { name, .. } => {
-            let active = s
-                .active_name
-                .as_deref()
-                .is_some_and(|a| a.to_lowercase() == name.to_lowercase());
-            if locked || s.exporting || s.agent_job || active {
+            let same = |o: &Option<String>| o.as_deref().is_some_and(|a| same_file_name(a, name));
+            if locked || s.exporting || s.agent_job || same(&s.active_name) {
                 Decision::Refuse(BUSY)
+            } else if s.editor_dirty && same(&s.editor_name) {
+                Decision::Refuse(EDITOR_DIRTY)
             } else {
                 Decision::AskConsent
             }
@@ -165,7 +182,14 @@ mod tests {
         for bits in 0..16u8 {
             for o in [None, Some(Origin::User), Some(Origin::Agent)] {
                 for can in [false, true] {
-                    for an in [None, Some("a.mp4"), Some("A.MP4"), Some("b.mp4")] {
+                    for (an, en, dirty) in [
+                        (None, None, false),
+                        (Some("a.mp4"), None, false),
+                        (Some("A.MP4"), Some("b.mp4"), true),
+                        (Some("b.mp4"), Some("a.mp4"), false),
+                        (None, Some("A.mp4"), true),
+                        (None, Some("a.mp4"), false),
+                    ] {
                         v.push(GuiState {
                             recording: bits & 1 != 0,
                             busy: bits & 2 != 0,
@@ -174,6 +198,8 @@ mod tests {
                             current_origin: o,
                             can_stop_user: can,
                             active_name: an.map(String::from),
+                            editor_dirty: dirty,
+                            editor_name: en.map(String::from),
                         });
                     }
                 }
@@ -251,16 +277,152 @@ mod tests {
         }
     }
 
-    #[test]
-    fn open_in_editor_refused_while_locked() {
-        assert_eq!(decide(&open(), &idle()), Decision::Run);
-        assert_eq!(decide(&open(), &GuiState { exporting: true, ..idle() }), Decision::Run);
-        for s in [
-            GuiState { recording: true, ..idle() },
-            GuiState { busy: true, ..idle() },
-        ] {
-            assert_eq!(decide(&open(), &s), Decision::Refuse(BUSY));
+    fn st(flags: &str) -> GuiState {
+        GuiState {
+            recording: flags.contains('r'),
+            busy: flags.contains('b'),
+            exporting: flags.contains('x'),
+            agent_job: flags.contains('j'),
+            editor_dirty: flags.contains('d'),
+            ..idle()
         }
+    }
+
+    #[test]
+    fn open_in_editor_expected_table() {
+        use Decision::*;
+        let mut rows: Vec<(String, Decision)> = vec![
+            ("".into(), Run),
+            ("d".into(), AskConsent),
+            ("x".into(), Refuse(BUSY)),
+            ("xd".into(), Refuse(BUSY)),
+            ("j".into(), Refuse(BUSY)),
+            ("jd".into(), Refuse(BUSY)),
+            ("xj".into(), Refuse(BUSY)),
+            ("xjd".into(), Refuse(BUSY)),
+        ];
+        for pre in ["r", "b", "rb"] {
+            for suf in ["", "d", "x", "xd", "j", "jd", "xj", "xjd"] {
+                rows.push((format!("{pre}{suf}"), Refuse(BUSY)));
+            }
+        }
+        assert_eq!(rows.len(), 32);
+        for (f, want) in rows {
+            assert_eq!(decide(&open(), &st(&f)), want, "flags {f:?}");
+        }
+    }
+
+    #[test]
+    fn start_expected_table() {
+        use Decision::*;
+        let rows = [
+            ("", AskConsent),
+            ("r", Refuse(BUSY)),
+            ("b", Refuse(BUSY)),
+            ("rb", Refuse(BUSY)),
+            ("x", AskConsent),
+            ("j", AskConsent),
+            ("d", AskConsent),
+            ("xjd", AskConsent),
+        ];
+        for (f, want) in rows {
+            assert_eq!(decide(&start(), &st(f)), want, "flags {f:?}");
+        }
+    }
+
+    #[test]
+    fn stop_expected_table() {
+        use Decision::*;
+        use Origin::*;
+        // (recording, busy, origin, can_stop_user, expected)
+        let rows: [(bool, bool, Option<Origin>, bool, Decision); 24] = [
+            (false, false, None, false, Run),
+            (false, false, None, true, Run),
+            (false, false, Some(User), false, Run),
+            (false, false, Some(User), true, Run),
+            (false, false, Some(Agent), false, Run),
+            (false, false, Some(Agent), true, Run),
+            (true, false, None, false, Refuse(NOT_AGENTS)),
+            (true, false, None, true, Run),
+            (true, false, Some(User), false, Refuse(NOT_AGENTS)),
+            (true, false, Some(User), true, Run),
+            (true, false, Some(Agent), false, Run),
+            (true, false, Some(Agent), true, Run),
+            (false, true, None, false, Refuse(BUSY)),
+            (false, true, None, true, Refuse(BUSY)),
+            (false, true, Some(User), false, Refuse(BUSY)),
+            (false, true, Some(User), true, Refuse(BUSY)),
+            (false, true, Some(Agent), false, Refuse(BUSY)),
+            (false, true, Some(Agent), true, Refuse(BUSY)),
+            (true, true, None, false, Refuse(BUSY)),
+            (true, true, None, true, Refuse(BUSY)),
+            (true, true, Some(User), false, Refuse(BUSY)),
+            (true, true, Some(User), true, Refuse(BUSY)),
+            (true, true, Some(Agent), false, Refuse(BUSY)),
+            (true, true, Some(Agent), true, Refuse(BUSY)),
+        ];
+        for s in grid() {
+            for (rec, busy, o, can, want) in rows {
+                let s = GuiState {
+                    recording: rec,
+                    busy,
+                    current_origin: o,
+                    can_stop_user: can,
+                    ..s.clone()
+                };
+                assert_eq!(decide(&Request::StopRecording, &s), want, "{s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn same_file_name_aliases() {
+        for (a, b) in [
+            ("x.mp4", "X.MP4"),
+            ("x.mp4.", "x.mp4"),
+            ("x.mp4 ", "x.mp4"),
+            ("x.mp4. . ", "x.mp4"),
+            (r"\\?\C:\v\X.MP4", "x.mp4"),
+            (r"C:\v\x.mp4", "x.mp4"),
+            ("v/x.mp4", "x.mp4"),
+            ("\u{c9}.mp4", "\u{e9}.mp4"),
+        ] {
+            assert!(same_file_name(a, b), "{a:?} {b:?}");
+            assert!(same_file_name(b, a), "{b:?} {a:?}");
+        }
+        for (a, b) in [
+            ("x.mp4", "y.mp4"),
+            ("x.mp4", "x.mp4.bak"),
+            ("", ""),
+            ("..", ".."),
+            (" ", "."),
+            (r"v\", "x.mp4"),
+            ("ax.mp4", "x.mp4"),
+        ] {
+            assert!(!same_file_name(a, b), "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn delete_active_name_uses_aliases() {
+        let s = GuiState { active_name: Some("x.mp4".into()), ..idle() };
+        for n in ["X.MP4", "x.mp4.", "x.mp4 ", r"\\?\C:\v\X.MP4"] {
+            assert_eq!(decide(&del(n, true), &s), Decision::Refuse(BUSY), "{n:?}");
+        }
+    }
+
+    #[test]
+    fn delete_of_editor_file() {
+        let s = GuiState { editor_name: Some("x.mp4".into()), ..idle() };
+        assert_eq!(decide(&del("X.mp4.", true), &s), Decision::AskConsent);
+        assert_eq!(decide(&del("y.mp4", true), &s), Decision::AskConsent);
+        let dirty = GuiState { editor_dirty: true, ..s.clone() };
+        assert_eq!(decide(&del("X.mp4.", true), &dirty), Decision::Refuse(EDITOR_DIRTY));
+        assert_eq!(decide(&del("y.mp4", true), &dirty), Decision::AskConsent);
+        let busy = GuiState { recording: true, ..dirty };
+        assert_eq!(decide(&del("x.mp4", true), &busy), Decision::Refuse(BUSY));
+        let no_confirm = GuiState { editor_dirty: true, ..s };
+        assert_eq!(decide(&del("x.mp4", false), &no_confirm), Decision::Refuse(NEEDS_CONFIRM));
     }
 
     #[test]
@@ -275,29 +437,10 @@ mod tests {
                     | Request::ListRecordings { .. }
                     | Request::GetRecordingInfo { .. }
                     | Request::JobStatus { .. } => assert_eq!(d, Decision::Run, "{r:?} {s:?}"),
-                    Request::StartRecording { .. } => assert_eq!(
-                        d,
-                        if locked { Decision::Refuse(BUSY) } else { Decision::AskConsent },
-                        "{s:?}"
-                    ),
-                    Request::StopRecording => {
-                        let want = if s.busy {
-                            Decision::Refuse(BUSY)
-                        } else if s.recording
-                            && s.current_origin != Some(Origin::Agent)
-                            && !s.can_stop_user
-                        {
-                            Decision::Refuse(NOT_AGENTS)
-                        } else {
-                            Decision::Run
-                        };
-                        assert_eq!(d, want, "{s:?}");
-                    }
-                    Request::OpenInEditor { .. } => assert_eq!(
-                        d,
-                        if locked { Decision::Refuse(BUSY) } else { Decision::Run },
-                        "{s:?}"
-                    ),
+                    // start/stop/open: hand-written *_expected_table tests
+                    Request::StartRecording { .. }
+                    | Request::StopRecording
+                    | Request::OpenInEditor { .. } => {}
                     Request::ExportVideo(_) | Request::TranscribeToSrt { .. } => {
                         assert_ne!(d, Decision::AskConsent);
                         assert_eq!(
@@ -314,11 +457,18 @@ mod tests {
                             .active_name
                             .as_deref()
                             .is_some_and(|a| a.eq_ignore_ascii_case("a.mp4"));
-                        assert_eq!(
-                            d == Decision::AskConsent,
-                            !(locked || s.exporting || s.agent_job || active),
-                            "{s:?}"
-                        );
+                        let editor = s
+                            .editor_name
+                            .as_deref()
+                            .is_some_and(|a| a.eq_ignore_ascii_case("a.mp4"));
+                        let want = if locked || s.exporting || s.agent_job || active {
+                            Decision::Refuse(BUSY)
+                        } else if editor && s.editor_dirty {
+                            Decision::Refuse(EDITOR_DIRTY)
+                        } else {
+                            Decision::AskConsent
+                        };
+                        assert_eq!(d, want, "{s:?}");
                         assert_ne!(d, Decision::Run, "delete never runs without consent");
                     }
                 }
@@ -389,7 +539,8 @@ mod tests {
     }
 
     #[test]
-    fn rate_limit_instances_do_not_share_state() {
+    // A second RateLimit would silently reset the window; the GUI must own exactly one.
+    fn separate_rate_limit_instances_are_independent_so_one_global_instance_is_required() {
         let t = Instant::now();
         let (mut a, mut b) = (RateLimit::default(), RateLimit::default());
         assert!(a.allow(t));
