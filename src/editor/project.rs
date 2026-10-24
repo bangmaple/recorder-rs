@@ -66,7 +66,7 @@ pub fn validate(p: &EditProject) -> Result<(), String> {
     }
     // An SRT is made from the finished (cut) file, so its times only fit an export that is not cut or joined again.
     if p.output.subtitles != SubtitleMode::None && (p.clips.len() > 1 || p.clips.iter().any(|c| !c.segments.is_empty())) {
-        return Err("subtitles apply finished export — export first, then add them".into());
+        return Err("subtitles apply to a finished export — export first, then add them".into());
     }
     if let SubtitleMode::Embed { language, .. } = &p.output.subtitles {
         if language.len() != 3 || !language.bytes().all(|b| b.is_ascii_alphabetic()) {
@@ -569,7 +569,8 @@ mod tests {
 
     #[test]
     fn subtitles_need_one_whole_clip() {
-        const MSG: &str = "subtitles apply finished export \u{2014} export first, then add them";
+        // Spelled out here on purpose (not shared with the production string), so a typo in either is caught.
+        let msg = "subtitles apply to a finished export — export first, then add them".to_string();
         let two = || {
             project(vec![
                 clip("a.mp4", 1920, 1080, 60.0, 10.0, true, &[]),
@@ -578,14 +579,14 @@ mod tests {
         };
         let mut p = one(&[(1.0, 2.0)]);
         p.output.subtitles = SubtitleMode::embed("s.srt");
-        assert_eq!(validate(&p), Err(MSG.to_string()));
+        assert_eq!(validate(&p), Err(msg.clone()));
         p.output.subtitles = SubtitleMode::Burn("s.srt".into());
-        assert_eq!(validate(&p), Err(MSG.to_string()));
+        assert_eq!(validate(&p), Err(msg.clone()));
         let mut p = two();
         p.output.subtitles = SubtitleMode::Burn("s.srt".into());
-        assert_eq!(validate(&p), Err(MSG.to_string()));
+        assert_eq!(validate(&p), Err(msg.clone()));
         p.output.subtitles = SubtitleMode::embed("s.srt");
-        assert_eq!(validate(&p), Err(MSG.to_string()));
+        assert_eq!(validate(&p), Err(msg.clone()));
         // One whole clip is fine, and Embed on it stays a stream copy.
         let mut p = one(&[]);
         p.output.subtitles = SubtitleMode::embed("s.srt");
