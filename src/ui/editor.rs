@@ -2,9 +2,11 @@
 //! properties from `view(&session)` after every operation. Probing a clip (ffprobe) runs on a worker; a result that
 //! arrives for a replaced session is dropped (see `recorder::editor::open::Loader`).
 
+use super::preview::{self, Target};
 use super::settings::effective_dir;
 use super::{dialogs, set_status, status_generation};
 use crate::{App, ClipRow, TimelineSeg};
+use recorder::editor::preview_state::frame_key;
 use recorder::editor::open::{opening, read_clip, replace_needs_question, unreadable, Landing, Loader, Open, PendingReplace, Ticket};
 use recorder::editor::probe::MediaInfo;
 use recorder::editor::session::Session;
@@ -49,12 +51,15 @@ fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, new: Vec<T>) 
     }
 }
 
-/// Copies the session into the page properties.
-fn refresh(ui: &App) {
-    let (v, segments, clips) = EDITOR.with(|e| {
+/// Copies the session into the page properties and brings the preview along. `drag`: the change is one of a stream
+/// (a drag on the timeline, held arrow keys), so the preview waits for it to rest.
+fn refresh_with(ui: &App, drag: bool) {
+    let (v, target, segments, clips) = EDITOR.with(|e| {
         let e = e.borrow();
-        (e.session.as_ref().map(view), e.segments.clone(), e.clips.clone())
+        let target = e.session.as_ref().map(|s| Target { key: frame_key(s), adjust: s.adjust.clone() });
+        (e.session.as_ref().map(view), target, e.segments.clone(), e.clips.clone())
     });
+    preview::update(ui, target, drag);
     let Some(v) = v else {
         ui.set_editor_open(false);
         return;
@@ -69,21 +74,41 @@ fn refresh(ui: &App) {
     sync_model(&clips, v.clips.into_iter().map(|(name, duration)| ClipRow { name: name.into(), duration: duration.into() }).collect());
 }
 
-/// Applies `op` to the session (nothing without one); a refusal goes to the status line. The page is refreshed either way.
-fn edit(ui: &App, op: impl FnOnce(&mut Session) -> Result<(), String>) {
+fn refresh(ui: &App) {
+    refresh_with(ui, false);
+}
+
+/// The adjustments in the session changed: the preview is rendered again once the sliders rest (150 ms). The
+/// Adjustments panel calls this after every slider change.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn schedule_render(ui: &App) {
+    refresh(ui);
+}
+
+/// Applies `op` to the session (nothing without one); a refusal goes to the status line. The page is refreshed either
+/// way, `drag` as for `refresh_with`.
+fn edit_with(ui: &App, drag: bool, op: impl FnOnce(&mut Session) -> Result<(), String>) {
     let res = EDITOR.with(|e| e.borrow_mut().session.as_mut().map(op));
     if let Some(Err(e)) = res {
         set_status(ui, e);
     }
-    refresh(ui);
+    refresh_with(ui, drag);
 }
 
-/// `edit` for operations that cannot be refused.
-fn apply(ui: &App, op: impl FnOnce(&mut Session)) {
-    edit(ui, |s| {
+fn edit(ui: &App, op: impl FnOnce(&mut Session) -> Result<(), String>) {
+    edit_with(ui, false, op);
+}
+
+/// `edit_with` for operations that cannot be refused.
+fn apply_with(ui: &App, drag: bool, op: impl FnOnce(&mut Session)) {
+    edit_with(ui, drag, |s| {
         op(s);
         Ok(())
     });
+}
+
+fn apply(ui: &App, op: impl FnOnce(&mut Session)) {
+    apply_with(ui, false, op);
 }
 
 fn index(i: i32, what: &str) -> Result<usize, String> {
@@ -316,11 +341,13 @@ pub fn wire(ui: &App) {
             });
         }};
     }
-    on!(on_seek, |ui, f| apply(&ui, |s| seek_fraction(s, f)));
-    on!(on_step_playhead, |ui, d| apply(&ui, |s| step_playhead(s, f64::from(d))));
+    preview::wire(ui);
+    // a press on the timeline seeks once (a click: its frame shows at once); moving on seeks in a stream (a drag)
+    on!(on_seek, |ui, f| apply_with(&ui, ui.get_scrubbing(), |s| seek_fraction(s, f)));
+    on!(on_step_playhead, |ui, d| apply_with(&ui, true, |s| step_playhead(s, f64::from(d)))); // auto-repeat is a stream
     on!(on_split, |ui| edit(&ui, |s| s.split_at_playhead()));
     on!(on_remove_segment, |ui, i| edit(&ui, |s| s.remove_segment(index(i, "part")?)));
-    on!(on_trim_segment, |ui, i, start, f| edit(&ui, |s| {
+    on!(on_trim_segment, |ui, i, start, f| edit_with(&ui, true, |s| {
         trim_to_fraction(s, index(i, "part")?, start, f);
         Ok(())
     }));
@@ -362,6 +389,7 @@ mod tests {
         super::super::test_support::install_platform();
         let ui = App::new().expect("app");
         wire(&ui);
+        preview::fakes::use_recorder();
         let ticket = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
         landed(&ui, ticket, vec![(PathBuf::from("D:/v/a.mp4"), Ok(info(10.0)))]);
         ui
@@ -488,6 +516,63 @@ mod tests {
         landed(&ui, t, vec![(PathBuf::from("D:/v/bad.mp4"), Err("Could not read bad.mp4: x".into()))]);
         assert!(!ui.get_replace_edit_open());
         assert_eq!(ui.get_status().as_str(), "Could not read bad.mp4: x");
+    }
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+
+    #[test]
+    fn a_click_loads_its_frame_at_once_while_a_drag_and_held_keys_wait_for_the_release() {
+        let ui = app_with_session();
+        assert_eq!(preview::fakes::take_counts(), (1, 0), "opening the clip loads the frame at 0 s");
+        ui.invoke_seek(0.4); // a click on the timeline: not scrubbing
+        assert_eq!(preview::fakes::take_counts(), (1, 0));
+        ui.set_scrubbing(true); // the press moved: a drag
+        ui.invoke_seek(0.5);
+        ui.invoke_seek(0.6);
+        ui.invoke_split();
+        ui.invoke_trim_segment(1, true, 0.7);
+        ui.invoke_trim_segment(1, true, 0.75);
+        ui.invoke_step_playhead(0.1);
+        ui.invoke_step_playhead(0.1);
+        assert_eq!(preview::fakes::take_counts(), (1, 0), "only the split (not part of the stream) loads; the stream waits");
+        ui.set_scrubbing(false);
+        ui.invoke_scrub_end(); // the release loads the last position
+        assert_eq!(preview::fakes::take_counts(), (1, 0));
+        ui.invoke_scrub_end();
+        assert_eq!(preview::fakes::take_counts(), (0, 0), "nothing left to load");
+        ui.invoke_select_clip(0); // same clip, same frame: no reload
+        assert_eq!(preview::fakes::take_counts(), (0, 0));
+        // held arrow keys: one load after they rest
+        ui.invoke_step_playhead(1.0);
+        ui.invoke_step_playhead(1.0);
+        assert_eq!(preview::fakes::take_counts(), (0, 0));
+        preview::fakes::tick_after(&ui, 1000);
+        assert_eq!(preview::fakes::take_counts(), (1, 0));
+    }
+
+    #[test]
+    fn schedule_render_renders_the_current_frame_after_the_debounce() {
+        let ui = app_with_session();
+        assert_eq!(preview::fakes::land_loads(&ui, RED), 1);
+        assert_eq!(preview::fakes::shown_pixel(&ui), RED);
+        assert_eq!(preview::fakes::take_counts(), (0, 0), "neutral adjustments: nothing to render");
+        // the Adjustments panel changes the session, then asks for a render
+        EDITOR.with(|e| e.borrow_mut().session.as_mut().map(|s| s.adjust.brightness = 40));
+        schedule_render(&ui);
+        schedule_render(&ui);
+        preview::fakes::tick_after(&ui, 100);
+        assert_eq!(preview::fakes::take_counts(), (0, 0), "the sliders have not rested yet");
+        preview::fakes::tick_after(&ui, 1000);
+        assert_eq!(preview::fakes::take_counts(), (0, 1), "one render of the frame already loaded, no new load");
+        assert!(ui.get_preview_busy());
+        // the noise note follows the session's adjustments at once
+        EDITOR.with(|e| e.borrow_mut().session.as_mut().map(|s| s.adjust.noise_reduction = 20));
+        schedule_render(&ui);
+        assert!(ui.get_preview_note().as_str().starts_with("Noise reduction is not shown accurately"));
+        // closing the session empties the preview
+        EDITOR.with(|e| e.borrow_mut().session = None);
+        refresh(&ui);
+        assert_eq!((ui.get_preview_image().size().width, ui.get_preview_note().as_str()), (0, ""));
     }
 
     #[test]

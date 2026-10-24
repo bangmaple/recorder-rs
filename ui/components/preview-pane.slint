@@ -1,5 +1,6 @@
 import { Tokens } from "../theme/tokens.slint";
 import { Icons } from "../icons.slint";
+import { Button, ButtonVariant, ButtonSize } from "button.slint";
 
 // The preview frame (fit, never cropped) with a note row under it. A later step fills `image`, `busy` and `note`;
 // until there is an image a placeholder text shows. The busy marker is static (an endless animation would keep the
@@ -8,9 +9,16 @@ export component PreviewPane inherits Rectangle {
     in property <image> image;
     in property <bool> busy;
     in property <string> note;
+    // true while the Compare button is held: the unadjusted frame shows
+    in-out property <bool> compare-original: false;
+    callback compare-changed(bool);
 
     out property <bool> placeholder-visible: root.image.width == 0;
     out property <string> placeholder-text: placeholder.text;
+    // test hooks
+    out property <bool> compare-enabled: compare-btn.enabled;
+    out property <length> compare-x: compare-btn.absolute-position.x + compare-btn.width / 2;
+    out property <length> compare-y: compare-btn.absolute-position.y + compare-btn.height / 2;
 
     VerticalLayout {
         spacing: 4px;
@@ -31,13 +39,36 @@ export component PreviewPane inherits Rectangle {
             placeholder := Text {
                 visible: root.placeholder-visible;
                 x: 8px;
-                width: parent.width - 16px;
+                // beside the Compare button, not under it
+                width: max(0px, parent.width - compare-box.width - 24px);
                 y: (parent.height - self.height) / 2;
                 text: "No preview yet";
                 horizontal-alignment: center;
                 overflow: elide;
                 font-size: Tokens.typography-body-sm-size;
                 color: Tokens.color-muted-foreground;
+            }
+            // hold to see the frame without the adjustments
+            compare-box := Rectangle {
+                x: parent.width - self.width - 8px;
+                y: parent.height - self.height - 8px;
+                width: compare-btn.width + 4px;
+                height: compare-btn.height + 4px;
+                background: Tokens.color-card.with-alpha(0.85);
+                border-radius: Tokens.radius-md;
+                compare-btn := Button {
+                    x: 2px;
+                    y: 2px;
+                    variant: ButtonVariant.outline;
+                    size: ButtonSize.sm;
+                    icon: Icons.eye;
+                    text: "Compare";
+                    enabled: root.image.width > 0;
+                    press-changed(down) => {
+                        root.compare-original = down;
+                        root.compare-changed(down);
+                    }
+                }
             }
         }
         Rectangle {

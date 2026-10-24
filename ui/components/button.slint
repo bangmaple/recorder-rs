@@ -21,8 +21,13 @@ export component Button inherits Rectangle {
     // When false the button dims and stops firing `clicked`.
     in property <bool> enabled: true;
     callback clicked();
+    // the primary button went down (true) or up / was cancelled (false): for hold-to-use buttons
+    callback press-changed(bool);
+    out property <bool> pressed: root.pressed-down;
 
     property <bool> pointer-focus: false;
+    // `press-changed(true)` was sent and its `false` has not been yet
+    property <bool> press-reported: false;
     property <bool> is-icon: size == ButtonSize.icon;
     property <length> hpad: size == ButtonSize.sm ? 12px : 16px;
 
@@ -98,6 +103,11 @@ export component Button inherits Rectangle {
         pointer-event(ev) => {
             if (root.enabled && ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
                 root.pointer-focus = true;
+                root.press-reported = true;
+                root.press-changed(true);
+            } else if (root.press-reported && (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel)) {
+                root.press-reported = false;
+                root.press-changed(false);
             }
         }
         clicked => {

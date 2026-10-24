@@ -17,6 +17,8 @@ trash = "5"
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 # the handle traits, to read the app window's native handle for rfd's owner (Slint does not re-export them)
 raw-window-handle = "0.6"
+# decodes the preview PNGs from ffmpeg into pixels for Slint (same version Slint resolves)
+png = "0.18"
 wasapi = "0.26"
 windows-core = "0.62"
 windows = { version = "0.62", features = [
@@ -41,5 +43,4 @@ slint-build = "1"
 
 # test-only: offscreen software renderer harness (tests/common/ui.rs); the app build is unaffected.
 [dev-dependencies]
-png = "0.18"
 slint = { version = "1", features = ["software-renderer-systemfonts"] }

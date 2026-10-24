@@ -20,6 +20,10 @@ export component Timeline inherits Rectangle {
     callback split();
     callback remove-segment(int);
     callback trim-segment(int, bool, float);
+    // true from the first move of a press to its release: seek / trim-segment then come as a stream (a drag), not a click
+    in-out property <bool> scrubbing: false;
+    // a press that moved was released
+    callback scrub-end();
 
     out property <bool> can-remove: root.playhead-seg >= 0 && root.playhead-seg < root.segments.length && root.segments.length > 1;
     out property <bool> handles-visible: root.playhead-seg >= 0 && root.playhead-seg < root.segments.length;
@@ -131,10 +135,15 @@ export component Timeline inherits Rectangle {
                 if (root.drag == 0) { root.seek(root.frac(self.mouse-x)); }
             } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
                 root.drag = 0;
+                if (root.scrubbing) {
+                    root.scrubbing = false;
+                    root.scrub-end();
+                }
             }
         }
         moved => {
             if (self.pressed) {
+                root.scrubbing = true;
                 if (root.drag == 0) {
                     root.seek(root.frac(self.mouse-x));
                 } else {

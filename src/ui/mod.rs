@@ -3,6 +3,7 @@
 mod dialogs;
 pub mod editor;
 mod errlog;
+pub mod preview;
 pub mod record;
 pub mod settings;
 pub mod videos;

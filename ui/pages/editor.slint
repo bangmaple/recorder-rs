@@ -40,6 +40,10 @@ export component EditorPage inherits Rectangle {
     in property <image> preview-image;
     in property <bool> preview-busy;
     in property <string> preview-note;
+    in-out property <bool> compare-original;
+    in-out property <bool> scrubbing;
+    callback scrub-end();
+    callback compare-changed(bool);
     callback add-clips();
     callback remove-clip(int);
     callback move-clip(int, int);
@@ -74,6 +78,8 @@ export component EditorPage inherits Rectangle {
     out property <bool> preview-placeholder: preview.placeholder-visible && preview.visible;
     out property <string> preview-text: preview.placeholder-text;
     out property <string> readout: readout-text.text;
+    out property <bool> compare-enabled: preview.compare-enabled;
+    out property <Pt> compare-at: { x: preview.compare-x, y: preview.compare-y };
     out property <bool> export-enabled: export-btn.enabled;
     out property <bool> handles-visible: timeline.handles-visible && body.visible;
     out property <length> track-left: timeline.track-left;
@@ -142,6 +148,8 @@ export component EditorPage inherits Rectangle {
                         image: root.preview-image;
                         busy: root.preview-busy;
                         note: root.preview-note;
+                        compare-original <=> root.compare-original;
+                        compare-changed(down) => { root.compare-changed(down); }
                     }
                     readout-text := Text {
                         text: root.playhead-text + " / " + root.duration-text;
@@ -159,6 +167,8 @@ export component EditorPage inherits Rectangle {
                         split => { root.split(); }
                         remove-segment(i) => { root.remove-segment(i); }
                         trim-segment(i, start, f) => { root.trim-segment(i, start, f); }
+                        scrubbing <=> root.scrubbing;
+                        scrub-end => { root.scrub-end(); }
                     }
                     HorizontalLayout {
                         spacing: 6px;

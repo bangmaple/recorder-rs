@@ -743,3 +743,104 @@ fn open_probes_a_generated_clip() {
     let e = open_session_from_path(&bad).err().unwrap_or_default();
     assert!(e.starts_with("Could not read not-a-video.mp4: "), "{e}");
 }
+
+#[test]
+fn compare_button_holds_compare_original_only_while_pressed_and_needs_an_image() {
+    let rig = Rig::new(true, W, H, &[("a.mp4", 10.0)]);
+    let f = &rig.f;
+    let seen = Rc::new(RefCell::new(Vec::<bool>::new()));
+    let s = seen.clone();
+    f.ui.on_compare_changed(move |on| s.borrow_mut().push(on));
+    f.shot();
+    assert!(!f.ui.get_ed_compare_enabled(), "no preview image: the button is disabled");
+    let at = f.ui.get_ed_compare_at();
+    let pos = slint::LogicalPosition::new(at.x, at.y);
+    let press = |down: bool| {
+        f.win.dispatch_event(WindowEvent::PointerMoved { position: pos });
+        if down {
+            f.win.dispatch_event(WindowEvent::PointerPressed { position: pos, button: PointerEventButton::Left });
+        } else {
+            f.win.dispatch_event(WindowEvent::PointerReleased { position: pos, button: PointerEventButton::Left });
+        }
+        f.shot();
+    };
+    press(true);
+    assert!(!f.ui.get_compare_original(), "a disabled button holds nothing");
+    press(false);
+    assert!(seen.borrow().is_empty() && !f.ui.get_compare_original());
+    // with a picture the button works while held
+    f.ui.set_preview_image(slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(4, 2)));
+    f.shot();
+    assert!(f.ui.get_ed_compare_enabled());
+    press(true);
+    assert!(f.ui.get_compare_original(), "held");
+    assert_eq!(*seen.borrow(), [true]);
+    press(false);
+    assert!(!f.ui.get_compare_original(), "released");
+    assert_eq!(*seen.borrow(), [true, false]);
+    // dragging off the button while held and releasing elsewhere still ends it
+    press(true);
+    f.win.dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(2.0, 2.0) });
+    f.win.dispatch_event(WindowEvent::PointerReleased { position: slint::LogicalPosition::new(2.0, 2.0), button: PointerEventButton::Left });
+    f.shot();
+    assert!(!f.ui.get_compare_original());
+    assert_eq!(*seen.borrow(), [true, false, true, false]);
+}
+
+#[test]
+fn a_press_that_moves_on_the_timeline_is_a_scrub_that_ends_with_the_release() {
+    let rig = Rig::new(true, W, H, &[("a.mp4", 10.0)]);
+    let f = &rig.f;
+    let ends = Rc::new(RefCell::new(Vec::<bool>::new()));
+    let (e, ui) = (ends.clone(), f.ui.as_weak());
+    f.ui.on_scrub_end(move || e.borrow_mut().push(ui.upgrade().is_some_and(|u| u.get_scrubbing())));
+    // a click: pressed and released without moving: not a scrub
+    f.click_track(0.3);
+    assert!(!f.ui.get_scrubbing() && ends.borrow().is_empty());
+    // a drag: scrubbing from the first move to the release, and the release announces the end (scrubbing already false)
+    let seen = Rc::new(RefCell::new(Vec::<bool>::new()));
+    let (s, ui) = (seen.clone(), f.ui.as_weak());
+    f.ui.on_seek(move |_| s.borrow_mut().push(ui.upgrade().is_some_and(|u| u.get_scrubbing())));
+    f.drag_track(0.2, &[0.3, 0.4, 0.5]);
+    assert_eq!(seen.borrow().first(), Some(&false), "the press itself seeks once, before any move");
+    assert!(seen.borrow()[1..].iter().all(|&b| b), "every seek after a move is part of a drag: {:?}", seen.borrow());
+    assert_eq!(*ends.borrow(), [false]);
+    assert!(!f.ui.get_scrubbing());
+}
+
+/// A frame of a generated 1280x720 testsrc2 clip, decoded by the library like the editor does.
+fn real_preview_image(tag: &str) -> slint::Image {
+    use recorder::editor::preview::load_frame;
+    let dir = common::scratch(tag);
+    let clip = common::gen(&dir, "frame.mp4", common::Spec::new(1280, 720, 25, 3));
+    let cache = load_frame(&clip, 1.2, 960).unwrap_or_else(|e| panic!("{e}"));
+    let mut dec = png::Decoder::new(std::io::Cursor::new(cache.png.as_slice()));
+    dec.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = dec.read_info().unwrap_or_else(|e| panic!("{e}"));
+    let mut raw = vec![0u8; reader.output_buffer_size().unwrap_or(0)];
+    let info = reader.next_frame(&mut raw).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    let mut px = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(info.width, info.height);
+    for (o, p) in px.make_mut_slice().iter_mut().zip(raw.chunks_exact(3)) {
+        *o = slint::Rgba8Pixel::new(p[0], p[1], p[2], 255);
+    }
+    slint::Image::from_rgba8(px)
+}
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn render_editor_with_a_real_preview_frame() {
+    for (name, light) in [("light", true), ("dark", false)] {
+        let r = Rig::new(light, W, H, &[("C:/Videos/2026-10-24 03-31-12.mp4", 3.0)]);
+        r.f.ui.set_preview_image(real_preview_image(&format!("editor-preview-{name}")));
+        r.f.ui.set_preview_note("Noise reduction is not shown accurately in the preview. Export a short section to judge it.".into());
+        r.f.click_track(0.4);
+        let shot = r.f.shot();
+        assert!(!r.f.ui.get_ed_preview_placeholder());
+        assert!(r.f.ui.get_ed_compare_enabled());
+        shot.save_png(&format!("editor-preview-{name}"));
+        // busy marker with the note
+        r.f.ui.set_preview_busy(true);
+        r.f.shot().save_png(&format!("editor-preview-busy-{name}"));
+    }
+}
