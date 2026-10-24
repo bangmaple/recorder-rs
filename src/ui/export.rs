@@ -10,7 +10,7 @@ use super::editor::{refresh, with_session};
 use super::output::{self, Spawner};
 use super::{set_status, videos};
 use crate::App;
-use recorder::editor::flow::{cancel_and_wait, run_export_flow, FlowResult, Real, Snapshot, Steps};
+use recorder::editor::flow::{cancel_all, run_export_flow, wait_until_idle, FlowResult, Real, Snapshot, Steps};
 use recorder::editor::output_ui;
 use slint::ComponentHandle;
 use std::cell::RefCell;
@@ -98,9 +98,11 @@ pub fn start_with(ui: &App, steps: Arc<dyn Steps + Send + Sync>, spawn: Spawner,
     // Look at the models folder now: the page's copy of it may be old (a model deleted or added since).
     output::recheck();
     let dir = output::model_folder();
+    // where the export goes when the folder of the original refuses new files: the Videos folder
+    let videos = super::settings::effective_dir(PathBuf::from(ui.get_out_dir().as_str()));
     let prepared = with_session(|s| match output_ui::missing_model_message(s, output_ui::model_status(&dir, s.sub_model)) {
         Some(msg) => Err(msg),
-        None => Snapshot::of(s),
+        None => Snapshot::of(s, Some(videos.clone())),
     });
     let snap = match prepared {
         None => return show_failure(ui, "Nothing to export"),
@@ -223,19 +225,47 @@ pub fn sync(ui: &App) {
     }
 }
 
-/// Closing the app: the export and a running model download are told to stop and waited for, at most `limit`.
-/// True when both have stopped (or none ran).
-pub fn shutdown_with(limit: Duration, poll: Duration) -> bool {
+/// The export and the model download that were told to stop when the app began to close.
+pub struct Closing {
+    /// (cancel flag, still-working flag) of each
+    jobs: Vec<(Arc<AtomicBool>, Arc<AtomicBool>)>,
+}
+
+impl Closing {
+    /// Waits until both have stopped (or none ran), at most `limit`. True when they stopped in time.
+    pub fn wait(&self, limit: Duration, poll: Duration) -> bool {
+        wait_until_idle(&|| self.jobs.iter().any(|(_, w)| w.load(Ordering::SeqCst)), limit, poll)
+    }
+}
+
+/// Tells the export and a running model download to stop (their cancel flags), without waiting.
+pub fn begin_close() -> Closing {
     let mut jobs: Vec<(Arc<AtomicBool>, Arc<AtomicBool>)> = Vec::new();
     STATE.with(|s| jobs.extend(s.borrow().run.as_ref().map(|r| (r.cancel.clone(), r.working.clone()))));
     jobs.extend(output::download_job());
     let cancels: Vec<&AtomicBool> = jobs.iter().map(|(c, _)| &**c).collect();
-    cancel_and_wait(&cancels, &|| jobs.iter().any(|(_, w)| w.load(Ordering::SeqCst)), limit, poll)
+    cancel_all(&cancels);
+    Closing { jobs }
 }
 
-/// `shutdown_with` for the app (5 s).
-pub fn shutdown() -> bool {
-    shutdown_with(CLOSE_WAIT, Duration::from_millis(50))
+/// Closing the app: the export and the model download are told to stop FIRST, then `middle` runs (the recorder's
+/// shutdown, which can take a while and must not hold up their clean-up), then they are waited for, at most `limit`.
+/// True when they have stopped.
+pub fn shutdown_around_with(middle: impl FnOnce(), limit: Duration, poll: Duration) -> bool {
+    let closing = begin_close();
+    middle();
+    closing.wait(limit, poll)
+}
+
+/// `shutdown_around_with` for the app (5 s).
+pub fn shutdown_around(middle: impl FnOnce()) -> bool {
+    shutdown_around_with(middle, CLOSE_WAIT, Duration::from_millis(50))
+}
+
+/// `shutdown_around_with` with nothing in between.
+#[cfg(test)]
+fn shutdown_with(limit: Duration, poll: Duration) -> bool {
+    shutdown_around_with(|| {}, limit, poll)
 }
 
 pub fn wire(ui: &App) {
@@ -331,12 +361,14 @@ mod tests {
     #[derive(Default)]
     struct Recording {
         projects: Mutex<Vec<EditProject>>,
+        fallbacks: Mutex<Vec<Option<PathBuf>>>,
         fail: Option<String>,
         leftover: bool,
     }
 
     impl Steps for Recording {
-        fn export(&self, p: &EditProject, on_progress: &mut dyn FnMut(f64), _: &AtomicBool) -> Result<Exported, String> {
+        fn export(&self, p: &EditProject, fallback: Option<&Path>, on_progress: &mut dyn FnMut(f64), _: &AtomicBool) -> Result<Exported, String> {
+            self.fallbacks.lock().unwrap_or_else(|e| e.into_inner()).push(fallback.map(Path::to_path_buf));
             self.projects.lock().unwrap_or_else(|e| e.into_inner()).push(p.clone());
             if let Some(e) = &self.fail {
                 return Err(e.clone());
@@ -348,6 +380,10 @@ mod tests {
         fn transcribe(&self, _: &Path, _: &Path, _: &str, _: bool, _: &Path, _: &AtomicBool) -> Result<(), String> {
             Ok(())
         }
+        fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
+            Ok(video.with_extension("srt"))
+        }
+
         fn probe(&self, _: &Path) -> Result<MediaInfo, String> {
             Err("not used".into())
         }
@@ -463,6 +499,17 @@ mod tests {
     }
 
     #[test]
+    fn the_worker_is_given_the_videos_folder_as_the_fallback() {
+        let (ui, mail) = fresh();
+        ui.set_out_dir("E:/My Videos".into());
+        let steps = Arc::new(Recording::default());
+        start(&ui, &mail, steps.clone());
+        run_deferred();
+        let want = super::super::settings::effective_dir(PathBuf::from("E:/My Videos"));
+        assert_eq!(*steps.fallbacks.lock().unwrap_or_else(|e| e.into_inner()), [Some(want)], "the Videos folder did not reach the engine");
+    }
+
+    #[test]
     fn starting_flips_exporting_and_a_second_start_does_nothing() {
         let (ui, mail) = fresh();
         start(&ui, &mail, Arc::new(Recording::default()));
@@ -520,7 +567,11 @@ mod tests {
     #[test]
     fn a_source_that_was_deleted_is_a_readable_error_not_a_panic() {
         let (ui, mail) = fresh();
-        // the real flow with the real engine: the session's clip (D:/v/a.mp4) is not on this machine
+        // the real flow with the real engine, on a clip whose file cannot exist (its folder is never created)
+        let gone = std::env::temp_dir().join(format!("export_glue_no_such_folder_{}", std::process::id())).join("a.mp4");
+        assert!(!gone.exists());
+        with_session(|s| *s = recorder::editor::session::Session::open(gone, info()).unwrap_or_else(|e| panic!("{e}")));
+        refresh(&ui);
         start(&ui, &mail, Arc::new(Real::software_only()));
         run_deferred();
         mail.deliver(&ui);
@@ -533,12 +584,16 @@ mod tests {
     fn a_panicking_worker_still_ends_the_export_with_a_message() {
         struct Panics;
         impl Steps for Panics {
-            fn export(&self, _: &EditProject, _: &mut dyn FnMut(f64), _: &AtomicBool) -> Result<Exported, String> {
+            fn export(&self, _: &EditProject, _: Option<&Path>, _: &mut dyn FnMut(f64), _: &AtomicBool) -> Result<Exported, String> {
                 panic!("boom inside ffmpeg glue");
             }
             fn transcribe(&self, _: &Path, _: &Path, _: &str, _: bool, _: &Path, _: &AtomicBool) -> Result<(), String> {
                 Ok(())
             }
+            fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
+                Ok(video.with_extension("srt"))
+            }
+
             fn probe(&self, _: &Path) -> Result<MediaInfo, String> {
                 Err("not used".into())
             }
@@ -575,6 +630,7 @@ mod tests {
         let before = with_session(|s| (s.segments_view(), s.clip_count(), s.selected(), s.is_dirty())).unwrap_or_default();
         start(&ui, &mail, Arc::new(Recording::default()));
         assert!(ui.get_exporting());
+        ui.invoke_seek(0.6); // away from the split point at 0.4: an unlocked split here would make a third part
         ui.invoke_split();
         ui.invoke_remove_segment(0);
         ui.invoke_trim_segment(1, true, 0.7);
@@ -638,13 +694,17 @@ mod tests {
         let flag = Arc::new(AtomicBool::new(false));
         struct Waits(Arc<AtomicBool>);
         impl Steps for Waits {
-            fn export(&self, _: &EditProject, _: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
+            fn export(&self, _: &EditProject, _: Option<&Path>, _: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
                 self.0.store(cancel.load(Ordering::SeqCst), Ordering::SeqCst);
                 Err("export cancelled".into())
             }
             fn transcribe(&self, _: &Path, _: &Path, _: &str, _: bool, _: &Path, _: &AtomicBool) -> Result<(), String> {
                 Ok(())
             }
+            fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
+                Ok(video.with_extension("srt"))
+            }
+
             fn probe(&self, _: &Path) -> Result<MediaInfo, String> {
                 Err("not used".into())
             }
@@ -685,7 +745,7 @@ mod tests {
     fn close_waits_for_a_real_worker_that_stops_on_cancel() {
         struct UntilCancelled;
         impl Steps for UntilCancelled {
-            fn export(&self, _: &EditProject, _: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
+            fn export(&self, _: &EditProject, _: Option<&Path>, _: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
                 while !cancel.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(5));
                 }
@@ -695,6 +755,10 @@ mod tests {
             fn transcribe(&self, _: &Path, _: &Path, _: &str, _: bool, _: &Path, _: &AtomicBool) -> Result<(), String> {
                 Ok(())
             }
+            fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
+                Ok(video.with_extension("srt"))
+            }
+
             fn probe(&self, _: &Path) -> Result<MediaInfo, String> {
                 Err("not used".into())
             }
@@ -706,6 +770,55 @@ mod tests {
         assert!(shutdown_with(Duration::from_secs(5), Duration::from_millis(5)), "the worker did not stop");
         assert!(t.elapsed() >= Duration::from_millis(100), "returned before the worker had finished its clean-up");
         assert!(t.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn close_stops_the_export_before_the_recorder_shutdown_and_waits_after_it() {
+        // a worker on a real thread that needs 100 ms of clean-up once it sees the cancel flag
+        struct UntilCancelled;
+        impl Steps for UntilCancelled {
+            fn export(&self, _: &EditProject, _: Option<&Path>, _: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
+                while !cancel.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                Err("export cancelled".into())
+            }
+            fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
+                Ok(video.with_extension("srt"))
+            }
+            fn transcribe(&self, _: &Path, _: &Path, _: &str, _: bool, _: &Path, _: &AtomicBool) -> Result<(), String> {
+                Ok(())
+            }
+            fn probe(&self, _: &Path) -> Result<MediaInfo, String> {
+                Err("not used".into())
+            }
+        }
+        let (ui, mail) = fresh();
+        start_with(&ui, Arc::new(UntilCancelled), spawn_thread, mail.post());
+        let cancel_flag = STATE.with(|s| s.borrow().run.as_ref().map(|r| r.cancel.clone())).unwrap_or_default();
+        let working = STATE.with(|s| s.borrow().run.as_ref().map(|r| r.working.clone())).unwrap_or_default();
+        let mut seen = (false, true);
+        let stopped = shutdown_around_with(
+            || {
+                // the recorder's shutdown runs here and takes its time (200 ms)
+                seen.0 = cancel_flag.load(Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(200));
+                seen.1 = working.load(Ordering::SeqCst);
+            },
+            Duration::from_secs(5),
+            Duration::from_millis(5),
+        );
+        assert!(stopped);
+        assert!(seen.0, "the export was not told to stop before the recorder's shutdown began");
+        assert!(!seen.1, "the export's clean-up did not overlap the recorder's shutdown");
+        assert!(!working.load(Ordering::SeqCst));
+        // the wait is bounded when the work never stops
+        let (ui, mail) = fresh();
+        start(&ui, &mail, Arc::new(Recording::default())); // the worker is deferred and never runs
+        let t = std::time::Instant::now();
+        assert!(!shutdown_around_with(|| {}, Duration::from_millis(150), Duration::from_millis(5)));
+        assert!(t.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

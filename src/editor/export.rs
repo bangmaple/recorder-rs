@@ -30,26 +30,81 @@ pub fn unique_output_path(source: &Path) -> PathBuf {
         .unwrap_or(first)
 }
 
+/// Why no name could be claimed: the folder refuses new files (read-only share, no permission), or anything else.
+#[derive(Debug)]
+enum ReserveError {
+    Denied(String),
+    Other(String),
+}
+
+impl ReserveError {
+    fn text(self) -> String {
+        match self {
+            ReserveError::Denied(t) | ReserveError::Other(t) => t,
+        }
+    }
+}
+
+fn create_part(part: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().write(true).create_new(true).open(part)
+}
+
 /// Claims the next free `<stem>_edited[_N].mp4` next to `source` and returns `(final path, part path)`.
 /// The claim is the atomically created (`create_new`) empty `<name>.part.mp4`: whoever creates it owns the name, so two
 /// exports can never pick, write or delete the same file. The final name is only ever created by renaming the finished
 /// part file onto it, so a killed app leaves a `.part.mp4`, never a broken `_edited.mp4`.
+#[cfg(test)]
 fn reserve_output(source: &Path) -> Result<(PathBuf, PathBuf), String> {
     reserve_output_with(source, &mut |_| {})
 }
 
 /// `reserve_output`; `after_taken(part)` runs the moment `create_new` reports `part` already there, before anything else
 /// looks at the file (a test hook that lets the previous owner rename it away at exactly that moment).
+#[cfg(test)]
 fn reserve_output_with(source: &Path, after_taken: &mut dyn FnMut(&Path)) -> Result<(PathBuf, PathBuf), String> {
     let dir = source.parent().unwrap_or_else(|| Path::new(""));
-    let stem = source.file_stem().map_or_else(|| "output".into(), |s| s.to_string_lossy());
+    reserve_in(dir, &stem_of(source), &create_part, after_taken).map_err(ReserveError::text)
+}
+
+fn stem_of(source: &Path) -> String {
+    source.file_stem().map_or_else(|| "output".into(), |s| s.to_string_lossy().into_owned())
+}
+
+/// Claims the name next to `source`; when that folder refuses new files and `fallback` (the Videos folder) is another
+/// folder, claims it there instead. `create` makes the claim (tests make a folder refuse it).
+fn reserve_output_or_fallback(
+    source: &Path,
+    fallback: Option<&Path>,
+    create: &dyn Fn(&Path) -> std::io::Result<std::fs::File>,
+) -> Result<(PathBuf, PathBuf), String> {
+    let dir = source.parent().unwrap_or_else(|| Path::new(""));
+    let stem = stem_of(source);
+    match reserve_in(dir, &stem, create, &mut |_| {}) {
+        Ok(r) => Ok(r),
+        Err(ReserveError::Denied(first)) => match fallback.filter(|f| *f != dir) {
+            Some(f) => {
+                std::fs::create_dir_all(f).map_err(|e| format!("{first}; cannot create {}: {e}", f.display()))?;
+                reserve_in(f, &stem, create, &mut |_| {}).map_err(|e| format!("{first}; and in {}: {}", f.display(), e.text()))
+            }
+            None => Err(first),
+        },
+        Err(e) => Err(e.text()),
+    }
+}
+
+fn reserve_in(
+    dir: &Path,
+    stem: &str,
+    create: &dyn Fn(&Path) -> std::io::Result<std::fs::File>,
+    after_taken: &mut dyn FnMut(&Path),
+) -> Result<(PathBuf, PathBuf), ReserveError> {
     for n in 1u32..10_000 {
         let name = if n == 1 { format!("{stem}_edited") } else { format!("{stem}_edited_{n}") };
         let (fin, part) = (dir.join(format!("{name}.mp4")), dir.join(format!("{name}.part.mp4")));
         if fin.exists() {
             continue;
         }
-        let created = std::fs::OpenOptions::new().write(true).create_new(true).open(&part);
+        let created = create(&part);
         if matches!(&created, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists) {
             after_taken(&part); // before any further check, so a test can change the world right here
         }
@@ -66,10 +121,17 @@ fn reserve_output_with(source: &Path, after_taken: &mut dyn FnMut(&Path)) -> Res
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             // PermissionDenied: Windows reports a file that is being deleted this way.
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && part.exists() => continue,
-            Err(e) => return Err(format!("cannot create {}: {e}", part.display())),
+            Err(e) => {
+                let text = format!("cannot create {}: {e}", part.display());
+                return Err(if matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem) {
+                    ReserveError::Denied(text)
+                } else {
+                    ReserveError::Other(text)
+                });
+            }
         }
     }
-    Err(format!("no free output name for {}", source.display()))
+    Err(ReserveError::Other(format!("no free output name for {stem}")))
 }
 
 /// `out_time_us=1234567` gives `Some(1234567)`; `N/A`, negative values, other keys and garbage give `None`.
@@ -282,6 +344,11 @@ pub fn export_report(p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: 
     export_report_with(p, &pick_encoder, on_progress, cancel)
 }
 
+/// The encoder the engine picks for `codec` (NVENC, AMF, software), for callers that pass a chooser to `export_report_in`.
+pub fn auto_encoder(codec: Codec) -> Encoder {
+    pick_encoder(codec)
+}
+
 /// A source file that is not there any more (moved or deleted since it was opened) is named instead of left to ffmpeg's
 /// error, and before anything is created next to it.
 fn check_sources(p: &EditProject) -> Result<(), String> {
@@ -299,13 +366,38 @@ pub fn export_report_with(
     on_progress: &mut dyn FnMut(f64),
     cancel: &AtomicBool,
 ) -> Result<Exported, String> {
+    export_report_in(p, choose, None, &create_part, on_progress, cancel)
+}
+
+/// `export_report_with` that falls back to the Videos folder, for the app (see `export_report_in`).
+pub fn export_report_fallback(
+    p: &EditProject,
+    choose: &dyn Fn(Codec) -> Encoder,
+    fallback: Option<&Path>,
+    on_progress: &mut dyn FnMut(f64),
+    cancel: &AtomicBool,
+) -> Result<Exported, String> {
+    export_report_in(p, choose, fallback, &create_part, on_progress, cancel)
+}
+
+/// `export_report_with` that falls back to the folder `fallback` (the Videos folder) when the folder of the first clip
+/// refuses new files (a read-only share, no permission); the finished file then lies in `fallback`. `create` makes the
+/// claim on a name (`create_part` in the app).
+pub fn export_report_in(
+    p: &EditProject,
+    choose: &dyn Fn(Codec) -> Encoder,
+    fallback: Option<&Path>,
+    create: &dyn Fn(&Path) -> std::io::Result<std::fs::File>,
+    on_progress: &mut dyn FnMut(f64),
+    cancel: &AtomicBool,
+) -> Result<Exported, String> {
     validate(p)?;
     check_sources(p)?;
     let enc = match export_kind(p) {
         ExportKind::Reencode => choose(p.output.codec),
         ExportKind::Copy => Encoder::Software, // ignored by the stream-copy args
     };
-    let (out, part) = reserve_output(&p.clips[0].path)?;
+    let (out, part) = reserve_output_or_fallback(&p.clips[0].path, fallback, create)?;
     let mut args = build_export_args(p, enc, &part);
     // The part file exists (our reservation) and is ours, so ffmpeg may write into it.
     if let Some(a) = args.first_mut().filter(|a| *a == "-n") {
@@ -644,6 +736,84 @@ mod tests {
         let _ = export_report_with(&project_of(&src, 0), &choose, &mut |_| {}, &AtomicBool::new(false));
         assert_eq!(asked.get(), 1, "a stream copy needs none");
         assert_eq!(std::fs::read_dir(&d).map(|rd| rd.count()).unwrap_or(99), 1, "only the source is left");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A creator that refuses every claim inside `refused` the way a read-only share does.
+    fn refusing(refused: PathBuf, kind: std::io::ErrorKind) -> impl Fn(&Path) -> std::io::Result<std::fs::File> {
+        move |part: &Path| {
+            if part.starts_with(&refused) {
+                Err(std::io::Error::new(kind, "refused for the test"))
+            } else {
+                create_part(part)
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_that_refuses_new_files_exports_into_the_fallback_folder() {
+        let d = temp_dir("fallback");
+        let (ro, videos) = (d.join("readonly_share"), d.join("Videos")); // Videos does not exist yet
+        assert!(std::fs::create_dir_all(&ro).is_ok());
+        let src = ro.join("a.mp4");
+        let deny = refusing(ro.clone(), std::io::ErrorKind::PermissionDenied);
+        let (out, part) = reserve_output_or_fallback(&src, Some(&videos), &deny).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((out, part.clone()), (videos.join("a_edited.mp4"), videos.join("a_edited.part.mp4")));
+        assert!(part.exists(), "the claim is made in the fallback folder");
+        assert_eq!(std::fs::read_dir(&ro).map(|rd| rd.count()).unwrap_or(99), 0, "nothing was created in the folder that refused");
+        // the read-only-file-system kind counts as refused too
+        let (out, _) = reserve_output_or_fallback(&src, Some(&videos), &refusing(ro.clone(), std::io::ErrorKind::ReadOnlyFilesystem)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(out, videos.join("a_edited_2.mp4"), "the first name there is taken, the next one is claimed");
+        // a folder that accepts files is used as before, the fallback is not touched
+        let ok_src = d.join("b.mp4");
+        let (out, _) = reserve_output_or_fallback(&ok_src, Some(&videos), &deny).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(out, d.join("b_edited.mp4"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn without_a_usable_fallback_the_refusal_is_the_error() {
+        let d = temp_dir("no_fallback");
+        let (ro, videos) = (d.join("ro"), d.join("Videos"));
+        assert!(std::fs::create_dir_all(&ro).is_ok());
+        let src = ro.join("a.mp4");
+        let deny = refusing(ro.clone(), std::io::ErrorKind::PermissionDenied);
+        // no fallback, or the fallback is the same folder
+        for fallback in [None, Some(ro.as_path())] {
+            let e = reserve_output_or_fallback(&src, fallback, &deny).err().unwrap_or_default();
+            assert!(e.starts_with("cannot create ") && e.contains("a_edited.part.mp4") && !e.contains("; and in "), "{e}");
+        }
+        // an error that is not a refusal (the folder is gone) does not fall back
+        let gone = refusing(ro.clone(), std::io::ErrorKind::NotFound);
+        let e = reserve_output_or_fallback(&src, Some(&videos), &gone).err().unwrap_or_default();
+        assert!(e.starts_with("cannot create "), "{e}");
+        assert!(!videos.exists(), "the fallback folder was made for an error that is not a refusal");
+        // the fallback refuses too: both are named
+        let both = refusing(d.clone(), std::io::ErrorKind::PermissionDenied);
+        let e = reserve_output_or_fallback(&src, Some(&videos), &both).err().unwrap_or_default();
+        assert!(e.contains("cannot create") && e.contains("; and in ") && e.contains("Videos"), "{e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_engine_claims_in_the_fallback_when_the_source_folder_refuses() {
+        use std::cell::RefCell;
+        let d = temp_dir("engine_fallback");
+        let (ro, videos) = (d.join("ro"), d.join("Videos"));
+        assert!(std::fs::create_dir_all(&ro).is_ok());
+        let src = ro.join("garbage.mp4"); // ffmpeg rejects it; only where the claim was made is looked at
+        assert!(std::fs::write(&src, b"not a video").is_ok());
+        let claims = RefCell::new(Vec::new());
+        let deny = refusing(ro.clone(), std::io::ErrorKind::PermissionDenied);
+        let create = |part: &Path| {
+            claims.borrow_mut().push(part.to_path_buf());
+            deny(part)
+        };
+        let _ = export_report_in(&project_of(&src, 20), &|_| Encoder::Software, Some(&videos), &create, &mut |_| {}, &AtomicBool::new(false));
+        let claims = claims.into_inner();
+        assert_eq!(claims.first().map(|p| p.starts_with(&ro)), Some(true), "the source folder is tried first: {claims:?}");
+        assert!(claims.last().is_some_and(|p| p.starts_with(&videos)), "then the fallback: {claims:?}");
+        assert_eq!(std::fs::read_dir(&videos).map(|rd| rd.count()).unwrap_or(99), 0, "the failed export left nothing in the fallback");
         let _ = std::fs::remove_dir_all(&d);
     }
 

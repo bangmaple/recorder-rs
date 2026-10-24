@@ -28,12 +28,20 @@ pub struct Snapshot {
     pub subtitles: Option<SubtitleChoice>,
     pub language: String,
     pub model: ModelChoice,
+    /// The Videos folder: where the export goes when the folder of the first clip refuses new files.
+    pub fallback_dir: Option<PathBuf>,
 }
 
 impl Snapshot {
     /// `Err` is the engine's reason the session cannot be exported (`Session::to_project`).
-    pub fn of(s: &Session) -> Result<Snapshot, String> {
-        Ok(Snapshot { project: s.to_project()?, subtitles: s.subtitles_after_export, language: s.sub_language.clone(), model: s.sub_model })
+    pub fn of(s: &Session, fallback_dir: Option<PathBuf>) -> Result<Snapshot, String> {
+        Ok(Snapshot {
+            project: s.to_project()?,
+            subtitles: s.subtitles_after_export,
+            language: s.sub_language.clone(),
+            model: s.sub_model,
+            fallback_dir,
+        })
     }
 }
 
@@ -49,7 +57,10 @@ pub struct FlowResult {
 
 /// The three steps that run programs; tests replace them.
 pub trait Steps {
-    fn export(&self, p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String>;
+    /// `fallback`: the folder to use when the one next to the first clip refuses new files.
+    fn export(&self, p: &EditProject, fallback: Option<&Path>, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String>;
+    /// Claims a free `.srt` name next to `video` (an empty file) for the transcript.
+    fn claim_srt(&self, video: &Path) -> Result<PathBuf, String>;
     fn transcribe(&self, video: &Path, model: &Path, language: &str, use_gpu: bool, srt: &Path, cancel: &AtomicBool) -> Result<(), String>;
     fn probe(&self, path: &Path) -> Result<MediaInfo, String>;
 }
@@ -72,11 +83,15 @@ impl Real {
 }
 
 impl Steps for Real {
-    fn export(&self, p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
+    fn export(&self, p: &EditProject, fallback: Option<&Path>, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
         match self.choose_encoder {
-            Some(choose) => export::export_report_with(p, &choose, on_progress, cancel),
-            None => export::export_report(p, on_progress, cancel),
+            Some(choose) => export::export_report_fallback(p, &choose, fallback, on_progress, cancel),
+            None => export::export_report_fallback(p, &export::auto_encoder, fallback, on_progress, cancel),
         }
+    }
+
+    fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
+        claim_srt(video)
     }
 
     fn transcribe(&self, video: &Path, model: &Path, language: &str, use_gpu: bool, srt: &Path, cancel: &AtomicBool) -> Result<(), String> {
@@ -94,6 +109,30 @@ pub enum Stage {
     Exporting,
     Transcribing,
     AddingSubtitles,
+}
+
+/// Claims `<video stem>.srt` next to `video` with `create_new` (an empty file), or `<stem>_2.srt`, `<stem>_3.srt`...
+/// when the name is taken: the transcriber deletes whatever it finds at its output path, so it must never be handed a
+/// name that already belongs to someone (a transcript kept from an earlier export).
+pub fn claim_srt(video: &Path) -> Result<PathBuf, String> {
+    let dir = video.parent().unwrap_or_else(|| Path::new(""));
+    let stem = video.file_stem().map_or_else(|| "subtitles".into(), |s| s.to_string_lossy().into_owned());
+    for n in 1u32..10_000 {
+        let path = dir.join(if n == 1 { format!("{stem}.srt") } else { format!("{stem}_{n}.srt") });
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
+        }
+    }
+    Err(format!("no free subtitle name for {}", video.display()))
+}
+
+/// Deletes `path` when it is still the empty file `claim_srt` made (the transcriber did not get to write it).
+fn release_srt(path: &Path) {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// The stage line: `Exporting 42 %` (`fraction` is the export's own 0..1), `Transcribing…`, `Adding subtitles…`.
@@ -179,8 +218,14 @@ pub fn run_export_flow(
     };
     let mut report = Report { progress, stage, text: String::new(), at: 0.0 };
     report.export(Stage::Exporting, 0.0, export_hi, 0.0);
-    let first = steps.export(&snap.project, &mut |f| report.export(Stage::Exporting, 0.0, export_hi, f), cancel)?;
+    let fallback = snap.fallback_dir.as_deref();
+    let first = steps.export(&snap.project, fallback, &mut |f| report.export(Stage::Exporting, 0.0, export_hi, f), cancel)?;
     let mut res = FlowResult { video: first.path.clone(), srt: None, leftover_part: first.leftover_part, notes: Vec::new() };
+    // the engine only leaves the first clip's folder when that folder refuses new files
+    if first.path.parent() != snap.project.clips[0].path.parent() {
+        let dir = first.path.parent().map_or_else(String::new, |d| d.display().to_string());
+        res.notes.push(format!("The folder of the original does not accept new files; saved in {dir}"));
+    }
     let (Some(choice), Some(model)) = (snap.subtitles, model) else {
         return Ok(res);
     };
@@ -191,7 +236,13 @@ pub fn run_export_flow(
     }
     report.stage(stage_text(Stage::Transcribing, 0.0));
     report.overall(export_hi);
-    let srt = first.path.with_extension("srt");
+    let srt = match steps.claim_srt(&first.path) {
+        Ok(p) => p,
+        Err(e) => {
+            res.notes.push(format!("Could not make the subtitles: {e}; the video was saved without them"));
+            return Ok(res);
+        }
+    };
     // a machine without a usable GPU for whisper gets one more try on the CPU; a cancel is not retried
     let mut made = steps.transcribe(&first.path, &model, &snap.language, true, &srt, cancel);
     if made.is_err() && !cancel.load(Ordering::SeqCst) {
@@ -200,6 +251,7 @@ pub fn run_export_flow(
     if let Err(e) = made {
         let why = if cancel.load(Ordering::SeqCst) { "Cancelled while making the subtitles".to_string() } else { format!("Could not make the subtitles: {e}") };
         res.notes.push(format!("{why}; the video was saved without them"));
+        release_srt(&srt);
         return Ok(res);
     }
     res.srt = Some(srt.clone());
@@ -236,7 +288,7 @@ pub fn run_export_flow(
         },
     };
     report.stage(stage_text(Stage::AddingSubtitles, 0.0));
-    match steps.export(&second, &mut |f| report.overall(0.55 + f.clamp(0.0, 1.0) * 0.45), cancel) {
+    match steps.export(&second, fallback, &mut |f| report.overall(0.55 + f.clamp(0.0, 1.0) * 0.45), cancel) {
         Ok(done) => {
             res.notes.push(format!("Kept the version without subtitles: {}", file_name(&res.video)));
             res.video = done.path;
@@ -248,12 +300,22 @@ pub fn run_export_flow(
     Ok(res)
 }
 
-/// Closing the app: sets every cancel flag, then waits until `busy` says the work has stopped, at most `limit`
-/// (polling every `poll`). True when it stopped in time.
-pub fn cancel_and_wait(cancels: &[&AtomicBool], busy: &dyn Fn() -> bool, limit: Duration, poll: Duration) -> bool {
+/// Sets every cancel flag.
+pub fn cancel_all(cancels: &[&AtomicBool]) {
     for c in cancels {
         c.store(true, Ordering::SeqCst);
     }
+}
+
+/// Closing the app: sets every cancel flag, then waits until `busy` says the work has stopped, at most `limit`
+/// (polling every `poll`). True when it stopped in time.
+pub fn cancel_and_wait(cancels: &[&AtomicBool], busy: &dyn Fn() -> bool, limit: Duration, poll: Duration) -> bool {
+    cancel_all(cancels);
+    wait_until_idle(busy, limit, poll)
+}
+
+/// Waits until `busy` is false, at most `limit` (polling every `poll`). True when it stopped in time.
+pub fn wait_until_idle(busy: &dyn Fn() -> bool, limit: Duration, poll: Duration) -> bool {
     let deadline = Instant::now() + limit;
     while busy() {
         if Instant::now() >= deadline {
@@ -317,10 +379,16 @@ mod tests {
         transcribe: RefCell<Vec<Result<(), String>>>,
         fail_second_export: bool,
         cancel_during_transcribe: bool,
+        /// the `.srt` name `claim_srt` hands out (default: `<video stem>.srt`)
+        srt_name: Option<&'static str>,
+        /// the folder the first export lands in (default `D:/v`)
+        export_dir: Option<&'static str>,
+        fallbacks: RefCell<Vec<Option<PathBuf>>>,
     }
 
     impl Steps for Fake {
-        fn export(&self, p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
+        fn export(&self, p: &EditProject, fallback: Option<&Path>, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
+            self.fallbacks.borrow_mut().push(fallback.map(Path::to_path_buf));
             let n = self.projects.borrow().len();
             self.projects.borrow_mut().push(p.clone());
             self.log.borrow_mut().push(format!("export {}", p.clips[0].path.display()));
@@ -333,7 +401,8 @@ mod tests {
             for f in [0.0, 0.25, 0.5, 0.999, 1.0] {
                 on_progress(f);
             }
-            let name = if n == 0 { "D:/v/a_edited.mp4" } else { "D:/v/a_edited_edited.mp4" };
+            let dir = self.export_dir.unwrap_or("D:/v");
+            let name = if n == 0 { format!("{dir}/a_edited.mp4") } else { format!("{dir}/a_edited_edited.mp4") };
             Ok(Exported { path: PathBuf::from(name), leftover_part: None })
         }
 
@@ -347,6 +416,13 @@ mod tests {
             if q.is_empty() { Ok(()) } else { q.remove(0) }
         }
 
+        fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
+            Ok(match self.srt_name {
+                Some(n) => video.with_file_name(n),
+                None => video.with_extension("srt"),
+            })
+        }
+
         fn probe(&self, path: &Path) -> Result<MediaInfo, String> {
             self.log.borrow_mut().push(format!("probe {}", path.display()));
             Ok(info())
@@ -354,7 +430,7 @@ mod tests {
     }
 
     fn run(s: &Session, dir: &Path, fake: &Fake, cancel: &AtomicBool) -> (Result<FlowResult, String>, Vec<f64>, Vec<String>) {
-        let snap = Snapshot::of(s).unwrap_or_else(|e| panic!("{e}"));
+        let snap = Snapshot::of(s, None).unwrap_or_else(|e| panic!("{e}"));
         let (mut progress, mut stages) = (Vec::new(), Vec::new());
         let r = run_export_flow(&snap, dir, fake, cancel, &mut |p| progress.push(p), &mut |t| stages.push(t.to_string()));
         (r, progress, stages)
@@ -491,12 +567,16 @@ mod tests {
     fn a_failed_first_export_is_the_flows_error() {
         struct Failing;
         impl Steps for Failing {
-            fn export(&self, _: &EditProject, _: &mut dyn FnMut(f64), _: &AtomicBool) -> Result<Exported, String> {
+            fn export(&self, _: &EditProject, _: Option<&Path>, _: &mut dyn FnMut(f64), _: &AtomicBool) -> Result<Exported, String> {
                 Err("ffmpeg exited with 1: boom".into())
             }
             fn transcribe(&self, _: &Path, _: &Path, _: &str, _: bool, _: &Path, _: &AtomicBool) -> Result<(), String> {
                 panic!("nothing may follow a failed export")
             }
+            fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
+                Ok(video.with_extension("srt"))
+            }
+
             fn probe(&self, _: &Path) -> Result<MediaInfo, String> {
                 panic!("nothing may follow a failed export")
             }
@@ -504,7 +584,7 @@ mod tests {
         let dir = model_dir("failing", ModelChoice::TinyEn);
         let mut s = session();
         s.subtitles_after_export = Some(SubtitleChoice::Burn);
-        let snap = Snapshot::of(&s).unwrap_or_else(|e| panic!("{e}"));
+        let snap = Snapshot::of(&s, None).unwrap_or_else(|e| panic!("{e}"));
         let r = run_export_flow(&snap, &dir, &Failing, &AtomicBool::new(false), &mut |_| {}, &mut |_| {});
         assert_eq!(r, Err("ffmpeg exited with 1: boom".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -514,13 +594,17 @@ mod tests {
     fn leftover_part_files_are_reported_from_either_export() {
         struct Leftover(AtomicUsize);
         impl Steps for Leftover {
-            fn export(&self, _: &EditProject, _: &mut dyn FnMut(f64), _: &AtomicBool) -> Result<Exported, String> {
+            fn export(&self, _: &EditProject, _: Option<&Path>, _: &mut dyn FnMut(f64), _: &AtomicBool) -> Result<Exported, String> {
                 let n = self.0.fetch_add(1, Ordering::SeqCst);
                 Ok(Exported { path: format!("D:/v/o{n}.mp4").into(), leftover_part: (n == 1).then(|| PathBuf::from("D:/v/o1.part.mp4")) })
             }
             fn transcribe(&self, _: &Path, _: &Path, _: &str, _: bool, _: &Path, _: &AtomicBool) -> Result<(), String> {
                 Ok(())
             }
+            fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
+                Ok(video.with_extension("srt"))
+            }
+
             fn probe(&self, _: &Path) -> Result<MediaInfo, String> {
                 Ok(info())
             }
@@ -528,7 +612,7 @@ mod tests {
         let dir = model_dir("leftover", ModelChoice::TinyEn);
         let mut s = session();
         s.subtitles_after_export = Some(SubtitleChoice::Embed);
-        let snap = Snapshot::of(&s).unwrap_or_else(|e| panic!("{e}"));
+        let snap = Snapshot::of(&s, None).unwrap_or_else(|e| panic!("{e}"));
         let r = run_export_flow(&snap, &dir, &Leftover(AtomicUsize::new(0)), &AtomicBool::new(false), &mut |_| {}, &mut |_| {});
         assert_eq!(r.map(|r| r.leftover_part), Ok(Some(PathBuf::from("D:/v/o1.part.mp4"))));
         let _ = std::fs::remove_dir_all(&dir);
@@ -542,7 +626,7 @@ mod tests {
         s.sub_language = "ja".into();
         s.sub_model = ModelChoice::BaseEn;
         s.quality = Quality::High;
-        let snap = Snapshot::of(&s).unwrap_or_else(|e| panic!("{e}"));
+        let snap = Snapshot::of(&s, None).unwrap_or_else(|e| panic!("{e}"));
         // the page's sliders and pickers move on after Export was pressed
         s.adjust.brightness = -50;
         s.subtitles_after_export = None;
@@ -553,7 +637,7 @@ mod tests {
         assert_eq!((snap.subtitles, snap.language.as_str(), snap.model, snap.project.output.quality), (Some(SubtitleChoice::Burn), "ja", ModelChoice::BaseEn, Quality::High));
         // the engine's refusal comes out as the text
         s.fps = Some(0);
-        assert!(Snapshot::of(&s).err().is_some_and(|e| e.contains("fps")));
+        assert!(Snapshot::of(&s, None).err().is_some_and(|e| e.contains("fps")));
     }
 
     #[test]
@@ -567,6 +651,101 @@ mod tests {
         }
         assert_eq!(seen, [0.5, 0.9], "a lower or equal value is not reported");
         assert_eq!(texts, ["Exporting 50 %", "Exporting 20 %", "Exporting 50 %", "Exporting 90 %", "Exporting 10 %"], "every change of text is");
+    }
+
+    #[test]
+    fn claim_srt_never_takes_a_name_that_exists() {
+        let d = empty_dir("claim");
+        let video = d.join("a_edited.mp4");
+        // an earlier export's transcript (its video was deleted, the transcript was kept)
+        assert!(std::fs::write(d.join("a_edited.srt"), b"old transcript").is_ok());
+        let second = claim_srt(&video).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(second, d.join("a_edited_2.srt"));
+        assert_eq!(std::fs::read(d.join("a_edited.srt")).unwrap_or_default(), b"old transcript", "the old transcript was touched");
+        assert_eq!(std::fs::metadata(&second).map(|m| m.len()).ok(), Some(0), "the claim is an empty file");
+        let third = claim_srt(&video).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(third, d.join("a_edited_3.srt"), "a claimed name is taken even before anything is written to it");
+        // releasing removes an untouched claim and nothing that has content
+        release_srt(&third);
+        assert!(!third.exists());
+        assert!(std::fs::write(&second, b"new").is_ok());
+        release_srt(&second);
+        release_srt(&d.join("a_edited.srt"));
+        assert!(second.exists() && d.join("a_edited.srt").exists());
+        // a folder that is not there is an error, not a panic
+        assert!(claim_srt(&d.join("gone").join("a.mp4")).err().is_some_and(|e| e.starts_with("cannot create ")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_flow_transcribes_into_the_name_it_claimed() {
+        let dir = model_dir("claimed", ModelChoice::TinyEn);
+        let mut s = session();
+        s.subtitles_after_export = Some(SubtitleChoice::Embed);
+        let fake = Fake { srt_name: Some("a_edited_2.srt"), ..Fake::default() };
+        let (r, ..) = run(&s, &dir, &fake, &AtomicBool::new(false));
+        let r = r.unwrap_or_else(|e| panic!("{e}"));
+        let log = fake.log.borrow().clone();
+        assert!(log[1].ends_with("a_edited_2.srt"), "{}", log[1]);
+        assert_eq!(r.srt, Some(PathBuf::from("D:/v/a_edited_2.srt")));
+        // and the second pass embeds that transcript, not the default name
+        assert_eq!(fake.projects.borrow()[1].output.subtitles, SubtitleMode::Embed { path: "D:/v/a_edited_2.srt".into(), language: "und".into() });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Steps whose claim is the real one (files in a real folder); everything else is the fake.
+    struct RealClaim(Fake);
+
+    impl Steps for RealClaim {
+        fn export(&self, p: &EditProject, f: Option<&Path>, on: &mut dyn FnMut(f64), c: &AtomicBool) -> Result<Exported, String> {
+            self.0.export(p, f, on, c)
+        }
+        fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
+            claim_srt(video)
+        }
+        fn transcribe(&self, v: &Path, m: &Path, l: &str, g: bool, o: &Path, c: &AtomicBool) -> Result<(), String> {
+            self.0.transcribe(v, m, l, g, o, c)
+        }
+        fn probe(&self, p: &Path) -> Result<MediaInfo, String> {
+            self.0.probe(p)
+        }
+    }
+
+    #[test]
+    fn a_failed_transcript_releases_its_own_empty_claim_and_nothing_else() {
+        let work = empty_dir("release");
+        let dir = model_dir("release_models", ModelChoice::TinyEn);
+        let mut s = session();
+        s.subtitles_after_export = Some(SubtitleChoice::Sidecar);
+        assert!(std::fs::write(work.join("a_edited.srt"), b"keep me").is_ok());
+        // the fake "exports" into `work`, so the real claim lands next to an old transcript there
+        let work_str: &'static str = Box::leak(work.to_string_lossy().replace('\\', "/").into_boxed_str());
+        let fake = Fake { export_dir: Some(work_str), transcribe: RefCell::new(vec![Err("no GPU".into()), Err("crashed".into())]), ..Fake::default() };
+        let snap = Snapshot::of(&s, None).unwrap_or_else(|e| panic!("{e}"));
+        let r = run_export_flow(&snap, &dir, &RealClaim(fake), &AtomicBool::new(false), &mut |_| {}, &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+        assert!(r.srt.is_none() && r.notes.iter().any(|n| n.contains("crashed")), "{:?}", r.notes);
+        let mut left: Vec<String> = std::fs::read_dir(&work).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+        left.sort();
+        assert_eq!(left, ["a_edited.srt"], "the failed run left its empty claim, or touched the old transcript");
+        assert_eq!(std::fs::read(work.join("a_edited.srt")).unwrap_or_default(), b"keep me");
+        let _ = std::fs::remove_dir_all(&work);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_export_that_left_the_originals_folder_says_so_and_the_fallback_reaches_the_engine() {
+        let mut s = session(); // the clip is D:/v/a.mp4
+        s.adjust.brightness = 10;
+        let snap = Snapshot::of(&s, Some(PathBuf::from("E:/Videos"))).unwrap_or_else(|e| panic!("{e}"));
+        let fake = Fake { export_dir: Some("E:/Videos"), ..Fake::default() };
+        let r = run_export_flow(&snap, Path::new("none"), &fake, &AtomicBool::new(false), &mut |_| {}, &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(*fake.fallbacks.borrow(), [Some(PathBuf::from("E:/Videos"))], "the Videos folder is handed to the engine");
+        assert_eq!(r.video, PathBuf::from("E:/Videos/a_edited.mp4"));
+        assert_eq!(r.notes, ["The folder of the original does not accept new files; saved in E:/Videos"]);
+        // next to the original: no note
+        let fake = Fake::default();
+        let r = run_export_flow(&snap, Path::new("none"), &fake, &AtomicBool::new(false), &mut |_| {}, &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+        assert!(r.notes.iter().all(|n| !n.contains("does not accept")), "{:?}", r.notes);
     }
 
     #[test]

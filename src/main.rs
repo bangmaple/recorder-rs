@@ -23,8 +23,8 @@ fn main() -> Result<(), slint::PlatformError> {
 
     ui.run()?;
     ui::settings::save_at_exit(&ui);
-    // an export or a model download that is still running is told to stop (the engine deletes its .part.mp4) and waited for
-    ui::export::shutdown();
-    ctx.shutdown();
+    // an export or a model download that is still running is told to stop at once (the engine deletes its .part.mp4),
+    // the recorder shuts down meanwhile, then they are waited for (at most 5 s)
+    ui::export::shutdown_around(|| ctx.shutdown());
     Ok(())
 }

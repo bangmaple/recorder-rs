@@ -24,7 +24,7 @@ fn session_of(path: &Path) -> Session {
 }
 
 fn flow(s: &Session, steps: &dyn Steps, cancel: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Result<FlowResult, String> {
-    let snap = Snapshot::of(s).unwrap_or_else(|e| panic!("{e}"));
+    let snap = Snapshot::of(s, None).unwrap_or_else(|e| panic!("{e}"));
     run_export_flow(&snap, Path::new("no-models-here"), steps, cancel, progress, &mut |_| {})
 }
 
@@ -145,13 +145,17 @@ fn cancel_stops_flow_and_leaves_no_part_files() {
 struct CannedTranscript(Real);
 
 impl Steps for CannedTranscript {
-    fn export(&self, p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
-        self.0.export(p, on_progress, cancel)
+    fn export(&self, p: &EditProject, fallback: Option<&Path>, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
+        self.0.export(p, fallback, on_progress, cancel)
     }
 
     fn transcribe(&self, video: &Path, _model: &Path, _language: &str, _use_gpu: bool, srt: &Path, _cancel: &AtomicBool) -> Result<(), String> {
         assert!(video.exists(), "the transcript must be made from the finished export");
         std::fs::write(srt, "1\n00:00:00,200 --> 00:00:01,200\nHello there\n\n2\n00:00:01,500 --> 00:00:02,500\nSecond line\n").map_err(|e| e.to_string())
+    }
+
+    fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
+        self.0.claim_srt(video)
     }
 
     fn probe(&self, path: &Path) -> Result<MediaInfo, String> {
@@ -179,7 +183,7 @@ fn subtitles_second_pass_on_a_cut_export_embeds_and_burns() {
         assert_eq!(s.split_at_playhead(), Ok(()));
         assert_eq!(s.remove_segment(1), Ok(())); // cut: the engine alone would refuse subtitles here
         s.subtitles_after_export = Some(choice);
-        let snap = Snapshot::of(&s).unwrap_or_else(|e| panic!("{e}"));
+        let snap = Snapshot::of(&s, None).unwrap_or_else(|e| panic!("{e}"));
         let r = run_export_flow(&snap, &models, &CannedTranscript(Real::software_only()), &AtomicBool::new(false), &mut |_| {}, &mut |_| {}).unwrap_or_else(|e| panic!("{choice:?}: {e}"));
         let srt: PathBuf = dir.join("in_edited.srt");
         assert_eq!(r.srt.as_deref(), Some(srt.as_path()));
@@ -204,4 +208,71 @@ fn subtitles_second_pass_on_a_cut_export_embeds_and_burns() {
         }
         assert!(!names(&dir).iter().any(|n| n.ends_with(".part.mp4")), "{:?}", names(&dir));
     }
+}
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn an_existing_transcript_is_never_overwritten() {
+    let models = scratch("flow_models_srt");
+    let f = std::fs::File::create(models.join(ModelChoice::TinyEn.file_name())).unwrap_or_else(|e| panic!("{e}"));
+    f.set_len(ModelChoice::TinyEn.approx_bytes()).unwrap_or_else(|e| panic!("{e}"));
+    let dir = scratch("flow_srt_kept");
+    let src = gen(&dir, "in.mp4", Spec::new(320, 180, 25, 3));
+    // the transcript of an earlier export whose video was deleted
+    assert!(std::fs::write(dir.join("in_edited.srt"), b"old transcript").is_ok());
+    let mut s = session_of(&src);
+    s.subtitles_after_export = Some(SubtitleChoice::Sidecar);
+    let snap = Snapshot::of(&s, None).unwrap_or_else(|e| panic!("{e}"));
+    let r = run_export_flow(&snap, &models, &CannedTranscript(Real::software_only()), &AtomicBool::new(false), &mut |_| {}, &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(r.video, dir.join("in_edited.mp4"));
+    assert_eq!(r.srt, Some(dir.join("in_edited_2.srt")), "the new transcript takes a free name");
+    assert_eq!(std::fs::read(dir.join("in_edited.srt")).unwrap_or_default(), b"old transcript", "the old transcript was overwritten or deleted");
+    assert!(std::fs::read_to_string(dir.join("in_edited_2.srt")).unwrap_or_default().contains("Hello there"));
+}
+
+/// Denies the current user creating files and folders in a folder; the deny is removed again when this is dropped.
+struct ReadOnlyFolder(PathBuf);
+
+impl ReadOnlyFolder {
+    fn new(dir: &Path) -> ReadOnlyFolder {
+        let user = std::env::var("USERNAME").unwrap_or_else(|_| panic!("USERNAME is not set"));
+        let o = Command::new("icacls").arg(dir).args(["/deny", &format!("{user}:(OI)(CI)(WD,AD)")]).output().unwrap_or_else(|e| panic!("icacls: {e}"));
+        assert!(o.status.success(), "icacls could not make {dir:?} read-only: {}", String::from_utf8_lossy(&o.stdout));
+        ReadOnlyFolder(dir.to_path_buf())
+    }
+}
+
+impl Drop for ReadOnlyFolder {
+    fn drop(&mut self) {
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        let _ = Command::new("icacls").arg(&self.0).args(["/remove:d", &user]).output();
+    }
+}
+
+#[test]
+#[ignore = "runs ffmpeg and changes the permissions of its own scratch folder"]
+fn a_read_only_source_folder_exports_into_the_videos_folder() {
+    let root = scratch("flow_readonly");
+    let (share, videos) = (root.join("share"), root.join("Videos"));
+    assert!(std::fs::create_dir_all(&share).is_ok());
+    let src = gen(&share, "in.mp4", Spec::new(320, 180, 25, 3));
+    let mut s = session_of(&src);
+    s.adjust.contrast = 10; // a re-encode
+    let snap = Snapshot::of(&s, Some(videos.clone())).unwrap_or_else(|e| panic!("{e}"));
+    let guard = ReadOnlyFolder::new(&share);
+    let r = run_export_flow(&snap, Path::new("none"), &Real::software_only(), &AtomicBool::new(false), &mut |_| {}, &mut |_| {});
+    drop(guard);
+    let r = r.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(r.video, videos.join("in_edited.mp4"));
+    assert!(r.video.exists() && probe(&r.video).is_ok());
+    assert_eq!(r.notes.len(), 1);
+    assert!(r.notes[0].starts_with("The folder of the original does not accept new files; saved in "), "{:?}", r.notes);
+    assert_eq!(names(&share), ["in.mp4"], "nothing was created in the read-only folder");
+    assert_eq!(names(&videos), ["in_edited.mp4"]);
+    // without a fallback the same situation is the engine's readable refusal
+    let guard = ReadOnlyFolder::new(&share);
+    let snap = Snapshot::of(&s, None).unwrap_or_else(|e| panic!("{e}"));
+    let e = run_export_flow(&snap, Path::new("none"), &Real::software_only(), &AtomicBool::new(false), &mut |_| {}, &mut |_| {}).err().unwrap_or_default();
+    drop(guard);
+    assert!(e.starts_with("cannot create ") && e.contains("in_edited.part.mp4"), "{e}");
 }
