@@ -44,3 +44,9 @@ slint-build = "1"
 # test-only: offscreen software renderer harness (tests/common/ui.rs); the app build is unaffected.
 [dev-dependencies]
 slint = { version = "1", features = ["software-renderer-systemfonts"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+opt-level = "z"
