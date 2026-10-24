@@ -16,6 +16,7 @@ const NOT_FOUND: &str = "ffmpeg not found on PATH";
 const CANCEL_POLL: Duration = Duration::from_millis(100);
 
 /// `<dir>/<stem>_edited.mp4`, then `_edited_2.mp4`, `_edited_3.mp4`... the first that does not exist.
+/// Only a suggestion (nothing is reserved, another export may take the name); `export` reserves with `reserve_output`.
 pub fn unique_output_path(source: &Path) -> PathBuf {
     let dir = source.parent().unwrap_or_else(|| Path::new(""));
     let stem = source.file_stem().map_or_else(|| "output".into(), |s| s.to_string_lossy());
@@ -29,6 +30,38 @@ pub fn unique_output_path(source: &Path) -> PathBuf {
         .unwrap_or(first)
 }
 
+/// Claims the next free `<stem>_edited[_N].mp4` next to `source` and returns `(final path, part path)`.
+/// The claim is the atomically created (`create_new`) empty `<name>.part.mp4`: whoever creates it owns the name, so two
+/// exports can never pick, write or delete the same file. The final name is only ever created by renaming the finished
+/// part file onto it, so a killed app leaves a `.part.mp4`, never a broken `_edited.mp4`.
+fn reserve_output(source: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let dir = source.parent().unwrap_or_else(|| Path::new(""));
+    let stem = source.file_stem().map_or_else(|| "output".into(), |s| s.to_string_lossy());
+    for n in 1u32..10_000 {
+        let name = if n == 1 { format!("{stem}_edited") } else { format!("{stem}_edited_{n}") };
+        let (fin, part) = (dir.join(format!("{name}.mp4")), dir.join(format!("{name}.part.mp4")));
+        if fin.exists() {
+            continue;
+        }
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&part) {
+            Ok(_) => {
+                // Another export may have finished (part renamed away) between the check above and our create.
+                if fin.exists() {
+                    let _ = std::fs::remove_file(&part);
+                    continue;
+                }
+                return Ok((fin, part));
+            }
+            // PermissionDenied: Windows reports a file that is being deleted this way.
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied) && part.exists() => {
+                continue;
+            }
+            Err(e) => return Err(format!("cannot create {}: {e}", part.display())),
+        }
+    }
+    Err(format!("no free output name for {}", source.display()))
+}
+
 /// `out_time_us=1234567` gives `Some(1234567)`; `N/A`, negative values, other keys and garbage give `None`.
 pub fn parse_progress_us(line: &str) -> Option<u64> {
     line.trim().strip_prefix("out_time_us=")?.parse().ok()
@@ -37,7 +70,7 @@ pub fn parse_progress_us(line: &str) -> Option<u64> {
 /// Runs ffmpeg with `args` (no program name; `-progress pipe:1 -nostats -loglevel error` is added after `-hide_banner`).
 /// Reports `0.0..=1.0` through `on_progress` and polls `cancel` at least every 100 ms. On cancel or failure `out` is deleted.
 pub fn run_export(
-    mut args: Vec<String>,
+    args: Vec<String>,
     total_duration_s: f64,
     out: &Path,
     on_progress: &mut dyn FnMut(f64),
@@ -47,6 +80,17 @@ pub fn run_export(
     if out.exists() {
         return Err(format!("output file already exists: {}", out.display()));
     }
+    run_export_owned(args, total_duration_s, out, on_progress, cancel)
+}
+
+/// `run_export` for an `out` the caller has already claimed (the empty `.part.mp4` from `reserve_output`).
+fn run_export_owned(
+    mut args: Vec<String>,
+    total_duration_s: f64,
+    out: &Path,
+    on_progress: &mut dyn FnMut(f64),
+    cancel: &AtomicBool,
+) -> Result<(), String> {
     let at = args.iter().position(|a| a == "-hide_banner").map_or(0, |i| i + 1);
     args.splice(at..at, ["-progress", "pipe:1", "-nostats", "-loglevel", "error"].map(String::from));
 
@@ -205,15 +249,29 @@ fn pick_encoder_with(cell: &OnceLock<Encoder>, works: impl Fn(Encoder) -> bool) 
     Encoder::Software
 }
 
-/// Validates, picks the encoder (re-encode only), names the output next to the first clip and runs ffmpeg.
+/// Validates, picks the encoder (re-encode only), reserves the output name next to the first clip, runs ffmpeg into
+/// `<name>.part.mp4` and renames it to `<name>.mp4` when it succeeded. Failure and cancel delete only the part file.
 pub fn export(p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<PathBuf, String> {
     validate(p)?;
     let enc = match export_kind(p) {
         ExportKind::Reencode => pick_encoder(p.output.codec),
         ExportKind::Copy => Encoder::Software, // ignored by the stream-copy args
     };
-    let out = unique_output_path(&p.clips[0].path);
-    run_export(build_export_args(p, enc, &out), total_duration_s(p), &out, on_progress, cancel)?;
+    let (out, part) = reserve_output(&p.clips[0].path)?;
+    let mut args = build_export_args(p, enc, &part);
+    // The part file exists (our reservation) and is ours, so ffmpeg may write into it.
+    if let Some(a) = args.first_mut().filter(|a| *a == "-n") {
+        *a = "-y".into();
+    }
+    let run = run_export_owned(args, total_duration_s(p), &part, on_progress, cancel);
+    if let Err(e) = run {
+        let _ = std::fs::remove_file(&part); // also covers failing before ffmpeg started
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&part, &out) {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("cannot move the result to {}: {e}", out.display()));
+    }
     Ok(out)
 }
 
@@ -242,6 +300,55 @@ mod tests {
             assert!(std::fs::write(d.join(n), b"x").is_ok());
         }
         assert_eq!(unique_output_path(&d.join("a.mp4")), d.join("a_edited_3.mp4"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn reserve_output_hands_out_distinct_names_and_creates_only_part_files() {
+        let d = temp_dir("reserve");
+        let src = d.join("a.mkv");
+        let (f1, p1) = reserve_output(&src).unwrap_or_default();
+        let (f2, p2) = reserve_output(&src).unwrap_or_default();
+        assert_eq!((f1.clone(), p1.clone()), (d.join("a_edited.mp4"), d.join("a_edited.part.mp4")));
+        assert_eq!((f2.clone(), p2.clone()), (d.join("a_edited_2.mp4"), d.join("a_edited_2.part.mp4")));
+        assert!(p1.exists() && p2.exists() && !f1.exists() && !f2.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn reserve_output_skips_finished_outputs_and_stale_parts() {
+        let d = temp_dir("reserve_skip");
+        for n in ["a_edited.mp4", "a_edited_2.part.mp4"] {
+            assert!(std::fs::write(d.join(n), b"x").is_ok());
+        }
+        let got = reserve_output(&d.join("a.mp4")).map(|r| r.0);
+        assert_eq!(got, Ok(d.join("a_edited_3.mp4")));
+        // Nothing it skipped was touched.
+        assert_eq!(std::fs::read(d.join("a_edited_2.part.mp4")).unwrap_or_default(), b"x");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn concurrent_reservations_never_share_a_name() {
+        let d = temp_dir("reserve_race");
+        let src = d.join("a.mp4");
+        let names: Vec<PathBuf> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..16).map(|_| s.spawn(|| reserve_output(&src).map(|r| r.1).unwrap_or_default())).collect();
+            hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+        });
+        let mut uniq = names.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), 16, "{names:?}");
+        assert!(names.iter().all(|n| n.exists()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn reserve_output_in_a_missing_directory_is_an_error() {
+        let d = temp_dir("reserve_missing");
+        let e = reserve_output(&d.join("no_such_dir").join("a.mp4")).err().unwrap_or_default();
+        assert!(e.contains("cannot create"), "{e}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
