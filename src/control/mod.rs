@@ -4,6 +4,7 @@ use crate::settings::AudioSource;
 use serde::{Deserialize, Serialize};
 
 pub mod names;
+pub mod policy;
 
 pub const NOT_RUNNING: &str = "Recorder app is not running; ask the user to open it";
 pub const DENIED: &str = "The user denied the request";
