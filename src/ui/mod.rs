@@ -1,0 +1,51 @@
+//! UI glue for the generated `App`: each module owns one page's state and callbacks; `main.rs` only wires them.
+
+pub mod record;
+pub mod settings;
+pub mod videos;
+
+use crate::App;
+use recorder::engine::CREATE_NO_WINDOW;
+use slint::{ComponentHandle, SharedString};
+use std::os::windows::process::CommandExt;
+
+pub fn set_status(ui: &App, s: impl Into<SharedString>) {
+    ui.set_status(s.into());
+}
+
+/// First line of `ffmpeg -version`; blank output counts as not found.
+fn version_line(stdout: &str) -> String {
+    stdout.lines().next().map(str::trim).filter(|l| !l.is_empty()).unwrap_or("ffmpeg not found").to_string()
+}
+
+fn ffmpeg_version() -> String {
+    let out = std::process::Command::new("ffmpeg").arg("-version").creation_flags(CREATE_NO_WINDOW).output();
+    match out {
+        Ok(o) if o.status.success() => version_line(&String::from_utf8_lossy(&o.stdout)),
+        _ => "ffmpeg not found".to_string(),
+    }
+}
+
+/// `ffmpeg -version` once, off the UI thread (About page).
+pub fn show_ffmpeg_version(ui: &App) {
+    let weak = ui.as_weak();
+    let spawned = std::thread::Builder::new().name("ffmpeg-version".into()).spawn(move || {
+        let v = ffmpeg_version();
+        let _ = weak.upgrade_in_event_loop(move |ui| ui.set_ffmpeg_version(v.into()));
+    });
+    if spawned.is_err() {
+        ui.set_ffmpeg_version("ffmpeg not found".into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_line_takes_first_line_or_reports_missing() {
+        assert_eq!(version_line("ffmpeg version 7.1 Copyright\nbuilt with gcc\n"), "ffmpeg version 7.1 Copyright");
+        assert_eq!(version_line(""), "ffmpeg not found");
+        assert_eq!(version_line("\n\nx"), "ffmpeg not found");
+    }
+}
