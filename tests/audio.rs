@@ -11,6 +11,7 @@ fn system_audio_rate_is_48k() {
     let c = count.clone();
     let p = AudioPipeline::start(
         AudioSource::System,
+        None,
         Box::new(move |s| {
             c.fetch_add(s.len(), Ordering::Relaxed);
         }),

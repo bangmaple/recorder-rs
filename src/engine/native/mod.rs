@@ -50,7 +50,7 @@ pub fn start_native(s: &Settings, out: &Path) -> Result<NativeRecorder, String> 
         })
         .map_err(|e| format!("cannot spawn native recorder thread: {e}"))?;
     match ready_rx.recv() {
-        Ok(Ok(())) => Ok(NativeRecorder { stop, done, thread, info }),
+        Ok(Ok(note)) => Ok(NativeRecorder { stop, done, thread, info: crate::engine::ffmpeg::with_note(info, note) }),
         Ok(Err(e)) => {
             let _ = thread.join();
             Err(e)
@@ -101,7 +101,7 @@ impl Drop for Platform {
     }
 }
 
-fn run(s: &Settings, out: &Path, stop: &AtomicBool, ready: &mpsc::Sender<Result<(), String>>) -> Result<(), String> {
+fn run(s: &Settings, out: &Path, stop: &AtomicBool, ready: &mpsc::Sender<Result<Option<&'static str>, String>>) -> Result<(), String> {
     let _platform = Platform::init()?;
     let mut cap = Capture::new()?;
     writer::has_hardware_encoder(s.codec, cap.luid)?;
@@ -117,11 +117,11 @@ fn run(s: &Settings, out: &Path, stop: &AtomicBool, ready: &mpsc::Sender<Result<
                 w.write_audio(samples);
             }
         });
-        Some(AudioPipeline::start(s.audio, sink)?)
+        Some(AudioPipeline::start(s.audio, s.loopback_pid, sink)?)
     } else {
         None
     };
-    let _ = ready.send(Ok(()));
+    let _ = ready.send(Ok(audio.as_ref().and_then(AudioPipeline::note)));
 
     let result = capture_loop(&mut cap, &w, s.fps, start, stop);
     if let Some(a) = audio {

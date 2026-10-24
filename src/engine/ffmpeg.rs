@@ -122,6 +122,14 @@ fn info_text(codec: Codec, enc: Encoder, fps: u32) -> String {
     t
 }
 
+pub(crate) fn with_note(mut info: String, note: Option<&str>) -> String {
+    if let Some(n) = note {
+        info.push_str(" · ");
+        info.push_str(n);
+    }
+    info
+}
+
 fn child_alive(child: &Mutex<Child>) -> bool {
     child.lock().is_ok_and(|mut c| matches!(c.try_wait(), Ok(None)))
 }
@@ -199,7 +207,7 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
                 }
             }
         });
-        match AudioPipeline::start(s.audio, sink) {
+        match AudioPipeline::start(s.audio, s.loopback_pid, sink) {
             Ok(p) => Some(p),
             Err(e) => {
                 let _ = child.kill();
@@ -211,7 +219,8 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
         None
     };
 
-    Ok(FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, info: info_text(s.codec, enc, s.fps) })
+    let info = with_note(info_text(s.codec, enc, s.fps), audio.as_ref().and_then(AudioPipeline::note));
+    Ok(FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, info })
 }
 
 const AUDIO_GATE_FALLBACK: Duration = Duration::from_secs(5);
