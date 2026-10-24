@@ -3,16 +3,16 @@ import { Pt } from "../pt.slint";
 import { Icons } from "../icons.slint";
 import { Button, ButtonVariant } from "../components/button.slint";
 import { Input } from "../components/input.slint";
-import { Switch } from "../components/switch.slint";
+import { Select } from "../components/select.slint";
 import { SettingRow } from "../components/setting-row.slint";
 import { NotYet } from "../components/not-yet.slint";
 import { PageTitle } from "page-title.slint";
 
-// General: output folder, auto-play, hotkey. Controls write the two-way properties, then `changed()`
+// General: output folder, action after recording, hotkey. Controls write the two-way properties, then `changed()`
 // fires once per user edit (never for values pushed in from Rust).
 export component GeneralPage inherits Rectangle {
     in-out property <string> out-dir;
-    in-out property <bool> auto-play;
+    in-out property <int> after-record-index;
     in property <bool> locked;
     in property <string> lock-text: "Locked while recording";
     callback changed();
@@ -35,7 +35,7 @@ export component GeneralPage inherits Rectangle {
     out property <length> dir-left: dir.absolute-position.x;
     out property <length> dir-right: dir.absolute-position.x + dir.width;
     out property <Pt> dir-at: { x: dir.absolute-position.x + dir.width / 2, y: dir.absolute-position.y + dir.height / 2 };
-    out property <Pt> auto-play-at: { x: auto-play-switch.absolute-position.x + 18px, y: auto-play-switch.absolute-position.y + auto-play-switch.height / 2 };
+    out property <Pt> after-record-at: { x: after-record.absolute-position.x + after-record.width / 2, y: after-record.absolute-position.y + 18px };
     out property <Pt> browse-at: { x: browse.absolute-position.x + browse.width / 2, y: browse.absolute-position.y + browse.height / 2 };
 
     // bottom of the laid-out content in window coordinates, for the minimum-size test
@@ -76,14 +76,14 @@ export component GeneralPage inherits Rectangle {
             }
         }
         SettingRow {
-            label: "Auto-play";
+            label: "After recording";
             HorizontalLayout {
                 alignment: start;
-                auto-play-switch := Switch {
-                    checked <=> root.auto-play;
+                after-record := Select {
+                    items: [{ value: "editor", label: "Open in editor" }, { value: "play", label: "Play in default player" }, { value: "nothing", label: "Do nothing" }];
+                    selected-index <=> root.after-record-index;
                     enabled: !root.locked;
-                    label: "Open the video when recording stops";
-                    toggled(on) => { root.changed(); }
+                    changed(i) => { root.changed(); }
                     NotYet { active: root.locked; text: root.lock-text; }
                 }
             }

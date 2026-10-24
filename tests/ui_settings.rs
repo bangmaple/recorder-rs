@@ -101,10 +101,10 @@ fn programmatic_updates_do_not_echo_settings_changed() {
         f.ui.set_fps_index(1);
         f.ui.set_audio_index(3);
         f.ui.set_out_dir("D:/clips".into());
-        f.ui.set_auto_play(true);
+        f.ui.set_after_record_index(0);
         f.shot();
         f.ui.set_engine_index(0);
-        f.ui.set_auto_play(false);
+        f.ui.set_after_record_index(2);
         f.shot();
     }
     assert_eq!(changed.get(), 0, "values pushed from Rust must not call settings-changed");
@@ -164,12 +164,11 @@ fn general_input_switch_and_browse() {
     f.shot();
     assert_eq!(changed.get(), 2, "no edits, no commit");
     changed.set(0);
-    f.click(|ui| ui.get_auto_play_at());
-    assert!(f.ui.get_auto_play());
-    assert_eq!(changed.get(), 1);
-    f.click(|ui| ui.get_auto_play_at());
-    assert!(!f.ui.get_auto_play());
-    assert_eq!(changed.get(), 2);
+    assert_eq!(f.ui.get_after_record_index(), 0, "default is Open in editor");
+    f.pick(|ui| ui.get_after_record_at(), 1);
+    assert_eq!((f.ui.get_after_record_index(), changed.get()), (1, 1));
+    f.pick(|ui| ui.get_after_record_at(), 1);
+    assert_eq!((f.ui.get_after_record_index(), changed.get()), (2, 2));
     // Browse is enabled: a click asks for the folder dialog and shows no tooltip
     f.click(|ui| ui.get_browse_at());
     assert_eq!(browsed.get(), 1, "idle Browse did not fire");
@@ -208,17 +207,17 @@ fn settings_disabled_while_recording_or_busy() {
         f.ui.set_out_dir("D:/clips".into());
         let changed = counter(&f.ui);
 
-        // General: text field, switch
+        // General: text field, select
         f.click(|ui| ui.get_dir_at());
         key(&f.win, "x");
-        f.click(|ui| ui.get_auto_play_at());
-        assert_eq!((f.ui.get_out_dir().as_str(), f.ui.get_auto_play()), ("D:/clips", false));
+        f.pick(|ui| ui.get_after_record_at(), 1);
+        assert_eq!((f.ui.get_out_dir().as_str(), f.ui.get_after_record_index()), ("D:/clips", 0));
         f.hover_at(f.ui.get_dir_at());
         assert_eq!(f.tip(), (true, want_tip.to_string()), "dir tooltip");
         hover(&f.win, 1.0, 1.0);
         f.shot();
-        f.hover_at(f.ui.get_auto_play_at());
-        assert_eq!(f.tip(), (true, want_tip.to_string()), "switch tooltip");
+        f.hover_at(f.ui.get_after_record_at());
+        assert_eq!(f.tip(), (true, want_tip.to_string()), "after-recording select tooltip");
         hover(&f.win, 1.0, 1.0);
 
         // Video: every select
@@ -309,7 +308,7 @@ fn pages_snapshot_light_dark() {
             f.ui.set_summary("Fullscreen · 3840×2160 · 60 fps · HEVC".into());
             f.ui.set_status("Ready — F12 to record".into());
             f.ui.set_out_dir("C:/Users/Administrator/Videos/recorder-rs".into());
-            f.ui.set_auto_play(true);
+            f.ui.set_after_record_index(0);
             f.ui.set_audio_index(1);
             f.ui.set_codec_index(0);
             f.ui.set_quality_index(1);

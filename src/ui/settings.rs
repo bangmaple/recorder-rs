@@ -3,13 +3,14 @@
 use super::{dialogs, set_status};
 use crate::App;
 use slint::ComponentHandle;
-use recorder::settings::{AudioSource, Codec, Engine, Quality, Settings};
+use recorder::settings::{AfterRecord, AudioSource, Codec, Engine, Quality, Settings};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
 const ENGINES: [Engine; 2] = [Engine::Ffmpeg, Engine::Native];
 const AUDIOS: [AudioSource; 4] = [AudioSource::None, AudioSource::System, AudioSource::Mic, AudioSource::Both];
 const CODECS: [Codec; 2] = [Codec::Hevc, Codec::H264];
+const AFTER_RECORDS: [AfterRecord; 3] = [AfterRecord::Editor, AfterRecord::Play, AfterRecord::Nothing];
 const QUALITIES: [Quality; 3] = [Quality::Small, Quality::Balanced, Quality::High];
 
 fn index_of<T: PartialEq>(all: &[T], v: &T) -> i32 {
@@ -27,7 +28,7 @@ fn apply_settings(ui: &App, s: &Settings) {
     ui.set_quality_index(index_of(&QUALITIES, &s.quality));
     ui.set_fps_index(if s.fps == 30 { 0 } else { 1 });
     ui.set_out_dir(s.output_dir.to_string_lossy().as_ref().into());
-    ui.set_auto_play(s.auto_play);
+    ui.set_after_record_index(index_of(&AFTER_RECORDS, &s.after_record));
 }
 
 pub fn read_settings(ui: &App) -> Settings {
@@ -38,7 +39,7 @@ pub fn read_settings(ui: &App) -> Settings {
         quality: pick(&QUALITIES, ui.get_quality_index()),
         fps: if ui.get_fps_index() == 0 { 30 } else { 60 },
         output_dir: PathBuf::from(ui.get_out_dir().as_str()),
-        auto_play: ui.get_auto_play(),
+        after_record: pick(&AFTER_RECORDS, ui.get_after_record_index()),
     }
 }
 

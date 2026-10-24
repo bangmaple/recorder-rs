@@ -33,7 +33,18 @@ pub enum Quality {
     High,
 }
 
+/// What happens when a recording has finished successfully.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AfterRecord {
+    Editor,
+    Play,
+    Nothing,
+}
+
+// `default`: a settings file from an older version (missing keys) keeps every key it has; unknown keys are ignored.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub engine: Engine,
     pub audio: AudioSource,
@@ -41,7 +52,7 @@ pub struct Settings {
     pub quality: Quality,
     pub fps: u32,
     pub output_dir: PathBuf,
-    pub auto_play: bool,
+    pub after_record: AfterRecord,
 }
 
 impl Default for Settings {
@@ -53,7 +64,7 @@ impl Default for Settings {
             quality: Quality::Balanced,
             fps: 60,
             output_dir: std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Videos"),
-            auto_play: true,
+            after_record: AfterRecord::Editor,
         }
     }
 }
@@ -73,7 +84,7 @@ impl Settings {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Settings::default(), None),
             Err(_) => return (Settings::default(), Some(unreadable_message(back_up(path)))),
         };
-        match serde_json::from_str(&text) {
+        match serde_json::from_str::<serde_json::Value>(&text).map(migrate).and_then(serde_json::from_value) {
             Ok(s) => (s, None),
             Err(_) => (Settings::default(), Some(unreadable_message(back_up(path)))),
         }
@@ -117,6 +128,19 @@ impl Settings {
             .join("recorder-rs")
             .join("settings.json")
     }
+}
+
+/// Older files have `auto_play: bool` instead of `after_record`: true -> editor (the new default), false -> nothing.
+fn migrate(mut v: serde_json::Value) -> serde_json::Value {
+    if let Some(o) = v.as_object_mut() {
+        let old = o.remove("auto_play");
+        if !o.contains_key("after_record") {
+            if let Some(b) = old.and_then(|b| b.as_bool()) {
+                o.insert("after_record".into(), if b { "editor" } else { "nothing" }.into());
+            }
+        }
+    }
+    v
 }
 
 const BACKUP_SLOTS: u32 = 5;
@@ -181,7 +205,7 @@ mod tests {
             quality: Quality::High,
             fps: 30,
             output_dir: PathBuf::from("D:\\Clips"),
-            auto_play: false,
+            after_record: AfterRecord::Play,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
@@ -209,7 +233,7 @@ mod tests {
         let dir = temp_dir("sequential");
         let path = dir.join("settings.json");
         let a = Settings { fps: 30, codec: Codec::H264, ..Settings::default() };
-        let b = Settings { fps: 60, auto_play: false, ..Settings::default() };
+        let b = Settings { fps: 60, after_record: AfterRecord::Nothing, ..Settings::default() };
         a.save(&path).unwrap();
         assert_eq!(Settings::load(&path), a);
         b.save(&path).unwrap();
@@ -318,6 +342,26 @@ mod tests {
         // `load` stays compatible and also yields defaults
         std::fs::write(&path, "[]").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_auto_play_migrates_and_unknown_or_missing_keys_are_tolerated() {
+        let dir = temp_dir("migrate");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let old = |b: &str| format!(r#"{{"engine":"native","audio":"mic","codec":"h264","quality":"high","fps":30,"output_dir":"D:/C","auto_play":{b},"future":1}}"#);
+        for (b, want) in [("true", AfterRecord::Editor), ("false", AfterRecord::Nothing)] {
+            std::fs::write(&path, old(b)).unwrap();
+            let (s, msg) = Settings::load_with_report(&path);
+            assert_eq!((s.after_record, s.engine, s.fps, msg), (want, Engine::Native, 30, None), "auto_play {b}");
+        }
+        // an explicit new key wins over a stale old one; a file with neither gets the default
+        std::fs::write(&path, r#"{"auto_play":false,"after_record":"play"}"#).unwrap();
+        assert_eq!(Settings::load(&path).after_record, AfterRecord::Play);
+        std::fs::write(&path, r#"{"fps":30}"#).unwrap();
+        assert_eq!((Settings::load(&path).after_record, Settings::load(&path).fps), (AfterRecord::Editor, 30));
+        assert!(!dir.join("settings.json.bad").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

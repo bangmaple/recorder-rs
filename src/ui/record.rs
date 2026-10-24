@@ -5,7 +5,7 @@ use super::set_status;
 use super::videos::{refresh_videos, set_active, shell_off_ui, shell_open_worker};
 use crate::App;
 use recorder::engine::{self, Recorder};
-use recorder::settings::{ensure_output_dir, file_name};
+use recorder::settings::{ensure_output_dir, file_name, AfterRecord};
 use slint::{ComponentHandle, Timer, TimerMode, Weak};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -133,13 +133,34 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
         if len.is_some_and(|n| n > 0) {
             refresh_videos(&ui, Some(path.clone()));
         }
-        if res.is_ok() && ui.get_auto_play() {
+        if res.is_ok() {
             let saved = stop_status(&res, &path, len);
-            shell_off_ui(&ui, move || {
-                shell_open_worker(&path).map_err(|code| format!("{saved}; auto-play failed (ShellExecute code {code})"))
-            });
+            route_after_record(&ui, read_settings(&ui).after_record, path, saved, super::editor::open_editor_with, play_off_ui);
         }
     });
+}
+
+fn play_off_ui(ui: &App, path: PathBuf, saved: String) {
+    shell_off_ui(ui, move || {
+        shell_open_worker(&path).map_err(|code| format!("{saved}; auto-play failed (ShellExecute code {code})"))
+    });
+}
+
+/// What a successfully finished recording triggers. `editor` goes through the same entry as Videos > Edit (it asks
+/// before replacing an edit that holds unsaved work, and a file that cannot be probed is reported in the status line).
+fn route_after_record(
+    ui: &App,
+    action: AfterRecord,
+    path: PathBuf,
+    saved: String,
+    editor: impl FnOnce(&App, Vec<PathBuf>),
+    play: impl FnOnce(&App, PathBuf, String),
+) {
+    match action {
+        AfterRecord::Editor => editor(ui, vec![path]),
+        AfterRecord::Play => play(ui, path, saved),
+        AfterRecord::Nothing => {}
+    }
 }
 
 fn tick(ui: &App, c: &Ctx) {
@@ -202,6 +223,24 @@ pub fn wire(ui: &App, ctx: &Ctx) -> [Timer; 2] {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn after_record_routes_to_exactly_one_opener() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        for (action, want) in [(AfterRecord::Editor, "editor:a.mp4"), (AfterRecord::Play, "play:a.mp4:saved"), (AfterRecord::Nothing, "")] {
+            let calls = std::cell::RefCell::new(Vec::new());
+            route_after_record(
+                &ui,
+                action,
+                PathBuf::from("a.mp4"),
+                "saved".into(),
+                |_, p| calls.borrow_mut().push(format!("editor:{}", p[0].display())),
+                |_, p, s| calls.borrow_mut().push(format!("play:{}:{s}", p.display())),
+            );
+            assert_eq!(calls.borrow().join(","), want, "{action:?}");
+        }
+    }
 
     #[test]
     fn stop_status_cases() {
