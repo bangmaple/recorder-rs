@@ -212,6 +212,27 @@ mod tests {
     }
 
     #[test]
+    fn read_settings_carries_the_meeting_keys_and_never_the_loopback_pid() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        let saved = Settings {
+            meeting_detect: true,
+            meeting_auto: vec![recorder::meeting::MeetingApp::Zoom],
+            meeting_app_audio_only: false,
+            meeting_never: vec![recorder::meeting::MeetingApp::Meet],
+            meeting_notice_seen: true,
+            loopback_pid: Some(9),
+            ..Settings::default()
+        };
+        SAVED.with(|s| *s.borrow_mut() = saved.clone());
+        let read = read_settings(&ui);
+        assert_eq!(
+            (read.meeting_detect, read.meeting_auto, read.meeting_app_audio_only, read.meeting_never, read.meeting_notice_seen, read.loopback_pid),
+            (true, saved.meeting_auto, false, saved.meeting_never, true, None)
+        );
+    }
+
+    #[test]
     fn offscreen_window_has_no_owner_handle() {
         super::super::test_support::install_platform();
         let ui = App::new().expect("app");
