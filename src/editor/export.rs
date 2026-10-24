@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use super::cmd::command;
+use super::cmd::{command, export_command};
 use super::project::{build_export_args, export_kind, total_duration_s, validate, EditProject, ExportKind};
 use crate::engine::ffmpeg::assign_to_kill_on_close_job;
 use crate::engine::ffmpeg_args::{encoder_name, Encoder};
@@ -106,7 +106,8 @@ fn run_export_owned(
     let at = args.iter().position(|a| a == "-hide_banner").map_or(0, |i| i + 1);
     args.splice(at..at, ["-progress", "pipe:1", "-nostats", "-loglevel", "error"].map(String::from));
 
-    let mut child = command(program)
+    // a recording may run meanwhile: the encode must not take its CPU
+    let mut child = export_command(program)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -545,6 +546,24 @@ mod tests {
         assert!(r.as_ref().err().is_some_and(|e| e.contains("ffmpeg not found on PATH")), "{r:?}");
         assert!(!part.exists(), "part file left behind");
         assert_eq!(std::fs::read_dir(&d).map(|rd| rd.count()).unwrap_or(99), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The export child really runs below normal priority: a batch file stands in for ffmpeg and writes the priority
+    /// class it was started with (a child of a below-normal process inherits it) into the output file.
+    #[cfg(windows)]
+    #[test]
+    fn the_export_child_runs_at_below_normal_priority() {
+        let d = temp_dir("priority");
+        let (_, part) = reserve_output(&d.join("a.mp4")).unwrap_or_default();
+        let bat = d.join("fake-ffmpeg.bat");
+        // arguments: -hide_banner, then the five that run_export_owned adds, then the output path (%7)
+        let script = "@echo off\r\npowershell -NoProfile -Command \"(Get-Process -Id $PID).PriorityClass\" > \"%~7\"\r\n";
+        assert!(std::fs::write(&bat, script).is_ok());
+        let args = vec!["-hide_banner".to_string(), part.to_string_lossy().into_owned()];
+        let r = run_export_owned(&bat.to_string_lossy(), args, 1.0, &part, &mut |_| {}, &AtomicBool::new(false));
+        assert_eq!(r, Ok(()));
+        assert_eq!(std::fs::read_to_string(&part).unwrap_or_default().trim(), "BelowNormal");
         let _ = std::fs::remove_dir_all(&d);
     }
 

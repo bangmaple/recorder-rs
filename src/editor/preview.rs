@@ -30,8 +30,7 @@ fn run_program(program: &str, args: &[&str], stdin: Option<&[u8]>, timeout: Dura
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-        c.creation_flags(crate::engine::CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+        c.creation_flags(cmd::EXPORT_FLAGS);
     }
     let (status, out, err) = cmd::run_captured(c, stdin, timeout, "preview timed out")?;
     if status.success() {

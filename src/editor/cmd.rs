@@ -7,12 +7,28 @@ use std::os::windows::process::CommandExt;
 
 use crate::engine::ffmpeg::assign_to_kill_on_close_job;
 
+/// Windows creation flag: the child runs below normal priority, so it does not slow a recording that runs meanwhile.
+pub(crate) const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+/// Creation flags of every helper child (ffprobe, whisper, curl, the encoder probe): no console window, normal priority.
+pub(crate) const NO_WINDOW_FLAGS: u32 = crate::engine::CREATE_NO_WINDOW;
+/// Creation flags of the export ffmpeg children only (the preview sets the same pair itself).
+pub(crate) const EXPORT_FLAGS: u32 = NO_WINDOW_FLAGS | BELOW_NORMAL_PRIORITY_CLASS;
+
 /// `Command::new(program)` that opens no console window on Windows.
 pub(crate) fn command(program: &str) -> Command {
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut c = Command::new(program);
     #[cfg(windows)]
-    c.creation_flags(crate::engine::CREATE_NO_WINDOW);
+    c.creation_flags(NO_WINDOW_FLAGS);
+    c
+}
+
+/// `command` for an export ffmpeg: also below normal priority (Windows).
+pub(crate) fn export_command(program: &str) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    c.creation_flags(EXPORT_FLAGS);
     c
 }
 
@@ -79,6 +95,55 @@ pub(crate) fn run_captured(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Priority class of a child we started (kernel32; no window, our own handle only).
+    #[cfg(windows)]
+    fn priority_class_of(child: &std::process::Child) -> u32 {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetPriorityClass(process: *mut std::ffi::c_void) -> u32;
+        }
+        unsafe { GetPriorityClass(child.as_raw_handle()) }
+    }
+
+    /// Spawns `c` (a 20 s ping, stopped again at once), reports its priority class and kills it.
+    #[cfg(windows)]
+    fn priority_of_sleeper(mut c: Command) -> u32 {
+        c.args(["-n", "20", "127.0.0.1"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut child = c.spawn().unwrap_or_else(|e| panic!("cannot start ping: {e}"));
+        let class = priority_class_of(&child);
+        let _ = child.kill();
+        let _ = child.wait();
+        class
+    }
+
+    #[test]
+    fn flag_constants() {
+        assert_eq!(BELOW_NORMAL_PRIORITY_CLASS, 0x0000_4000);
+        assert_eq!(NO_WINDOW_FLAGS, 0x0800_0000);
+        assert_eq!(EXPORT_FLAGS, 0x0800_4000, "export children: no window plus below normal");
+        assert_eq!(NO_WINDOW_FLAGS & BELOW_NORMAL_PRIORITY_CLASS, 0, "the default flags carry no priority");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn below_normal_priority_only_for_export_children() {
+        const NORMAL_PRIORITY_CLASS: u32 = 0x20;
+        assert_eq!(priority_of_sleeper(command("ping")), NORMAL_PRIORITY_CLASS, "a plain child must keep the default priority");
+        assert_eq!(priority_of_sleeper(export_command("ping")), BELOW_NORMAL_PRIORITY_CLASS, "an export child runs below normal");
+    }
+
+    /// The probe and the subtitle children keep their flags: their modules take their `Command` from `command` and
+    /// never ask for the lower priority (source level: a process handle for them would need ffprobe/whisper running).
+    #[test]
+    fn probe_and_subtitle_children_keep_the_default_flags() {
+        for (name, src) in [("probe.rs", include_str!("probe.rs")), ("subtitles.rs", include_str!("subtitles.rs"))] {
+            let code = src.split("#[cfg(test)]").next().unwrap_or_default();
+            assert!(code.contains("command(\""), "{name} no longer builds its child with `command`");
+            assert!(!code.contains("export_command") && !code.contains("BELOW_NORMAL") && !code.contains("EXPORT_FLAGS"), "{name} lowered its child's priority");
+        }
+    }
 
     #[test]
     fn deadline_error_text_is_the_callers() {
