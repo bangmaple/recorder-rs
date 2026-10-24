@@ -579,7 +579,6 @@ fn confirm_button_label_meets_wcag_aa_in_both_schemes() {
         let fg = *px.iter().max_by(|a, b| contrast(**a, bg).total_cmp(&contrast(**b, bg))).expect("pixels");
         let ratio = contrast(bg, fg);
         assert!(ratio >= 4.5, "{name}: confirm label {fg:?} on {bg:?} is {ratio:.2}:1, below WCAG AA 4.5:1");
-        s.save_png(&format!("videos-{name}-confirm-button"));
     }
 }
 
@@ -587,13 +586,12 @@ fn confirm_button_label_meets_wcag_aa_in_both_schemes() {
 fn long_file_name_stays_on_one_line_inside_the_dialog_card() {
     let name = format!("rec_2026-10-24_03-31-26_{}.mp4", "x".repeat(62));
     assert_eq!(name.len(), 90);
-    for (light, shot_name) in [(true, "videos-light-confirm-long"), (false, "videos-dark-confirm-long")] {
+    for light in [true, false] {
         let f = Fixture::new(light);
         f.ui.set_videos(rows(&[&name, "b.mp4"]));
         f.click_row(0);
         f.click_at(f.ui.get_vid_delete_at());
         let s = f.shot();
-        s.save_png(shot_name);
         assert_eq!(f.ui.get_confirm_message().to_string(), format!(r#"Move "{name}" to the Recycle Bin?"#));
         let (l, r, t, b) = (f.ui.get_vid_card_left(), f.ui.get_vid_card_right(), f.ui.get_vid_card_top(), f.ui.get_vid_card_bottom());
         assert!(l >= 0.0 && r <= W as f32 && t >= 0.0 && b <= H as f32, "card {l},{t}..{r},{b} outside the {W}x{H} window");
