@@ -1,5 +1,6 @@
 //! Behavior suite on generated media. Needs ffmpeg and ffprobe on PATH:
 //! `cargo test --test editor_behavior -- --ignored --test-threads=1 --nocapture`
+//! `--test-threads=1` is a load precaution (each test runs several encodes, some at 4K), not required: every test has its own scratch directory.
 //! Each test builds its own `testsrc2` clips, runs the real `export()` path (real encoder probe) and measures the output.
 mod common;
 
@@ -23,7 +24,6 @@ fn brightness_plus_50_raises_mean_luma() {
     let up = stats(&export_with(&src, Adjustments { brightness: 50, ..adj() }), 1.5);
     println!("brightness +50: YAVG {:.2} -> {:.2} (delta {:+.2})", base.yavg, up.yavg, up.yavg - base.yavg);
     assert!(up.yavg > base.yavg + 5.0, "YAVG {} vs baseline {}", up.yavg, base.yavg);
-    cleanup(&dir);
 }
 
 #[test]
@@ -36,7 +36,6 @@ fn contrast_changes_luma_spread() {
     let (sb, sc) = (b.yhigh - b.ylow, c.yhigh - c.ylow);
     println!("contrast +50: YHIGH-YLOW {sb:.1} ({}..{}) -> {sc:.1} ({}..{})", b.ylow, b.yhigh, c.ylow, c.yhigh);
     assert!(sc > sb + 5.0, "spread {sc} vs baseline {sb}");
-    cleanup(&dir);
 }
 
 #[test]
@@ -51,9 +50,10 @@ fn saturation_minus_100_is_gray() {
         "saturation -100: |UAVG-128| {du:.2} |VAVG-128| {dv:.2} SATAVG {:.2} (baseline UAVG {:.2} VAVG {:.2} SATAVG {:.2})",
         g.satavg, b.uavg, b.vavg, b.satavg
     );
+    // The SATAVG assertion below carries the weight: testsrc2's mean U and V sit near 128 even in colour (balanced hues),
+    // so the |U-128|, |V-128| check is near-vacuous and is kept only as a cheap extra guard.
     assert!(du < 3.0 && dv < 3.0, "chroma not neutral: U {} V {}", g.uavg, g.vavg);
     assert!(g.satavg < b.satavg * 0.2, "SATAVG {} vs baseline {}", g.satavg, b.satavg);
-    cleanup(&dir);
 }
 
 #[test]
@@ -68,7 +68,6 @@ fn warmth_positive_is_warmer() {
     assert!(b1 < b0 - 5.0, "B did not fall: {b0} -> {b1}");
     assert!(r1 > r0 - 2.0, "R fell: {r0} -> {r1}");
     assert!((r1 - b1) > (r0 - b0) + 10.0, "R-B gap {} -> {}", r0 - b0, r1 - b1);
-    cleanup(&dir);
 }
 
 #[test]
@@ -83,7 +82,9 @@ fn tint_positive_moves_green() {
     // Positive tint = more green (colorbalance gs/gm/gh = +x), negative = more magenta. Observed after the fix; see report.
     assert!(gp > g0 + 1.0, "tint +50 should raise mean G: {g0} -> {gp}");
     assert!(gn < g0 - 1.0, "tint -50 should lower mean G: {g0} -> {gn}");
-    cleanup(&dir);
+    // Symmetric slider: +50 and -50 move G by about the same amount (observed +8.9 and -10.2).
+    let (up, down) = (gp - g0, g0 - gn);
+    assert!((up - down).abs() <= 0.4 * up.max(down), "tint asymmetric: +50 moves G by {up:+.2}, -50 by {:+.2}", -down);
 }
 
 // ---- cut / join / fps / scale / audio --------------------------------------------------------------------------
@@ -107,7 +108,6 @@ fn cut_2_to_5_is_3_seconds() {
     println!("cut 2-5 re-encode: duration {:.3} acodec {:?}", ri.duration_s, ri.acodec);
     assert!((ri.duration_s - 3.0).abs() < 0.15, "re-encode duration {}", ri.duration_s);
     assert!(ri.acodec.is_some());
-    cleanup(&dir);
 }
 
 /// Real recordings have long GOPs: the cut point is not a keyframe. Stream copy must still give ~3 s.
@@ -122,7 +122,6 @@ fn cut_2_to_5_long_gop_copy_is_3_seconds() {
     let i = probe(&out).unwrap_or_else(|e| panic!("probe: {e}"));
     println!("cut 2-5 copy, long GOP: duration {:.3}", i.duration_s);
     assert!((i.duration_s - 3.0).abs() < 0.15, "duration {}", i.duration_s);
-    cleanup(&dir);
 }
 
 #[test]
@@ -136,7 +135,6 @@ fn join_two_clips_sums_durations() {
     println!("join 2s+3s: duration {:.3} acodec {:?}", i.duration_s, i.acodec);
     assert!((i.duration_s - 5.0).abs() < 0.2, "duration {}", i.duration_s);
     assert!(i.acodec.is_some(), "audio missing");
-    cleanup(&dir);
 }
 
 #[test]
@@ -150,7 +148,6 @@ fn join_mixed_resolution_normalizes() {
     println!("join 1080p+720p: {}x{} duration {:.3}", i.width, i.height, i.duration_s);
     assert_eq!((i.width, i.height), (1920, 1080));
     assert!((i.duration_s - 4.0).abs() < 0.2, "duration {}", i.duration_s);
-    cleanup(&dir);
 }
 
 #[test]
@@ -164,7 +161,6 @@ fn fps_30_to_60() {
     println!("fps 30->60: fps {:.3} duration {:.3}", i.fps, i.duration_s);
     assert!((i.fps - 60.0).abs() < 0.5, "fps {}", i.fps);
     assert!((i.duration_s - 3.0).abs() < 0.2, "duration {}", i.duration_s);
-    cleanup(&dir);
 }
 
 #[test]
@@ -177,7 +173,6 @@ fn scale_down_1280x720() {
     let i = probe(&run(&p)).unwrap_or_else(|e| panic!("probe: {e}"));
     println!("scale 1080p->720p: {}x{}", i.width, i.height);
     assert_eq!((i.width, i.height), (1280, 720));
-    cleanup(&dir);
 }
 
 #[test]
@@ -190,7 +185,6 @@ fn mixed_audio_join_has_no_audio_stream() {
     println!("mixed audio join: acodec {:?} duration {:.3}", i.acodec, i.duration_s);
     assert_eq!(i.acodec, None);
     assert!((i.duration_s - 4.0).abs() < 0.2, "duration {}", i.duration_s);
-    cleanup(&dir);
 }
 
 // ---- preview vs export -----------------------------------------------------------------------------------------
@@ -208,7 +202,6 @@ fn preview_vs_export_frame_matches() {
     let plain = mean_luma(&cache.png).unwrap_or_else(|e| panic!("mean_luma plain: {e}"));
     println!("parity brightness+30 contrast+20 @1280: source {plain:.2}, preview {preview:.2}, export {exported:.2}, diff {:+.2}", preview - exported);
     assert!((preview - exported).abs() <= 3.0, "preview {preview} vs export {exported}");
-    cleanup(&dir);
 }
 
 /// Removed noise after noise_reduction 50, preview (960 px) divided by export (3840 px), on the same noisy source.
@@ -252,7 +245,6 @@ fn noise_reduction_preview_vs_export_similar_effect() {
     let src = gen_noisy_gray(&dir, "noisy.mp4", 3840, 2160, 5, 1);
     let ratio = noise_removed_ratio(&dir, &src, "white noise, noise_reduction 50");
     assert!((0.7..=1.4).contains(&ratio), "preview removes {ratio:.2}x the noise the export does");
-    cleanup(&dir);
 }
 
 /// Spatially correlated noise keeps its amplitude when downscaled, the opposite extreme; real footage sits in between.
@@ -265,5 +257,4 @@ fn noise_reduction_preview_vs_export_similar_effect_blotchy() {
     let src = gen_blotchy_gray(&dir, "blotchy.mp4", 3840, 2160, 5, 1);
     let ratio = noise_removed_ratio(&dir, &src, "blotchy noise, noise_reduction 50");
     assert!(ratio <= 1.4, "preview overstates: removes {ratio:.2}x the noise the export does");
-    cleanup(&dir);
 }

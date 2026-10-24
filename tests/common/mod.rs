@@ -11,16 +11,31 @@ use recorder::editor::probe::probe;
 use recorder::editor::project::{Clip, EditProject, Output, SubtitleMode};
 use recorder::settings::{Codec, Quality};
 
-pub fn scratch(tag: &str) -> PathBuf {
+/// A scratch directory that deletes itself when dropped, also while a failed assertion unwinds, and then removes the
+/// per-process parent `editor-behavior-<pid>` if it is empty (so parallel tests of the same run do not delete each other's).
+pub struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+        if let Some(parent) = self.0.parent() {
+            let _ = std::fs::remove_dir(parent); // fails (and is ignored) while other tests still have a directory in it
+        }
+    }
+}
+
+pub fn scratch(tag: &str) -> Scratch {
     let d = std::env::temp_dir().join(format!("editor-behavior-{}", std::process::id())).join(tag);
     let _ = std::fs::remove_dir_all(&d);
     assert!(std::fs::create_dir_all(&d).is_ok(), "cannot create {d:?}");
-    d
-}
-
-/// Removes the whole per-process scratch tree (rm may be denied in the shell, so tests do it themselves).
-pub fn cleanup(dir: &Path) {
-    let _ = std::fs::remove_dir_all(dir);
+    Scratch(d)
 }
 
 /// Runs ffmpeg, panics with stderr on failure, returns stdout.
