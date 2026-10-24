@@ -268,3 +268,113 @@ fn hard_killed_export_leaves_a_part_file_not_a_final_one() {
     assert!(names.contains(&format!("{stem}_edited.part.mp4")), "expected the part file: {names:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- subtitles in the export (real ffmpeg) ---------------------------------------------------------------------
+
+const CUE: &str = "1\n00:00:00,000 --> 00:00:03,000\nHello subtitles\n";
+
+/// `(codec_type, codec_name, language)` of every stream, from ffprobe.
+fn streams(path: &Path) -> Vec<(String, String, String)> {
+    let o = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "stream=codec_type,codec_name:stream_tags=language", "-of", "json"])
+        .arg(path)
+        .output()
+        .unwrap_or_else(|e| panic!("ffprobe not found on PATH or failed to start: {e}"));
+    assert!(o.status.success(), "ffprobe failed: {}", String::from_utf8_lossy(&o.stderr));
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
+    let field = |s: &serde_json::Value, k: &str| s.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    j.get("streams")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().map(|s| (field(s, "codec_type"), field(s, "codec_name"), s.get("tags").map(|t| field(t, "language")).unwrap_or_default())).collect())
+        .unwrap_or_default()
+}
+
+fn subtitle_streams(path: &Path) -> Vec<(String, String, String)> {
+    streams(path).into_iter().filter(|s| s.0 == "subtitle").collect()
+}
+
+fn with_embed(mut p: EditProject, srt: &Path) -> EditProject {
+    p.output.subtitles = SubtitleMode::embed(srt);
+    p
+}
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn copy_embed_adds_one_subtitle_track_and_leaves_the_sources_own_alone() {
+    let dir = scratch("embed_copy");
+    let srt = dir.join("ours.srt");
+    assert!(std::fs::write(&srt, CUE).is_ok());
+    // A source that already carries a French subtitle track.
+    let theirs = dir.join("theirs.srt");
+    assert!(std::fs::write(&theirs, "1\n00:00:00,000 --> 00:00:03,000\nBonjour\n").is_ok());
+    let src = dir.join("in.mp4");
+    let ok = Command::new("ffmpeg")
+        .args(["-y", "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=4", "-f", "lavfi", "-i", "sine=frequency=440:d=4", "-i"])
+        .arg(&theirs)
+        .args(["-map", "0:v", "-map", "1:a", "-map", "2:0", "-c:v", "libx264", "-g", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-c:s", "mov_text"])
+        .args(["-metadata:s:s:0", "language=fra"])
+        .arg(&src)
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(ok, "ffmpeg failed generating the source with its own subtitle track");
+    assert_eq!(subtitle_streams(&src).len(), 1);
+
+    let p = with_embed(project_for(&src, vec![(1.0, 3.0)], Adjustments::default()), &srt);
+    assert_eq!(recorder::editor::project::export_kind(&p), recorder::editor::project::ExportKind::Copy);
+    let out = export(&p, &mut |_| {}, &AtomicBool::new(false)).unwrap_or_else(|e| panic!("export: {e}"));
+    let subs = subtitle_streams(&out);
+    println!("copy + embed: subtitle streams {subs:?}, all streams {:?}", streams(&out));
+    assert_eq!(subs, [("subtitle".to_string(), "mov_text".to_string(), "eng".to_string())]);
+    assert!(streams(&out).iter().any(|s| s.0 == "audio"), "audio was dropped");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn reencode_embed_adds_a_subtitle_track() {
+    let dir = scratch("embed_reencode");
+    let srt = dir.join("ours.srt");
+    assert!(std::fs::write(&srt, CUE).is_ok());
+    let src = make_source(&dir, "in.mp4", 3);
+    let p = with_embed(project_for(&src, vec![], Adjustments { brightness: 10, ..Adjustments::default() }), &srt);
+    assert_eq!(recorder::editor::project::export_kind(&p), recorder::editor::project::ExportKind::Reencode);
+    let out = export(&p, &mut |_| {}, &AtomicBool::new(false)).unwrap_or_else(|e| panic!("export: {e}"));
+    let subs = subtitle_streams(&out);
+    println!("re-encode + embed: {:?}", streams(&out));
+    assert_eq!(subs, [("subtitle".to_string(), "mov_text".to_string(), "eng".to_string())]);
+    assert!(streams(&out).iter().any(|s| s.0 == "video"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Raw gray pixels of the frame at `t`.
+fn gray_frame(path: &Path, t: f64) -> Vec<u8> {
+    let o = Command::new("ffmpeg")
+        .args(["-v", "error", "-ss", &format!("{t:.3}"), "-i"])
+        .arg(path)
+        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .output()
+        .unwrap_or_else(|e| panic!("ffmpeg not found on PATH or failed to start: {e}"));
+    assert!(o.status.success() && !o.stdout.is_empty(), "no frame from {path:?}");
+    o.stdout
+}
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn burn_draws_the_text_into_the_frame() {
+    let dir = scratch("burn");
+    let srt = dir.join("ours.srt");
+    assert!(std::fs::write(&srt, CUE).is_ok());
+    let src = make_source(&dir, "in.mp4", 3);
+    let plain = export(&project_for(&src, vec![], Adjustments { brightness: 1, ..Adjustments::default() }), &mut |_| {}, &AtomicBool::new(false))
+        .unwrap_or_else(|e| panic!("export plain: {e}"));
+    let mut p = project_for(&src, vec![], Adjustments { brightness: 1, ..Adjustments::default() });
+    p.output.subtitles = SubtitleMode::Burn(srt);
+    let burned = export(&p, &mut |_| {}, &AtomicBool::new(false)).unwrap_or_else(|e| panic!("export burn: {e}"));
+    let (a, b) = (gray_frame(&plain, 0.5), gray_frame(&burned, 0.5));
+    assert_eq!(a.len(), b.len());
+    let differing = a.iter().zip(&b).filter(|(x, y)| x.abs_diff(**y) > 40).count();
+    println!("burn: {differing} of {} pixels differ strongly from the unburned export", a.len());
+    assert!(differing > 500, "no text was drawn: only {differing} pixels differ");
+    assert!(subtitle_streams(&burned).is_empty(), "burn must not add a track");
+    let _ = std::fs::remove_dir_all(&dir);
+}
