@@ -159,8 +159,12 @@ fn noise_filter(a: &Adjustments, for_preview: bool, frame_width: u32) -> Option<
 }
 
 /// hqdn3d strengths are in pixel levels, and a downscaled preview frame has already lost most of its noise amplitude,
-/// so full strength at 960 px removes ~2.3x what the 3840 px export does (measured, white-noise source). `(w/3840)^0.3`
-/// makes both remove about the same share (ratio 1.00 in tests/editor_behavior.rs); 1.0 at 3840, floored at 0.25.
+/// so full strength at 960 px removed ~2.3x what the 3840 px export does (measured on white noise). `(w/3840)^0.3`
+/// makes both remove about the same share there (ratio 1.00 in tests/editor_behavior.rs); 1.0 at 3840, floored at 0.25.
+/// The exponent was tuned on white noise ONLY and sits on a steep part of the response. Spatially correlated noise keeps its
+/// amplitude when downscaled, and there the preview understates (about 0 % vs 12 % removed in the export, whose hqdn3d
+/// also filters over time). The UI should say so: "Noise reduction is not shown accurately in the preview. Export a
+/// short section to judge it."
 fn hqdn3d_width_scale(frame_width: u32) -> f64 {
     (f64::from(frame_width) / 3840.0).powf(0.3).clamp(0.25, 2.0)
 }

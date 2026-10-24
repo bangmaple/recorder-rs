@@ -186,9 +186,10 @@ pub fn transcribe(
     }
 }
 
-/// curl arguments (no program name); HTTPS only, including after redirects.
+/// curl arguments (no program name); HTTPS only, including after redirects, and a stalled transfer (under 1 KiB/s for
+/// 30 s) is aborted by curl itself instead of hanging until the user cancels.
 fn curl_args(part: &Path, url: &str) -> Vec<OsString> {
-    ["-L", "--fail", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https", "-o"]
+    ["-L", "--fail", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https", "--speed-limit", "1024", "--speed-time", "30", "-o"]
         .map(OsString::from)
         .into_iter()
         .chain([part.as_os_str().to_owned(), OsString::from(url)])
@@ -267,6 +268,7 @@ mod tests {
         let a: Vec<&str> = a.iter().filter_map(|x| x.to_str()).collect();
         assert!(a.windows(2).any(|w| w == ["--proto", "=https"]), "{a:?}");
         assert!(a.windows(2).any(|w| w == ["--proto-redir", "=https"]), "{a:?}");
+        assert!(a.windows(2).any(|w| w == ["--speed-limit", "1024"]) && a.windows(2).any(|w| w == ["--speed-time", "30"]), "{a:?}");
         assert_eq!(&a[a.len() - 3..], ["-o", "m.part", "https://example.com/m.bin"]);
     }
 
