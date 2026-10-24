@@ -29,6 +29,8 @@ export component Timeline inherits Rectangle {
 
     out property <bool> can-remove: root.playhead-seg >= 0 && root.playhead-seg < root.segments.length && root.segments.length > 1;
     out property <bool> handles-visible: root.playhead-seg >= 0 && root.playhead-seg < root.segments.length;
+    // the handles are only drawn while they can be grabbed (not while an export locks the cuts)
+    out property <bool> handles-drawn: root.handles-visible && !root.locked;
     // the track has been cut or trimmed: more than one block, or one block that is not the whole clip
     out property <bool> is-cut: root.segments.length != 1 || root.segments[0].from > 0.0005 || root.segments[0].to < 0.9995;
     // test hooks: track box and playhead line in window coordinates
@@ -93,7 +95,7 @@ export component Timeline inherits Rectangle {
 
     // trim handles, inside the edges of the part under the playhead
     Rectangle {
-        visible: root.handles-visible;
+        visible: root.handles-drawn;
         x: root.start-x + 3px;
         y: track.y + 5px;
         width: 4px;
@@ -102,7 +104,7 @@ export component Timeline inherits Rectangle {
         background: Tokens.color-on-accent;
     }
     Rectangle {
-        visible: root.handles-visible;
+        visible: root.handles-drawn;
         x: root.end-x - 7px;
         y: track.y + 5px;
         width: 4px;

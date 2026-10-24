@@ -134,6 +134,7 @@ export component EditorPage inherits Rectangle {
     out property <bool> undo-enabled: undo-btn.enabled;
     out property <bool> strip-add-enabled: strip.add-enabled;
     out property <bool> handles-visible: timeline.handles-visible && body.visible;
+    out property <bool> handles-drawn: timeline.handles-drawn && body.visible;
     out property <length> track-left: timeline.track-left;
     out property <length> track-top: timeline.track-top;
     out property <length> track-width: timeline.track-width;

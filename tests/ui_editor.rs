@@ -2314,7 +2314,10 @@ fn editing_controls_are_dead_while_exporting() {
     assert_eq!((segs.len(), clips), (3, 2));
     f.click_track(0.5); // the timeline has the focus
     r.take_log();
+    assert!(f.ui.get_ed_handles_drawn());
     r.bar(true, 0.1, "Exporting 10 %", "", "", false, false);
+    // the trim handles are not drawn while they cannot be grabbed
+    assert!(!f.ui.get_ed_handles_drawn() && f.ui.get_ed_handles_visible());
     assert!(!f.ui.get_ed_split_enabled() && !f.ui.get_ed_remove_enabled() && !f.ui.get_ed_undo_enabled() && !f.ui.get_ed_strip_add_enabled());
     // the buttons
     for p in [f.ui.get_ed_split_at(), f.ui.get_ed_remove_at(), f.ui.get_ed_undo_at(), f.ui.get_ed_add_at()] {
@@ -2348,6 +2351,7 @@ fn editing_controls_are_dead_while_exporting() {
     // unlocked again: every one of them answers
     r.bar(false, 0.0, "", "", "", false, false);
     assert!(f.ui.get_ed_split_enabled() && f.ui.get_ed_undo_enabled() && f.ui.get_ed_strip_add_enabled());
+    assert!(f.ui.get_ed_handles_drawn(), "the handles are back");
     f.click_at(f.ui.get_ed_add_at());
     assert_eq!(r.take_log(), ["add"]);
     f.click_at(f.ui.get_ed_undo_at());
