@@ -85,3 +85,13 @@ pub fn detect(s: &dyn Sources) -> Option<Meeting> {
     }
     None
 }
+
+/// The first-run notice is due while detection is on but was never acknowledged (also at startup after a quit before OK).
+pub fn should_show_notice(detect: bool, seen: bool) -> bool {
+    detect && !seen
+}
+
+/// The detector may prompt or auto-start only once the user has seen the notice (Task 7 gate).
+pub fn detector_may_run(s: &crate::settings::Settings) -> bool {
+    s.meeting_detect && s.meeting_notice_seen
+}

@@ -3,7 +3,7 @@
 use super::{dialogs, set_status};
 use crate::App;
 use slint::ComponentHandle;
-use recorder::meeting::MeetingApp;
+use recorder::meeting::{should_show_notice, MeetingApp};
 use recorder::settings::{AfterRecord, AudioSource, Codec, Engine, Quality, Settings};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -97,7 +97,7 @@ fn persist_to(ui: &App, path: &Path) -> Result<bool, String> {
 
 /// Turning detection on for the first time opens the notice (once: OK marks it seen).
 fn maybe_show_notice(ui: &App) {
-    if ui.get_meeting_detect() && !NOTICE_SEEN.with(Cell::get) {
+    if should_show_notice(ui.get_meeting_detect(), NOTICE_SEEN.with(Cell::get)) {
         ui.set_meeting_notice_open(true);
     }
 }
@@ -129,10 +129,15 @@ pub fn effective_dir(dir: PathBuf) -> PathBuf {
 
 /// Loads settings.json into the UI; returns the load report (a file that could not be read) for the status line.
 pub fn load(ui: &App) -> Option<String> {
-    let (loaded, load_report) = Settings::load_with_report(&Settings::default_path());
+    load_from(ui, &Settings::default_path())
+}
+
+fn load_from(ui: &App, path: &Path) -> Option<String> {
+    let (loaded, load_report) = Settings::load_with_report(path);
     SAVED.with(|s| *s.borrow_mut() = loaded.clone());
     NOTICE_SEEN.with(|n| n.set(loaded.meeting_notice_seen));
     apply_settings(ui, &loaded);
+    maybe_show_notice(ui);
     load_report
 }
 
@@ -285,6 +290,24 @@ mod tests {
             (read.meeting_detect, read.meeting_auto, read.meeting_never, read.meeting_app_audio_only, read.meeting_notice_seen, read.loopback_pid),
             (true, vec![MeetingApp::Zoom, MeetingApp::Meet], vec![MeetingApp::Teams], false, true, None)
         );
+    }
+
+    #[test]
+    fn notice_reopens_at_startup_when_detect_was_saved_unanswered() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        let path = temp_file("startup");
+        Settings { meeting_detect: true, meeting_notice_seen: false, ..Settings::default() }.save_if_changed(&path, &mut Settings::default()).unwrap();
+        load_from(&ui, &path);
+        assert!(ui.get_meeting_notice_open(), "an unanswered notice was lost across a restart");
+        let seen = temp_file("startup-seen");
+        Settings { meeting_detect: true, meeting_notice_seen: true, ..Settings::default() }.save_if_changed(&seen, &mut Settings::default()).unwrap();
+        let ui = App::new().expect("app");
+        load_from(&ui, &seen);
+        assert!(!ui.get_meeting_notice_open());
+        for p in [path, seen] {
+            let _ = std::fs::remove_dir_all(p.parent().unwrap());
+        }
     }
 
     #[test]

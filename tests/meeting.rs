@@ -192,3 +192,14 @@ mod win_tests {
         assert_eq!(scan_plan(), [("", true), ("NonPackaged", false)]);
     }
 }
+
+#[test]
+fn notice_gates_detection_and_reopens_after_an_unanswered_start() {
+    use recorder::meeting::{detector_may_run, should_show_notice};
+    use recorder::settings::Settings;
+    // (detect, seen) -> (notice due, detector may run)
+    for (detect, seen, due, run) in [(false, false, false, false), (false, true, false, false), (true, false, true, false), (true, true, false, true)] {
+        let s = Settings { meeting_detect: detect, meeting_notice_seen: seen, ..Settings::default() };
+        assert_eq!((should_show_notice(detect, seen), detector_may_run(&s)), (due, run), "detect {detect} seen {seen}");
+    }
+}
