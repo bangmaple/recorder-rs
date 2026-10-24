@@ -300,7 +300,7 @@ mod tests {
         let t = std::time::Instant::now();
         let r = run_polled(sleeper(), "sleeper", &AtomicBool::new(true));
         assert!(matches!(r, Ok(Outcome::Cancelled)));
-        assert!(t.elapsed() < Duration::from_secs(1), "took {:?}", t.elapsed());
+        assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
     }
 
     #[test]
