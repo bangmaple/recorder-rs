@@ -8,13 +8,15 @@ name = "recorder"
 path = "src/lib.rs"
 
 [dependencies]
-slint = "1"
+slint = { version = "1", features = ["raw-window-handle-06"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = "0.4"
 trash = "5"
 # native file dialogs; the Linux backend (portal, no GTK or Wayland client) is only there for a later Linux build
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+# the handle traits, to read the app window's native handle for rfd's owner (Slint does not re-export them)
+raw-window-handle = "0.6"
 wasapi = "0.26"
 windows-core = "0.62"
 windows = { version = "0.62", features = [

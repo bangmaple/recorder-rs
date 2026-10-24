@@ -1,8 +1,11 @@
-//! Native file dialogs. The blocking rfd calls run on a worker thread; the result reaches the caller through `done`,
+//! Native file dialogs. The dialog is built on the UI thread, which is where the app window's native handle is read and
+//! made the owner. The blocking rfd call then runs on a worker thread, and its result reaches the caller through `done`,
 //! which forwards it to the UI thread. Tests inject an opener and never reach rfd.
 // The file pickers are first used by the editor's Add clips (Task 3).
 #![allow(dead_code)]
 
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 
 pub const VIDEO_EXTENSIONS: [&str; 6] = ["mp4", "mkv", "mov", "webm", "avi", "m4v"];
@@ -12,57 +15,116 @@ pub fn apply_picked_dir(current: &Path, picked: Option<PathBuf>) -> Option<PathB
     picked.filter(|dir| dir != current)
 }
 
-/// Runs `opener` on a worker thread and passes its result to `done`, also on that thread.
-pub fn pick_folder_with(
-    opener: impl FnOnce(Option<PathBuf>) -> Option<PathBuf> + Send + 'static,
-    start: Option<PathBuf>,
-    done: impl FnOnce(Option<PathBuf>) + Send + 'static,
-) {
-    // a failed spawn leaves the click without effect
-    let _ = std::thread::Builder::new().name("folder-dialog".into()).spawn(move || done(opener(start)));
+/// A dialog built on the UI thread, ready for the worker. rfd's `FileDialog` is `Send`: `set_parent` copies the owner's
+/// raw handles into it and keeps no reference to the window.
+pub struct Prepared {
+    dialog: rfd::FileDialog,
+    /// The app window owns the dialog. False when the window has no native handle (the offscreen test window).
+    pub owned: bool,
+    pub start: Option<PathBuf>,
 }
 
-pub fn pick_files_with(
-    opener: impl FnOnce(Option<PathBuf>, bool) -> Vec<PathBuf> + Send + 'static,
-    start: Option<PathBuf>,
-    video_only: bool,
-    done: impl FnOnce(Vec<PathBuf>) + Send + 'static,
-) {
-    let _ = std::thread::Builder::new().name("file-dialog".into()).spawn(move || done(opener(start, video_only)));
-}
-
-pub fn pick_folder_async(start: Option<PathBuf>, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
-    pick_folder_with(native_folder, start, done);
-}
-
-pub fn pick_files_async(start: Option<PathBuf>, video_only: bool, done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
-    pick_files_with(native_files, start, video_only, done);
-}
-
-/// A start folder that is gone falls back to the dialog's own default. Checked on the worker thread.
-fn start_dir(start: Option<PathBuf>) -> Option<PathBuf> {
-    start.filter(|dir| dir.is_dir())
-}
-
-#[cfg(not(test))]
-pub fn native_folder(start: Option<PathBuf>) -> Option<PathBuf> {
-    let mut dialog = rfd::FileDialog::new().set_title("Choose the output folder");
-    if let Some(dir) = start_dir(start) {
-        dialog = dialog.set_directory(dir);
+impl Prepared {
+    /// The dialog with its start folder; a folder that is gone falls back to the dialog's default. Runs on the worker,
+    /// since `is_dir` touches the disk.
+    fn with_start(self) -> rfd::FileDialog {
+        match self.start.filter(|dir| dir.is_dir()) {
+            Some(dir) => self.dialog.set_directory(dir),
+            None => self.dialog,
+        }
     }
-    dialog.pick_folder()
 }
 
-#[cfg(not(test))]
-fn native_files(start: Option<PathBuf>, video_only: bool) -> Vec<PathBuf> {
+/// The app window's native handle, read on the UI thread. None when the backend has none (not shown yet, or the
+/// offscreen test window); the dialog then opens without an owner.
+pub fn owner_of(window: &slint::Window) -> Option<slint::WindowHandle> {
+    let handle = window.window_handle();
+    (handle.window_handle().is_ok() && handle.display_handle().is_ok()).then_some(handle)
+}
+
+fn prepare(dialog: rfd::FileDialog, owner: Option<&slint::WindowHandle>, start: Option<PathBuf>) -> Prepared {
+    match owner {
+        Some(window) => Prepared { dialog: dialog.set_parent(window), owned: true, start },
+        None => Prepared { dialog, owned: false, start },
+    }
+}
+
+/// The folder dialog for `owner`. Nothing is opened here.
+pub fn prepare_folder(owner: Option<&slint::WindowHandle>, start: Option<PathBuf>) -> Prepared {
+    prepare(rfd::FileDialog::new().set_title("Choose the output folder"), owner, start)
+}
+
+/// The file dialog for `owner`, optionally limited to video files. Nothing is opened here.
+pub fn prepare_files(owner: Option<&slint::WindowHandle>, start: Option<PathBuf>, video_only: bool) -> Prepared {
     let mut dialog = rfd::FileDialog::new().set_title("Choose files");
-    if let Some(dir) = start_dir(start) {
-        dialog = dialog.set_directory(dir);
-    }
     if video_only {
         dialog = dialog.add_filter("Video", &VIDEO_EXTENSIONS);
     }
-    dialog.pick_files().unwrap_or_default()
+    prepare(dialog, owner, start)
+}
+
+/// Hands a job to a thread. A parameter so a refused spawn can be tested.
+pub type Spawner = fn(Box<dyn FnOnce() + Send>) -> Result<(), String>;
+
+pub fn spawn_thread(job: Box<dyn FnOnce() + Send>) -> Result<(), String> {
+    std::thread::Builder::new().name("file-dialog".into()).spawn(job).map(drop).map_err(|e| e.to_string())
+}
+
+/// Runs `job` on a worker and passes its result to `done` on that worker. A panicking job counts as no result.
+fn run_on_worker<T: Default + Send + 'static>(
+    spawn: Spawner,
+    job: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(T) + Send + 'static,
+) -> Result<(), String> {
+    spawn(Box::new(move || done(std::panic::catch_unwind(AssertUnwindSafe(job)).unwrap_or_default())))
+}
+
+pub type FolderOpener = fn(Prepared) -> Option<PathBuf>;
+
+pub fn pick_folder_with(
+    opener: impl FnOnce(Prepared) -> Option<PathBuf> + Send + 'static,
+    spawn: Spawner,
+    prepared: Prepared,
+    done: impl FnOnce(Option<PathBuf>) + Send + 'static,
+) -> Result<(), String> {
+    run_on_worker(spawn, move || opener(prepared), done)
+}
+
+pub fn pick_files_with(
+    opener: impl FnOnce(Prepared) -> Vec<PathBuf> + Send + 'static,
+    spawn: Spawner,
+    prepared: Prepared,
+    done: impl FnOnce(Vec<PathBuf>) + Send + 'static,
+) -> Result<(), String> {
+    run_on_worker(spawn, move || opener(prepared), done)
+}
+
+/// Folder dialog for `owner`, run on a worker thread. Errs only when no thread can start (then `done` never runs).
+pub fn pick_folder_async(
+    owner: Option<&slint::WindowHandle>,
+    start: Option<PathBuf>,
+    done: impl FnOnce(Option<PathBuf>) + Send + 'static,
+) -> Result<(), String> {
+    pick_folder_with(native_folder, spawn_thread, prepare_folder(owner, start), done)
+}
+
+pub fn pick_files_async(
+    owner: Option<&slint::WindowHandle>,
+    start: Option<PathBuf>,
+    video_only: bool,
+    done: impl FnOnce(Vec<PathBuf>) + Send + 'static,
+) -> Result<(), String> {
+    pick_files_with(native_files, spawn_thread, prepare_files(owner, start, video_only), done)
+}
+
+#[cfg(not(test))]
+pub fn native_folder(prepared: Prepared) -> Option<PathBuf> {
+    prepared.with_start().pick_folder()
+}
+
+#[cfg(not(test))]
+fn native_files(prepared: Prepared) -> Vec<PathBuf> {
+    prepared.with_start().pick_files().unwrap_or_default()
 }
 
 /// Counts the stubs below: `no_dialog_is_opened_in_tests` checks that the wrappers reach them, not rfd.
@@ -70,13 +132,13 @@ fn native_files(start: Option<PathBuf>, video_only: bool) -> Vec<PathBuf> {
 static TEST_OPENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(test)]
-pub fn native_folder(_start: Option<PathBuf>) -> Option<PathBuf> {
+pub fn native_folder(_prepared: Prepared) -> Option<PathBuf> {
     TEST_OPENS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     None
 }
 
 #[cfg(test)]
-fn native_files(_start: Option<PathBuf>, _video_only: bool) -> Vec<PathBuf> {
+fn native_files(_prepared: Prepared) -> Vec<PathBuf> {
     TEST_OPENS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     Vec::new()
 }
@@ -105,15 +167,41 @@ mod tests {
     #[test]
     fn no_dialog_is_opened_in_tests() {
         let (tx, rx) = mpsc::channel();
-        pick_folder_async(None, move |p| {
+        pick_folder_async(None, None, move |p| {
             let _ = tx.send(p);
-        });
+        })
+        .expect("worker thread");
         assert_eq!(rx.recv_timeout(WAIT), Ok(None));
         let (tx, rx) = mpsc::channel();
-        pick_files_async(None, true, move |v| {
+        pick_files_async(None, None, true, move |v| {
             let _ = tx.send(v);
-        });
+        })
+        .expect("worker thread");
         assert_eq!(rx.recv_timeout(WAIT), Ok(vec![]));
         assert_eq!(TEST_OPENS.load(std::sync::atomic::Ordering::SeqCst), 2, "the test stubs must answer, not rfd");
+    }
+
+    #[test]
+    fn a_panicking_opener_reports_no_pick() {
+        let (tx, rx) = mpsc::channel();
+        let opener = |_: Prepared| -> Option<PathBuf> { panic!("opener failed") };
+        pick_folder_with(opener, spawn_thread, prepare_folder(None, None), move |p| {
+            let _ = tx.send(p);
+        })
+        .expect("worker thread");
+        assert_eq!(rx.recv_timeout(WAIT), Ok(None), "done must still run, with no pick");
+    }
+
+    #[test]
+    fn a_refused_worker_reports_the_error_and_never_calls_done() {
+        let refuse: Spawner = |_job| Err("no threads left".to_string());
+        let result = pick_folder_with(|_| None, refuse, prepare_folder(None, None), |_| panic!("done must not run"));
+        assert_eq!(result, Err("no threads left".to_string()));
+    }
+
+    #[test]
+    fn unowned_prepared_dialog_for_no_handle() {
+        assert!(!prepare_folder(None, None).owned);
+        assert!(!prepare_files(None, None, true).owned);
     }
 }

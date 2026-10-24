@@ -83,7 +83,7 @@ pub fn load(ui: &App) -> Option<String> {
 /// Shows the summary line and autosaves on every settings change. `display` is fixed for the session.
 pub fn wire(ui: &App, display: Option<(u32, u32)>) {
     refresh_summary(ui, display);
-    wire_browse(ui, dialogs::native_folder);
+    wire_browse(ui, dialogs::native_folder, dialogs::spawn_thread);
     let weak = ui.as_weak();
     ui.on_settings_changed(move || {
         if let Some(ui) = weak.upgrade() {
@@ -105,21 +105,29 @@ thread_local! {
     static DIALOG_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Browse: the folder dialog opens at the current folder on a worker thread, and the pick returns to the UI thread.
-pub fn wire_browse(ui: &App, opener: fn(Option<PathBuf>) -> Option<PathBuf>) {
+/// Browse: the folder dialog opens at the current folder, owned by the app window, on a worker thread. The pick comes
+/// back to the UI thread; a dialog that cannot start frees Browse at once and says why.
+pub fn wire_browse(ui: &App, opener: dialogs::FolderOpener, spawn: dialogs::Spawner) {
     let weak = ui.as_weak();
     ui.on_browse_folder(move || {
         let Some(ui) = weak.upgrade() else { return };
         if settings_locked(&ui) || DIALOG_OPEN.with(Cell::get) {
             return;
         }
-        DIALOG_OPEN.with(|open| open.set(true));
         let current = ui.get_out_dir().to_string();
         let start = (!current.trim().is_empty()).then(|| PathBuf::from(&current));
-        let weak = weak.clone();
-        dialogs::pick_folder_with(opener, start, move |picked| {
-            let _ = weak.upgrade_in_event_loop(move |ui| apply_pick(&ui, picked));
+        let owner = dialogs::owner_of(ui.window());
+        let prepared = dialogs::prepare_folder(owner.as_ref(), start);
+        DIALOG_OPEN.with(|open| open.set(true));
+        let weak_done = weak.clone();
+        let started = dialogs::pick_folder_with(opener, spawn, prepared, move |picked| {
+            let _ = weak_done.upgrade_in_event_loop(move |ui| apply_pick(&ui, picked));
         });
+        // the lock check above means no recording is running here, so the status line is free to say why
+        if let Err(e) = started {
+            DIALOG_OPEN.with(|open| open.set(false));
+            set_status(&ui, format!("Could not open the folder dialog: {e}"));
+        }
     });
 }
 
@@ -166,22 +174,39 @@ mod tests {
         assert_eq!(summary_text(&s, None), "Fullscreen · 30 fps · H.264");
     }
 
-    static SEEN_START: std::sync::Mutex<Option<Option<PathBuf>>> = std::sync::Mutex::new(None);
-    static OPENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
 
-    fn fake_opener(start: Option<PathBuf>) -> Option<PathBuf> {
-        *SEEN_START.lock().unwrap_or_else(|e| e.into_inner()) = Some(start);
-        OPENS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    /// What the fake dialog was given: its start folder and whether the window owns it.
+    static SEEN: Mutex<Option<(Option<PathBuf>, bool)>> = Mutex::new(None);
+    static OPENS: AtomicUsize = AtomicUsize::new(0);
+    static RECOVERY_OPENS: AtomicUsize = AtomicUsize::new(0);
+
+    fn fake_opener(prepared: dialogs::Prepared) -> Option<PathBuf> {
+        *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((prepared.start.clone(), prepared.owned));
+        OPENS.fetch_add(1, Ordering::SeqCst);
         Some(PathBuf::from("E:/picked"))
     }
 
-    /// Waits (at most 5 s) until the fake dialog has been opened `n` times, on its worker thread.
-    fn wait_for_opens(n: usize) {
+    fn recovery_opener(_prepared: dialogs::Prepared) -> Option<PathBuf> {
+        RECOVERY_OPENS.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+
+    /// Waits (at most 5 s) until `count` reaches `n`: the fake dialog runs on its worker thread.
+    fn wait_for(count: &AtomicUsize, n: usize) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while OPENS.load(std::sync::atomic::Ordering::SeqCst) < n {
+        while count.load(Ordering::SeqCst) < n {
             assert!(std::time::Instant::now() < deadline, "the dialog did not open");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn offscreen_window_has_no_owner_handle() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        assert!(dialogs::owner_of(ui.window()).is_none(), "the offscreen window must not hand out a native handle");
     }
 
     #[test]
@@ -192,18 +217,19 @@ mod tests {
         let changed = std::rc::Rc::new(std::cell::Cell::new(0));
         let c = changed.clone();
         ui.on_settings_changed(move || c.set(c.get() + 1));
-        wire_browse(&ui, fake_opener);
+        wire_browse(&ui, fake_opener, dialogs::spawn_thread);
         ui.invoke_browse_folder();
         // a second click while the dialog is up opens nothing (the window stays clickable)
         ui.invoke_browse_folder();
-        wait_for_opens(1);
+        wait_for(&OPENS, 1);
         std::thread::sleep(std::time::Duration::from_millis(100));
-        assert_eq!(OPENS.load(std::sync::atomic::Ordering::SeqCst), 1, "a second dialog stacked");
-        // the dialog starts at the current folder
-        assert_eq!(*SEEN_START.lock().unwrap_or_else(|e| e.into_inner()), Some(Some(PathBuf::from("D:/clips"))));
+        assert_eq!(OPENS.load(Ordering::SeqCst), 1, "a second dialog stacked");
+        // the dialog starts at the current folder and, in tests, has no owner window
+        assert_eq!(*SEEN.lock().unwrap_or_else(|e| e.into_inner()), Some((Some(PathBuf::from("D:/clips")), false)));
         // a result is applied on the UI thread; tests have no event loop, so it is applied directly
         apply_pick(&ui, Some(PathBuf::from("E:/picked")));
         assert_eq!((ui.get_out_dir().to_string(), changed.get()), ("E:/picked".to_string(), 1));
+        assert!(!DIALOG_OPEN.with(Cell::get), "the result did not free Browse");
         apply_pick(&ui, Some(PathBuf::from("E:/picked")));
         apply_pick(&ui, None);
         assert_eq!(changed.get(), 1, "same folder or cancel must not commit");
@@ -213,6 +239,22 @@ mod tests {
         ui.set_recording(false);
         // the dialog is free again once the result is in
         ui.invoke_browse_folder();
-        wait_for_opens(2);
+        wait_for(&OPENS, 2);
+    }
+
+    #[test]
+    fn browse_works_again_after_a_dialog_could_not_start() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        ui.set_out_dir("D:/clips".into());
+        let refuse: dialogs::Spawner = |_job| Err("no threads left".to_string());
+        wire_browse(&ui, recovery_opener, refuse);
+        ui.invoke_browse_folder();
+        assert!(!DIALOG_OPEN.with(Cell::get), "a dialog that never started left Browse locked");
+        assert_eq!(ui.get_status().to_string(), "Could not open the folder dialog: no threads left");
+        assert_eq!(RECOVERY_OPENS.load(Ordering::SeqCst), 0);
+        wire_browse(&ui, recovery_opener, dialogs::spawn_thread);
+        ui.invoke_browse_folder();
+        wait_for(&RECOVERY_OPENS, 1);
     }
 }
