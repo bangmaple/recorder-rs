@@ -3,6 +3,7 @@
 use crate::settings::AudioSource;
 use serde::{Deserialize, Serialize};
 
+pub mod activity;
 pub mod names;
 pub mod policy;
 

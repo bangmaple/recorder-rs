@@ -16,7 +16,7 @@ fn not_found() -> String {
 
 /// Characters that render as nothing or reorder text (bidi, zero-width, fillers, variation selectors, Unicode tags),
 /// which could hide instructions in a name handed to an agent.
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     c.is_control()
         || matches!(c,
             '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
