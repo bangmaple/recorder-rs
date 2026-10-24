@@ -68,3 +68,13 @@ fn preview_latency_median_under_400ms() {
     assert!(median.as_millis() < 400, "median {median:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn seek_beyond_clip_end_is_an_error() {
+    let dir = scratch("past_end");
+    let src = make_4k(&dir);
+    let e = load_frame(&src, 100.0, 960).err().unwrap_or_else(|| panic!("expected an error for -ss past the end"));
+    assert!(e.contains("no frame at"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

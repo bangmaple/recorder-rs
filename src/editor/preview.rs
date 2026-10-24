@@ -1,9 +1,11 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use super::adjust::{filter_chain, Adjustments};
 use super::cmd;
+use crate::engine::ffmpeg::assign_to_kill_on_close_job;
 
 /// A decoded, downscaled still of one source frame; `render` filters it without touching the source again.
 #[derive(Clone, Debug)]
@@ -14,46 +16,71 @@ pub struct FrameCache {
     pub time_s: f64,
 }
 
+/// Longest a preview ffmpeg may run before it is killed and the call fails with `preview timed out`.
+pub const PREVIEW_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Runs ffmpeg with `args`, feeding `stdin` (if any) from a thread. Returns stdout bytes, or the first stderr line on failure.
 fn run_ffmpeg(args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
-    let mut child = cmd::command("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error"])
+    let all: Vec<&str> = ["-hide_banner", "-loglevel", "error"].into_iter().chain(args.iter().copied()).collect();
+    run_program("ffmpeg", &all, stdin, PREVIEW_TIMEOUT)
+}
+
+/// Runs `program` with `args`; kills it and returns `preview timed out` once `timeout` has passed.
+fn run_program(program: &str, args: &[&str], stdin: Option<&[u8]>, timeout: Duration) -> Result<Vec<u8>, String> {
+    let mut child = cmd::command(program)
         .args(args)
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => "ffmpeg not found on PATH".to_string(),
-            _ => format!("cannot start ffmpeg: {e}"),
+            std::io::ErrorKind::NotFound => format!("{program} not found on PATH"),
+            _ => format!("cannot start {program}: {e}"),
         })?;
+    assign_to_kill_on_close_job(&child);
     let (stdout, stderr, stdin_pipe) = (child.stdout.take(), child.stderr.take(), child.stdin.take());
-    let mut out = Vec::new();
-    let err = std::thread::scope(|s| {
+    let (out, err, status) = std::thread::scope(|s| {
         if let (Some(mut pipe), Some(data)) = (stdin_pipe, stdin) {
-            // A write error means ffmpeg closed stdin early; its exit status and stderr report why.
+            // A write error means the child closed stdin early (or was killed); its exit status and stderr report why.
             s.spawn(move || {
                 let _ = pipe.write_all(data);
             });
         }
-        let err_thread = stderr.map(|mut p| {
-            s.spawn(move || {
-                let mut buf = Vec::new();
-                let _ = p.read_to_end(&mut buf);
-                buf
+        let drain = |p: Option<Box<dyn Read + Send>>| {
+            p.map(|mut p| {
+                s.spawn(move || {
+                    let mut buf = Vec::new();
+                    let _ = p.read_to_end(&mut buf);
+                    buf
+                })
             })
-        });
-        if let Some(mut p) = stdout {
-            let _ = p.read_to_end(&mut out);
-        }
-        err_thread.and_then(|h| h.join().ok()).unwrap_or_default()
+        };
+        let out_t = drain(stdout.map(|p| Box::new(p) as Box<dyn Read + Send>));
+        let err_t = drain(stderr.map(|p| Box::new(p) as Box<dyn Read + Send>));
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Ok(st),
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+                other => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(match other {
+                        Err(e) => format!("{program} wait failed: {e}"),
+                        _ => "preview timed out".to_string(),
+                    });
+                }
+            }
+        };
+        let join = |t: Option<std::thread::ScopedJoinHandle<'_, Vec<u8>>>| t.and_then(|h| h.join().ok()).unwrap_or_default();
+        (join(out_t), join(err_t), status)
     });
-    let status = child.wait().map_err(|e| format!("ffmpeg wait failed: {e}"))?;
+    let status = status?;
     if status.success() {
         return Ok(out);
     }
     let text = String::from_utf8_lossy(&err);
-    Err(text.lines().next().map_or_else(|| format!("ffmpeg exited with {status}"), str::to_string))
+    Err(text.lines().next().map_or_else(|| format!("{program} exited with {status}"), str::to_string))
 }
 
 /// Decodes the frame at `time_s` of `source`, scaled to `width` px wide, as PNG.
@@ -100,6 +127,36 @@ pub fn mean_luma(png: &[u8]) -> Result<f64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command that runs far longer than the test timeout, without needing ffmpeg.
+    fn long_running() -> (&'static str, Vec<&'static str>) {
+        if cfg!(windows) {
+            ("ping", vec!["-n", "30", "127.0.0.1"])
+        } else {
+            ("sleep", vec!["30"])
+        }
+    }
+
+    #[test]
+    fn deadline_kills_a_stuck_child() {
+        let (prog, args) = long_running();
+        let t = Instant::now();
+        let r = run_program(prog, &args, None, Duration::from_millis(300));
+        assert_eq!(r, Err("preview timed out".to_string()));
+        assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn finished_child_beats_the_deadline() {
+        let (prog, args) = if cfg!(windows) { ("cmd", vec!["/C", "echo hi"]) } else { ("echo", vec!["hi"]) };
+        let out = run_program(prog, &args, None, PREVIEW_TIMEOUT).unwrap_or_default();
+        assert!(String::from_utf8_lossy(&out).starts_with("hi"), "{out:?}");
+    }
+
+    #[test]
+    fn default_timeout_is_30_seconds() {
+        assert_eq!(PREVIEW_TIMEOUT, Duration::from_secs(30));
+    }
 
     #[test]
     fn neutral_render_returns_cache_without_spawning() {
