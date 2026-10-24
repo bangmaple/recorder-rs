@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub mod activity;
 pub mod names;
 pub mod policy;
+pub mod wire;
 
 pub const NOT_RUNNING: &str = "Recorder app is not running; ask the user to open it";
 pub const DENIED: &str = "The user denied the request";
@@ -56,7 +57,7 @@ pub struct ExportArgs {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-#[serde(tag = "op", content = "args", rename_all = "snake_case")]
+#[serde(tag = "op", content = "args", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Status,
     ListRecordings { limit: Option<u32> },
