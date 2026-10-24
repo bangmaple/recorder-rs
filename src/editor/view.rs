@@ -53,9 +53,16 @@ pub fn step_playhead(s: &mut Session, delta_s: f64) {
     s.set_playhead(s.playhead() + delta_s);
 }
 
-/// One edge of part `i` to the point `f` (0..1) of the selected clip (a trim-handle drag).
+/// One edge of part `i` to the point `f` (0..1) of the selected clip (a trim-handle drag). The playhead follows the
+/// edge: the handles belong to the part under the playhead, so they would vanish once the edge passed it.
 pub fn trim_to_fraction(s: &mut Session, i: usize, start_handle: bool, f: f32) {
-    s.trim_segment(i, start_handle, f64::from(f) * s.selected_duration_s());
+    let d = s.selected_duration_s();
+    s.trim_segment(i, start_handle, f64::from(f) * d);
+    if f.is_finite() {
+        if let Some(&(a, b)) = s.segments_view().get(i) {
+            s.set_playhead(if start_handle { a } else { b } * d);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -166,6 +173,39 @@ mod tests {
         assert_eq!(s.playhead(), 10.0);
         step_playhead(&mut s, f64::NAN);
         assert_eq!(s.playhead(), 10.0);
+    }
+
+    #[test]
+    fn the_playhead_follows_a_dragged_edge_so_the_handles_stay_on_the_part() {
+        // start handle dragged right in steps, playhead starting at 0
+        let mut s = sess();
+        for f in [0.1, 0.3, 0.6, 0.85] {
+            trim_to_fraction(&mut s, 0, true, f);
+            let v = view(&s);
+            assert_eq!(v.segments[0].0, f, "the part keeps shrinking");
+            assert_eq!(v.playhead_seg, Some(0), "handles stay on the part at {f}");
+            assert!((v.playhead - f).abs() < 1e-6);
+        }
+        // end handle dragged left in steps, playhead starting at the end
+        let mut s = sess();
+        s.set_playhead(10.0);
+        assert_eq!(view(&s).playhead_seg, Some(0));
+        for f in [0.9, 0.6, 0.3] {
+            trim_to_fraction(&mut s, 0, false, f);
+            let v = view(&s);
+            assert_eq!(v.segments[0].1, f);
+            assert_eq!(v.playhead_seg, Some(0), "handles stay on the part at {f}");
+        }
+        // the clamp is followed too: the edge stops at the neighbour and so does the playhead
+        let mut s = sess();
+        s.set_playhead(4.0);
+        assert_eq!(s.split_at_playhead(), Ok(()));
+        trim_to_fraction(&mut s, 1, true, 0.1);
+        assert_eq!(view(&s).playhead, 0.4);
+        // a non-finite fraction moves nothing
+        s.set_playhead(7.0);
+        trim_to_fraction(&mut s, 1, true, f32::NAN);
+        assert_eq!(s.playhead(), 7.0);
     }
 
     #[test]

@@ -249,6 +249,20 @@ impl Session {
         self.clips.iter().map(|c| c.segs.iter().map(|(s, e)| e - s).sum::<f64>()).sum()
     }
 
+    /// Whether the session holds work that opening another file would throw away: more than one clip, a clip cut or
+    /// trimmed, adjustments, or an output draft that is not its default (the values `open` starts with).
+    pub fn is_dirty(&self) -> bool {
+        self.clips.len() > 1
+            || self.clips.iter().any(|c| c.segs != [(0.0, c.info.duration_s)])
+            || self.adjust != Adjustments::default()
+            || self.fps.is_some()
+            || self.smooth_fps
+            || self.scale_height.is_some()
+            || self.codec != Codec::Hevc
+            || self.quality != Quality::Balanced
+            || self.subtitles_after_export.is_some()
+    }
+
     pub fn to_project(&self) -> Result<EditProject, String> {
         let clips = self
             .clips
@@ -453,6 +467,52 @@ mod tests {
         assert_eq!(s.remove_segment(0), Ok(()));
         s.undo_cuts();
         assert_eq!(segs(&s), vec![(0.0, 10.0)]);
+    }
+
+    #[test]
+    fn is_dirty_matrix() {
+        assert!(!sess().is_dirty(), "a fresh session has nothing to lose");
+        // each edit that makes work worth keeping
+        let cases: Vec<(&str, Box<dyn Fn(&mut Session)>)> = vec![
+            ("split", Box::new(|s| {
+                s.set_playhead(4.0);
+                let _ = s.split_at_playhead();
+            })),
+            ("trim", Box::new(|s| s.trim_segment(0, true, 1.0))),
+            ("second clip", Box::new(|s| add(s, "b.mp4", 3.0))),
+            ("adjustment", Box::new(|s| s.adjust.brightness = 10)),
+            ("fps", Box::new(|s| s.fps = Some(30))),
+            ("smooth", Box::new(|s| s.smooth_fps = true)),
+            ("scale", Box::new(|s| s.scale_height = Some(720))),
+            ("codec", Box::new(|s| s.codec = Codec::H264)),
+            ("quality", Box::new(|s| s.quality = Quality::High)),
+            ("subtitles", Box::new(|s| s.subtitles_after_export = Some(SubtitleChoice::Embed))),
+        ];
+        for (name, change) in &cases {
+            let mut s = sess();
+            change(&mut s);
+            assert!(s.is_dirty(), "{name} must make the session dirty");
+        }
+        // what leaves it clean
+        let mut s = sess();
+        s.set_playhead(4.0);
+        assert!(!s.is_dirty(), "moving the playhead is not work");
+        let _ = s.split_at_playhead();
+        assert!(s.is_dirty());
+        s.undo_cuts();
+        assert!(!s.is_dirty(), "undo cuts restores the clean state");
+        s.trim_segment(0, false, 5.0);
+        assert!(s.is_dirty());
+        s.trim_segment(0, false, 10.0);
+        assert!(!s.is_dirty(), "a trim put back to the whole clip");
+        let mut s = four(2);
+        assert!(s.is_dirty(), "several clips");
+        assert_eq!(s.remove_clip(0), Ok(()));
+        assert_eq!(s.remove_clip(0), Ok(()));
+        assert_eq!(s.remove_clip(0), Ok(()));
+        assert!(!s.is_dirty(), "back to one whole clip");
+        s.select(0);
+        assert!(!s.is_dirty());
     }
 
     #[test]
