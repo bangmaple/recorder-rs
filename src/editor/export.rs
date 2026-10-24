@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use super::cmd::command;
 use super::project::{build_export_args, export_kind, total_duration_s, validate, EditProject, ExportKind};
+use crate::engine::ffmpeg::assign_to_kill_on_close_job;
 use crate::engine::ffmpeg_args::{encoder_name, Encoder};
 use crate::settings::Codec;
 
@@ -62,6 +63,7 @@ pub fn run_export(
                 format!("failed to start ffmpeg: {e}")
             }
         })?;
+    assign_to_kill_on_close_job(&child);
 
     let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(5)));
     let stderr_thread = child.stderr.take().map(|e| {
@@ -109,8 +111,9 @@ pub fn run_export(
         if cancel.load(Ordering::SeqCst) {
             let _ = child.kill();
             let _ = child.wait();
+            // Readers are not joined: the child is dead so they end on their own, and on Windows a pipe handle
+            // inherited by a grandchild can delay EOF.
             drop(rx);
-            join_readers(stdout_thread, stderr_thread);
             let _ = std::fs::remove_file(out);
             return Err("export cancelled".into());
         }
@@ -160,6 +163,7 @@ fn encoder_works(codec: Codec, enc: Encoder) -> bool {
     else {
         return false;
     };
+    assign_to_kill_on_close_job(&child);
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {
         match child.try_wait() {

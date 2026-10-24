@@ -51,6 +51,15 @@ fn kill_on_close_job() -> Option<&'static Job> {
     .as_ref()
 }
 
+/// Puts `child` in the process-wide kill-on-close job, so it dies with us even if we are killed.
+/// Call right after `spawn()`; also used by the editor for its ffmpeg and curl children.
+pub(crate) fn assign_to_kill_on_close_job(child: &Child) {
+    // shortcut: best effort; if the job cannot be set up the child still runs, only crash-orphan protection is lost.
+    if let Some(job) = kill_on_close_job() {
+        let _ = unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) };
+    }
+}
+
 fn spawn_err(e: std::io::Error) -> String {
     if e.kind() == ErrorKind::NotFound {
         NOT_FOUND.into()
@@ -142,10 +151,7 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
         .spawn()
         .map_err(spawn_err)?;
 
-    // shortcut: best effort; if the job cannot be set up the recording still runs, only crash-orphan protection is lost.
-    if let Some(job) = kill_on_close_job() {
-        let _ = unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) };
-    }
+    assign_to_kill_on_close_job(&child);
 
     let stdin = Arc::new(Mutex::new(child.stdin.take()));
     let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(5)));

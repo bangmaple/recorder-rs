@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::cmd::command;
 use super::project::escape_filter_path;
+use crate::engine::ffmpeg::assign_to_kill_on_close_job;
 
 const CANCEL_POLL: Duration = Duration::from_millis(100);
 const MODEL_URL_BASE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
@@ -85,6 +86,7 @@ fn run_polled(mut cmd: Command, name: &str, cancel: &AtomicBool) -> Result<Outco
             format!("failed to start {name}: {e}")
         }
     })?;
+    assign_to_kill_on_close_job(&child);
     let stderr = child.stderr.take().map(|mut e| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();

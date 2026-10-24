@@ -2,6 +2,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use recorder::editor::adjust::Adjustments;
 use recorder::editor::export::{export, run_export};
@@ -107,5 +108,48 @@ fn failed_export_deletes_partial() {
     let e = r.err().unwrap_or_else(|| panic!("expected failure"));
     assert!(e.contains("nosuchfilter"), "{e}");
     assert!(!out.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Re-invoked by `hard_killed_parent_leaves_no_ffmpeg` as the doomed parent; does nothing when run on its own.
+#[test]
+#[ignore = "helper for hard_killed_parent_leaves_no_ffmpeg"]
+fn orphan_helper_runs_long_export() {
+    let Some(out) = std::env::var_os("EDITOR_ORPHAN_OUT").map(PathBuf::from) else {
+        return;
+    };
+    let args = s(&["-n", "-hide_banner", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=60", "-c:v", "libx264", "-preset", "veryslow"])
+        .into_iter()
+        .chain([out.to_string_lossy().into_owned()])
+        .collect();
+    let _ = run_export(args, 60.0, &out, &mut |_| {}, &AtomicBool::new(false));
+}
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn hard_killed_parent_leaves_no_ffmpeg() {
+    let dir = scratch("orphan");
+    let name = format!("orphan_{}.mp4", std::process::id());
+    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("current_exe: {e}"));
+    let mut parent = Command::new(exe)
+        .args(["orphan_helper_runs_long_export", "--exact", "--ignored", "--nocapture"])
+        .env("EDITOR_ORPHAN_OUT", dir.join(&name))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot start helper: {e}"));
+    let started = Instant::now();
+    while !ffmpeg_running_with(&name) {
+        assert!(started.elapsed() < Duration::from_secs(30), "helper never started ffmpeg");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // TerminateProcess: no destructors, no cancel path; only the kill-on-close job can stop the child now.
+    assert!(parent.kill().is_ok(), "cannot kill helper");
+    let _ = parent.wait();
+    let killed = Instant::now();
+    while ffmpeg_running_with(&name) {
+        assert!(killed.elapsed() < Duration::from_secs(3), "ffmpeg survived its parent for 3 s");
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
