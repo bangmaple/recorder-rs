@@ -17,6 +17,8 @@ pub const RATE: &str = "Too many requests; wait a second";
 pub const JOB_BUSY: &str = "Another agent job is running";
 pub const BUSY: &str = "Busy: recording, starting/stopping or exporting";
 pub const BAD_NAME: &str = "invalid name";
+pub const BAD_MAX_SECONDS: &str = "max_seconds must be 1 to 14400";
+pub const MAX_SECONDS: u32 = 14_400;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]

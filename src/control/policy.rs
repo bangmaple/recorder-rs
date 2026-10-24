@@ -1,6 +1,6 @@
 //! Pure request policy: who may do what in which GUI state. No I/O, no clock reads.
 
-use super::{Request, BUSY, JOB_BUSY, NOT_AGENTS};
+use super::{Request, BAD_MAX_SECONDS, BUSY, JOB_BUSY, MAX_SECONDS, NOT_AGENTS};
 use std::time::{Duration, Instant};
 
 pub const NEEDS_CONFIRM: &str = "confirm must be true";
@@ -67,6 +67,10 @@ pub fn decide(req: &Request, s: &GuiState) -> Decision {
         | Request::ListRecordings { .. }
         | Request::GetRecordingInfo { .. }
         | Request::JobStatus { .. } => Decision::Run,
+        // The pipe is the trust boundary: the client's schema check is not enough.
+        Request::StartRecording { max_seconds: Some(n), .. } if *n == 0 || *n > MAX_SECONDS => {
+            Decision::Refuse(BAD_MAX_SECONDS)
+        }
         Request::StartRecording { .. } if locked => Decision::Refuse(BUSY),
         Request::StartRecording { .. } => Decision::AskConsent,
         Request::StopRecording if s.busy => Decision::Refuse(BUSY),
@@ -221,6 +225,18 @@ mod tests {
             Decision::AskConsent
         );
         assert_eq!(decide(&start(), &idle()), Decision::AskConsent);
+    }
+
+    #[test]
+    fn max_seconds_bounds() {
+        let with = |m| Request::StartRecording { audio: None, max_seconds: m };
+        for m in [None, Some(1), Some(MAX_SECONDS)] {
+            assert_eq!(decide(&with(m), &idle()), Decision::AskConsent, "{m:?}");
+        }
+        for m in [Some(0), Some(MAX_SECONDS + 1), Some(u32::MAX)] {
+            assert_eq!(decide(&with(m), &idle()), Decision::Refuse(BAD_MAX_SECONDS), "{m:?}");
+        }
+        assert_eq!(MAX_SECONDS, 14_400);
     }
 
     #[test]
