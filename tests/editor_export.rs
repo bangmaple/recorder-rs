@@ -319,7 +319,7 @@ fn copy_embed_adds_one_subtitle_track_and_leaves_the_sources_own_alone() {
     assert!(ok, "ffmpeg failed generating the source with its own subtitle track");
     assert_eq!(subtitle_streams(&src).len(), 1);
 
-    let p = with_embed(project_for(&src, vec![(1.0, 3.0)], Adjustments::default()), &srt);
+    let p = with_embed(project_for(&src, vec![], Adjustments::default()), &srt);
     assert_eq!(recorder::editor::project::export_kind(&p), recorder::editor::project::ExportKind::Copy);
     let out = export(&p, &mut |_| {}, &AtomicBool::new(false)).unwrap_or_else(|e| panic!("export: {e}"));
     let subs = subtitle_streams(&out);

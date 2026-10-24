@@ -64,6 +64,10 @@ pub fn validate(p: &EditProject) -> Result<(), String> {
     if p.output.smooth_fps && p.output.fps.is_none() {
         return Err("smooth fps needs a target fps".into());
     }
+    // An SRT is made from the finished (cut) file, so its times only fit an export that is not cut or joined again.
+    if p.output.subtitles != SubtitleMode::None && (p.clips.len() > 1 || p.clips.iter().any(|c| !c.segments.is_empty())) {
+        return Err("subtitles apply finished export — export first, then add them".into());
+    }
     if let SubtitleMode::Embed { language, .. } = &p.output.subtitles {
         if language.len() != 3 || !language.bytes().all(|b| b.is_ascii_alphabetic()) {
             return Err(format!("subtitle language {language:?} must be a 3-letter code such as eng"));
@@ -564,14 +568,34 @@ mod tests {
     }
 
     #[test]
-    fn embed_index_follows_all_clips() {
-        let mut p = project(vec![
-            clip("a.mp4", 1920, 1080, 60.0, 10.0, true, &[]),
-            clip("b.mp4", 1920, 1080, 60.0, 10.0, true, &[]),
-        ]);
+    fn subtitles_need_one_whole_clip() {
+        const MSG: &str = "subtitles apply finished export \u{2014} export first, then add them";
+        let two = || {
+            project(vec![
+                clip("a.mp4", 1920, 1080, 60.0, 10.0, true, &[]),
+                clip("b.mp4", 1920, 1080, 60.0, 10.0, true, &[]),
+            ])
+        };
+        let mut p = one(&[(1.0, 2.0)]);
         p.output.subtitles = SubtitleMode::embed("s.srt");
-        let a = args(&p);
-        assert!(has_pair(&a, "-map", "2:0"), "{a:?}");
+        assert_eq!(validate(&p), Err(MSG.to_string()));
+        p.output.subtitles = SubtitleMode::Burn("s.srt".into());
+        assert_eq!(validate(&p), Err(MSG.to_string()));
+        let mut p = two();
+        p.output.subtitles = SubtitleMode::Burn("s.srt".into());
+        assert_eq!(validate(&p), Err(MSG.to_string()));
+        p.output.subtitles = SubtitleMode::embed("s.srt");
+        assert_eq!(validate(&p), Err(MSG.to_string()));
+        // One whole clip is fine, and Embed on it stays a stream copy.
+        let mut p = one(&[]);
+        p.output.subtitles = SubtitleMode::embed("s.srt");
+        assert_eq!(validate(&p), Ok(()));
+        assert_eq!(export_kind(&p), ExportKind::Copy);
+        p.output.subtitles = SubtitleMode::Burn("s.srt".into());
+        assert_eq!(validate(&p), Ok(()));
+        // No subtitles: cuts and joins are unaffected.
+        assert_eq!(validate(&one(&[(1.0, 2.0), (3.0, 4.0)])), Ok(()));
+        assert_eq!(validate(&two()), Ok(()));
     }
 
     #[test]
@@ -756,7 +780,7 @@ mod tests {
                 Ok(i) => i,
                 Err(e) => panic!("probe {src:?}: {e}"),
             };
-            let mut proj = project(vec![Clip { path: src.clone(), info, segments: vec![(0.0, 1.0)] }]);
+            let mut proj = project(vec![Clip { path: src.clone(), info, segments: vec![] }]);
             proj.output.subtitles = SubtitleMode::Burn(srt);
             assert_eq!(validate(&proj), Ok(()));
             let out = dir.join("out.mp4");
