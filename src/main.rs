@@ -17,7 +17,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let _videos_timer = ui::videos::wire(&ui);
 
     // a settings file that could not be read is the first thing the user must see
-    ui::set_status(&ui, load_report.unwrap_or_else(|| "Ready — F12 to record".to_string()));
+    // (and so is an exit-save that failed last time)
+    ui::set_status(&ui, ui::startup_status(load_report, ui::take_exit_save_failure(&ui::app_dir())));
 
     ui.run()?;
     ui::settings::save_at_exit(&ui);

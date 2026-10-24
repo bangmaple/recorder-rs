@@ -103,13 +103,18 @@ pub fn details_badges(i: &MediaInfo) -> Vec<String> {
     v
 }
 
+/// Runs a probe; a panic counts as a failed probe (no badges), so the caller still gets its completion and frees its slot.
+pub fn guard_probe<T>(probe: impl FnOnce() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(probe)).unwrap_or(None)
+}
+
 /// Probes `path` on a worker thread and calls `done(path, badges)` there; `None` when the probe failed (no badges shown).
 /// False when the thread could not start (`done` never runs).
 pub fn probe_badges_async(path: PathBuf, done: impl FnOnce(PathBuf, Option<Vec<String>>) + Send + 'static) -> bool {
     std::thread::Builder::new()
         .name("probe".into())
         .spawn(move || {
-            let badges = probe(&path).ok().map(|i| details_badges(&i));
+            let badges = guard_probe(|| probe(&path).ok().map(|i| details_badges(&i)));
             done(path, badges);
         })
         .is_ok()
@@ -122,6 +127,13 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant, SystemTime};
+
+    #[test]
+    fn guard_probe_turns_a_panic_into_no_badges_and_passes_results_through() {
+        assert_eq!(guard_probe::<Vec<String>>(|| panic!("ffprobe blew up")), None);
+        assert_eq!(guard_probe(|| Some(vec!["a".to_string()])), Some(vec!["a".to_string()]));
+        assert_eq!(guard_probe::<Vec<String>>(|| None), None);
+    }
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 

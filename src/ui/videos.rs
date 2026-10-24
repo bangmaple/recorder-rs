@@ -1,7 +1,7 @@
 //! Videos page glue: the listed entries, rescans, selection + details probe, delete, play / open folder.
 
 use super::settings::{effective_dir, pick};
-use super::set_status;
+use super::{set_status, status_generation, status_unchanged_since};
 use crate::{App, VideoRow};
 use recorder::settings::ensure_output_dir;
 use recorder::videos::{self, SortBy, VideoEntry};
@@ -25,10 +25,17 @@ fn shell_open(path: &std::path::Path) -> Result<(), usize> {
     if r.0 as usize > 32 { Ok(()) } else { Err(r.0 as usize) }
 }
 
+/// How long the shell worker stays alive (COM initialised) after a successful ShellExecute: the verb handler may
+/// run asynchronously on this thread and is cut off by CoUninitialize.
+const SHELL_LINGER: Duration = Duration::from_secs(2);
+
 /// `shell_open` for a worker thread: ShellExecute wants COM initialised on the calling thread.
 pub fn shell_open_worker(path: &std::path::Path) -> Result<(), usize> {
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
     let r = shell_open(path);
+    if com && r.is_ok() {
+        std::thread::sleep(SHELL_LINGER); // on the worker, never the UI thread
+    }
     if com {
         unsafe { CoUninitialize() };
     }
@@ -39,9 +46,15 @@ pub fn shell_open_worker(path: &std::path::Path) -> Result<(), usize> {
 /// `Err(message)` goes to the status line.
 pub fn shell_off_ui(ui: &App, work: impl FnOnce() -> Result<(), String> + Send + 'static) {
     let weak = ui.as_weak();
+    let requested_at = status_generation();
     let started = run_off_thread("shell", work, move |res| {
         if let Err(e) = res {
-            let _ = weak.upgrade_in_event_loop(move |ui| set_status(&ui, e));
+            // a newer status (another action, a recording) is not overwritten by this late error
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if status_unchanged_since(requested_at) {
+                    set_status(&ui, e);
+                }
+            });
         }
     });
     if !started {
@@ -362,4 +375,14 @@ pub fn wire(ui: &App) -> Timer {
         });
     }
     videos_timer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_worker_lingers_at_least_two_seconds_before_com_teardown() {
+        assert!(SHELL_LINGER >= Duration::from_secs(2));
+    }
 }

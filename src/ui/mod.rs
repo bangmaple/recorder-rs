@@ -1,5 +1,6 @@
 //! UI glue for the generated `App`: each module owns one page's state and callbacks; `main.rs` only wires them.
 
+mod errlog;
 pub mod record;
 pub mod settings;
 pub mod videos;
@@ -7,9 +8,31 @@ pub mod videos;
 use crate::App;
 use recorder::engine::CREATE_NO_WINDOW;
 use slint::{ComponentHandle, SharedString};
+use std::cell::Cell;
 use std::os::windows::process::CommandExt;
 
+pub use errlog::{app_dir, record_exit_save_failure, startup_status, take_exit_save_failure};
+
+thread_local! {
+    /// Bumped by every status change (UI thread), so a late async result can tell its request is stale.
+    static STATUS_GEN: Cell<u64> = const { Cell::new(0) };
+}
+
+fn bump_status_generation() {
+    STATUS_GEN.with(|g| g.set(g.get() + 1));
+}
+
+pub fn status_generation() -> u64 {
+    STATUS_GEN.with(Cell::get)
+}
+
+/// True when no status was set since `generation` was read.
+pub fn status_unchanged_since(generation: u64) -> bool {
+    status_generation() == generation
+}
+
 pub fn set_status(ui: &App, s: impl Into<SharedString>) {
+    bump_status_generation();
     ui.set_status(s.into());
 }
 

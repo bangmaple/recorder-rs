@@ -98,6 +98,7 @@ pub fn wire(ui: &App, display: Option<(u32, u32)>) {
 pub fn save_at_exit(ui: &App) {
     if let Err(e) = persist_settings(ui) {
         eprintln!("{e}");
+        super::record_exit_save_failure(&super::app_dir(), &e);
     }
 }
 
