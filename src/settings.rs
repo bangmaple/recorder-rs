@@ -73,15 +73,18 @@ impl Settings {
                 .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        // Write beside the target, then rename over it: a crash mid-write leaves the old file intact.
+        // Write beside the target (name unique per process, so two instances cannot clobber each other's
+        // temp file), flush it to disk, then rename over the target: a crash mid-write leaves the old file intact.
         let mut tmp = path.as_os_str().to_owned();
-        tmp.push(".tmp");
+        tmp.push(format!(".{}.tmp", std::process::id()));
         let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, json).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("cannot write {}: {e}", path.display())
-        })
+        let res = write_synced(&tmp, json.as_bytes())
+            .map_err(|e| format!("cannot write {}: {e}", tmp.display()))
+            .and_then(|_| std::fs::rename(&tmp, path).map_err(|e| format!("cannot write {}: {e}", path.display())));
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp); // no partial or orphaned temp file after a failure
+        }
+        res
     }
 
     pub fn default_path() -> PathBuf {
@@ -91,6 +94,13 @@ impl Settings {
             .join("recorder-rs")
             .join("settings.json")
     }
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
 }
 
 pub fn file_name(t: SystemTime) -> String {
@@ -137,7 +147,7 @@ mod tests {
     fn save_is_atomic_and_overwrites() {
         let dir = temp_dir("atomic");
         let path = dir.join("settings.json");
-        let tmp = dir.join("settings.json.tmp");
+        let tmp = dir.join(format!("settings.json.{}.tmp", std::process::id()));
         let mut s = Settings { fps: 30, ..Settings::default() };
         s.save(&path).unwrap();
         // a stale temp file from an earlier crash must not break the next save
@@ -146,6 +156,53 @@ mod tests {
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         assert!(!tmp.exists(), "temp file left behind");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_sequential_saves_keep_the_last_and_leave_no_temp_files() {
+        let dir = temp_dir("sequential");
+        let path = dir.join("settings.json");
+        let a = Settings { fps: 30, codec: Codec::H264, ..Settings::default() };
+        let b = Settings { fps: 60, auto_play: false, ..Settings::default() };
+        a.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), a);
+        b.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), b);
+        let names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["settings.json"], "temp file left behind");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn temp_name_is_per_process_and_another_instances_temp_file_is_untouched() {
+        let dir = temp_dir("pidtmp");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        // what a second running instance would be writing right now (the old fixed name, or another pid)
+        let others = [dir.join("settings.json.tmp"), dir.join(format!("settings.json.{}.tmp", std::process::id().wrapping_add(1)))];
+        for o in &others {
+            std::fs::write(o, "other instance, half written").unwrap();
+        }
+        Settings::default().save(&path).unwrap();
+        for o in &others {
+            assert_eq!(std::fs::read_to_string(o).unwrap(), "other instance, half written", "{} was clobbered", o.display());
+        }
+        assert_eq!(Settings::load(&path), Settings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_save_removes_its_temp_file_and_reports_the_error() {
+        let dir = temp_dir("failsave");
+        // the target is a directory: the temp file is written, the rename over it fails
+        let path = dir.join("settings.json");
+        std::fs::create_dir_all(&path).unwrap();
+        let err = Settings::default().save(&path).unwrap_err();
+        assert!(err.contains("settings.json"), "{err}");
+        let tmp = dir.join(format!("settings.json.{}.tmp", std::process::id()));
+        assert!(!tmp.exists(), "temp file left after a failed rename");
+        assert!(path.is_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
