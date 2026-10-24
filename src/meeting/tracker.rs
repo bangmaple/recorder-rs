@@ -24,6 +24,7 @@ impl Tracker {
         if let Some(active) = &self.active {
             if seen.as_ref().is_some_and(|s| s.app == active.app) {
                 self.last_seen = Some(now);
+                self.active = seen;
                 return None;
             }
             if now.duration_since(self.last_seen.unwrap_or(now)) > END_AFTER {
@@ -176,6 +177,16 @@ mod tests {
         let mut t = Tracker::new();
         t.dismiss();
         started(&mut t, t0, MeetingApp::Zoom);
+    }
+
+    #[test]
+    fn restart_within_window_updates_pid_and_window_without_event() {
+        let t0 = Instant::now();
+        let mut t = Tracker::new();
+        started(&mut t, t0, MeetingApp::Zoom);
+        let new = Meeting { app: MeetingApp::Zoom, pid: 99, hwnd: Some(7) };
+        assert_eq!(t.poll(Some(new.clone()), at(t0, 6000)), None);
+        assert_eq!(t.active(), Some(&new));
     }
 
     #[test]
