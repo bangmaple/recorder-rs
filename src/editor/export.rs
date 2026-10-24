@@ -35,6 +35,12 @@ pub fn unique_output_path(source: &Path) -> PathBuf {
 /// exports can never pick, write or delete the same file. The final name is only ever created by renaming the finished
 /// part file onto it, so a killed app leaves a `.part.mp4`, never a broken `_edited.mp4`.
 fn reserve_output(source: &Path) -> Result<(PathBuf, PathBuf), String> {
+    reserve_output_with(source, &mut |_| {})
+}
+
+/// `reserve_output`; `after_taken(part)` runs when `create_new` found `part` already there (a test hook that lets the
+/// previous owner rename the file away at exactly that moment).
+fn reserve_output_with(source: &Path, after_taken: &mut dyn FnMut(&Path)) -> Result<(PathBuf, PathBuf), String> {
     let dir = source.parent().unwrap_or_else(|| Path::new(""));
     let stem = source.file_stem().map_or_else(|| "output".into(), |s| s.to_string_lossy());
     for n in 1u32..10_000 {
@@ -52,10 +58,13 @@ fn reserve_output(source: &Path) -> Result<(PathBuf, PathBuf), String> {
                 }
                 return Ok((fin, part));
             }
-            // PermissionDenied: Windows reports a file that is being deleted this way.
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied) && part.exists() => {
+            // Taken, even if its owner has already renamed it away again: the next name is free or taken, never an error.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                after_taken(&part);
                 continue;
             }
+            // PermissionDenied: Windows reports a file that is being deleted this way.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && part.exists() => continue,
             Err(e) => return Err(format!("cannot create {}: {e}", part.display())),
         }
     }
@@ -84,6 +93,7 @@ pub fn run_export(
 }
 
 /// `run_export` for an `out` the caller has already claimed (the empty `.part.mp4` from `reserve_output`).
+/// This function is the one place that deletes `out`, on every failure path (including ffmpeg failing to start).
 fn run_export_owned(
     mut args: Vec<String>,
     total_duration_s: f64,
@@ -101,6 +111,7 @@ fn run_export_owned(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| {
+            let _ = std::fs::remove_file(out);
             if e.kind() == std::io::ErrorKind::NotFound {
                 NOT_FOUND.to_string()
             } else {
@@ -263,16 +274,34 @@ pub fn export(p: &EditProject, on_progress: &mut dyn FnMut(f64), cancel: &Atomic
     if let Some(a) = args.first_mut().filter(|a| *a == "-n") {
         *a = "-y".into();
     }
-    let run = run_export_owned(args, total_duration_s(p), &part, on_progress, cancel);
-    if let Err(e) = run {
-        let _ = std::fs::remove_file(&part); // also covers failing before ffmpeg started
-        return Err(e);
-    }
-    if let Err(e) = std::fs::rename(&part, &out) {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("cannot move the result to {}: {e}", out.display()));
-    }
+    run_and_publish(&out, &part, || run_export_owned(args, total_duration_s(p), &part, on_progress, cancel))?;
     Ok(out)
+}
+
+/// Runs the export into `part`, then publishes it as `out`.
+/// `run` owns the deletion of `part` on failure; doing it again here could delete another export's reservation that took
+/// the same name in between.
+fn run_and_publish(out: &Path, part: &Path, run: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    run()?;
+    publish(part, out)
+}
+
+/// Gives the finished `part` its final name without ever replacing an existing file (`fs::rename` silently does on
+/// Windows). A hard link fails with `AlreadyExists` atomically; on file systems without hard links (FAT/exFAT, some
+/// shares) it falls back to an existence check and `rename`, which leaves a window of two syscalls in which a file created
+/// under `out` would be replaced. Only the export that holds `part` ever creates `out`, so that needs a foreign process.
+/// On any failure the finished export stays as `part` and the error says so.
+fn publish(part: &Path, out: &Path) -> Result<(), String> {
+    let kept = |why: String| format!("cannot publish {}: {why}; the finished export was kept as {}", out.display(), part.display());
+    match std::fs::hard_link(part, out) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(part);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(kept("a file with that name appeared meanwhile".into())),
+        Err(_) if out.exists() => Err(kept("a file with that name appeared meanwhile".into())),
+        Err(_) => std::fs::rename(part, out).map_err(|e| kept(e.to_string())),
+    }
 }
 
 #[cfg(test)]
@@ -341,6 +370,83 @@ mod tests {
         uniq.dedup();
         assert_eq!(uniq.len(), 16, "{names:?}");
         assert!(names.iter().all(|n| n.exists()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Several threads reserve, publish and delete under one source name, so `create_new` keeps losing to a name whose
+    /// owner renames the part file away a moment later. That must mean "try the next name", never an error.
+    #[test]
+    fn reservation_stress_never_errors_and_never_shares_a_name() {
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+        let d = temp_dir("reserve_stress");
+        let src = d.join("a.mp4");
+        let held = Mutex::new(HashSet::new());
+        std::thread::scope(|s| {
+            for _ in 0..16 {
+                s.spawn(|| {
+                    for _ in 0..50 {
+                        let (fin, part) = reserve_output(&src).unwrap_or_else(|e| panic!("reservation failed: {e}"));
+                        assert!(held.lock().map(|mut h| h.insert(fin.clone())).unwrap_or(false), "{fin:?} handed out twice");
+                        if let Ok(mut h) = held.lock() {
+                            h.remove(&fin);
+                        }
+                        assert!(publish(&part, &fin).is_ok());
+                        let _ = std::fs::remove_file(&fin);
+                    }
+                });
+            }
+        });
+        assert!(held.lock().map(|h| h.is_empty()).unwrap_or(false));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_name_whose_owner_renames_it_away_mid_check_is_skipped_not_an_error() {
+        let d = temp_dir("reserve_vanish");
+        let first = d.join("a_edited.part.mp4");
+        assert!(std::fs::write(&first, b"x").is_ok());
+        // The owner publishes (part renamed away) right after our create_new saw it.
+        let got = reserve_output_with(&d.join("a.mp4"), &mut |part| {
+            let _ = std::fs::remove_file(part);
+        });
+        assert_eq!(got.map(|r| r.0), Ok(d.join("a_edited_2.mp4")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_run_does_not_delete_a_reservation_that_took_its_name() {
+        let d = temp_dir("single_owner");
+        let src = d.join("a.mp4");
+        let (out, part) = reserve_output(&src).unwrap_or_default();
+        let mut second = PathBuf::new();
+        let r = run_and_publish(&out, &part, || {
+            // What `run_export_owned` does on failure, then another export takes the freed name right away.
+            let _ = std::fs::remove_file(&part);
+            second = reserve_output(&src).map(|r| r.1).unwrap_or_default();
+            Err("ffmpeg exited with 1".to_string())
+        });
+        assert_eq!(r, Err("ffmpeg exited with 1".to_string()));
+        assert_eq!(second, part, "the freed name is handed out again");
+        assert!(second.exists(), "the failed export deleted the other export's reservation");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn publish_never_replaces_a_file_that_appeared_under_the_final_name() {
+        let d = temp_dir("publish");
+        let (out, part) = reserve_output(&d.join("a.mp4")).unwrap_or_default();
+        assert!(std::fs::write(&part, b"export").is_ok());
+        assert!(std::fs::write(&out, b"someone else").is_ok()); // created after the reservation, before the publish
+        let e = publish(&part, &out).err().unwrap_or_default();
+        assert!(e.contains("appeared meanwhile") && e.contains("kept as"), "{e}");
+        assert_eq!(std::fs::read(&out).unwrap_or_default(), b"someone else");
+        assert_eq!(std::fs::read(&part).unwrap_or_default(), b"export", "the finished export must survive");
+        // Without a clash it publishes and leaves no part file.
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(publish(&part, &out), Ok(()));
+        assert_eq!(std::fs::read(&out).unwrap_or_default(), b"export");
+        assert!(!part.exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 
