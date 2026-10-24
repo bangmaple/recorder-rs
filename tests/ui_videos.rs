@@ -383,6 +383,16 @@ fn videos_snapshot_light_dark() {
 }
 
 #[test]
+fn videos_empty_snapshot_light_dark() {
+    for (light, name) in [(true, "videos-empty-light"), (false, "videos-empty-dark")] {
+        let f = Fixture::new(light);
+        f.ui.set_videos_dir(r"C:\Users\Administrator\Videos".into());
+        f.ui.set_videos(rows(&[]));
+        f.shot().save_png(name);
+    }
+}
+
+#[test]
 #[ignore = "needs ffmpeg and ffprobe on PATH"]
 fn details_badges_from_probe() {
     // Needs ffmpeg + ffprobe on PATH; libx264 only (no hardware encoder).
