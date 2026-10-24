@@ -32,6 +32,11 @@ fn apply_settings(ui: &App, s: &Settings) {
 }
 
 pub fn read_settings(ui: &App) -> Settings {
+    // no UI control owns the MCP keys yet (Task 8): carry the saved values so a save never resets them
+    let (mcp_enabled, mcp_can_stop_user_recordings) = SAVED.with(|s| {
+        let s = s.borrow();
+        (s.mcp_enabled, s.mcp_can_stop_user_recordings)
+    });
     Settings {
         engine: pick(&ENGINES, ui.get_engine_index()),
         audio: pick(&AUDIOS, ui.get_audio_index()),
@@ -40,6 +45,8 @@ pub fn read_settings(ui: &App) -> Settings {
         fps: if ui.get_fps_index() == 0 { 30 } else { 60 },
         output_dir: PathBuf::from(ui.get_out_dir().as_str()),
         after_record: pick(&AFTER_RECORDS, ui.get_after_record_index()),
+        mcp_enabled,
+        mcp_can_stop_user_recordings,
     }
 }
 
@@ -201,6 +208,15 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "the dialog did not open");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn read_settings_keeps_the_saved_mcp_keys() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        SAVED.with(|s| *s.borrow_mut() = Settings { mcp_enabled: true, mcp_can_stop_user_recordings: true, ..Settings::default() });
+        let s = read_settings(&ui);
+        assert!(s.mcp_enabled && s.mcp_can_stop_user_recordings, "a UI-built Settings dropped the MCP keys");
     }
 
     #[test]

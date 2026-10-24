@@ -53,6 +53,8 @@ pub struct Settings {
     pub fps: u32,
     pub output_dir: PathBuf,
     pub after_record: AfterRecord,
+    pub mcp_enabled: bool,
+    pub mcp_can_stop_user_recordings: bool,
 }
 
 impl Default for Settings {
@@ -65,6 +67,8 @@ impl Default for Settings {
             fps: 60,
             output_dir: std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Videos"),
             after_record: AfterRecord::Editor,
+            mcp_enabled: false,
+            mcp_can_stop_user_recordings: false,
         }
     }
 }
@@ -206,9 +210,23 @@ mod tests {
             fps: 30,
             output_dir: PathBuf::from("D:\\Clips"),
             after_record: AfterRecord::Play,
+            mcp_enabled: true,
+            mcp_can_stop_user_recordings: true,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_keys_default_off_and_old_files_load() {
+        let s = Settings::default();
+        assert!(!s.mcp_enabled && !s.mcp_can_stop_user_recordings);
+        let dir = temp_dir("mcpkeys"); std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"fps":30}"#).unwrap();
+        let (s, msg) = Settings::load_with_report(&path);
+        assert_eq!((s.mcp_enabled, s.fps, msg), (false, 30, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
