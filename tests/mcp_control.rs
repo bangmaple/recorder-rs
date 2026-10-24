@@ -36,3 +36,235 @@ fn info_error_does_not_leak_probe_output() {
     let e = names::info(&d, "junk.mp4").unwrap_err();
     assert_eq!(e, "could not read recording info");
 }
+
+mod pipe {
+    use recorder::control::pipe::{call, current_sid, pipe_flags, pipe_name, sddl_for, serve_with, Config, Server};
+    use recorder::control::wire::Envelope;
+    use recorder::control::{Reply, Request, Response, Status, NOT_RUNNING};
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    static N: AtomicUsize = AtomicUsize::new(0);
+
+    fn name() -> String {
+        format!("{}-test-{}-{}", pipe_name().unwrap(), std::process::id(), N.fetch_add(1, Ordering::SeqCst))
+    }
+    fn cfg() -> Config {
+        Config { frame: Duration::from_millis(300), idle: Duration::from_millis(300) }
+    }
+    fn status() -> Response {
+        Response::Status(Status { gui_running: true, recording: false, elapsed_s: 0, engine: "t".into(), output_path: None, started_by_agent: false })
+    }
+    fn start(name: &str) -> (Server, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let h = Arc::new(move |_| {
+            c.fetch_add(1, Ordering::SeqCst);
+            Ok(status())
+        });
+        (serve_with(name, Arc::new(Mutex::new(TOKEN.into())), h, cfg()).unwrap(), calls)
+    }
+    fn raw(name: &str) -> std::fs::File {
+        std::fs::OpenOptions::new().read(true).write(true).open(name).unwrap()
+    }
+    fn read_all(f: &mut std::fs::File) -> String {
+        let mut s = Vec::new();
+        f.read_to_end(&mut s).ok();
+        String::from_utf8_lossy(&s).into_owned()
+    }
+    fn envelope(token: &str, request: Request) -> String {
+        format!("{}\n", serde_json::to_string(&Envelope { token: token.into(), request }).unwrap())
+    }
+    fn ok_call(name: &str) -> Reply {
+        call(name, TOKEN, &Request::Status, Duration::from_secs(3)).unwrap()
+    }
+
+    #[test]
+    fn round_trip_status() {
+        let n = name();
+        let (s, calls) = start(&n);
+        assert_eq!(ok_call(&n), Ok(status()));
+        assert_eq!(ok_call(&n), Ok(status()));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        s.stop();
+    }
+
+    #[test]
+    fn token_mismatch_is_refused_closed_and_handler_not_called() {
+        let n = name();
+        let (s, calls) = start(&n);
+        assert_eq!(call(&n, &"f".repeat(64), &Request::Status, Duration::from_secs(3)).unwrap(), Err("bad token".to_string()));
+        let mut f = raw(&n);
+        f.write_all(envelope("", Request::Status).as_bytes()).unwrap();
+        assert_eq!(read_all(&mut f), "{\"Err\":\"bad token\"}\n");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        s.stop();
+    }
+
+    #[test]
+    fn garbage_frames_get_one_fixed_reply_and_close() {
+        let n = name();
+        let (s, calls) = start(&n);
+        let bad = [
+            "not json\n".to_string(),
+            "{\"token\":\"secret-leak\",\"request\":{\"op\":\"rm_rf\"}}\n".to_string(),
+            "{\"token\":\"secret-leak\",\"request\":{\"op\":\"status\"},\"x\":1}\n".to_string(),
+            "\n".to_string(),
+            "\u{0}\u{1}\n".to_string(),
+        ];
+        for b in bad {
+            let mut f = raw(&n);
+            f.write_all(b.as_bytes()).unwrap();
+            let r = read_all(&mut f);
+            assert!(r == "{\"Err\":\"bad request\"}\n", "{b:?} -> {r:?}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(ok_call(&n), Ok(status()));
+        s.stop();
+    }
+
+    #[test]
+    fn oversized_frame_closes_connection_and_server_survives() {
+        let n = name();
+        let (s, _) = start(&n);
+        let mut f = raw(&n);
+        f.write_all(&vec![b'x'; 70 * 1024]).unwrap();
+        assert_eq!(read_all(&mut f), "{\"Err\":\"frame too large\"}\n");
+        assert_eq!(ok_call(&n), Ok(status()));
+        s.stop();
+    }
+
+    #[test]
+    fn second_server_on_same_name_fails() {
+        let n = name();
+        let (s, _) = start(&n);
+        let e = serve_with(&n, Arc::new(Mutex::new(TOKEN.into())), Arc::new(|_| Ok(status())), cfg()).err().unwrap();
+        assert!(e.contains("already"), "{e}");
+        assert_eq!(ok_call(&n), Ok(status()));
+        s.stop();
+    }
+
+    #[test]
+    fn call_without_server_says_not_running() {
+        assert_eq!(call(&name(), TOKEN, &Request::Status, Duration::from_secs(1)), Err(NOT_RUNNING.to_string()));
+    }
+
+    #[test]
+    fn stop_unblocks_idle_server_and_frees_the_name() {
+        let n = name();
+        let (s, _) = start(&n);
+        let t = Instant::now();
+        s.stop();
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        let (s2, _) = start(&n);
+        assert_eq!(ok_call(&n), Ok(status()));
+        s2.stop();
+    }
+
+    #[test]
+    fn idle_raw_client_does_not_block_a_real_call_nor_stop() {
+        let n = name();
+        let (s, _) = start(&n);
+        let _idle = raw(&n);
+        let t = Instant::now();
+        assert_eq!(ok_call(&n), Ok(status()));
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        let _idle2 = raw(&n);
+        let t = Instant::now();
+        s.stop();
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn slow_drip_client_is_cut_at_the_frame_deadline() {
+        let n = name();
+        let (s, _) = start(&n);
+        let mut f = raw(&n);
+        let t = Instant::now();
+        while f.write_all(b"x").is_ok() && t.elapsed() < Duration::from_secs(4) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(t.elapsed() < Duration::from_millis(2500), "{:?}", t.elapsed());
+        assert_eq!(ok_call(&n), Ok(status()));
+        s.stop();
+    }
+
+    #[test]
+    fn handler_panic_answers_fixed_error_and_server_survives() {
+        let n = name();
+        let h = Arc::new(|r: Request| if r == Request::Status { panic!("boom-secret") } else { Ok(Response::Opened) });
+        let s = serve_with(&n, Arc::new(Mutex::new(TOKEN.into())), h, cfg()).unwrap();
+        assert_eq!(call(&n, TOKEN, &Request::Status, Duration::from_secs(3)).unwrap(), Err("internal error".to_string()));
+        assert_eq!(call(&n, TOKEN, &Request::StopRecording, Duration::from_secs(3)).unwrap(), Ok(Response::Opened));
+        s.stop();
+    }
+
+    #[test]
+    fn client_disconnect_mid_frame_does_not_hurt() {
+        let n = name();
+        let (s, calls) = start(&n);
+        let mut f = raw(&n);
+        f.write_all(b"{\"token\":\"").unwrap();
+        drop(f);
+        assert_eq!(ok_call(&n), Ok(status()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        s.stop();
+    }
+
+    #[test]
+    fn many_sequential_calls_do_not_leak_handles() {
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+        let count = || {
+            let mut c = 0u32;
+            unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut c).unwrap() };
+            c as i64
+        };
+        let n = name();
+        let (s, _) = start(&n);
+        let _ = ok_call(&n);
+        let before = count();
+        for _ in 0..200 {
+            assert_eq!(ok_call(&n), Ok(status()));
+        }
+        let grew = count() - before;
+        assert!(grew < 40, "handle count grew by {grew}");
+        s.stop();
+    }
+
+    #[test]
+    fn dacl_is_current_user_only_built_from_the_real_sid() {
+        let out = std::process::Command::new("whoami").args(["/user", "/fo", "csv", "/nh"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let sid = text.trim().rsplit(',').next().unwrap().trim_matches('"').to_string();
+        assert!(sid.starts_with("S-1-5-"), "{text}");
+        assert_eq!(current_sid().unwrap(), sid);
+        assert!(pipe_name().unwrap().ends_with(&format!("recorder-rs-{sid}")));
+        let d = sddl_for(&sid);
+        assert_eq!(d, format!("D:P(A;;GA;;;{sid})"));
+        for bad in ["WD", "BU", "AU"] {
+            assert!(!d.contains(bad), "{d}");
+        }
+        assert_eq!(d.matches("(A;").count(), 1);
+    }
+
+    #[test]
+    fn creation_flags_reject_remote_and_only_the_first_instance_is_exclusive() {
+        const DUPLEX: u32 = 3;
+        const FIRST: u32 = 0x0008_0000;
+        const OVERLAPPED: u32 = 0x4000_0000;
+        const REJECT_REMOTE: u32 = 8;
+        let (open1, mode1) = pipe_flags(true);
+        let (open2, mode2) = pipe_flags(false);
+        assert_eq!(open1 & FIRST, FIRST);
+        assert_eq!(open2 & FIRST, 0);
+        for (o, m) in [(open1, mode1), (open2, mode2)] {
+            assert_eq!(o & DUPLEX, DUPLEX);
+            assert_eq!(o & OVERLAPPED, OVERLAPPED);
+            assert_eq!(m & REJECT_REMOTE, REJECT_REMOTE);
+            assert_eq!(m & 0x7, 0);
+        }
+    }
+}

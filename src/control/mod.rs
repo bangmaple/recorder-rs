@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod activity;
 pub mod names;
+pub mod pipe;
 pub mod policy;
 pub mod wire;
 
