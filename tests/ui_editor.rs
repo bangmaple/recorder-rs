@@ -1485,3 +1485,187 @@ fn render_adjust_panel_light_dark() {
         }
     }
 }
+
+// ---- fix round 1 ----
+
+fn section_flag(ui: &App, s: adjust_ui::Section) -> bool {
+    match s {
+        adjust_ui::Section::Light => ui.get_ed_adj_light_reset_enabled(),
+        adjust_ui::Section::Color => ui.get_ed_adj_color_reset_enabled(),
+        adjust_ui::Section::Detail => ui.get_ed_adj_detail_reset_enabled(),
+    }
+}
+
+#[test]
+fn every_reset_target_reaches_the_session_by_its_exact_name() {
+    let r = clip_rig();
+    for (i, (name, _, min, max, _)) in ADJ_FIELDS.iter().enumerate() {
+        let thumb = (30 - min) as f32 / (max - min) as f32; // where the thumb sits at 30
+        // double click on the number
+        r.put(name, 30);
+        r.take_log();
+        r.reveal(i);
+        let p = r.f.ui.invoke_ed_adj_value_at(i as i32);
+        r.double_click(p.x, p.y);
+        assert_eq!((r.take_log(), r.adj(name)), (vec![format!("reset {name}")], 0), "number of {name}");
+        // double click on the slider's thumb: a grab, so no change comes before the reset
+        r.put(name, 30);
+        r.take_log();
+        let (x, y) = r.slider_pos(i, thumb);
+        r.double_click(x + 6.0, y); // on the thumb but off its centre: a jump would change the value
+        assert_eq!((r.take_log(), r.adj(name)), (vec![format!("reset {name}")], 0), "thumb of {name}");
+        // the `0` key on the focused slider
+        r.put(name, 30);
+        r.take_log();
+        r.press("0");
+        assert_eq!((r.take_log(), r.adj(name)), (vec![format!("reset {name}")], 0), "key of {name}");
+    }
+}
+
+#[test]
+fn a_press_on_the_thumb_grabs_it_and_a_press_on_the_track_jumps() {
+    let r = clip_rig();
+    r.put("exposure", 40); // the thumb is at 0.7 of the range
+    r.take_log();
+    // a click on the thumb changes nothing; a double click only resets
+    let (x, y) = r.slider_pos(EXPOSURE, 0.7);
+    let (x, y) = (x + 6.0, y); // on the thumb (8 px radius) but off its centre: a jump would change the value
+    click(&r.f.win, x, y);
+    r.f.shot();
+    assert!(r.take_log().is_empty(), "a click on the thumb moved it");
+    r.double_click(x, y);
+    assert_eq!((r.take_log(), r.adj("exposure")), (vec!["reset exposure".to_string()], 0));
+    // a drag that starts on the thumb moves it
+    r.put("exposure", 40);
+    r.take_log();
+    let (x, y) = r.slider_pos(EXPOSURE, 0.7);
+    let x = x + 6.0;
+    let at = |x: f32| slint::LogicalPosition::new(x, y);
+    r.f.win.dispatch_event(WindowEvent::PointerMoved { position: at(x) });
+    r.f.win.dispatch_event(WindowEvent::PointerPressed { position: at(x), button: PointerEventButton::Left });
+    assert!(r.take_log().is_empty(), "the press on the thumb");
+    let (x2, _) = r.slider_pos(EXPOSURE, 0.9);
+    r.f.win.dispatch_event(WindowEvent::PointerMoved { position: at(x2) });
+    r.f.win.dispatch_event(WindowEvent::PointerReleased { position: at(x2), button: PointerEventButton::Left });
+    r.f.shot();
+    assert_eq!(r.adj("exposure"), 80);
+    assert!(!r.take_log().is_empty());
+    // a click on the bare track still jumps there
+    r.click_slider(EXPOSURE, 0.2);
+    assert_eq!(r.adj("exposure"), -60);
+    assert_eq!(r.take_log().last().map(String::as_str), Some("adjust-changed"));
+}
+
+#[test]
+fn tab_focus_scrolls_the_row_into_view_and_a_visible_row_does_not_move_the_scroll() {
+    for (w, h) in [(720, 520), (640, 480)] {
+        let r = Rig::new(true, w, h, &[("C:/v/a.mp4", 10.0)]);
+        let inside = |r: &Rig, i: i32| {
+            let ui = &r.f.ui;
+            let (tl, br) = (ui.invoke_ed_adj_row_tl(i), ui.invoke_ed_adj_row_br(i));
+            tl.y >= ui.get_ed_adj_view_top() - 0.5 && br.y <= ui.get_ed_adj_view_bottom() + 0.5
+        };
+        let focused = |r: &Rig| (0..14).find(|i| r.f.ui.invoke_ed_adj_row_focused(*i));
+        let tab = |r: &Rig, k: Key| {
+            r.press(k);
+            r.f.shot(); // the focus change is handled one turn later
+        };
+        // rows that are in view: Tab from row 0 to rows 1..3 does not move the scroll
+        r.click_slider(0, 0.5);
+        let mut kept = 0;
+        for want in 1..=3 {
+            let was_in_view = inside(&r, want);
+            let scroll = r.f.ui.get_ed_adj_scroll_y();
+            tab(&r, Key::Tab);
+            assert_eq!(focused(&r), Some(want), "{w}x{h}");
+            if was_in_view {
+                kept += 1;
+                assert_eq!(r.f.ui.get_ed_adj_scroll_y(), scroll, "{w}x{h}: row {want} was in view, the scroll moved");
+            } else {
+                assert!(inside(&r, want), "{w}x{h}: row {want} was not brought into view");
+            }
+        }
+        assert!(kept >= 1, "{w}x{h}: no row was in view, the test proves nothing");
+        // Tab through the whole panel: every row that gets the focus is completely in view
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            tab(&r, Key::Tab);
+            if let Some(i) = focused(&r) {
+                assert!(inside(&r, i), "{w}x{h}: focused row {i} is outside the view after Tab");
+                seen.push(i);
+            }
+        }
+        assert!((0..14).all(|i| seen.contains(&i)), "{w}x{h}: Tab reached rows {seen:?}");
+        // and backwards (Shift+Tab)
+        let mut back = Vec::new();
+        for _ in 0..40 {
+            tab(&r, Key::Backtab);
+            if let Some(i) = focused(&r) {
+                assert!(inside(&r, i), "{w}x{h}: focused row {i} is outside the view after Shift+Tab");
+                back.push(i);
+            }
+        }
+        assert!((0..14).all(|i| back.contains(&i)), "{w}x{h}: Shift+Tab reached rows {back:?}");
+        // a pointer press on a row never moves the scroll under the pointer
+        r.f.ui.set_ed_adj_scroll_y(0.0);
+        r.f.shot();
+        let (x, y) = r.slider_pos(0, 0.5);
+        let at = r.f.ui.get_ed_adj_scroll_y();
+        click(&r.f.win, x, y);
+        r.f.shot();
+        assert_eq!(r.f.ui.get_ed_adj_scroll_y(), at, "{w}x{h}");
+    }
+}
+
+#[test]
+fn each_row_belongs_to_its_section_shows_its_label_and_is_bound_to_its_own_field() {
+    use adjust_ui::Section;
+    let r = clip_rig();
+    for (i, (name, label, _, _, section)) in ADJ_FIELDS.iter().enumerate() {
+        assert_eq!(r.f.ui.invoke_ed_adj_row_label(i as i32).as_str(), *label, "label of row {i}");
+        r.put(name, 1);
+        for s in [Section::Light, Section::Color, Section::Detail] {
+            assert_eq!(section_flag(&r.f.ui, s), s == *section, "{name}: reset button of {s:?}");
+        }
+        for j in 0..14 {
+            let want = if j == i {
+                if ADJ_FIELDS[j].2 < 0 {
+                    "+1"
+                } else {
+                    "1"
+                }
+            } else {
+                "0"
+            };
+            assert_eq!(r.f.ui.invoke_ed_adj_row_value_text(j as i32).as_str(), want, "{name} shows in row {j}");
+        }
+        r.put(name, 0);
+    }
+}
+
+#[test]
+fn the_mouse_wheel_over_a_slider_scrolls_the_column_and_never_changes_a_value() {
+    let r = clip_rig();
+    r.put("exposure", 40);
+    r.click_slider(HIGHLIGHTS, 0.5); // a focused slider
+    r.take_log();
+    r.f.ui.set_ed_adj_scroll_y(0.0);
+    r.f.shot();
+    let at = r.f.ui.invoke_ed_adj_slider_at(EXPOSURE as i32, 0.3);
+    let p = slint::LogicalPosition::new(at.x, at.y);
+    r.f.win.dispatch_event(WindowEvent::PointerMoved { position: p });
+    r.f.win.dispatch_event(WindowEvent::PointerScrolled { position: p, delta_x: 0.0, delta_y: -60.0 });
+    r.f.shot();
+    assert!(r.f.ui.get_ed_adj_scroll_y() < 0.0, "the wheel did not scroll the column");
+    assert_eq!(r.adj("exposure"), 40);
+    assert!(r.take_log().is_empty(), "{:?}", r.log());
+    // and back up (over the slider's new place)
+    let at = r.f.ui.invoke_ed_adj_slider_at(HIGHLIGHTS as i32, 0.3);
+    let p = slint::LogicalPosition::new(at.x, at.y);
+    r.f.win.dispatch_event(WindowEvent::PointerMoved { position: p });
+    r.f.win.dispatch_event(WindowEvent::PointerScrolled { position: p, delta_x: 0.0, delta_y: 600.0 });
+    r.f.shot();
+    assert_eq!(r.f.ui.get_ed_adj_scroll_y(), 0.0);
+    assert_eq!((r.adj("exposure"), r.adj("highlights")), (40, 0));
+    assert!(r.log().is_empty());
+}

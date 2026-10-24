@@ -60,11 +60,11 @@ export component AccordionSection inherits Rectangle {
                 }
             }
         }
-        // @children cannot sit under an `if`: a folded body has no height, is clipped and is invisible (so it takes
-        // no pointer and focus either)
+        // @children cannot sit under an `if`: a folded body has no height and is invisible (so it takes no pointer and
+        // focus either). No `clip` here on purpose: Tab only reaches a row that is scrolled out of view when the
+        // Flickable is the nearest clipping ancestor (Slint 1.18), and a clipping body would stop that.
         Rectangle {
             visible: root.expanded;
-            clip: true;
             height: root.expanded ? body.preferred-height + 4px : 0px;
             body := VerticalLayout {
                 y: 4px;

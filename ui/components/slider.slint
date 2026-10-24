@@ -1,8 +1,8 @@
 // Vendored from slintcn 0.35.0 (MIT, see ../theme/LICENSE-slintcn). Owned code. Local changes: whole-number
 // `value` / `minimum` / `maximum`; `value` is `in` only (the parent owns it and updates it from `changed`, so a Rust
 // `set_` on the parent's property still moves the thumb: an `in-out` value that the slider assigned itself would
-// lose its binding); `changed` fires once per user change (only when the whole number differs); the press itself
-// sets the value (no extra change when it is released); Up/Down as well as Left/Right, Shift = 10, Home/End, `0` and
+// lose its binding); `changed` fires once per user change (only when the whole number differs); a press on the bare
+// track sets the value (a press on the thumb only grabs it; no extra change when it is released); Up/Down as well as Left/Right, Shift = 10, Home/End, `0` and
 // a double click ask for a `reset`; the track uses the strong hairline color (`color-muted` vanishes on a card in light mode); `enabled` instead of `disabled` (a disabled slider ignores pointer and keys); the
 // fill starts at 0 when the range has a negative side.
 import { Tokens } from "../theme/tokens.slint";
@@ -17,6 +17,8 @@ export component Slider inherits Rectangle {
     callback changed(int);
     // The user asked for 0 (double click, key `0`); not sent when the value is 0 already.
     callback reset();
+    // The slider got keyboard focus (Tab), not a pointer press: the owner can scroll it into view.
+    callback focus-gained();
 
     // The thumb's width; the track runs between its centres at both ends.
     property <length> thumb: 16px;
@@ -25,6 +27,15 @@ export component Slider inherits Rectangle {
     property <float> ratio: clamp((root.value - root.minimum) / root.span, 0.0, 1.0);
     property <float> zero-ratio: clamp((0 - root.minimum) / root.span, 0.0, 1.0);
     out property <bool> has-focus: focus-scope.has-focus;
+
+    // keeps the keyboard-only ring honest: a mouse focus ends with the focus
+    changed has-focus => {
+        if (!root.has-focus) {
+            root.pointer-focus = false;
+        } else if (!root.pointer-focus) {
+            root.focus-gained();
+        }
+    }
 
     height: 20px; // hit area
     horizontal-stretch: 1;
@@ -94,7 +105,10 @@ export component Slider inherits Rectangle {
             if (root.enabled && ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
                 root.pointer-focus = true;
                 focus-scope.focus();
-                root.from-x(self.mouse-x);
+                // a press on the thumb grabs it (a double click there must not jump first); the bare track jumps
+                if (abs(self.mouse-x - (root.thumb / 2 + root.ratio * (root.width - root.thumb))) > root.thumb / 2) {
+                    root.from-x(self.mouse-x);
+                }
             }
         }
         moved => { if (self.pressed) { root.from-x(self.mouse-x); } }

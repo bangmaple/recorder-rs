@@ -133,6 +133,7 @@ export component EditorPage inherits Rectangle {
     public pure function adj-row-tl(i: int) -> Pt { return adjust-panel.row-tl(i); }
     public pure function adj-row-br(i: int) -> Pt { return adjust-panel.row-br(i); }
     public pure function adj-row-value-text(i: int) -> string { return adjust-panel.row-value-text(i); }
+    public pure function adj-row-label(i: int) -> string { return adjust-panel.row-label(i); }
     public pure function adj-row-focused(i: int) -> bool { return adjust-panel.row-focused(i); }
     out property <Pt> add-at: strip.add-at;
     out property <Pt> empty-add-at: { x: empty-add.absolute-position.x + empty-add.width / 2, y: empty-add.absolute-position.y + empty-add.height / 2 };
@@ -141,6 +142,18 @@ export component EditorPage inherits Rectangle {
     public pure function card-left-at(i: int) -> Pt { return strip.left-at(i); }
     public pure function card-right-at(i: int) -> Pt { return strip.right-at(i); }
     public pure function card-remove-at(i: int) -> Pt { return strip.remove-at(i); }
+
+    // Scrolls the right column just enough to show a row that got keyboard focus (a row that is visible stays put).
+    function reveal(top: length, bottom: length) {
+        let view-top = right-sv.absolute-position.y;
+        let view-bottom = view-top + right-sv.visible-height;
+        let lowest = -max(0px, right-sv.content-height - right-sv.visible-height);
+        if (top < view-top) {
+            right-sv.content-y = clamp(right-sv.content-y + (view-top - top) + 4px, lowest, 0px);
+        } else if (bottom > view-bottom) {
+            right-sv.content-y = clamp(right-sv.content-y - (bottom - view-bottom) - 4px, lowest, 0px);
+        }
+    }
 
     // no session yet
     empty := Rectangle {
@@ -275,6 +288,7 @@ export component EditorPage inherits Rectangle {
                             exporting: root.exporting;
                             adjust-changed => { root.adjust-changed(); }
                             reset-adjust(name) => { root.reset-adjust(name); }
+                            ensure-visible(t, b) => { root.reveal(t, b); }
                         }
                         ph-output := PlaceholderCard { title: "Output"; opacity: 0.6; }
                         PlaceholderCard { title: "Subtitles"; opacity: 0.6; }

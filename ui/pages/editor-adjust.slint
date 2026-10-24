@@ -35,6 +35,8 @@ export component AdjustPanel inherits Rectangle {
     in property <bool> exporting: false;
     callback adjust-changed();
     callback reset-adjust(string);
+    // a row got keyboard focus: its top and bottom (window coordinates); the owner scrolls it into view
+    callback ensure-visible(length, length);
 
     property <bool> light-neutral: root.adjust.exposure == 0 && root.adjust.highlights == 0 && root.adjust.shadows == 0 && root.adjust.contrast == 0 && root.adjust.brightness == 0 && root.adjust.black-point == 0;
     property <bool> color-neutral: root.adjust.saturation == 0 && root.adjust.vibrance == 0 && root.adjust.warmth == 0 && root.adjust.tint == 0;
@@ -68,6 +70,9 @@ export component AdjustPanel inherits Rectangle {
     }
     public pure function row-value-text(i: int) -> string {
         return i == 0 ? r0.value-text : i == 1 ? r1.value-text : i == 2 ? r2.value-text : i == 3 ? r3.value-text : i == 4 ? r4.value-text : i == 5 ? r5.value-text : i == 6 ? r6.value-text : i == 7 ? r7.value-text : i == 8 ? r8.value-text : i == 9 ? r9.value-text : i == 10 ? r10.value-text : i == 11 ? r11.value-text : i == 12 ? r12.value-text : r13.value-text;
+    }
+    public pure function row-label(i: int) -> string {
+        return i == 0 ? r0.label : i == 1 ? r1.label : i == 2 ? r2.label : i == 3 ? r3.label : i == 4 ? r4.label : i == 5 ? r5.label : i == 6 ? r6.label : i == 7 ? r7.label : i == 8 ? r8.label : i == 9 ? r9.label : i == 10 ? r10.label : i == 11 ? r11.label : i == 12 ? r12.label : r13.label;
     }
     public pure function row-focused(i: int) -> bool {
         return i == 0 ? r0.focused : i == 1 ? r1.focused : i == 2 ? r2.focused : i == 3 ? r3.focused : i == 4 ? r4.focused : i == 5 ? r5.focused : i == 6 ? r6.focused : i == 7 ? r7.focused : i == 8 ? r8.focused : i == 9 ? r9.focused : i == 10 ? r10.focused : i == 11 ? r11.focused : i == 12 ? r12.focused : r13.focused;
@@ -110,6 +115,7 @@ export component AdjustPanel inherits Rectangle {
                 enabled: !root.exporting;
                 changed(v) => { root.adjust.exposure = v; root.adjust-changed(); }
                 reset => { root.reset-adjust("exposure"); }
+                focus-gained(t, b) => { root.ensure-visible(t, b); }
             }
             r1 := SliderRow {
                 label: "Highlights";
@@ -117,6 +123,7 @@ export component AdjustPanel inherits Rectangle {
                 enabled: !root.exporting;
                 changed(v) => { root.adjust.highlights = v; root.adjust-changed(); }
                 reset => { root.reset-adjust("highlights"); }
+                focus-gained(t, b) => { root.ensure-visible(t, b); }
             }
             r2 := SliderRow {
                 label: "Shadows";
@@ -124,6 +131,7 @@ export component AdjustPanel inherits Rectangle {
                 enabled: !root.exporting;
                 changed(v) => { root.adjust.shadows = v; root.adjust-changed(); }
                 reset => { root.reset-adjust("shadows"); }
+                focus-gained(t, b) => { root.ensure-visible(t, b); }
             }
             r3 := SliderRow {
                 label: "Contrast";
@@ -131,6 +139,7 @@ export component AdjustPanel inherits Rectangle {
                 enabled: !root.exporting;
                 changed(v) => { root.adjust.contrast = v; root.adjust-changed(); }
                 reset => { root.reset-adjust("contrast"); }
+                focus-gained(t, b) => { root.ensure-visible(t, b); }
             }
             r4 := SliderRow {
                 label: "Brightness";
@@ -138,6 +147,7 @@ export component AdjustPanel inherits Rectangle {
                 enabled: !root.exporting;
                 changed(v) => { root.adjust.brightness = v; root.adjust-changed(); }
                 reset => { root.reset-adjust("brightness"); }
+                focus-gained(t, b) => { root.ensure-visible(t, b); }
             }
             r5 := SliderRow {
                 label: "Black point";
@@ -145,6 +155,7 @@ export component AdjustPanel inherits Rectangle {
                 enabled: !root.exporting;
                 changed(v) => { root.adjust.black-point = v; root.adjust-changed(); }
                 reset => { root.reset-adjust("black-point"); }
+                focus-gained(t, b) => { root.ensure-visible(t, b); }
             }
         }
         color := AccordionSection {
@@ -157,6 +168,7 @@ export component AdjustPanel inherits Rectangle {
                 enabled: !root.exporting;
                 changed(v) => { root.adjust.saturation = v; root.adjust-changed(); }
                 reset => { root.reset-adjust("saturation"); }
+                focus-gained(t, b) => { root.ensure-visible(t, b); }
             }
             r7 := SliderRow {
                 label: "Vibrance";
@@ -164,6 +176,7 @@ export component AdjustPanel inherits Rectangle {
                 enabled: !root.exporting;
                 changed(v) => { root.adjust.vibrance = v; root.adjust-changed(); }
                 reset => { root.reset-adjust("vibrance"); }
+                focus-gained(t, b) => { root.ensure-visible(t, b); }
             }
             r8 := SliderRow {
                 label: "Warmth";
@@ -171,6 +184,7 @@ export component AdjustPanel inherits Rectangle {
                 enabled: !root.exporting;
                 changed(v) => { root.adjust.warmth = v; root.adjust-changed(); }
                 reset => { root.reset-adjust("warmth"); }
+                focus-gained(t, b) => { root.ensure-visible(t, b); }
             }
             r9 := SliderRow {
                 label: "Tint";
@@ -178,6 +192,7 @@ export component AdjustPanel inherits Rectangle {
                 enabled: !root.exporting;
                 changed(v) => { root.adjust.tint = v; root.adjust-changed(); }
                 reset => { root.reset-adjust("tint"); }
+                focus-gained(t, b) => { root.ensure-visible(t, b); }
             }
         }
         detail := AccordionSection {
@@ -191,6 +206,7 @@ export component AdjustPanel inherits Rectangle {
                 enabled: !root.exporting;
                 changed(v) => { root.adjust.sharpness = v; root.adjust-changed(); }
                 reset => { root.reset-adjust("sharpness"); }
+                focus-gained(t, b) => { root.ensure-visible(t, b); }
             }
             r11 := SliderRow {
                 label: "Definition";
@@ -199,6 +215,7 @@ export component AdjustPanel inherits Rectangle {
                 enabled: !root.exporting;
                 changed(v) => { root.adjust.definition = v; root.adjust-changed(); }
                 reset => { root.reset-adjust("definition"); }
+                focus-gained(t, b) => { root.ensure-visible(t, b); }
             }
             r12 := SliderRow {
                 label: "Noise reduction";
@@ -207,6 +224,7 @@ export component AdjustPanel inherits Rectangle {
                 enabled: !root.exporting;
                 changed(v) => { root.adjust.noise-reduction = v; root.adjust-changed(); }
                 reset => { root.reset-adjust("noise-reduction"); }
+                focus-gained(t, b) => { root.ensure-visible(t, b); }
             }
             r13 := SliderRow {
                 label: "Vignette";
@@ -215,6 +233,7 @@ export component AdjustPanel inherits Rectangle {
                 enabled: !root.exporting;
                 changed(v) => { root.adjust.vignette = v; root.adjust-changed(); }
                 reset => { root.reset-adjust("vignette"); }
+                focus-gained(t, b) => { root.ensure-visible(t, b); }
             }
         }
     }

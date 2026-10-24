@@ -252,6 +252,7 @@ export component App inherits Window {
     public pure function ed-adj-row-tl(i: int) -> Pt { return editor-page.adj-row-tl(i); }
     public pure function ed-adj-row-br(i: int) -> Pt { return editor-page.adj-row-br(i); }
     public pure function ed-adj-row-value-text(i: int) -> string { return editor-page.adj-row-value-text(i); }
+    public pure function ed-adj-row-label(i: int) -> string { return editor-page.adj-row-label(i); }
     public pure function ed-adj-row-focused(i: int) -> bool { return editor-page.adj-row-focused(i); }
     out property <bool> ed-replace-focused: replace-confirm.confirm-focused;
     out property <string> ed-replace-title: replace-confirm.title;

@@ -13,6 +13,8 @@ export component SliderRow inherits Rectangle {
     in property <bool> enabled: true;
     callback changed(int);
     callback reset();
+    // keyboard focus arrived: the row's top and bottom in window coordinates
+    callback focus-gained(length, length);
 
     height: 40px;
     // test hooks: window coordinates of the slider at `r` (0..1 of its range), the number's centre, the row's box
@@ -63,6 +65,7 @@ export component SliderRow inherits Rectangle {
             enabled: root.enabled;
             changed(v) => { root.changed(v); }
             reset => { root.reset(); }
+            focus-gained => { root.focus-gained(root.absolute-position.y, root.absolute-position.y + root.height); }
         }
     }
 }
