@@ -217,14 +217,14 @@ impl Session {
     }
 
     /// Moves one edge of part `i` to `t`, clamped to keep the part at least `MIN_SEG`, clear of its neighbours and
-    /// inside the clip. A part that is already `MIN_SEG` long, or a non-finite `t`, changes nothing.
+    /// inside the clip. A non-finite `t` changes nothing.
     pub fn trim_segment(&mut self, i: usize, start_handle: bool, t: f64) {
         let dur = self.duration();
         let segs = &mut self.cur_mut().segs;
         let Some(&(s, e)) = segs.get(i) else {
             return;
         };
-        if !t.is_finite() || e - s <= MIN_SEG + 1e-9 {
+        if !t.is_finite() {
             return;
         }
         if start_handle {
@@ -483,6 +483,50 @@ mod tests {
     }
 
     #[test]
+    fn trim_handle_grows_a_minimum_size_part_back() {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // start handle, whole clip: squeeze to MIN_SEG, then drag back out to 2.0 and to the clip start
+        let mut s = sess();
+        s.trim_segment(0, true, 9.95);
+        assert!(near(segs(&s)[0].0, 9.9) && near(segs(&s)[0].1, 10.0));
+        s.trim_segment(0, true, 2.0);
+        assert!(near(segs(&s)[0].0, 2.0));
+        s.trim_segment(0, true, 9.95);
+        s.trim_segment(0, true, -3.0);
+        assert!(near(segs(&s)[0].0, 0.0));
+        // end handle
+        s.trim_segment(0, false, 0.05);
+        assert!(near(segs(&s)[0].0, 0.0) && near(segs(&s)[0].1, 0.1));
+        s.trim_segment(0, false, 7.0);
+        assert!(near(segs(&s)[0].1, 7.0));
+        s.trim_segment(0, false, 99.0);
+        assert!(near(segs(&s)[0].1, 10.0));
+    }
+
+    #[test]
+    fn trim_growing_back_stops_at_flush_and_gap_neighbours() {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let mut s = sess();
+        for t in [2.0, 4.0, 6.0] {
+            s.set_playhead(t);
+            assert_eq!(s.split_at_playhead(), Ok(()));
+        }
+        assert_eq!(s.remove_segment(1), Ok(())); // [(0,2),(4,6),(6,10)]: part 1 has a gap before it and a flush neighbour after
+        s.trim_segment(1, false, 4.0); // end handle squeezes it to MIN_SEG
+        assert!(near(segs(&s)[1].0, 4.0) && near(segs(&s)[1].1, 4.1));
+        s.trim_segment(1, true, 0.0); // gap neighbour: stops at its end (2.0)
+        assert!(near(segs(&s)[1].0, 2.0));
+        s.trim_segment(1, false, 99.0); // flush neighbour: stops at its start (6.0)
+        assert!(near(segs(&s)[1].1, 6.0));
+        s.trim_segment(0, false, 0.0); // part 0 to MIN_SEG, then its end handle may not enter the gap neighbour's part (starts at 2.0)
+        s.trim_segment(0, false, 99.0);
+        assert!(near(segs(&s)[0].1, 2.0));
+        s.trim_segment(2, true, 9.95); // flush neighbour before part 2: start handle back to 0 stops at 6.0
+        s.trim_segment(2, true, 0.0);
+        assert!(near(segs(&s)[2].0, 6.0));
+    }
+
+    #[test]
     fn undo_cuts_restores() {
         let mut s = sess();
         s.set_playhead(5.0);
@@ -651,11 +695,11 @@ mod tests {
     }
 
     #[test]
-    fn trimming_a_minimum_length_part_changes_nothing() {
+    fn trimming_a_minimum_length_part_inward_changes_nothing() {
         let mut s = sess();
         s.cur_mut().segs = vec![(0.0, 4.0), (4.0, 4.1), (4.1, 10.0)];
         let before = segs(&s);
-        for (h, t) in [(true, 3.0), (true, 4.05), (false, 6.0), (false, 4.0)] {
+        for (h, t) in [(true, 4.05), (true, 9.0), (false, 4.0), (false, -1.0)] {
             s.trim_segment(1, h, t);
         }
         assert_eq!(segs(&s), before);
@@ -826,10 +870,26 @@ mod tests {
                 5 => {
                     let (i, start) = (r.below(nseg + 1), r.below(2) == 0);
                     let t = if r.below(4) == 0 { f64::NAN } else { r.time() };
+                    if r.below(3) == 0 {
+                        // squeeze the part to MIN_SEG first, so the trim below starts from a minimum-size part
+                        if let Some(&(a, b)) = segs(&s).get(i) {
+                            s.trim_segment(i, start, if start { b } else { a });
+                        }
+                    }
                     let segs_before = segs(&s);
                     s.trim_segment(i, start, t);
                     if !t.is_finite() {
                         assert_eq!(segs(&s), segs_before, "step {step}: non-finite trim");
+                    } else if let Some(&(a, b)) = segs_before.get(i) {
+                        // a handle always reaches `t` when `t` is inside its allowed range, also for a MIN_SEG part
+                        let (lo, hi, now) = if start {
+                            (if i > 0 { segs_before[i - 1].1 } else { 0.0 }, b - MIN_SEG, segs(&s)[i].0)
+                        } else {
+                            (a + MIN_SEG, segs_before.get(i + 1).map_or(s.duration(), |n| n.0), segs(&s)[i].1)
+                        };
+                        if (lo..=hi).contains(&t) {
+                            assert!((now - t).abs() < 1e-9, "step {step}: trim({i},{start},{t}) of {segs_before:?} gave {now}");
+                        }
                     }
                 }
                 6 => s.undo_cuts(),
