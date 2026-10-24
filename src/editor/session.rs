@@ -138,6 +138,11 @@ impl Session {
         self.selected
     }
 
+    /// The source file of the selected clip.
+    pub fn selected_path(&self) -> &Path {
+        &self.cur().path
+    }
+
     /// Full length of the selected clip (the scale the playhead and the part fractions are measured on).
     pub fn selected_duration_s(&self) -> f64 {
         self.duration()
