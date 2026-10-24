@@ -40,6 +40,8 @@ pub fn open_session_from_path(path: &Path) -> Result<Session, String> {
 pub struct Ticket {
     gen: u64,
     replace: bool,
+    /// The user already answered "Replace" for this request: it lands over work without asking again.
+    confirmed: bool,
 }
 
 impl Ticket {
@@ -73,11 +75,16 @@ impl Loader {
     /// A replace request: results of every earlier request are dropped from now on.
     pub fn begin_replace(&mut self) -> Ticket {
         self.gen += 1;
-        Ticket { gen: self.gen, replace: true }
+        Ticket { gen: self.gen, replace: true, confirmed: false }
+    }
+
+    /// A replace request the user has confirmed ("Replace" in the question).
+    pub fn begin_confirmed_replace(&mut self) -> Ticket {
+        Ticket { confirmed: true, ..self.begin_replace() }
     }
 
     pub fn begin_add(&self) -> Ticket {
-        Ticket { gen: self.gen, replace: false }
+        Ticket { gen: self.gen, replace: false, confirmed: false }
     }
 
     /// Where a probed clip goes. The first clip of a replace request opens; the rest of that request, and every add
@@ -120,6 +127,12 @@ impl Loader {
             self.replaced = t.gen;
         }
     }
+}
+
+/// Whether a probe result that would start a new session must ask first: the session became dirty after the request
+/// was made (the answer was "no work" then), so landing it would throw the new work away. A confirmed request does not.
+pub fn replace_needs_question(landing: Landing, ticket: Ticket, session: Option<&Session>) -> bool {
+    landing == Landing::Open && !ticket.confirmed && session.is_some_and(Session::is_dirty)
 }
 
 /// What an open request (Edit in Videos) does.
@@ -222,6 +235,32 @@ mod tests {
         assert_eq!(one.split_at_playhead(), Ok(()));
         pending.cancel();
         assert_eq!(pending.request(Some(&one), vec![p("D:/v/b.mp4")]), Open::Ask);
+    }
+
+    #[test]
+    fn a_late_replace_landing_over_a_dirty_session_must_ask() {
+        let mut l = Loader::default();
+        let t = l.begin_replace();
+        let mut s = session();
+        assert!(!replace_needs_question(l.land(t, true), t, Some(&s)), "a clean session is replaced without a question");
+        s.set_playhead(4.0);
+        assert_eq!(s.split_at_playhead(), Ok(())); // work done while the probe was running
+        assert!(replace_needs_question(l.land(t, true), t, Some(&s)));
+        assert!(!replace_needs_question(l.land(t, false), t, None), "no session: nothing to lose");
+        let stale = t;
+        let _newer = l.begin_replace();
+        assert!(!replace_needs_question(l.land(stale, true), stale, Some(&s)), "a dropped result never asks");
+        // the user already said "Replace": the landing opens over the work
+        let mut l = Loader::default();
+        let ok = l.begin_confirmed_replace();
+        assert_eq!(l.land(ok, true), Landing::Open);
+        assert!(!replace_needs_question(l.land(ok, true), ok, Some(&s)));
+        // an Add landing extends the session and never asks
+        let mut l = Loader::default();
+        let open = l.begin_replace();
+        l.opened(open);
+        assert!(!{ let add = l.begin_add(); replace_needs_question(l.land(add, true), add, Some(&s)) });
+        assert!(!replace_needs_question(l.land(open, true), open, Some(&s)), "the rest of a replace that opened joins it");
     }
 
     #[test]

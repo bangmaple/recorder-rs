@@ -252,15 +252,18 @@ impl Session {
     /// Whether the session holds work that opening another file would throw away: more than one clip, a clip cut or
     /// trimmed, adjustments, or an output draft that is not its default (the values `open` starts with).
     pub fn is_dirty(&self) -> bool {
-        self.clips.len() > 1
-            || self.clips.iter().any(|c| c.segs != [(0.0, c.info.duration_s)])
-            || self.adjust != Adjustments::default()
-            || self.fps.is_some()
-            || self.smooth_fps
-            || self.scale_height.is_some()
-            || self.codec != Codec::Hevc
-            || self.quality != Quality::Balanced
-            || self.subtitles_after_export.is_some()
+        // Exhaustive on purpose (no `..`): a new `Session` field is a compile error here until it is classified as
+        // "work worth keeping" (add it to the checks) or "view state" (bind it to `_`), and `is_dirty_matrix` covers it.
+        let Session { clips, selected: _, playhead: _, adjust, fps, smooth_fps, scale_height, codec, quality, subtitles_after_export } = self;
+        clips.len() > 1
+            || clips.iter().any(|c| c.segs != [(0.0, c.info.duration_s)])
+            || *adjust != Adjustments::default()
+            || fps.is_some()
+            || *smooth_fps
+            || scale_height.is_some()
+            || *codec != Codec::Hevc
+            || *quality != Quality::Balanced
+            || subtitles_after_export.is_some()
     }
 
     pub fn to_project(&self) -> Result<EditProject, String> {
