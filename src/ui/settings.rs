@@ -65,6 +65,14 @@ thread_local! {
     static SAVED: RefCell<Settings> = RefCell::new(Settings::default());
 }
 
+#[cfg(test)]
+pub fn set_saved_mcp_keys(enabled: bool, can_stop_user: bool) {
+    SAVED.with(|s| {
+        let mut s = s.borrow_mut();
+        (s.mcp_enabled, s.mcp_can_stop_user_recordings) = (enabled, can_stop_user);
+    });
+}
+
 /// Writes the live settings if they differ from what is saved. The output folder text is used by REC the moment
 /// it is typed but only committed on Enter or focus loss, so start and exit also call this.
 pub fn persist_settings(ui: &App) -> Result<bool, String> {
