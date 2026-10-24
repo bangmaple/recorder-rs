@@ -15,6 +15,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let ctx = ui::record::Ctx::default();
     let _record_timers = ui::record::wire(&ui, &ctx);
     let _videos_timer = ui::videos::wire(&ui);
+    ui::editor::wire(&ui);
 
     // a settings file that could not be read is the first thing the user must see
     // (and so is an exit-save that failed last time)

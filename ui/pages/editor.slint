@@ -1,0 +1,215 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Icons } from "../icons.slint";
+import { Button, ButtonVariant, ButtonSize } from "../components/button.slint";
+import { NotYet } from "../components/not-yet.slint";
+import { Timeline, TimelineSeg } from "../components/timeline.slint";
+import { ClipStrip, ClipRow } from "../components/clip-strip.slint";
+import { PreviewPane } from "../components/preview-pane.slint";
+
+// Stand-in for a panel that a later step fills (adjustments, output, subtitles).
+component PlaceholderCard inherits Rectangle {
+    in property <string> title;
+    height: 72px;
+    background: Tokens.color-card;
+    border-width: 1px;
+    border-color: Tokens.color-border-hairline;
+    border-radius: Tokens.radius-lg;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 4px;
+        alignment: center;
+        Text { text: root.title; font-size: Tokens.typography-body-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-foreground; overflow: elide; }
+        Text { text: "Coming in the next steps"; font-size: Tokens.typography-label-size; color: Tokens.color-muted-foreground; wrap: word-wrap; }
+    }
+}
+
+// The Editor page. Left: preview, time readout, timeline, Split / Remove part / Undo cuts, the clip strip.
+// Right: panels that later steps fill. Bottom: the export row (a later step). Without a session
+// (`editor-open` false) the page shows an empty state instead.
+export component EditorPage inherits Rectangle {
+    in property <bool> editor-open;
+    in property <[ClipRow]> clips;
+    in-out property <int> selected-clip;
+    in property <[TimelineSeg]> segments;
+    in property <float> playhead;
+    in property <int> playhead-seg: -1;
+    in property <string> playhead-text;
+    in property <string> duration-text;
+    in property <image> preview-image;
+    in property <bool> preview-busy;
+    in property <string> preview-note;
+    callback add-clips();
+    callback remove-clip(int);
+    callback move-clip(int, int);
+    callback select-clip(int);
+    callback seek(float);
+    callback step-playhead(float);
+    callback split();
+    callback remove-segment(int);
+    callback trim-segment(int, bool, float);
+    callback undo-cuts();
+
+    // The page fills whatever the shell gives it; its content must not feed back into that size (the buttons change
+    // with the width).
+    min-width: 0px;
+    preferred-width: 100px;
+    max-width: 100000px;
+    min-height: 0px;
+    preferred-height: 100px;
+    max-height: 100000px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+
+    // The right column; the left column gets the rest. Both come from this page's own width (not from the layout
+    // result), so the buttons can switch to icons-only without a layout loop.
+    property <length> right-w: max(150px, min(220px, root.width * 0.3));
+    property <bool> compact: root.width - root.right-w - 12px < 340px;
+
+    // test hooks (tests/ui_editor.rs); nothing in the app reads them
+    out property <bool> empty-visible: empty.visible;
+    out property <bool> preview-placeholder: preview.placeholder-visible && preview.visible;
+    out property <string> preview-text: preview.placeholder-text;
+    out property <string> readout: readout-text.text;
+    out property <bool> export-enabled: export-btn.enabled;
+    out property <bool> handles-visible: timeline.handles-visible && body.visible;
+    out property <length> track-left: timeline.track-left;
+    out property <length> track-top: timeline.track-top;
+    out property <length> track-width: timeline.track-width;
+    out property <length> track-height: timeline.track-height;
+    out property <length> playhead-x: timeline.playhead-x;
+    out property <Pt> split-at: { x: split-btn.absolute-position.x + split-btn.width / 2, y: split-btn.absolute-position.y + split-btn.height / 2 };
+    out property <Pt> remove-at: { x: remove-btn.absolute-position.x + remove-btn.width / 2, y: remove-btn.absolute-position.y + remove-btn.height / 2 };
+    out property <Pt> undo-at: { x: undo-btn.absolute-position.x + undo-btn.width / 2, y: undo-btn.absolute-position.y + undo-btn.height / 2 };
+    out property <Pt> add-at: strip.add-at;
+    out property <Pt> empty-add-at: { x: empty-add.absolute-position.x + empty-add.width / 2, y: empty-add.absolute-position.y + empty-add.height / 2 };
+    out property <Pt> export-at: { x: export-btn.absolute-position.x + export-btn.width / 2, y: export-btn.absolute-position.y + export-btn.height / 2 };
+    public pure function card-at(i: int) -> Pt { return strip.card-at(i); }
+    public pure function card-left-at(i: int) -> Pt { return strip.left-at(i); }
+    public pure function card-right-at(i: int) -> Pt { return strip.right-at(i); }
+    public pure function card-remove-at(i: int) -> Pt { return strip.remove-at(i); }
+
+    // no session yet
+    empty := Rectangle {
+        visible: !root.editor-open;
+        VerticalLayout {
+            alignment: center;
+            spacing: 12px;
+            HorizontalLayout {
+                alignment: center;
+                Image { source: Icons.scissors; width: 32px; height: 32px; colorize: Tokens.color-muted-foreground; }
+            }
+            Text {
+                text: "Open a recording from Videos, or add files";
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                font-size: Tokens.typography-body-size;
+                color: Tokens.color-muted-foreground;
+            }
+            HorizontalLayout {
+                alignment: center;
+                empty-add := Button {
+                    icon: Icons.plus;
+                    text: "Add files";
+                    clicked => { root.add-clips(); }
+                }
+            }
+        }
+    }
+
+    body := Rectangle {
+        visible: root.editor-open;
+        VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 4px;
+                    preview := PreviewPane {
+                        vertical-stretch: 1;
+                        min-height: 48px;
+                        image: root.preview-image;
+                        busy: root.preview-busy;
+                        note: root.preview-note;
+                    }
+                    readout-text := Text {
+                        text: root.playhead-text + " / " + root.duration-text;
+                        font-size: Tokens.typography-body-sm-size;
+                        font-weight: Tokens.typography-weight-medium;
+                        color: Tokens.color-foreground;
+                        overflow: elide;
+                    }
+                    timeline := Timeline {
+                        segments: root.segments;
+                        playhead: root.playhead;
+                        playhead-seg: root.playhead-seg;
+                        seek(f) => { root.seek(f); }
+                        step(d) => { root.step-playhead(d); }
+                        split => { root.split(); }
+                        remove-segment(i) => { root.remove-segment(i); }
+                        trim-segment(i, start, f) => { root.trim-segment(i, start, f); }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        min-width: 0px;
+                        split-btn := Button {
+                            variant: ButtonVariant.outline;
+                            size: ButtonSize.sm;
+                            icon: Icons.split;
+                            text: root.compact ? "" : "Split";
+                            clicked => { root.split(); }
+                        }
+                        remove-btn := Button {
+                            variant: ButtonVariant.outline;
+                            size: ButtonSize.sm;
+                            icon: Icons.scissors;
+                            text: root.compact ? "" : "Remove part";
+                            enabled: timeline.can-remove;
+                            clicked => { root.remove-segment(root.playhead-seg); }
+                        }
+                        undo-btn := Button {
+                            variant: ButtonVariant.outline;
+                            size: ButtonSize.sm;
+                            icon: Icons.rotate-ccw;
+                            text: root.compact ? "" : "Undo cuts";
+                            enabled: timeline.is-cut;
+                            clicked => { root.undo-cuts(); }
+                        }
+                    }
+                    strip := ClipStrip {
+                        clips: root.clips;
+                        selected <=> root.selected-clip;
+                        add => { root.add-clips(); }
+                        remove(i) => { root.remove-clip(i); }
+                        move(a, b) => { root.move-clip(a, b); }
+                        select(i) => { root.select-clip(i); }
+                    }
+                }
+                // later steps replace these three with the adjustment sliders, output and subtitle settings
+                VerticalLayout {
+                    width: root.right-w;
+                    spacing: 8px;
+                    alignment: start;
+                    PlaceholderCard { title: "Adjustments"; opacity: 0.6; }
+                    PlaceholderCard { title: "Output"; opacity: 0.6; }
+                    PlaceholderCard { title: "Subtitles"; opacity: 0.6; }
+                }
+            }
+            // the export row (progress, cancel and result line come with the export step)
+            HorizontalLayout {
+                alignment: end;
+                height: 36px;
+                export-btn := Button {
+                    icon: Icons.download;
+                    text: "Export";
+                    enabled: false;
+                    opacity: 0.4;
+                    NotYet { }
+                }
+            }
+        }
+    }
+}

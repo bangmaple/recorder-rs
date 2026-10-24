@@ -1,6 +1,7 @@
 //! UI glue for the generated `App`: each module owns one page's state and callbacks; `main.rs` only wires them.
 
 mod dialogs;
+pub mod editor;
 mod errlog;
 pub mod record;
 pub mod settings;

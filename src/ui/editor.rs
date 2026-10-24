@@ -1,0 +1,417 @@
+//! Editor page glue: the edit `Session` (UI thread), the page callbacks that change it, and the refresh of the Slint
+//! properties from `view(&session)` after every operation. Probing a clip (ffprobe) runs on a worker; a result that
+//! arrives for a replaced session is dropped (see `recorder::editor::open::Loader`).
+
+use super::settings::effective_dir;
+use super::{dialogs, set_status};
+use crate::{App, ClipRow, TimelineSeg};
+use recorder::editor::open::{read_clip, unreadable, Landing, Loader, Ticket};
+use recorder::editor::probe::MediaInfo;
+use recorder::editor::session::Session;
+use recorder::editor::view::{seek_fraction, step_playhead, trim_to_fraction, view};
+use recorder::videos_state::run_off_thread;
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// UI-thread state of the editor page. The two models are handed to the page once and updated in place.
+#[derive(Default)]
+struct EditorState {
+    session: Option<Session>,
+    loader: Loader,
+    segments: Rc<VecModel<TimelineSeg>>,
+    clips: Rc<VecModel<ClipRow>>,
+}
+
+thread_local! {
+    static EDITOR: RefCell<EditorState> = RefCell::new(EditorState::default());
+    /// A file dialog is up (UI thread): the dialog has no owner window on every path, so a second click could stack one.
+    static FILES_DIALOG_OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Makes `model` hold `new`, touching only the rows that differ (scroll position and hover survive).
+fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, new: Vec<T>) {
+    let have = model.row_count();
+    for (i, row) in new.iter().enumerate() {
+        if i >= have {
+            model.push(row.clone());
+        } else if model.row_data(i).as_ref() != Some(row) {
+            model.set_row_data(i, row.clone());
+        }
+    }
+    while model.row_count() > new.len() {
+        model.remove(model.row_count() - 1);
+    }
+}
+
+/// Copies the session into the page properties.
+fn refresh(ui: &App) {
+    let (v, segments, clips) = EDITOR.with(|e| {
+        let e = e.borrow();
+        (e.session.as_ref().map(view), e.segments.clone(), e.clips.clone())
+    });
+    let Some(v) = v else {
+        ui.set_editor_open(false);
+        return;
+    };
+    ui.set_editor_open(true);
+    ui.set_playhead(v.playhead);
+    ui.set_playhead_seg(v.playhead_seg.map_or(-1, |i| i as i32));
+    ui.set_playhead_text(v.playhead_text.into());
+    ui.set_duration_text(v.duration_text.into());
+    ui.set_selected_clip(v.selected as i32);
+    sync_model(&segments, v.segments.into_iter().map(|(from, to)| TimelineSeg { from, to }).collect());
+    sync_model(&clips, v.clips.into_iter().map(|(name, duration)| ClipRow { name: name.into(), duration: duration.into() }).collect());
+}
+
+/// Applies `op` to the session (nothing without one); a refusal goes to the status line. The page is refreshed either way.
+fn edit(ui: &App, op: impl FnOnce(&mut Session) -> Result<(), String>) {
+    let res = EDITOR.with(|e| e.borrow_mut().session.as_mut().map(op));
+    if let Some(Err(e)) = res {
+        set_status(ui, e);
+    }
+    refresh(ui);
+}
+
+/// `edit` for operations that cannot be refused.
+fn apply(ui: &App, op: impl FnOnce(&mut Session)) {
+    edit(ui, |s| {
+        op(s);
+        Ok(())
+    });
+}
+
+fn index(i: i32, what: &str) -> Result<usize, String> {
+    usize::try_from(i).map_err(|_| format!("No such {what}"))
+}
+
+/// Where one probed clip goes: `None` when its request was replaced meanwhile (ignore it), else the outcome.
+fn land_clip(
+    session: &mut Option<Session>,
+    loader: &mut Loader,
+    ticket: Ticket,
+    path: &Path,
+    info: Result<MediaInfo, String>,
+) -> Option<Result<(), String>> {
+    let landing = loader.land(ticket, session.is_some());
+    if landing == Landing::Drop {
+        return None;
+    }
+    Some(info.and_then(|info| match (landing, session.as_mut()) {
+        (Landing::Add, Some(s)) => s.add_clip(path.to_path_buf(), info).map_err(|e| unreadable(path, &e)),
+        _ => Session::open(path.to_path_buf(), info).map_err(|e| unreadable(path, &e)).map(|s| {
+            *session = Some(s);
+            loader.opened(ticket);
+        }),
+    }))
+}
+
+/// Probe results arrived on the UI thread. Unreadable clips are skipped and named in the status line.
+fn landed(ui: &App, ticket: Ticket, results: Vec<(PathBuf, Result<MediaInfo, String>)>) {
+    let mut failures = Vec::new();
+    for (path, info) in results {
+        let outcome = EDITOR.with(|e| {
+            let mut e = e.borrow_mut();
+            let e = &mut *e;
+            land_clip(&mut e.session, &mut e.loader, ticket, &path, info)
+        });
+        match outcome {
+            None => return, // the request was replaced: nothing of it may show
+            Some(Err(msg)) => failures.push(msg),
+            Some(Ok(())) => {}
+        }
+    }
+    if !failures.is_empty() {
+        set_status(ui, failures.join("; "));
+    }
+    refresh(ui);
+}
+
+/// Probes `paths` on a worker and lands them: `replace` starts a new session, otherwise they join the current one.
+fn load(ui: &App, paths: Vec<PathBuf>, replace: bool) {
+    let ticket = EDITOR.with(|e| {
+        let mut e = e.borrow_mut();
+        if replace { e.loader.begin_replace() } else { e.loader.begin_add() }
+    });
+    let weak = ui.as_weak();
+    let started = run_off_thread(
+        "editor-probe",
+        move || {
+            paths
+                .into_iter()
+                .map(|p| {
+                    let info = read_clip(&p);
+                    (p, info)
+                })
+                .collect::<Vec<_>>()
+        },
+        move |results| {
+            let _ = weak.upgrade_in_event_loop(move |ui| landed(&ui, ticket, results));
+        },
+    );
+    if !started {
+        set_status(ui, "cannot start the probe worker");
+    }
+}
+
+/// Opens `paths` in the editor, replacing the current session. A lone file that is already in the session is just
+/// selected, so a stray click on Edit does not throw the cuts away.
+pub fn open_editor_with(ui: &App, paths: Vec<PathBuf>) {
+    let already = EDITOR.with(|e| match (e.borrow_mut().session.as_mut(), paths.as_slice()) {
+        (Some(s), [p]) => s.index_of(p).map(|i| s.select(i)).is_some(),
+        _ => false,
+    });
+    if already {
+        refresh(ui);
+    } else {
+        load(ui, paths, true);
+    }
+}
+
+/// Add files: the dialog opens at the output folder, owned by the app window, on a worker thread. The pick joins the
+/// current session (or starts one). Editing is allowed while recording, so nothing here checks the recorder.
+pub fn wire_add_files(ui: &App, opener: dialogs::FilesOpener, spawn: dialogs::Spawner) {
+    let weak = ui.as_weak();
+    ui.on_add_clips(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if FILES_DIALOG_OPEN.with(Cell::get) {
+            return;
+        }
+        let start = effective_dir(PathBuf::from(ui.get_out_dir().as_str()));
+        let owner = dialogs::owner_of(ui.window());
+        let prepared = dialogs::prepare_files(owner.as_ref(), Some(start), true);
+        FILES_DIALOG_OPEN.with(|open| open.set(true));
+        let weak_done = weak.clone();
+        let started = dialogs::pick_files_with(opener, spawn, prepared, move |picked| {
+            let _ = weak_done.upgrade_in_event_loop(move |ui| apply_pick(&ui, picked));
+        });
+        if let Err(e) = started {
+            FILES_DIALOG_OPEN.with(|open| open.set(false));
+            set_status(&ui, format!("Could not open the file dialog: {e}"));
+        }
+    });
+}
+
+fn apply_pick(ui: &App, picked: Vec<PathBuf>) {
+    FILES_DIALOG_OPEN.with(|open| open.set(false));
+    if !picked.is_empty() {
+        load(ui, picked, false);
+    }
+}
+
+/// Hands the page its models and wires its callbacks.
+pub fn wire(ui: &App) {
+    EDITOR.with(|e| {
+        let e = e.borrow();
+        ui.set_segments(ModelRc::from(e.segments.clone()));
+        ui.set_clips(ModelRc::from(e.clips.clone()));
+    });
+    wire_add_files(ui, dialogs::native_files, dialogs::spawn_thread);
+    macro_rules! on {
+        ($on:ident, |$app:ident $(, $a:ident)*| $body:expr) => {{
+            let weak = ui.as_weak();
+            ui.$on(move |$($a),*| {
+                if let Some($app) = weak.upgrade() {
+                    $body
+                }
+            });
+        }};
+    }
+    on!(on_seek, |ui, f| apply(&ui, |s| seek_fraction(s, f)));
+    on!(on_step_playhead, |ui, d| apply(&ui, |s| step_playhead(s, f64::from(d))));
+    on!(on_split, |ui| edit(&ui, |s| s.split_at_playhead()));
+    on!(on_remove_segment, |ui, i| edit(&ui, |s| s.remove_segment(index(i, "part")?)));
+    on!(on_trim_segment, |ui, i, start, f| edit(&ui, |s| {
+        trim_to_fraction(s, index(i, "part")?, start, f);
+        Ok(())
+    }));
+    on!(on_undo_cuts, |ui| apply(&ui, Session::undo_cuts));
+    on!(on_select_clip, |ui, i| edit(&ui, |s| {
+        s.select(index(i, "clip")?);
+        Ok(())
+    }));
+    on!(on_remove_clip, |ui, i| edit(&ui, |s| s.remove_clip(index(i, "clip")?)));
+    on!(on_move_clip, |ui, a, b| edit(&ui, |s| {
+        s.move_clip(index(a, "clip")?, index(b, "clip")?);
+        Ok(())
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn info(dur: f64) -> MediaInfo {
+        MediaInfo {
+            duration_s: dur,
+            width: 1280,
+            height: 720,
+            fps: 30.0,
+            fps_num: 30,
+            fps_den: 1,
+            pix_fmt: "yuv420p".into(),
+            vcodec: "h264".into(),
+            acodec: None,
+            bit_rate: None,
+            size_bytes: 0,
+        }
+    }
+
+    /// An App wired like the real one, with a session of one 10 s clip already landed.
+    fn app_with_session() -> App {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        wire(&ui);
+        let ticket = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        landed(&ui, ticket, vec![(PathBuf::from("D:/v/a.mp4"), Ok(info(10.0)))]);
+        ui
+    }
+
+    fn texts(model: &VecModel<ClipRow>) -> Vec<String> {
+        model.iter().map(|c| format!("{} {}", c.name, c.duration)).collect()
+    }
+
+    #[test]
+    fn sync_model_edits_rows_in_place() {
+        let m = VecModel::from(vec![1, 2, 3]);
+        sync_model(&m, vec![1, 5, 3]);
+        assert_eq!(m.iter().collect::<Vec<_>>(), [1, 5, 3]);
+        sync_model(&m, vec![1]);
+        assert_eq!(m.iter().collect::<Vec<_>>(), [1]);
+        sync_model(&m, vec![1, 2, 3, 4]);
+        assert_eq!(m.iter().collect::<Vec<_>>(), [1, 2, 3, 4]);
+        sync_model(&m, vec![]);
+        assert_eq!(m.row_count(), 0);
+    }
+
+    #[test]
+    fn page_follows_the_session_through_every_operation() {
+        let ui = app_with_session();
+        assert!(ui.get_editor_open());
+        assert_eq!((ui.get_duration_text().as_str(), ui.get_playhead_text().as_str()), ("0:10.0", "0:00.0"));
+        let (segs, clips) = EDITOR.with(|e| (e.borrow().segments.clone(), e.borrow().clips.clone()));
+        assert_eq!(texts(&clips), ["a.mp4 0:10.0"]);
+        ui.invoke_seek(0.4);
+        assert!((ui.get_playhead() - 0.4).abs() < 1e-6);
+        assert_eq!(ui.get_playhead_text().as_str(), "0:04.0");
+        ui.invoke_split();
+        assert_eq!(segs.row_count(), 2);
+        assert_eq!(ui.get_playhead_seg(), 1);
+        ui.invoke_trim_segment(1, true, 0.5);
+        assert!((segs.row_data(1).map_or(0.0, |s| s.from) - 0.5).abs() < 1e-6);
+        ui.invoke_step_playhead(1.0);
+        assert!((ui.get_playhead() - 0.5).abs() < 1e-6, "{}", ui.get_playhead());
+        ui.invoke_remove_segment(0);
+        assert_eq!(segs.row_count(), 1);
+        assert_eq!(ui.get_duration_text().as_str(), "0:05.0");
+        // a refusal reaches the status line
+        ui.invoke_remove_segment(0);
+        assert_eq!(ui.get_status().as_str(), "Keep at least one part");
+        ui.invoke_undo_cuts();
+        assert_eq!((segs.row_count(), ui.get_duration_text().as_str()), (1, "0:10.0"));
+        ui.invoke_split(); // in the gap's former place: playhead 5.0 is inside the whole clip again
+        assert_eq!(segs.row_count(), 2);
+        ui.invoke_split();
+        assert_eq!(ui.get_status().as_str(), "Nothing to split here");
+        // out-of-range input from the UI changes nothing
+        ui.invoke_remove_segment(-1);
+        ui.invoke_trim_segment(9, false, 0.1);
+        ui.invoke_select_clip(7);
+        assert_eq!(segs.row_count(), 2);
+    }
+
+    #[test]
+    fn clips_are_added_selected_moved_and_removed() {
+        let ui = app_with_session();
+        let ticket = EDITOR.with(|e| e.borrow().loader.begin_add());
+        landed(&ui, ticket, vec![(PathBuf::from("D:/v/b.mkv"), Ok(info(20.0))), (PathBuf::from("D:/v/c.mp4"), Ok(info(30.0)))]);
+        let clips = EDITOR.with(|e| e.borrow().clips.clone());
+        assert_eq!(texts(&clips), ["a.mp4 0:10.0", "b.mkv 0:20.0", "c.mp4 0:30.0"]);
+        ui.invoke_select_clip(2);
+        assert_eq!(ui.get_selected_clip(), 2);
+        ui.invoke_move_clip(2, 0);
+        assert_eq!(texts(&clips), ["c.mp4 0:30.0", "a.mp4 0:10.0", "b.mkv 0:20.0"]);
+        assert_eq!(ui.get_selected_clip(), 0, "the selection follows its clip");
+        ui.invoke_remove_clip(0);
+        assert_eq!(texts(&clips), ["a.mp4 0:10.0", "b.mkv 0:20.0"]);
+        assert_eq!(ui.get_duration_text().as_str(), "0:30.0");
+    }
+
+    #[test]
+    fn unreadable_clips_are_skipped_and_named_and_late_results_ignored() {
+        let ui = app_with_session();
+        let add = EDITOR.with(|e| e.borrow().loader.begin_add());
+        landed(&ui, add, vec![(PathBuf::from("D:/v/bad.mp4"), Err("Could not read bad.mp4: no video stream".into())), (PathBuf::from("D:/v/tiny.mp4"), Ok(info(0.05))), (PathBuf::from("D:/v/ok.mp4"), Ok(info(2.0)))]);
+        assert_eq!(ui.get_status().as_str(), "Could not read bad.mp4: no video stream; Could not read tiny.mp4: Clip is too short to edit");
+        assert_eq!(texts(&EDITOR.with(|e| e.borrow().clips.clone())), ["a.mp4 0:10.0", "ok.mp4 0:02.0"]);
+        // Edit on another recording replaced the session while a pick was still probing
+        let stale = EDITOR.with(|e| e.borrow().loader.begin_add());
+        let first = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        let second = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        landed(&ui, second, vec![(PathBuf::from("D:/v/new.mp4"), Ok(info(5.0)))]);
+        assert_eq!(texts(&EDITOR.with(|e| e.borrow().clips.clone())), ["new.mp4 0:05.0"]);
+        super::set_status(&ui, "untouched");
+        landed(&ui, first, vec![(PathBuf::from("D:/v/late.mp4"), Ok(info(9.0)))]);
+        landed(&ui, stale, vec![(PathBuf::from("D:/v/late2.mp4"), Err("boom".into()))]);
+        assert_eq!(texts(&EDITOR.with(|e| e.borrow().clips.clone())), ["new.mp4 0:05.0"], "a late probe result changed the session");
+        assert_eq!(ui.get_status().as_str(), "untouched", "a late failure must not show");
+    }
+
+    #[test]
+    fn a_failed_open_keeps_the_old_session() {
+        let ui = app_with_session();
+        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        landed(&ui, t, vec![(PathBuf::from("D:/v/bad.mp4"), Err("Could not read bad.mp4: x".into()))]);
+        assert_eq!(texts(&EDITOR.with(|e| e.borrow().clips.clone())), ["a.mp4 0:10.0"]);
+        assert!(ui.get_editor_open());
+    }
+
+    #[test]
+    fn edit_of_a_file_already_open_selects_it_instead_of_replacing() {
+        let ui = app_with_session();
+        let ticket = EDITOR.with(|e| e.borrow().loader.begin_add());
+        landed(&ui, ticket, vec![(PathBuf::from("D:/v/b.mp4"), Ok(info(20.0)))]);
+        ui.invoke_seek(0.5);
+        ui.invoke_split(); // a cut in clip 0 that must survive
+        open_editor_with(&ui, vec![PathBuf::from("D:/v/b.mp4")]);
+        assert_eq!(ui.get_selected_clip(), 1);
+        assert_eq!(EDITOR.with(|e| e.borrow().clips.row_count()), 2, "the session was replaced");
+        ui.invoke_select_clip(0);
+        assert_eq!(EDITOR.with(|e| e.borrow().segments.row_count()), 2, "the cut is gone");
+    }
+
+    static OPENS: AtomicUsize = AtomicUsize::new(0);
+
+    fn fake_files(prepared: dialogs::Prepared) -> Vec<PathBuf> {
+        assert!(!prepared.owned);
+        OPENS.fetch_add(1, Ordering::SeqCst);
+        Vec::new()
+    }
+
+    #[test]
+    fn add_files_opens_one_dialog_and_recovers_when_it_cannot_start() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        let refuse: dialogs::Spawner = |_job| Err("no threads left".to_string());
+        wire_add_files(&ui, fake_files, refuse);
+        ui.invoke_add_clips();
+        assert!(!FILES_DIALOG_OPEN.with(Cell::get), "a dialog that never started left Add files locked");
+        assert_eq!(ui.get_status().as_str(), "Could not open the file dialog: no threads left");
+        wire_add_files(&ui, fake_files, dialogs::spawn_thread);
+        ui.invoke_add_clips();
+        ui.invoke_add_clips(); // while the first one is up: ignored
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while OPENS.load(Ordering::SeqCst) < 1 {
+            assert!(std::time::Instant::now() < deadline, "the dialog did not open");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(OPENS.load(Ordering::SeqCst), 1, "a second dialog stacked");
+        // the pick lands on the UI thread (no event loop in tests: applied directly); an empty pick changes nothing
+        apply_pick(&ui, Vec::new());
+        assert!(!FILES_DIALOG_OPEN.with(Cell::get));
+        assert!(!ui.get_editor_open());
+    }
+}

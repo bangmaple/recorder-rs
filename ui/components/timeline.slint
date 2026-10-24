@@ -1,0 +1,165 @@
+import { Tokens } from "../theme/tokens.slint";
+
+// Kept parts of the selected clip, as fractions (0..1) of its length. Everything outside them is removed.
+export struct TimelineSeg { from: float, to: float }
+
+// The edit track: kept parts are filled blocks, removed parts show the striped track, the playhead is a red line with a
+// grip, and the part under the playhead has a trim handle on each edge. Pressing or dragging the track seeks;
+// pressing next to a handle drags that edge instead. The model lives in Rust: this only emits what the user did.
+// Keys (when focused): Left/Right = 0.1 s, Shift+Left/Right = 1 s, Home/End = start/end, S = split,
+// Delete/Backspace = remove the part under the playhead.
+export component Timeline inherits Rectangle {
+    in property <[TimelineSeg]> segments;
+    // 0..1 along the clip
+    in property <float> playhead;
+    // index of the part the playhead is in, -1 in a gap (the part Remove and the trim handles act on)
+    in property <int> playhead-seg: -1;
+    callback seek(float);
+    // move the playhead by this many seconds
+    callback step(float);
+    callback split();
+    callback remove-segment(int);
+    callback trim-segment(int, bool, float);
+
+    out property <bool> can-remove: root.playhead-seg >= 0 && root.playhead-seg < root.segments.length && root.segments.length > 1;
+    out property <bool> handles-visible: root.playhead-seg >= 0 && root.playhead-seg < root.segments.length;
+    // the track has been cut or trimmed: more than one block, or one block that is not the whole clip
+    out property <bool> is-cut: root.segments.length != 1 || root.segments[0].from > 0.0005 || root.segments[0].to < 0.9995;
+    // test hooks: track box and playhead line in window coordinates
+    out property <length> track-left: track.absolute-position.x;
+    out property <length> track-top: track.absolute-position.y;
+    out property <length> track-width: track.width;
+    out property <length> track-height: track.height;
+    out property <length> playhead-x: line.absolute-position.x + line.width / 2;
+
+    // room beside the track so the handles and the grip at 0 and 1 stay inside
+    property <length> pad: 8px;
+    property <length> grab: 9px;
+    // x of the edges of the part under the playhead (relative to this component)
+    property <length> start-x: root.pad + root.segments[root.playhead-seg].from * track.width;
+    property <length> end-x: root.pad + root.segments[root.playhead-seg].to * track.width;
+    // what the current press moves: 0 = the playhead, 1 = start handle, 2 = end handle; `drag-seg` is the part it was taken from
+    property <int> drag: 0;
+    property <int> drag-seg: -1;
+
+    height: 44px;
+    min-width: 40px;
+
+    pure function frac(x: length) -> float {
+        return clamp((x - root.pad) / track.width, 0.0, 1.0);
+    }
+    // 1 / 2 when `x` is within reach of the start / end edge of the part under the playhead (the nearer one), else 0
+    pure function hit(x: length) -> int {
+        if (!root.handles-visible) { return 0; }
+        if (abs(x - root.start-x) <= root.grab && abs(x - root.start-x) <= abs(x - root.end-x)) { return 1; }
+        if (abs(x - root.end-x) <= root.grab) { return 2; }
+        return 0;
+    }
+
+    track := Rectangle {
+        x: root.pad;
+        y: 12px;
+        width: parent.width - 2 * root.pad;
+        height: 28px;
+        border-radius: Tokens.radius-sm;
+        background: Tokens.color-surface-1;
+        border-width: 1px;
+        border-color: keys.has-focus ? Tokens.color-ring : Tokens.color-border-hairline;
+        clip: true;
+        // removed parts show these stripes (the kept blocks cover them)
+        for k in Math.floor(self.width / 7px): Rectangle {
+            x: k * 7px;
+            width: 2px;
+            height: parent.height;
+            background: Tokens.color-surface-3;
+        }
+        for seg in root.segments: Rectangle {
+            x: seg.from * track.width;
+            y: 0px;
+            width: max((seg.to - seg.from) * track.width, 2px);
+            height: parent.height;
+            background: Tokens.color-info;
+            // the border is the cut line between two blocks that touch
+            border-width: 1px;
+            border-color: Tokens.color-info.darker(0.6);
+        }
+    }
+
+    // trim handles, inside the edges of the part under the playhead
+    Rectangle {
+        visible: root.handles-visible;
+        x: root.start-x + 3px;
+        y: track.y + 5px;
+        width: 4px;
+        height: track.height - 10px;
+        border-radius: 2px;
+        background: Tokens.color-on-accent;
+    }
+    Rectangle {
+        visible: root.handles-visible;
+        x: root.end-x - 7px;
+        y: track.y + 5px;
+        width: 4px;
+        height: track.height - 10px;
+        border-radius: 2px;
+        background: Tokens.color-on-accent;
+    }
+
+    line := Rectangle {
+        x: root.pad + clamp(root.playhead, 0.0, 1.0) * track.width - self.width / 2;
+        y: 4px;
+        width: 2px;
+        height: root.height - 4px;
+        background: Tokens.color-rec;
+    }
+    Rectangle {
+        x: line.x + line.width / 2 - self.width / 2;
+        y: 0px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: Tokens.color-rec;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.drag == 0 ? MouseCursor.pointer : MouseCursor.ew-resize;
+        pointer-event(ev) => {
+            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                keys.focus();
+                root.drag = root.hit(self.mouse-x);
+                root.drag-seg = root.playhead-seg;
+                if (root.drag == 0) { root.seek(root.frac(self.mouse-x)); }
+            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                root.drag = 0;
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                if (root.drag == 0) {
+                    root.seek(root.frac(self.mouse-x));
+                } else {
+                    root.trim-segment(root.drag-seg, root.drag == 1, root.frac(self.mouse-x));
+                }
+            }
+        }
+    }
+
+    // Zero-size, so it cannot swallow pointer presses; a press on the track or Tab gives it focus.
+    keys := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) { return reject; }
+            if (event.text == Key.LeftArrow) { root.step(event.modifiers.shift ? -1.0 : -0.1); return accept; }
+            if (event.text == Key.RightArrow) { root.step(event.modifiers.shift ? 1.0 : 0.1); return accept; }
+            if (event.text == Key.Home) { root.seek(0.0); return accept; }
+            if (event.text == Key.End) { root.seek(1.0); return accept; }
+            if (event.text == "s" || event.text == "S") { root.split(); return accept; }
+            if (event.text == Key.Delete || event.text == Key.Backspace) {
+                if (root.can-remove) { root.remove-segment(root.playhead-seg); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+}

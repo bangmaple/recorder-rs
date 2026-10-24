@@ -13,11 +13,13 @@ import { GeneralPage } from "pages/general.slint";
 import { VideoPage } from "pages/video.slint";
 import { AudioPage } from "pages/audio.slint";
 import { AboutPage } from "pages/about.slint";
-import { PagePlaceholder } from "pages/placeholder.slint";
+import { EditorPage } from "pages/editor.slint";
+import { TimelineSeg } from "components/timeline.slint";
+import { ClipRow } from "components/clip-strip.slint";
 import { VideosPage, VideoRow } from "pages/videos.slint";
 import { ConfirmDialog } from "components/confirm-dialog.slint";
 
-export { Pt, VideoRow }
+export { Pt, VideoRow, ClipRow, TimelineSeg }
 
 export component App inherits Window {
     title: "recorder-rs";
@@ -64,7 +66,8 @@ export component App inherits Window {
     // file name of the recording in progress ("" when idle)
     in property <string> recording-name;
     callback play-video(int);
-    callback edit-video(int);
+    // row index and file name of the selected row; Rust re-checks both against the current list, opens the editor and sets page 4
+    callback edit-video(int, string);
     callback open-folder();
     // row index and file name captured when the dialog opened; Rust re-checks both against the current list
     callback delete-video(int, string);
@@ -83,6 +86,35 @@ export component App inherits Window {
     // a closed dialog keeps no stale target: later list changes must not look like "its row vanished"
     changed confirm-open => { if (!root.confirm-open) { root.confirm-index = -1; root.confirm-name = ""; } }
     changed selected-video => { root.selection-changed(root.selected-video); }
+
+    // Editor page (the interface the editor steps share). A session exists while `editor-open`; Rust owns it and
+    // refreshes these after every operation. Editing stays enabled while recording.
+    in property <bool> editor-open;
+    in property <[ClipRow]> clips;
+    in-out property <int> selected-clip;
+    callback add-clips();
+    callback remove-clip(int);
+    callback move-clip(int, int);
+    callback select-clip(int);
+    in property <[TimelineSeg]> segments;
+    // 0..1 along the selected clip
+    in property <float> playhead;
+    // the kept part the playhead is in (-1 in a gap): what Remove part and the trim handles act on
+    in property <int> playhead-seg: -1;
+    in property <string> playhead-text;
+    // kept length of the whole output
+    in property <string> duration-text;
+    callback seek(float);
+    // move the playhead by this many seconds (arrow keys)
+    callback step-playhead(float);
+    callback split();
+    callback remove-segment(int);
+    // part index, true = start handle, new edge position (0..1 of the clip)
+    callback trim-segment(int, bool, float);
+    callback undo-cuts();
+    in property <image> preview-image;
+    in property <bool> preview-busy;
+    in property <string> preview-note;
 
     // Only Screen / Fullscreen exist so far; the other modes are faded and cannot change these.
     in-out property <int> capture-mode: 0;
@@ -121,6 +153,7 @@ export component App inherits Window {
     out property <string> empty-text: videos-page.empty-text;
     out property <Pt> vid-play-at: videos-page.play-at;
     out property <Pt> vid-edit-at: videos-page.edit-at;
+    out property <bool> vid-edit-enabled: videos-page.edit-enabled;
     out property <Pt> vid-folder-at: videos-page.folder-at;
     out property <Pt> vid-delete-at: videos-page.delete-at;
     out property <Pt> vid-link-at: videos-page.link-at;
@@ -141,6 +174,28 @@ export component App inherits Window {
     out property <length> vid-list-top: videos-page.list-top;
     out property <length> vid-list-bottom: videos-page.list-bottom;
     public pure function video-row-at(i: int) -> Pt { return videos-page.row-at(i); }
+    // Editor page test hooks (tests/ui_editor.rs)
+    out property <bool> ed-empty-visible: editor-page.empty-visible;
+    out property <bool> ed-preview-placeholder: editor-page.preview-placeholder;
+    out property <string> ed-preview-text: editor-page.preview-text;
+    out property <string> ed-readout: editor-page.readout;
+    out property <bool> ed-export-enabled: editor-page.export-enabled;
+    out property <bool> ed-handles-visible: editor-page.handles-visible;
+    out property <length> ed-track-left: editor-page.track-left;
+    out property <length> ed-track-top: editor-page.track-top;
+    out property <length> ed-track-width: editor-page.track-width;
+    out property <length> ed-track-height: editor-page.track-height;
+    out property <length> ed-playhead-x: editor-page.playhead-x;
+    out property <Pt> ed-split-at: editor-page.split-at;
+    out property <Pt> ed-remove-at: editor-page.remove-at;
+    out property <Pt> ed-undo-at: editor-page.undo-at;
+    out property <Pt> ed-add-at: editor-page.add-at;
+    out property <Pt> ed-empty-add-at: editor-page.empty-add-at;
+    out property <Pt> ed-export-at: editor-page.export-at;
+    public pure function ed-card-at(i: int) -> Pt { return editor-page.card-at(i); }
+    public pure function ed-card-left-at(i: int) -> Pt { return editor-page.card-left-at(i); }
+    public pure function ed-card-right-at(i: int) -> Pt { return editor-page.card-right-at(i); }
+    public pure function ed-card-remove-at(i: int) -> Pt { return editor-page.card-remove-at(i); }
     out property <Pt> tip-edge: { x: tip.right, y: tip.bottom };
 
     // Settings are locked while recording or while a start/stop is in flight; navigation only while busy.
@@ -280,8 +335,7 @@ export component App inherits Window {
                 general := NavRow { icon: Icons.settings; text: "General"; selected: root.page == 1; enabled: !root.busy; clicked => { root.page = 1; } }
                 NavRow { icon: Icons.film; text: "Video"; selected: root.page == 2; enabled: !root.busy; clicked => { root.page = 2; } }
                 NavRow { icon: Icons.audio-lines; text: "Audio"; selected: root.page == 3; enabled: !root.busy; clicked => { root.page = 3; } }
-                // faded until the editor plan lands
-                editor := NavRow { icon: Icons.scissors; text: "Editor"; badge: "new"; selected: root.page == 4; enabled: false; opacity: 0.4; clicked => { root.page = 4; } NotYet { } }
+                editor := NavRow { icon: Icons.scissors; text: "Editor"; badge: "new"; selected: root.page == 4; enabled: !root.busy; clicked => { root.page = 4; } }
                 NavRow { icon: Icons.info; text: "About"; selected: root.page == 5; enabled: !root.busy; clicked => { root.page = 5; } }
             }
             Separator { orientation: SeparatorOrientation.vertical; }
@@ -301,7 +355,7 @@ export component App inherits Window {
                     busy: root.busy;
                     recording-name: root.recording-name;
                     play => { root.play-video(root.selected-video); }
-                    edit => { root.edit-video(root.selected-video); }
+                    edit => { root.edit-video(root.selected-video, root.videos[root.selected-video].name); }
                     open-folder => { root.open-folder(); }
                     delete-clicked => { root.confirm-index = root.selected-video; root.confirm-name = root.videos[root.selected-video].name; root.confirm-open = true; }
                     sort-changed => { root.sort-changed(); }
@@ -334,7 +388,30 @@ export component App inherits Window {
                     lock-text: root.lock-text;
                     changed => { root.settings-changed(); }
                 }
-                if root.page == 4: PagePlaceholder { title: "Editor"; }
+                editor-page := EditorPage {
+                    visible: root.page == 4;
+                    editor-open: root.editor-open;
+                    clips: root.clips;
+                    selected-clip <=> root.selected-clip;
+                    segments: root.segments;
+                    playhead: root.playhead;
+                    playhead-seg: root.playhead-seg;
+                    playhead-text: root.playhead-text;
+                    duration-text: root.duration-text;
+                    preview-image: root.preview-image;
+                    preview-busy: root.preview-busy;
+                    preview-note: root.preview-note;
+                    add-clips => { root.add-clips(); }
+                    remove-clip(i) => { root.remove-clip(i); }
+                    move-clip(a, b) => { root.move-clip(a, b); }
+                    select-clip(i) => { root.select-clip(i); }
+                    seek(f) => { root.seek(f); }
+                    step-playhead(d) => { root.step-playhead(d); }
+                    split => { root.split(); }
+                    remove-segment(i) => { root.remove-segment(i); }
+                    trim-segment(i, start, f) => { root.trim-segment(i, start, f); }
+                    undo-cuts => { root.undo-cuts(); }
+                }
                 about-page := AboutPage {
                     visible: root.page == 5;
                     app-version: root.app-version;

@@ -5,7 +5,7 @@ use super::{apply_if_status_unchanged_since, set_status, status_generation};
 use crate::{App, VideoRow};
 use recorder::settings::ensure_output_dir;
 use recorder::videos::{self, SortBy, VideoEntry};
-use recorder::videos_state::{auto_select_wanted, diff_scan, guard_delete, keep_result, probe_key, remap_dialog, resolve_delete, run_off_thread, DeleteError, ProbeKey, ProbeSlot, ScanDiff};
+use recorder::videos_state::{auto_select_wanted, diff_scan, guard_delete, keep_result, probe_key, remap_dialog, resolve_delete, resolve_edit, run_off_thread, DeleteError, ProbeKey, ProbeSlot, ScanDiff};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -61,6 +61,15 @@ pub fn shell_off_ui(ui: &App, work: impl FnOnce() -> Result<(), String> + Send +
     });
     if !started {
         set_status(ui, "cannot start the shell worker");
+    }
+}
+
+/// Status text for an Edit click that could not open the file (`None`: nothing to say, e.g. it is being deleted).
+fn edit_refusal(err: &DeleteError, name: &str) -> Option<String> {
+    match err {
+        DeleteError::Recording => Some(format!("{name} is being recorded")),
+        DeleteError::Changed => Some("That file changed — nothing opened".to_string()),
+        DeleteError::Busy | DeleteError::InFlight => None,
     }
 }
 
@@ -314,6 +323,33 @@ pub fn wire(ui: &App) -> Timer {
     }
     {
         let weak = ui.as_weak();
+        ui.on_edit_video(move |i, name| {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_busy() {
+                return;
+            }
+            let resolved = VIDEOS.with(|v| {
+                let v = v.borrow();
+                resolve_edit(&v.entries, i, name.as_str(), v.active.as_deref(), &v.deleting)
+            });
+            match resolved {
+                Ok(e) => {
+                    super::editor::open_editor_with(&ui, vec![e.path]);
+                    ui.set_page(4);
+                }
+                Err(err) => {
+                    if let Some(msg) = edit_refusal(&err, name.as_str()) {
+                        set_status(&ui, msg);
+                    }
+                    if err == DeleteError::Changed {
+                        refresh_videos(&ui, None);
+                    }
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
         ui.on_delete_video(move |i, name| {
             let Some(ui) = weak.upgrade() else { return };
             let resolved = VIDEOS.with(|v| {
@@ -382,6 +418,14 @@ pub fn wire(ui: &App) -> Timer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_refusals_are_named() {
+        assert_eq!(edit_refusal(&DeleteError::Recording, "a.mp4").as_deref(), Some("a.mp4 is being recorded"));
+        assert_eq!(edit_refusal(&DeleteError::Changed, "a.mp4").as_deref(), Some("That file changed — nothing opened"));
+        assert_eq!(edit_refusal(&DeleteError::InFlight, "a.mp4"), None);
+        assert_eq!(edit_refusal(&DeleteError::Busy, "a.mp4"), None);
+    }
 
     #[test]
     fn shell_worker_lingers_at_least_two_seconds_after_success_only() {

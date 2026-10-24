@@ -266,11 +266,13 @@ fn delete_blocked_for_active_recording_and_busy() {
 }
 
 #[test]
-fn actions_sort_and_faded_edit() {
+fn actions_sort_and_edit() {
     let f = Fixture::new(true);
     f.ui.set_videos(rows(&["a.mp4", "b.mp4"]));
     let played = counter(|cb| f.ui.on_play_video(move |i| cb(i)));
-    let edited = counter(|cb| f.ui.on_edit_video(move |i| cb(i)));
+    let edited = Rc::new(RefCell::new(Vec::<(i32, String)>::new()));
+    let e = edited.clone();
+    f.ui.on_edit_video(move |i, name| e.borrow_mut().push((i, name.to_string())));
     let folder = counter0(|cb| f.ui.on_open_folder(move || cb()));
     let sorted = counter0(|cb| f.ui.on_sort_changed(move || cb()));
     f.shot();
@@ -287,13 +289,13 @@ fn actions_sort_and_faded_edit() {
     f.click_row(0);
     f.click_at(f.ui.get_vid_play_at());
     assert_eq!(*played.borrow(), [0]);
-    // Edit stays faded with its hint
+    // Edit reports the row and its file name (Rust re-checks both), and has no "not available" hint any more
     f.click_at(f.ui.get_vid_edit_at());
-    assert!(edited.borrow().is_empty());
+    assert_eq!(*edited.borrow(), [(0, "a.mp4".to_string())]);
     let e = f.ui.get_vid_edit_at();
     hover(&f.win, e.x, e.y);
     f.shot();
-    assert_eq!(f.tip(), (true, "Not available yet".to_string()));
+    assert!(!f.tip().0, "{:?}", f.tip());
 
     // sort menu: Date -> Name
     assert_eq!(f.ui.get_sort_index(), 0);

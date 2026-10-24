@@ -1,0 +1,144 @@
+import { ScrollView } from "std-widgets.slint";
+import { Tokens } from "../theme/tokens.slint";
+import { Icons } from "../icons.slint";
+import { Pt } from "../pt.slint";
+import { Button, ButtonVariant, ButtonSize } from "button.slint";
+
+export struct ClipRow { name: string, duration: string }
+
+// 22 px icon button inside a card. A disabled one still absorbs the click, so it cannot select the card underneath.
+component MiniButton inherits Rectangle {
+    in property <image> icon;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 22px;
+    height: 22px;
+    border-radius: Tokens.radius-sm;
+    background: touch.has-hover && root.enabled ? Tokens.color-surface-3 : transparent;
+    opacity: root.enabled ? 1.0 : 0.3;
+    animate background { duration: Tokens.motion-fast; }
+    Image {
+        source: root.icon;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        colorize: Tokens.color-muted-foreground;
+    }
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { if (root.enabled) { root.clicked(); } }
+    }
+}
+
+component ClipCard inherits Rectangle {
+    in property <string> name;
+    in property <string> duration;
+    in property <bool> selected;
+    in property <bool> can-left;
+    in property <bool> can-right;
+    in property <bool> can-remove;
+    callback select();
+    callback move-left();
+    callback move-right();
+    callback remove();
+
+    width: 168px;
+    height: 52px;
+    border-radius: Tokens.radius-md;
+    background: root.selected ? Tokens.color-surface-3 : card-touch.has-hover ? Tokens.color-surface-2 : Tokens.color-card;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Tokens.color-info : Tokens.color-border-hairline;
+    animate background { duration: Tokens.motion-fast; }
+
+    Text {
+        x: 10px;
+        y: 8px;
+        width: parent.width - 10px - 32px;
+        text: root.name;
+        overflow: elide;
+        font-size: Tokens.typography-body-sm-size;
+        font-weight: Tokens.typography-weight-semibold;
+        color: Tokens.color-foreground;
+    }
+    Text {
+        x: 10px;
+        y: 30px;
+        text: root.duration;
+        font-size: Tokens.typography-label-size;
+        color: Tokens.color-muted-foreground;
+    }
+    card-touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.select(); }
+    }
+    // the buttons come after the card's own touch area, so they take their clicks
+    MiniButton { x: parent.width - 28px; y: 4px; icon: Icons.x; enabled: root.can-remove; clicked => { root.remove(); } }
+    MiniButton { x: parent.width - 54px; y: 26px; icon: Icons.chevron-left; enabled: root.can-left; clicked => { root.move-left(); } }
+    MiniButton { x: parent.width - 28px; y: 26px; icon: Icons.chevron-right; enabled: root.can-right; clicked => { root.move-right(); } }
+}
+
+// Horizontal list of the clips that are joined, in order, with an Add files button. Rust owns the order and the
+// selection; this only reports what was clicked (and moves the highlight at once).
+export component ClipStrip inherits Rectangle {
+    in property <[ClipRow]> clips;
+    in-out property <int> selected;
+    callback add();
+    callback remove(int);
+    callback move(int, int);
+    callback select(int);
+
+    property <length> card-w: 168px;
+    property <length> gap: 8px;
+    height: 72px;
+
+    // test hooks: window coordinates of the "Add files" button centre and of parts of card `i` (cards are 168 x 52)
+    out property <Pt> add-at: { x: add.absolute-position.x + add.width / 2, y: add.absolute-position.y + add.height / 2 };
+    public pure function card-at(i: int) -> Pt {
+        return { x: sv.absolute-position.x + sv.content-x + i * (root.card-w + root.gap) + 60px, y: sv.absolute-position.y + 40px };
+    }
+    public pure function left-at(i: int) -> Pt {
+        return { x: sv.absolute-position.x + sv.content-x + i * (root.card-w + root.gap) + root.card-w - 43px, y: sv.absolute-position.y + 37px };
+    }
+    public pure function right-at(i: int) -> Pt {
+        return { x: sv.absolute-position.x + sv.content-x + i * (root.card-w + root.gap) + root.card-w - 17px, y: sv.absolute-position.y + 37px };
+    }
+    public pure function remove-at(i: int) -> Pt {
+        return { x: sv.absolute-position.x + sv.content-x + i * (root.card-w + root.gap) + root.card-w - 17px, y: sv.absolute-position.y + 15px };
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        sv := ScrollView {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            content-width: root.clips.length * (root.card-w + root.gap);
+            vertical-scrollbar-policy: always-off;
+            for clip[i] in root.clips: ClipCard {
+                x: i * (root.card-w + root.gap);
+                y: 0px;
+                name: clip.name;
+                duration: clip.duration;
+                selected: i == root.selected;
+                can-left: i > 0;
+                can-right: i < root.clips.length - 1;
+                can-remove: root.clips.length > 1;
+                select => { root.selected = i; root.select(i); }
+                move-left => { root.move(i, i - 1); }
+                move-right => { root.move(i, i + 1); }
+                remove => { root.remove(i); }
+            }
+        }
+        VerticalLayout {
+            alignment: start;
+            add := Button {
+                variant: ButtonVariant.outline;
+                size: ButtonSize.sm;
+                icon: Icons.plus;
+                text: "Add files";
+                clicked => { root.add(); }
+            }
+        }
+    }
+}

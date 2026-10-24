@@ -33,6 +33,8 @@ export component VideosPage inherits Rectangle {
     property <bool> being-recorded: root.has-selection && root.videos[root.selected].name == root.recording-name;
 
     out property <bool> delete-enabled: root.has-selection && !root.busy && !root.being-recorded && !root.being-deleted;
+    // the file being recorded is still growing, one being deleted is about to vanish
+    out property <bool> edit-enabled: root.has-selection && !root.busy && !root.being-recorded && !root.being-deleted;
     // Keyboard selection scrolls its row into view (rows are 36 px). The list only learns its full height once the
     // far rows exist, so a jump (End) is clamped short at first: the scroll is repeated for a few ticks until settled.
     property <int> reveal-row: -1;
@@ -184,8 +186,17 @@ export component VideosPage inherits Rectangle {
                 clicked => { root.play(); }
                 NotYet { active: root.busy && root.has-selection; text: "Locked while working"; }
             }
-            // the editor page does not exist yet
-            edit := Button { variant: ButtonVariant.outline; icon: Icons.scissors; text: "Edit"; enabled: false; opacity: 0.4; NotYet { } }
+            edit := Button {
+                variant: ButtonVariant.outline;
+                icon: Icons.scissors;
+                text: "Edit";
+                enabled: root.edit-enabled;
+                clicked => { root.edit(); }
+                NotYet {
+                    active: root.being-recorded || root.being-deleted || (root.busy && root.has-selection);
+                    text: root.being-recorded ? "Being recorded" : root.being-deleted ? "Moving to the Recycle Bin…" : "Locked while working";
+                }
+            }
             folder := Button {
                 variant: ButtonVariant.outline;
                 icon: Icons.folder-open;

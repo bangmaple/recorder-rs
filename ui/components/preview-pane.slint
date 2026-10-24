@@ -1,0 +1,63 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Icons } from "../icons.slint";
+
+// The preview frame (fit, never cropped) with a note row under it. A later step fills `image`, `busy` and `note`;
+// until there is an image a placeholder text shows. The busy marker is static (an endless animation would keep the
+// offscreen tests from settling).
+export component PreviewPane inherits Rectangle {
+    in property <image> image;
+    in property <bool> busy;
+    in property <string> note;
+
+    out property <bool> placeholder-visible: root.image.width == 0;
+    out property <string> placeholder-text: placeholder.text;
+
+    VerticalLayout {
+        spacing: 4px;
+        frame := Rectangle {
+            vertical-stretch: 1;
+            min-height: 32px;
+            background: Tokens.color-card;
+            border-width: 1px;
+            border-color: Tokens.color-border-hairline;
+            border-radius: Tokens.radius-lg;
+            clip: true;
+            Image {
+                source: root.image;
+                width: parent.width;
+                height: parent.height;
+                image-fit: contain;
+            }
+            placeholder := Text {
+                visible: root.placeholder-visible;
+                x: 8px;
+                width: parent.width - 16px;
+                y: (parent.height - self.height) / 2;
+                text: "No preview yet";
+                horizontal-alignment: center;
+                overflow: elide;
+                font-size: Tokens.typography-body-sm-size;
+                color: Tokens.color-muted-foreground;
+            }
+        }
+        Rectangle {
+            height: 16px;
+            HorizontalLayout {
+                spacing: 6px;
+                if root.busy: VerticalLayout {
+                    alignment: center;
+                    Image { source: Icons.rotate-ccw; width: 12px; height: 12px; colorize: Tokens.color-muted-foreground; }
+                }
+                Text {
+                    text: root.note;
+                    overflow: elide;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    font-size: Tokens.typography-label-size;
+                    color: Tokens.color-muted-foreground;
+                }
+            }
+        }
+    }
+}
