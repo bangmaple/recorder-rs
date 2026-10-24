@@ -154,7 +154,11 @@ pub fn run_export(
 /// True when `enc` encodes one synthetic frame within 20 s. Unlike the recorder's probe this needs no desktop:
 /// `ddagrab` blocks forever in a session without a display, which would hang every export.
 fn encoder_works(codec: Codec, enc: Encoder) -> bool {
-    let Ok(mut child) = command("ffmpeg")
+    encoder_works_with("ffmpeg", codec, enc)
+}
+
+fn encoder_works_with(program: &str, codec: Codec, enc: Encoder) -> bool {
+    let Ok(mut child) = command(program)
         .args(["-hide_banner", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=1:d=1", "-frames:v", "1", "-c:v", encoder_name(codec, enc), "-f", "null", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -183,11 +187,17 @@ fn pick_encoder(codec: Codec) -> Encoder {
     static HEVC: OnceLock<Encoder> = OnceLock::new();
     static H264: OnceLock<Encoder> = OnceLock::new();
     let cell = if codec == Codec::Hevc { &HEVC } else { &H264 };
+    pick_encoder_with(cell, |enc| encoder_works(codec, enc))
+}
+
+/// `pick_encoder` with the "does this encoder work" step injected. Software is not cached: when both hardware
+/// probes fail the cause may be transient (driver busy, GPU resetting), so the next export probes again.
+fn pick_encoder_with(cell: &OnceLock<Encoder>, works: impl Fn(Encoder) -> bool) -> Encoder {
     if let Some(e) = cell.get() {
         return *e;
     }
     for enc in [Encoder::Nvenc, Encoder::Amf] {
-        if encoder_works(codec, enc) {
+        if works(enc) {
             let _ = cell.set(enc);
             return enc;
         }
@@ -233,6 +243,49 @@ mod tests {
         }
         assert_eq!(unique_output_path(&d.join("a.mp4")), d.join("a_edited_3.mp4"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn nvenc_that_works_is_picked_and_cached() {
+        let cell = OnceLock::new();
+        assert_eq!(pick_encoder_with(&cell, |_| true), Encoder::Nvenc);
+        assert_eq!(cell.get(), Some(&Encoder::Nvenc));
+        assert_eq!(pick_encoder_with(&cell, |_| panic!("must use cache")), Encoder::Nvenc);
+    }
+
+    #[test]
+    fn amf_is_next_when_nvenc_fails() {
+        let cell = OnceLock::new();
+        assert_eq!(pick_encoder_with(&cell, |e| e == Encoder::Amf), Encoder::Amf);
+        assert_eq!(cell.get(), Some(&Encoder::Amf));
+    }
+
+    #[test]
+    fn software_fallback_is_not_cached() {
+        use std::cell::Cell;
+        let cell = OnceLock::new();
+        let probes = Cell::new(0);
+        let none_work = |_| {
+            probes.set(probes.get() + 1);
+            false
+        };
+        assert_eq!(pick_encoder_with(&cell, none_work), Encoder::Software);
+        assert!(cell.get().is_none());
+        assert_eq!(pick_encoder_with(&cell, none_work), Encoder::Software);
+        assert_eq!(probes.get(), 4, "second call must probe NVENC and AMF again");
+        // The hardware came back: it is picked and cached.
+        assert_eq!(pick_encoder_with(&cell, |e| e == Encoder::Nvenc), Encoder::Nvenc);
+    }
+
+    #[test]
+    fn missing_ffmpeg_means_software() {
+        for enc in [Encoder::Nvenc, Encoder::Amf] {
+            assert!(!encoder_works_with("ffmpeg-does-not-exist-xyz", Codec::Hevc, enc));
+        }
+        let cell = OnceLock::new();
+        let r = pick_encoder_with(&cell, |enc| encoder_works_with("ffmpeg-does-not-exist-xyz", Codec::H264, enc));
+        assert_eq!(r, Encoder::Software);
+        assert!(cell.get().is_none());
     }
 
     #[test]
