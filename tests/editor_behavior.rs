@@ -284,6 +284,35 @@ fn preview_vs_export_frame_matches() {
     assert!((preview - exported).abs() <= 3.0, "preview {preview} vs export {exported}");
 }
 
+/// Colour path: a BT.709-tagged source through warmth/tint/saturation. Preview works on the PNG (RGB) the cache
+/// decoded from it, the export goes through yuv420p and is decoded again here, so any matrix or range mismatch between the
+/// two paths shows up as a per-channel mean difference.
+#[test]
+#[ignore = "runs ffmpeg"]
+fn preview_vs_export_colour_matches_on_a_bt709_source() {
+    let dir = scratch("colourparity");
+    let src = dir.join("bt709.mp4");
+    let o = src.to_string_lossy().into_owned();
+    ffmpeg(&[
+        "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=25:d=2", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-color_range", "tv", &o,
+    ]);
+    let a = Adjustments { warmth: 40, tint: 30, saturation: 30, ..adj() };
+    let cache = load_frame(&src, 1.0, 1280).unwrap_or_else(|e| panic!("load_frame: {e}"));
+    let png = dir.join("preview.png");
+    assert!(std::fs::write(&png, render(&cache, &a).unwrap_or_else(|e| panic!("render: {e}"))).is_ok());
+    let (pr, pg, pb) = rgb_means(&png, 0.0);
+    let (r0, g0, b0) = rgb_means(&baseline(&src), 1.0);
+    let (er, eg, eb) = rgb_means(&export_with(&src, a), 1.0);
+    println!("colour parity @1280 (R,G,B): unadjusted export {r0:.2} {g0:.2} {b0:.2}");
+    println!("colour parity @1280 (R,G,B): preview {pr:.2} {pg:.2} {pb:.2}");
+    println!("colour parity @1280 (R,G,B): export  {er:.2} {eg:.2} {eb:.2}  (diff {:+.2} {:+.2} {:+.2})", pr - er, pg - eg, pb - eb);
+    for (name, p, e) in [("R", pr, er), ("G", pg, eg), ("B", pb, eb)] {
+        assert!((p - e).abs() <= 3.0, "{name}: preview {p:.2} vs export {e:.2}");
+    }
+}
+
 /// Removed noise after noise_reduction 50, preview (960 px) divided by export (3840 px), on the same noisy source.
 /// "Removed" = 1 - sigma_after/sigma_before, measured as luma std dev of a flat noisy gray source, so it is pure noise.
 fn noise_removed_ratio(dir: &std::path::Path, src: &std::path::Path, label: &str) -> f64 {
