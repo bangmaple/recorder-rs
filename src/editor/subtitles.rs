@@ -125,7 +125,7 @@ fn tail(s: &str) -> String {
 
 /// `auto`, or a language tag: 2-3 letters then `-` groups of 2-8 letters/digits (`en`, `pt-BR`, `zh-Hans-CN`).
 /// The value goes into the filtergraph unquoted, so anything with `:`, `=`, `,`, quotes or spaces must not pass.
-fn valid_language(l: &str) -> bool {
+pub fn valid_language(l: &str) -> bool {
     if l == "auto" {
         return true;
     }

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use super::adjust::Adjustments;
 use super::probe::MediaInfo;
 use super::project::{self, Clip, EditProject, Output, SubtitleMode};
+use super::subtitles::ModelChoice;
 use crate::settings::{Codec, Quality};
 
 /// Shortest kept part, in seconds.
@@ -53,6 +54,9 @@ pub struct Session {
     pub codec: Codec,
     pub quality: Quality,
     pub subtitles_after_export: Option<SubtitleChoice>,
+    /// Whisper language code: `auto` or one of `output_ui::LANGUAGES` (always accepted by `subtitles::transcribe`).
+    pub sub_language: String,
+    pub sub_model: ModelChoice,
 }
 
 impl Session {
@@ -68,7 +72,14 @@ impl Session {
             codec: Codec::Hevc,
             quality: Quality::Balanced,
             subtitles_after_export: None,
+            sub_language: "auto".into(),
+            sub_model: ModelChoice::TinyEn,
         })
+    }
+
+    /// Probe info of the first clip: the output's size and frame rate follow it.
+    pub fn first_info(&self) -> &MediaInfo {
+        &self.clips[0].info
     }
 
     fn cur(&self) -> &ClipState {
@@ -259,7 +270,7 @@ impl Session {
     pub fn is_dirty(&self) -> bool {
         // Exhaustive on purpose (no `..`): a new `Session` field is a compile error here until it is classified as
         // "work worth keeping" (add it to the checks) or "view state" (bind it to `_`), and `is_dirty_matrix` covers it.
-        let Session { clips, selected: _, playhead: _, adjust, fps, smooth_fps, scale_height, codec, quality, subtitles_after_export } = self;
+        let Session { clips, selected: _, playhead: _, adjust, fps, smooth_fps, scale_height, codec, quality, subtitles_after_export, sub_language, sub_model } = self;
         clips.len() > 1
             || clips.iter().any(|c| c.segs != [(0.0, c.info.duration_s)])
             || *adjust != Adjustments::default()
@@ -269,6 +280,8 @@ impl Session {
             || *codec != Codec::Hevc
             || *quality != Quality::Balanced
             || subtitles_after_export.is_some()
+            || sub_language != "auto"
+            || *sub_model != ModelChoice::TinyEn
     }
 
     pub fn to_project(&self) -> Result<EditProject, String> {
@@ -389,6 +402,8 @@ mod tests {
         assert_eq!(s.kept_duration_s(), 10.0);
         assert_eq!((s.fps, s.smooth_fps, s.scale_height), (None, false, None));
         assert_eq!(s.subtitles_after_export, None);
+        assert_eq!((s.sub_language.as_str(), s.sub_model), ("auto", ModelChoice::TinyEn));
+        assert_eq!((s.first_info().width, s.first_info().height), (1920, 1080));
     }
 
     #[test]
@@ -495,6 +510,8 @@ mod tests {
             ("codec", Box::new(|s| s.codec = Codec::H264)),
             ("quality", Box::new(|s| s.quality = Quality::High)),
             ("subtitles", Box::new(|s| s.subtitles_after_export = Some(SubtitleChoice::Embed))),
+            ("subtitle language", Box::new(|s| s.sub_language = "vi".into())),
+            ("subtitle model", Box::new(|s| s.sub_model = ModelChoice::BaseEn)),
         ];
         for (name, change) in &cases {
             let mut s = sess();
@@ -503,6 +520,9 @@ mod tests {
         }
         // what leaves it clean
         let mut s = sess();
+        s.sub_language = "auto".into();
+        s.sub_model = ModelChoice::TinyEn;
+        assert!(!s.is_dirty(), "the subtitle defaults are not work");
         s.set_playhead(4.0);
         assert!(!s.is_dirty(), "moving the playhead is not work");
         let _ = s.split_at_playhead();

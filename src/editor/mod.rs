@@ -1,6 +1,7 @@
 pub mod adjust;
 pub mod adjust_ui;
 pub mod export;
+pub mod output_ui;
 pub mod preview;
 pub mod preview_state;
 pub mod probe;
