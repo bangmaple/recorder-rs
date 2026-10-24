@@ -19,7 +19,7 @@ use windows::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use super::CREATE_NO_WINDOW;
 const NOT_FOUND: &str = "ffmpeg not found on PATH";
 
 fn command(program: &str) -> Command {

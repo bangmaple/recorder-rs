@@ -63,11 +63,26 @@ fn no_slint_file_assigns_palette_color_scheme() {
                     && (before.is_empty() || before.ends_with(['{', '}', ';'])))
         })
     }
-    // drop `//` and `/* */` comments (a comment line must not hide a binding); no strings hold them here
+    // drop `//` and `/* */` comments (a comment line must not hide a binding); `//` or `/*` inside a
+    // string literal (`@image-url("a//b.svg")`) is not a comment, so quote state is tracked
     fn strip_comments(t: &str) -> String {
         let (mut out, mut it) = (String::new(), t.chars().peekable());
+        let mut in_str = false;
         while let Some(c) = it.next() {
+            if in_str {
+                out.push(c);
+                match c {
+                    '\\' => out.extend(it.next()),
+                    '"' => in_str = false,
+                    _ => {}
+                }
+                continue;
+            }
             match (c, it.peek()) {
+                ('"', _) => {
+                    in_str = true;
+                    out.push(c);
+                }
                 ('/', Some('/')) => while it.next_if(|n| *n != '\n').is_some() {},
                 ('/', Some('*')) => {
                     it.next();
@@ -83,6 +98,10 @@ fn no_slint_file_assigns_palette_color_scheme() {
         }
         out
     }
+    // a string literal keeps its `//` and `/*`; real comments (also right after a string) still go
+    assert_eq!(strip_comments("@image-url(\"a//b.svg\") // gone"), "@image-url(\"a//b.svg\") ");
+    assert_eq!(strip_comments("x: \"a/*b\"; /* c */ y"), "x: \"a/*b\";   y");
+    assert_eq!(strip_comments("t: \"say \\\"//\\\" now\"; // c"), "t: \"say \\\"//\\\" now\"; ");
     let scheme = |t: &str| assigns(&strip_comments(t), "color-scheme", true);
     let mode = |t: &str| assigns(&strip_comments(t), "Theme.mode", false);
     assert!(scheme("Palette.color-scheme = x;") && scheme("StdPalette.color-scheme=ColorScheme.dark;"));
@@ -101,11 +120,28 @@ fn no_slint_file_assigns_palette_color_scheme() {
         assert!(!scheme(&text), "{} assigns color-scheme", f.display());
         assert!(!mode(&text), "{} assigns Theme.mode", f.display());
     }
-    // tokens.slint declares Theme.mode's default exactly once, bound to the platform color scheme
-    let tokens = strip_comments(&std::fs::read_to_string("ui/theme/tokens.slint").expect("read tokens"));
-    let defaults: Vec<&str> = tokens.match_indices("<ThemeMode> mode:").map(|(i, m)| tokens[i + m.len()..].trim_start()).collect();
-    assert_eq!(defaults.len(), 1, "tokens.slint must declare exactly one Theme.mode default");
-    assert!(defaults[0].starts_with("Palette.color-scheme") || defaults[0].starts_with("StdPalette.color-scheme"));
+    // `<ThemeMode> mode:` declarations in `text` (comments stripped), each with what follows the colon
+    fn mode_defaults(text: &str) -> Vec<String> {
+        let t = strip_comments(text);
+        t.match_indices("<ThemeMode>")
+            .filter_map(|(i, m)| {
+                let rest = t[i + m.len()..].trim_start().strip_prefix("mode")?.trim_start().strip_prefix(':')?;
+                Some(rest.trim_start().to_string())
+            })
+            .collect()
+    }
+    assert_eq!(mode_defaults("in-out property <ThemeMode>  mode :  X;").len(), 1);
+    assert!(mode_defaults("// in-out property <ThemeMode> mode: x;").is_empty() && mode_defaults("property <ThemeMode> other: x;").is_empty());
+    // the default is declared in tokens.slint exactly once, bound to the platform color scheme, and nowhere else
+    for f in &files {
+        let defaults = mode_defaults(&std::fs::read_to_string(f).expect("read slint"));
+        if *f == std::path::Path::new("ui").join("theme").join("tokens.slint") {
+            assert_eq!(defaults.len(), 1, "tokens.slint must declare exactly one Theme.mode default");
+            assert!(defaults[0].starts_with("Palette.color-scheme") || defaults[0].starts_with("StdPalette.color-scheme"));
+        } else {
+            assert!(defaults.is_empty(), "{} declares a <ThemeMode> mode: property; only tokens.slint may", f.display());
+        }
+    }
 }
 
 #[test]

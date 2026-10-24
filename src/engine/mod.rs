@@ -5,6 +5,9 @@ pub mod native;
 use crate::settings::{Engine, Settings};
 use std::path::Path;
 
+/// Process creation flag: a spawned console program opens no window. The one definition for the whole crate and the binary.
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 pub trait Recorder: Send {
     fn stop(self: Box<Self>) -> Result<(), String>;
     /// False once capture has ended on its own (ffmpeg exited, native worker finished); `stop` then reports why.

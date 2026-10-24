@@ -1,4 +1,4 @@
-use recorder::engine::{self, Recorder};
+use recorder::engine::{self, Recorder, CREATE_NO_WINDOW};
 use recorder::settings::{ensure_output_dir, file_name, AudioSource, Codec, Engine, Quality, Settings};
 use recorder::videos::{self, SortBy, VideoEntry};
 use recorder::videos_state::{diff_scan, keep_result, probe_key, remap_dialog, resolve_delete, DeleteError, ProbeKey, ScanDiff};
@@ -16,8 +16,6 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 slint::include_modules!();
-
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const ENGINES: [Engine; 2] = [Engine::Ffmpeg, Engine::Native];
 const AUDIOS: [AudioSource; 4] = [AudioSource::None, AudioSource::System, AudioSource::Mic, AudioSource::Both];
