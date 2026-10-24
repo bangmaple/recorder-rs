@@ -221,6 +221,28 @@ mod tests {
     }
 
     #[test]
+    fn reset_accepts_every_table_name_and_resets_only_that_field() {
+        for (name, ..) in ADJ_FIELDS {
+            let mut a = Adjustments::default();
+            for (other, ..) in ADJ_FIELDS {
+                set(&mut a, other, 40);
+            }
+            assert!(reset(&mut a, name), "{name} is a table name, reset must know it");
+            assert_eq!(get(&a, name), Some(0), "{name}");
+            for (other, ..) in ADJ_FIELDS.iter().filter(|f| f.0 != name) {
+                assert_eq!(get(&a, other), Some(40), "resetting {name} touched {other}");
+            }
+        }
+        // the Slint page spells names with a dash; a Rust-style or misspelled name is not a target
+        for bad in ["black_point", "noise_reduction", "noisereduction", "Exposure", "exposure ", "lights", "ALL", " all"] {
+            let mut a = Adjustments::default();
+            set(&mut a, "exposure", 9);
+            assert!(!reset(&mut a, bad), "{bad:?}");
+            assert_eq!(get(&a, "exposure"), Some(9));
+        }
+    }
+
+    #[test]
     fn section_ids_round_trip() {
         for s in [Section::Light, Section::Color, Section::Detail] {
             assert_eq!(Section::from_id(s.id()), Some(s));

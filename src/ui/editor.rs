@@ -683,13 +683,29 @@ mod tests {
 
     #[test]
     fn adj_and_adjustments_map_field_for_field_and_clamp() {
+        // 14 distinct values in table order: field i holds i + 1 (every field compared, none left out)
         let mut a = Adjustments::default();
         for (i, f) in adjust_ui::ADJ_FIELDS.iter().enumerate() {
-            adjust_ui::set(&mut a, f.0, i as i32 + 1);
+            assert!(adjust_ui::set(&mut a, f.0, i as i32 + 1));
         }
-        let adj = adj_of(&a);
-        assert_eq!((adj.exposure, adj.black_point, adj.tint, adj.sharpness, adj.noise_reduction, adj.vignette), (1, 6, 10, 11, 13, 14));
-        assert_eq!(adjustments_of(&adj), a, "round trip");
+        let expected = Adj {
+            exposure: 1,
+            highlights: 2,
+            shadows: 3,
+            contrast: 4,
+            brightness: 5,
+            black_point: 6,
+            saturation: 7,
+            vibrance: 8,
+            warmth: 9,
+            tint: 10,
+            sharpness: 11,
+            definition: 12,
+            noise_reduction: 13,
+            vignette: 14,
+        };
+        assert_eq!(adj_of(&a), expected);
+        assert_eq!(adjustments_of(&expected), a, "round trip");
         let wild = Adj { exposure: 500, tint: -500, sharpness: -20, vignette: 101, ..Default::default() };
         let c = adjustments_of(&wild);
         assert_eq!((c.exposure, c.tint, c.sharpness, c.vignette), (100, -100, 0, 100));
