@@ -127,7 +127,8 @@ fn record(ui: &App, ctx: &Ctx, st: &mut State) {
     let Some(app) = st.prompt else { return };
     close_prompt(ui, st);
     let Some(m) = st.tracker.active().filter(|m| m.app == app).cloned() else { return };
-    let (audio, pid) = if read_settings(ui).meeting_app_audio_only { (Some(AudioSource::System), Some(m.pid)) } else { (None, None) };
+    // app-only replaces system sound with the meeting app's; the mic stays so the user's own voice is recorded
+    let (audio, pid) = if read_settings(ui).meeting_app_audio_only { (Some(AudioSource::Both), Some(m.pid)) } else { (None, None) };
     if let Err(e) = start_from(ui, ctx, Origin::Meeting, audio, None, pid) {
         set_status(ui, e);
     }
@@ -328,21 +329,28 @@ mod tests {
         h.settle();
         assert!(!h.open());
         assert_eq!(h.ctx.origin(), Some(Origin::Meeting));
-        assert_eq!(h.starts(), vec![(AudioSource::System, Some(77))]);
+        assert_eq!(h.starts(), vec![(AudioSource::Both, Some(77))]);
         h.record();
         assert_eq!(h.starts().len(), 1, "a second Record without a prompt does nothing");
     }
 
     #[test]
-    fn record_without_app_audio_only_keeps_saved_audio_and_no_pid() {
+    fn record_audio_for_each_saved_source_and_app_only_setting() {
         let _g = test_support::pump_lock();
-        let mut h = H::new();
-        h.ui.set_meeting_audio_only(false);
-        h.ui.set_audio_index(2); // Mic
-        h.polls(zoom(5), 2);
-        h.record();
-        h.settle();
-        assert_eq!(h.starts(), vec![(AudioSource::Mic, None)]);
+        use AudioSource::*;
+        // saved audio index (None, System, Mic, Both) x app-only -> (audio, pid) of the start
+        for (i, saved) in [None, System, Mic, Both].into_iter().enumerate() {
+            for app_only in [true, false] {
+                let mut h = H::new();
+                h.ui.set_meeting_audio_only(app_only);
+                h.ui.set_audio_index(i as i32);
+                h.polls(zoom(5), 2);
+                h.record();
+                h.settle();
+                let want = if app_only { (Both, Some(5)) } else { (saved, Option::None) };
+                assert_eq!(h.starts(), vec![want], "saved {saved:?} app_only {app_only}");
+            }
+        }
     }
 
     #[test]
