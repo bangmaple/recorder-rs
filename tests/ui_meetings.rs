@@ -293,6 +293,13 @@ fn click_on_the_card_focuses_not_now() {
     f.shot();
     assert!(f.ui.get_meeting_prompt_has_focus());
     assert_eq!(f.ui.get_meeting_prompt_focused(), 1);
+    // focus leaves on Record, goes to the page, comes back by Tab: on Not now again
+    key(&f.win, Key::Backtab);
+    assert_eq!(f.ui.get_meeting_prompt_focused(), 0);
+    f.click(|ui| ui.get_meeting_detect_at());
+    assert!(!f.ui.get_meeting_prompt_has_focus());
+    tab_to_prompt(&f);
+    assert_eq!(f.ui.get_meeting_prompt_focused(), 1);
 }
 
 #[test]
