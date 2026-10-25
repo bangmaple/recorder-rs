@@ -1,0 +1,103 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Button, ButtonVariant } from "button.slint";
+import { FocusRing } from "focus-ring.slint";
+
+// Modal question from an agent ("An agent wants to ..."). Last child of the Window, full size; it stays in the tree
+// while closed (hidden) so tests can read the button positions. The card absorbs clicks, a click on the dimmed
+// backdrop or Escape denies. Keyboard: focus starts on Deny, Tab / Shift+Tab / Left / Right switch between Deny and
+// Allow and never leave the dialog, Enter or Space activates the focused button, every other key is swallowed.
+// A dialog can pop up while the user types or clicks, so until Rust sets `armed` (500 ms after it opened it) Allow is
+// dimmed and ignores clicks and Enter / Space (Escape and Deny always work). Rust owns `open`, `armed` and
+// `allow-focused` and resets the last two every time it opens or closes the dialog, so a dialog that is reopened in
+// the same event-loop turn can never start armed or on Allow. This component emits `allowed()` / `denied()` from user
+// input only, never because one of these changed.
+export component ConsentDialog inherits Rectangle {
+    in property <bool> open;
+    in property <string> title;
+    in property <string> detail;
+    // an extra warning line (empty: none)
+    in property <string> warning;
+    in property <int> seconds-left;
+    callback allowed();
+    callback denied();
+
+    // which button the keyboard focus is on (Rust resets it to Deny, false, each time the dialog opens)
+    in-out property <bool> allow-focused: false;
+    // false for the first 500 ms after the dialog opens
+    in property <bool> armed: false;
+    out property <Pt> allow-at: { x: allow.absolute-position.x + allow.width / 2, y: allow.absolute-position.y + allow.height / 2 };
+    out property <Pt> deny-at: { x: deny.absolute-position.x + deny.width / 2, y: deny.absolute-position.y + deny.height / 2 };
+    out property <bool> allow-enabled: allow.enabled;
+    out property <length> card-left: card.absolute-position.x;
+    out property <length> card-right: card.absolute-position.x + card.width;
+    out property <length> card-top: card.absolute-position.y;
+    out property <length> card-bottom: card.absolute-position.y + card.height;
+    out property <length> detail-right: detail-text.absolute-position.x + detail-text.width;
+    out property <length> detail-height: detail-text.height;
+    out property <string> countdown-text: countdown.text;
+
+    visible: root.open;
+
+    Rectangle {
+        background: Tokens.color-scrim-2;
+        TouchArea { clicked => { root.denied(); } }
+    }
+    // keyboard focus while open
+    if root.open: FocusScope {
+        width: 0px;
+        height: 0px;
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.denied();
+            } else if (event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                root.allow-focused = !root.allow-focused;
+            } else if ((event.text == Key.Return || event.text == " ") && root.armed) {
+                if (root.allow-focused) { root.allowed(); } else { root.denied(); }
+            }
+            // modal: no key may reach the controls behind the backdrop
+            return accept;
+        }
+    }
+    card := Rectangle {
+        width: min(440px, parent.width - 32px);
+        height: col.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Tokens.color-card;
+        border-width: 1px;
+        border-color: Tokens.color-border-hairline-strong;
+        border-radius: Tokens.radius-lg;
+        drop-shadow-blur: Tokens.shadow-e3-blur;
+        drop-shadow-offset-y: Tokens.shadow-e3-offset-y;
+        drop-shadow-color: Tokens.shadow-e3-color;
+
+        TouchArea { }
+        col := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            Text { text: root.title; wrap: word-wrap; font-size: Tokens.typography-title-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-card-foreground; }
+            detail-text := Text { text: root.detail; wrap: word-wrap; font-size: Tokens.typography-body-size; color: Tokens.color-muted-foreground; }
+            if root.warning != "": Text { text: root.warning; wrap: word-wrap; font-size: Tokens.typography-body-size; font-weight: Tokens.typography-weight-medium; color: Tokens.color-destructive-text; }
+            countdown := Text { text: "Denied automatically in " + root.seconds-left + " s"; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
+            HorizontalLayout {
+                padding-top: 4px;
+                alignment: end;
+                spacing: 8px;
+                deny := Button {
+                    variant: ButtonVariant.outline;
+                    text: "Deny";
+                    clicked => { root.denied(); }
+                    if root.open && !root.allow-focused: FocusRing { host-width: parent.width; host-height: parent.height; }
+                }
+                allow := Button {
+                    text: "Allow";
+                    enabled: root.armed;
+                    clicked => { root.allowed(); }
+                    if root.open && root.allow-focused: FocusRing { host-width: parent.width; host-height: parent.height; }
+                }
+            }
+        }
+    }
+}
