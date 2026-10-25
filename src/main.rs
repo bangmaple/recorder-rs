@@ -24,6 +24,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let mcp = ui::mcp::wire(&ui, &ctx);
     let _meeting_timer = ui::meeting::wire(&ui, &ctx);
 
+    ui.window().on_close_requested(|| ui::on_main_close(|| drop(slint::quit_event_loop())));
     ui.run()?;
     ui::settings::save_at_exit(&ui);
     // an export or a model download that is still running is told to stop at once (the engine deletes its .part.mp4),

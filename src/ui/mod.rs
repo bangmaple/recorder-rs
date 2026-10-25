@@ -19,6 +19,13 @@ use slint::{ComponentHandle, SharedString};
 use std::cell::Cell;
 use std::os::windows::process::CommandExt;
 
+/// Closing the main window ends the app: the event loop must quit even while another window (the recording
+/// indicator) is open, so shutdown stops the recording and hides the strip.
+pub fn on_main_close(quit: impl FnOnce()) -> slint::CloseRequestResponse {
+    quit();
+    slint::CloseRequestResponse::HideWindow
+}
+
 pub use errlog::{record_exit_failure, startup_status, take_exit_failure};
 
 thread_local! {
@@ -80,6 +87,13 @@ mod tests {
         assert_eq!(version_line("ffmpeg version 7.1 Copyright\nbuilt with gcc\n"), "ffmpeg version 7.1 Copyright");
         assert_eq!(version_line(""), "ffmpeg not found");
         assert_eq!(version_line("\n\nx"), "ffmpeg not found");
+    }
+
+    #[test]
+    fn closing_the_main_window_quits_the_event_loop() {
+        let mut quits = 0;
+        assert_eq!(on_main_close(|| quits += 1), slint::CloseRequestResponse::HideWindow);
+        assert_eq!(quits, 1);
     }
 
     #[test]
