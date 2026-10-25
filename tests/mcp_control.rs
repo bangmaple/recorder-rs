@@ -325,3 +325,26 @@ mod pipe {
         }
     }
 }
+
+#[test]
+fn cancelling_a_call_returns_fast_and_closes_the_pipe() {
+    use recorder::control::pipe::{call_cancellable, pipe_name};
+    use recorder::control::Request;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    let name = format!("{}-cancel-{}", pipe_name().unwrap(), std::process::id());
+    let raw = common::rawpipe::RawGui::start(&name);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c = cancel.clone();
+    let n = name.clone();
+    let t = std::thread::spawn(move || call_cancellable(&n, &"a".repeat(64), &Request::StopRecording, Duration::from_secs(30), c));
+    assert!(raw.wait_request(Duration::from_secs(10)));
+    let t0 = Instant::now();
+    cancel.store(true, Ordering::SeqCst);
+    let r = t.join().unwrap();
+    assert_eq!(r, Err("cancelled".to_string()));
+    assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+    assert!(raw.client_gone(Duration::from_secs(2)).is_some(), "pipe handle still open");
+    raw.finish();
+}

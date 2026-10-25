@@ -377,20 +377,30 @@ fn open_client(name: &str, deadline: Instant) -> Result<Owned<HANDLE>, String> {
 }
 
 pub fn call(name: &str, token: &str, req: &Request, timeout: Duration) -> Result<Reply, String> {
-    call_with(name, token, req, timeout, &server_is_current_user)
+    call_with(name, token, req, timeout, &server_is_current_user, None)
 }
 
-fn call_with(name: &str, token: &str, req: &Request, timeout: Duration, verify: &dyn Fn(HANDLE) -> bool) -> Result<Reply, String> {
+/// Like `call`, but setting `cancel` ends the wait within ~50 ms: the pipe handle is closed, so the server sees a
+/// client that left (and a consent answered later does nothing). Err contains "cancelled".
+pub fn call_cancellable(name: &str, token: &str, req: &Request, timeout: Duration, cancel: Arc<AtomicBool>) -> Result<Reply, String> {
+    call_with(name, token, req, timeout, &server_is_current_user, Some(cancel))
+}
+
+fn call_with(name: &str, token: &str, req: &Request, timeout: Duration, verify: &dyn Fn(HANDLE) -> bool, cancel: Option<Arc<AtomicBool>>) -> Result<Reply, String> {
     let deadline = Instant::now() + timeout;
     let h = open_client(name, deadline)?;
     if !verify(*h) {
         return Err("pipe not owned by this user".into());
     }
-    let io = Io::new(*h, None).map_err(|e| e.to_string())?;
+    let io = Io::new(*h, cancel.clone()).map_err(|e| e.to_string())?;
     io.deadline.set(Some(deadline));
     let env = Envelope { token: token.to_string(), request: req.clone() };
-    write_frame(&mut &io, &serde_json::to_string(&env).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    match read_frame(&mut BufReader::new(&io))? {
+    let cancelled = || cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst));
+    if cancelled() {
+        return Err("cancelled".into());
+    }
+    write_frame(&mut &io, &serde_json::to_string(&env).map_err(|e| e.to_string())?).map_err(|e| if cancelled() { "cancelled".to_string() } else { e.to_string() })?;
+    match read_frame(&mut BufReader::new(&io)).map_err(|e| if cancelled() { "cancelled".to_string() } else { e })? {
         Some(f) => serde_json::from_str(&f).map_err(|_| "bad reply".to_string()),
         None => Err("recorder closed the connection".into()),
     }
@@ -453,7 +463,7 @@ mod tests {
         let c = calls.clone();
         let tok = "a".repeat(64);
         let s = serve(&n, Arc::new(Mutex::new(tok.clone())), Arc::new(move |_| { c.fetch_add(1, Ordering::SeqCst); Err("x".into()) })).unwrap();
-        let e = call_with(&n, &tok, &Request::Status, Duration::from_secs(2), &|_| false).unwrap_err();
+        let e = call_with(&n, &tok, &Request::Status, Duration::from_secs(2), &|_| false, None).unwrap_err();
         assert_eq!(e, "pipe not owned by this user");
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
