@@ -203,3 +203,87 @@ fn notice_gates_detection_and_reopens_after_an_unanswered_start() {
         assert_eq!((should_show_notice(detect, seen), detector_may_run(&s)), (due, run), "detect {detect} seen {seen}");
     }
 }
+
+#[test]
+fn meet_window_must_belong_to_the_browser_holding_the_mic() {
+    const EDGE_KEY: &str = "C:#Program Files (x86)#Microsoft#Edge#Application#msedge.exe";
+    let mut s = FakeSources {
+        mic: vec![(EDGE_KEY, true)],
+        procs: vec![(5, "chrome.exe"), (9, "msedge.exe")],
+        wins: vec![(5, MEET_TITLE, 100)],
+    };
+    assert_eq!(detect(&s), None, "Edge holds the mic, the Meet tab is in Chrome");
+    s.wins.push((9, "Meet - abc - Microsoft Edge", 200));
+    let m = detect(&s).unwrap();
+    assert_eq!((m.pid, m.hwnd), (9, Some(200)));
+}
+
+mod decide {
+    use recorder::meeting::{decide_action, Action, Gui, MeetingApp};
+    use recorder::settings::Settings;
+    use Action::*;
+
+    const BUSY: [Gui; 3] = [
+        Gui { recording: true, busy: false, exporting: false },
+        Gui { recording: false, busy: true, exporting: false },
+        Gui { recording: false, busy: false, exporting: true },
+    ];
+    const IDLE: Gui = Gui { recording: false, busy: false, exporting: false };
+
+    fn on(auto: &[MeetingApp], never: &[MeetingApp]) -> Settings {
+        Settings { meeting_detect: true, meeting_notice_seen: true, meeting_auto: auto.into(), meeting_never: never.into(), ..Settings::default() }
+    }
+
+    #[test]
+    fn table() {
+        use MeetingApp::*;
+        // (settings, app, gui, expected)
+        let off = Settings { meeting_detect: false, ..on(&[Zoom], &[]) };
+        let unseen = Settings { meeting_notice_seen: false, ..on(&[Zoom], &[]) };
+        let rows: Vec<(Settings, MeetingApp, Gui, Action)> = vec![
+            (on(&[], &[]), Zoom, IDLE, Prompt),
+            (on(&[Zoom], &[]), Zoom, IDLE, AutoStart),
+            (on(&[Zoom], &[]), Teams, IDLE, Prompt),
+            (on(&[], &[Zoom]), Zoom, IDLE, Ignore),
+            (on(&[], &[Zoom]), Meet, IDLE, Prompt),
+            (on(&[Zoom], &[Zoom]), Zoom, IDLE, Ignore), // hand-edited file: Never wins
+            (off.clone(), Zoom, IDLE, Ignore),
+            (unseen.clone(), Zoom, IDLE, Ignore),
+        ];
+        for (s, app, g, want) in rows {
+            assert_eq!(decide_action(&s, app, g), want, "{app:?} {g:?} auto={:?} never={:?} detect={} seen={}", s.meeting_auto, s.meeting_never, s.meeting_detect, s.meeting_notice_seen);
+        }
+        for g in BUSY {
+            assert_eq!(decide_action(&on(&[], &[]), Zoom, g), Wait, "ask: {g:?}");
+            assert_eq!(decide_action(&on(&[Zoom], &[]), Zoom, g), Wait, "auto: {g:?}");
+            assert_eq!(decide_action(&on(&[], &[Zoom]), Zoom, g), Ignore, "never beats busy: {g:?}");
+            assert_eq!(decide_action(&off, Zoom, g), Ignore, "off beats busy: {g:?}");
+            assert_eq!(decide_action(&unseen, Zoom, g), Ignore, "unseen notice beats busy: {g:?}");
+        }
+    }
+
+    #[test]
+    fn every_combination_obeys_the_gates() {
+        for bits in 0..64u8 {
+            let b = |i: u8| bits & (1 << i) != 0;
+            for app in [MeetingApp::Teams, MeetingApp::Zoom, MeetingApp::Meet] {
+                let s = Settings {
+                    meeting_detect: b(0),
+                    meeting_notice_seen: b(1),
+                    meeting_auto: if b(2) { vec![app] } else { vec![] },
+                    meeting_never: if b(3) { vec![app] } else { vec![] },
+                    ..Settings::default()
+                };
+                for g in [IDLE, BUSY[0], BUSY[1], BUSY[2]] {
+                    let a = decide_action(&s, app, Gui { exporting: g.exporting || b(4), busy: g.busy || b(5), ..g });
+                    if !b(0) || !b(1) || b(3) {
+                        assert_eq!(a, Ignore, "{bits:06b} {app:?}");
+                    }
+                    if a == Prompt || a == AutoStart {
+                        assert!(!g.recording && !g.busy && !g.exporting && !b(4) && !b(5), "acted while blocked {bits:06b} {g:?}");
+                    }
+                }
+            }
+        }
+    }
+}

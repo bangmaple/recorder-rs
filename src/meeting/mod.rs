@@ -80,7 +80,10 @@ pub fn detect(s: &dyn Sources) -> Option<Meeting> {
     }
     const BROWSERS: &[&str] = &["chrome.exe", "msedge.exe"];
     if uses(BROWSERS) {
-        let w = wins.iter().find(|w| w.title.starts_with("Meet - ") && of(BROWSERS).any(|p| p.pid == w.pid))?;
+        // the window must belong to the browser that holds the mic (Edge in a call, Chrome with a Meet tab: not this one)
+        let w = wins.iter().find(|w| {
+            w.title.starts_with("Meet - ") && of(BROWSERS).any(|p| p.pid == w.pid && in_use.contains(&p.exe.to_lowercase()))
+        })?;
         return Some(Meeting { app: MeetingApp::Meet, pid: w.pid, hwnd: Some(w.hwnd) });
     }
     None
@@ -94,4 +97,35 @@ pub fn should_show_notice(detect: bool, seen: bool) -> bool {
 /// The detector may prompt or auto-start only once the user has seen the notice (Task 7 gate).
 pub fn detector_may_run(s: &crate::settings::Settings) -> bool {
     s.meeting_detect && s.meeting_notice_seen
+}
+
+/// What the GUI is doing when a meeting is seen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Gui {
+    pub recording: bool,
+    pub busy: bool,
+    pub exporting: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Drop the event: detection may not run, or the app is set to Never.
+    Ignore,
+    /// Keep the event and ask again next poll: the user is recording, starting/stopping, or exporting.
+    Wait,
+    Prompt,
+    AutoStart,
+}
+
+/// Order matters: detection gate, then Never, then the busy gate, then Start automatically.
+pub fn decide_action(s: &crate::settings::Settings, app: MeetingApp, g: Gui) -> Action {
+    if !detector_may_run(s) || s.meeting_never.contains(&app) {
+        Action::Ignore
+    } else if g.recording || g.busy || g.exporting {
+        Action::Wait
+    } else if s.meeting_auto.contains(&app) {
+        Action::AutoStart
+    } else {
+        Action::Prompt
+    }
 }

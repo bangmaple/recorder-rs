@@ -11,6 +11,8 @@ const MIN_GAP: Duration = Duration::from_secs(1);
 pub enum Origin {
     User,
     Agent,
+    /// Started from the meeting prompt (or auto-start); agents treat it like a user recording.
+    Meeting,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -184,7 +186,7 @@ mod tests {
     fn grid() -> Vec<GuiState> {
         let mut v = vec![];
         for bits in 0..16u8 {
-            for o in [None, Some(Origin::User), Some(Origin::Agent)] {
+            for o in [None, Some(Origin::User), Some(Origin::Agent), Some(Origin::Meeting)] {
                 for can in [false, true] {
                     for (an, en, dirty) in [
                         (None, None, false),
@@ -389,6 +391,14 @@ mod tests {
                 assert_eq!(decide(&Request::StopRecording, &s), want, "{s:?}");
             }
         }
+    }
+
+    #[test]
+    fn agent_stops_a_meeting_recording_only_with_can_stop_user() {
+        let s = GuiState { recording: true, current_origin: Some(Origin::Meeting), ..GuiState::default() };
+        assert_eq!(decide(&Request::StopRecording, &s), Decision::Refuse(NOT_AGENTS));
+        let s = GuiState { can_stop_user: true, ..s };
+        assert_eq!(decide(&Request::StopRecording, &s), Decision::Run);
     }
 
     #[test]
