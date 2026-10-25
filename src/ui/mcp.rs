@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 pub const NOT_YET: &str = "Not available yet in this version";
 pub const ANOTHER: &str = "Another recorder window serves agents";
+pub const STILL_STOPPING: &str = "Agent access is still stopping; turn it on again in a few seconds";
 /// Longer than the 60 s consent so the dialog's own timeout answers first.
 const WAIT: Duration = Duration::from_secs(70);
 const TICK: Duration = Duration::from_millis(100);
@@ -236,6 +237,8 @@ pub struct Mcp {
     rate: Arc<Mutex<RateLimit>>,
     log: Arc<ActivityLog>,
     server: Option<(Server, Arc<AtomicBool>)>,
+    /// The last stop timed out and left its thread holding the pipe name: "already" then means ours, not another window.
+    detached: bool,
 }
 
 /// Wires agent access; the server runs only when the saved `mcp_enabled` is on.
@@ -259,6 +262,7 @@ impl Mcp {
             rate: Default::default(),
             log: Arc::new(log),
             server: None,
+            detached: false,
         }
     }
 
@@ -286,14 +290,17 @@ impl Mcp {
         match pipe::serve_with(&name, self.token.clone(), h, Config::default(), closing.clone()) {
             // the token file only after the pipe is ours: a second window must not overwrite the first's token
             Ok(s) => match wire::write_token(&self.token_file, &token) {
-                Ok(()) => self.server = Some((s, closing)),
+                Ok(()) => {
+                    self.detached = false;
+                    self.server = Some((s, closing));
+                }
                 Err(e) => {
                     closing.store(true, SeqCst);
                     let _ = s.stop();
                     set_status(ui, format!("Agent access is off: {e}"));
                 }
             },
-            Err(e) if e.contains("already") => set_status(ui, ANOTHER),
+            Err(e) if e.contains("already") => set_status(ui, if self.detached { STILL_STOPPING } else { ANOTHER }),
             Err(e) => set_status(ui, format!("Agent access is off: {e}")),
         }
     }
@@ -303,7 +310,7 @@ impl Mcp {
     fn stop(&mut self) {
         if let Some((s, closing)) = self.server.take() {
             closing.store(true, SeqCst);
-            let _ = s.stop();
+            self.detached = s.stop().is_err();
             let _ = std::fs::remove_file(&self.token_file);
         }
     }
@@ -735,6 +742,22 @@ mod tests {
         let lines = h.log_lines();
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains("stop_recording") && lines[0].contains("error: Only recordings started by an agent"), "{lines:?}");
+        m.shutdown();
+    }
+
+    #[test]
+    fn restart_while_the_old_server_is_detached_is_not_another_window() {
+        let _g = pump_lock();
+        let h = harness(Box::new(DenyAll));
+        let p = pipe_name();
+        let old = pipe::serve(&p, Default::default(), Arc::new(|_| Err("x".into()))).unwrap(); // the detached thread
+        let mut m = h.mcp(&p);
+        m.detached = true;
+        m.set_enabled(&h.ui, true);
+        assert_eq!(h.ui.get_status().as_str(), STILL_STOPPING);
+        old.stop().unwrap();
+        m.set_enabled(&h.ui, true);
+        assert!(m.server.is_some() && !m.detached);
         m.shutdown();
     }
 
