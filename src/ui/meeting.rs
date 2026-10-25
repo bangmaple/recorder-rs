@@ -6,10 +6,11 @@
 //! A recording the user started (REC/F12) or an agent started is never stopped here.
 
 use super::indicator;
-use super::record::{start_from, stop_from, Ctx, Origin};
+use super::record::{start_from, stop_from, stop_when_ready, Ctx, Origin};
 use super::set_status;
 use super::settings::read_settings;
 use crate::App;
+#[cfg(not(test))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use recorder::meeting::tracker::{Event, Tracker};
 use recorder::meeting::win::WinSources;
@@ -19,7 +20,9 @@ use slint::{ComponentHandle, Timer, TimerMode};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+#[cfg(not(test))]
 use windows::Win32::Foundation::HWND;
+#[cfg(not(test))]
 use windows::Win32::UI::WindowsAndMessaging::{FlashWindowEx, FLASHWINFO, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY};
 
 const POLL: Duration = Duration::from_secs(2);
@@ -159,10 +162,11 @@ fn show_indicator(ui: &App, ctx: &Ctx, app: MeetingApp) -> Result<(), String> {
         app,
         Box::new(move || {
             if let Some(ui) = weak.upgrade() {
-                let _ = stop_from(&ui, &ctx);
+                stop_when_ready(&ui, &ctx);
             }
         }),
     )
+    .map(|_| ())
 }
 
 /// Starts the meeting recording (the strip is already up); a refused start takes the strip down again.
@@ -834,6 +838,88 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1100));
         super::super::record::tick(&h.ui, &h.ctx);
         assert_eq!(fake::last_set().unwrap().1, "00:00:01");
+    }
+
+    #[test]
+    fn stop_on_the_strip_while_the_start_is_in_flight_applies_when_it_lands() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        h.polls(zoom(5), 2); // start requested, not landed
+        assert!(h.ctx.is_busy() && !h.ui.get_recording());
+        fake::press_stop();
+        assert!(h.ctx.stop_requested(None), "the click was dropped");
+        assert!(h.ui.get_status().contains("Stop will apply when ready"));
+        h.settle();
+        assert_eq!(h.stops.load(SeqCst), 1, "the stop was not honoured once the start landed");
+        assert!(!h.ui.get_recording() && !indicator::is_shown());
+        assert!(!h.ctx.stop_requested(None));
+    }
+
+    #[test]
+    fn a_failed_start_forgets_the_pending_stop() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        h.fail_start.store(true, SeqCst);
+        h.polls(zoom(5), 2);
+        fake::press_stop();
+        assert!(h.ctx.stop_requested(None));
+        h.settle();
+        assert!(!h.ctx.stop_requested(None), "stale stop request survived a failed start");
+        h.fail_start.store(false, SeqCst);
+        start_from(&h.ui, &h.ctx, Origin::User, None, None, None).unwrap();
+        h.settle();
+        assert!(h.ui.get_recording(), "a later recording was stopped by a stale request");
+        assert_eq!(h.stops.load(SeqCst), 0);
+    }
+
+    #[test]
+    fn a_new_start_clears_a_stale_stop_request() {
+        let _g = test_support::pump_lock();
+        let h = H::new();
+        h.ctx.stop_requested(Some(true));
+        start_from(&h.ui, &h.ctx, Origin::User, None, None, None).unwrap();
+        h.settle();
+        assert!(h.ui.get_recording());
+        assert_eq!(h.stops.load(SeqCst), 0);
+    }
+
+    #[test]
+    fn a_second_stop_while_stopping_is_not_remembered() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        h.polls(zoom(5), 2);
+        h.settle();
+        fake::press_stop(); // stop in flight
+        fake::press_stop(); // BUSY, but the recording exists: nothing to defer
+        assert!(!h.ctx.stop_requested(None));
+        h.settle();
+        assert_eq!(h.stops.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn a_meeting_start_refused_at_once_takes_the_strip_down() {
+        let _g = test_support::pump_lock();
+        let h = H::new();
+        start_from(&h.ui, &h.ctx, Origin::User, None, None, None).unwrap(); // in flight: busy
+        show_indicator(&h.ui, &h.ctx, MeetingApp::Zoom).unwrap();
+        begin(&h.ui, &h.ctx, 5);
+        assert!(!indicator::is_shown(), "strip left up after the start was refused");
+        h.settle();
+        assert_eq!(h.starts().len(), 1);
+    }
+
+    #[test]
+    fn unexcluded_strip_is_still_shown_and_recording_starts() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        fake::refuse_exclusion(true);
+        h.polls(zoom(5), 2);
+        h.settle();
+        assert!(indicator::is_shown() && h.ui.get_recording());
     }
 
     #[derive(Default)]

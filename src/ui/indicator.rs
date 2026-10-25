@@ -5,12 +5,13 @@
 use crate::IndicatorWindow;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use recorder::meeting::MeetingApp;
-use slint::ComponentHandle;
+use slint::{CloseRequestResponse, ComponentHandle};
 use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    GWL_EXSTYLE, SM_CXSCREEN, WDA_EXCLUDEFROMCAPTURE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 /// (title, elapsed) for the strip; hours are not wrapped.
@@ -25,21 +26,44 @@ pub trait Surface {
 }
 
 pub type Stop = Box<dyn Fn()>;
-pub type Open = fn(MeetingApp, Stop) -> Result<Box<dyn Surface>, String>;
+/// The surface and whether it is excluded from capture.
+pub type Open = fn(MeetingApp, Stop) -> Result<(Box<dyn Surface>, bool), String>;
 
 thread_local! {
     static OPEN: Cell<Open> = const { Cell::new(open_real) };
     static SHOWN: RefCell<Option<(MeetingApp, Box<dyn Surface>)>> = const { RefCell::new(None) };
 }
 
-/// Shows the strip (replacing a stale one); `Err` when the window cannot be created.
-pub fn show(app: MeetingApp, on_stop: Stop) -> Result<(), String> {
+/// Shows the strip (replacing a stale one); `Err` when the window cannot be created. `Ok(false)`: it is shown but
+/// the OS would not leave it out of the recording (logged; the strip is never hidden for that).
+pub fn show(app: MeetingApp, on_stop: Stop) -> Result<bool, String> {
     hide();
-    let s = OPEN.with(Cell::get)(app, on_stop)?;
+    let (s, excluded) = OPEN.with(Cell::get)(app, on_stop)?;
+    if !excluded {
+        eprintln!("recording indicator: cannot be excluded from capture; it may appear in the video");
+    }
     let (t, e) = indicator_text(0, app);
     s.set(&t, &e);
     SHOWN.with(|c| *c.borrow_mut() = Some((app, s)));
-    Ok(())
+    Ok(excluded)
+}
+
+/// The strip cannot be closed by the user while a meeting is being recorded: Stop is the way out.
+pub fn close_policy() -> CloseRequestResponse {
+    CloseRequestResponse::KeepWindowShown
+}
+
+/// The Slint side of the strip, not yet shown.
+fn build(app: MeetingApp, on_stop: Stop) -> Result<IndicatorWindow, String> {
+    let w = IndicatorWindow::new().map_err(|e| format!("recording indicator: {e}"))?;
+    let (t, e) = indicator_text(0, app);
+    w.set_text(t.into());
+    w.set_elapsed(e.into());
+    w.on_stop(move || on_stop());
+    w.window().on_close_requested(close_policy);
+    let x = (unsafe { GetSystemMetrics(SM_CXSCREEN) } - w.window().size().width as i32) / 2;
+    w.window().set_position(slint::PhysicalPosition::new(x.max(0), 8));
+    Ok(w)
 }
 
 pub fn hide() {
@@ -81,37 +105,35 @@ impl Drop for Real {
     }
 }
 
-fn open_real(app: MeetingApp, on_stop: Stop) -> Result<Box<dyn Surface>, String> {
-    let w = IndicatorWindow::new().map_err(|e| format!("recording indicator: {e}"))?;
-    let (t, e) = indicator_text(0, app);
-    w.set_text(t.into());
-    w.set_elapsed(e.into());
-    w.on_stop(move || on_stop());
+fn open_real(app: MeetingApp, on_stop: Stop) -> Result<(Box<dyn Surface>, bool), String> {
+    let w = build(app, on_stop)?;
     let before = unsafe { GetForegroundWindow() };
     w.show().map_err(|e| format!("recording indicator: {e}"))?;
     let hwnd = match w.window().window_handle().window_handle().map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => HWND(h.hwnd.get() as _),
         _ => return Err("recording indicator: no native window".into()),
     };
-    harden(hwnd);
-    let x = (unsafe { GetSystemMetrics(SM_CXSCREEN) } - w.window().size().width as i32) / 2;
-    w.window().set_position(slint::PhysicalPosition::new(x.max(0), 8));
-    // showing activates the strip once; hand the keyboard back to whatever the user was typing in
-    if !before.is_invalid() {
+    let excluded = harden(hwnd);
+    // the first show may have activated it: hand the keyboard back
+    if !before.is_invalid() && unsafe { GetForegroundWindow() } == hwnd {
         unsafe {
             let _ = SetForegroundWindow(before);
         }
     }
-    Ok(Box::new(Real(w)))
+    Ok((Box::new(Real(w)), excluded))
 }
 
-/// Never takes the focus, stays off the taskbar, and is left out of the recording. Excluding from capture needs
-/// Windows 10 2004+; on older builds it fails and the strip is simply visible in the video (still shown, never hidden).
-fn harden(hwnd: HWND) {
+/// Hide, restyle (no taskbar button, never activated, topmost, left out of the recording), show without activating.
+/// Excluding from capture needs Windows 10 2004+; returns false when it fails (the strip is then visible in the video).
+fn harden(hwnd: HWND) -> bool {
     unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize);
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) as isize);
+        let excluded = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        excluded
     }
 }
 
@@ -125,6 +147,7 @@ pub mod fake {
         static SETS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
         static STOP: RefCell<Option<Stop>> = const { RefCell::new(None) };
         static FAIL: Cell<bool> = const { Cell::new(false) };
+        static UNEXCLUDED: Cell<bool> = const { Cell::new(false) };
     }
 
     struct S;
@@ -139,13 +162,18 @@ pub mod fake {
         }
     }
 
-    fn open(app: MeetingApp, stop: Stop) -> Result<Box<dyn Surface>, String> {
+    fn open(app: MeetingApp, stop: Stop) -> Result<(Box<dyn Surface>, bool), String> {
         if FAIL.with(Cell::get) {
             return Err("recording indicator: cannot create the window".into());
         }
         LOG.with(|l| l.borrow_mut().push(format!("open {}", app.label())));
         STOP.with(|s| *s.borrow_mut() = Some(stop));
-        Ok(Box::new(S))
+        Ok((Box::new(S), !UNEXCLUDED.with(Cell::get)))
+    }
+
+    /// The fake OS refuses to leave the strip out of the recording.
+    pub fn refuse_exclusion(on: bool) {
+        UNEXCLUDED.with(|f| f.set(on));
     }
 
     /// Fresh fake for this thread; no strip is shown.
@@ -156,6 +184,7 @@ pub mod fake {
         SETS.with(|l| l.borrow_mut().clear());
         STOP.with(|s| s.borrow_mut().take());
         FAIL.with(|f| f.set(false));
+        UNEXCLUDED.with(|f| f.set(false));
     }
 
     pub fn fail_to_open(on: bool) {
@@ -207,6 +236,32 @@ mod tests {
         tick(9);
         assert!(!is_shown());
         assert_eq!(fake::log(), ["open Zoom", "hide", "open Teams", "hide"]);
+    }
+
+    #[test]
+    fn exclusion_failure_is_reported_but_the_strip_stays() {
+        fake::install();
+        assert_eq!(show(MeetingApp::Zoom, Box::new(|| {})), Ok(true));
+        fake::refuse_exclusion(true);
+        assert_eq!(show(MeetingApp::Zoom, Box::new(|| {})), Ok(false));
+        assert!(is_shown());
+        hide();
+    }
+
+    #[test]
+    fn the_user_cannot_close_the_strip_and_stop_still_works() {
+        use slint::platform::WindowEvent;
+        crate::ui::test_support::install_platform();
+        let fired = std::rc::Rc::new(Cell::new(0));
+        let f = fired.clone();
+        let w = build(MeetingApp::Zoom, Box::new(move || f.set(f.get() + 1))).unwrap();
+        w.show().unwrap();
+        assert_eq!(close_policy(), CloseRequestResponse::KeepWindowShown);
+        w.window().dispatch_event(WindowEvent::CloseRequested);
+        assert!(w.window().is_visible(), "Alt+F4 / close closed the strip while recording");
+        w.invoke_stop();
+        assert_eq!(fired.get(), 1);
+        w.hide().unwrap();
     }
 
     #[test]

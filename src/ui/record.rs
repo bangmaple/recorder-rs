@@ -39,6 +39,8 @@ pub struct Ctx {
     /// Who started the running recording and its `max_seconds` deadline; None while idle.
     origin: Arc<Mutex<Option<(Origin, Option<Instant>)>>>,
     reply: Arc<Mutex<Option<ReplyFn>>>,
+    /// Stop was asked for while a start was still in flight; honoured when the start lands.
+    stop_requested: Arc<AtomicBool>,
     start: StartFn,
     persist: fn(&App) -> Result<bool, String>,
 }
@@ -58,9 +60,18 @@ impl Ctx {
             session: Default::default(),
             origin: Default::default(),
             reply: Default::default(),
+            stop_requested: Default::default(),
             start,
             persist,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn stop_requested(&self, on: Option<bool>) -> bool {
+        on.map_or_else(|| self.stop_requested.load(SeqCst), |v| {
+            self.stop_requested.store(v, SeqCst);
+            v
+        })
     }
 
     pub fn origin(&self) -> Option<Origin> {
@@ -149,6 +160,7 @@ pub fn start_from(
         c.busy.store(false, SeqCst);
         return Err(BUSY.into());
     }
+    c.stop_requested.store(false, SeqCst);
     ui.set_busy(true);
     let weak = ui.as_weak();
     let c = c.clone();
@@ -174,6 +186,14 @@ pub fn start_from(
         finish_start(weak, c, res, origin, max_seconds);
     });
     Ok(())
+}
+
+/// Stop from the indicator: a stop that arrives while the start is still in flight is kept and applied when it lands.
+pub fn stop_when_ready(ui: &App, c: &Ctx) {
+    if stop_from(ui, c).is_err_and(|e| e == BUSY) && !ui.get_recording() {
+        c.stop_requested.store(true, SeqCst);
+        set_status(ui, "Starting… Stop will apply when ready");
+    }
 }
 
 /// Spawns the stop worker; `Err(NOT_RECORDING)` (nothing touched) when no capture runs.
@@ -215,8 +235,12 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>,
                 set_status(&ui, format!("Recording {} · {info}", path.display()));
                 ui.set_encoder_line(info.into());
                 c.answer(Ok(Response::Started { name }));
+                if c.stop_requested.swap(false, SeqCst) {
+                    let _ = stop_from(&ui, &c);
+                }
             }
             Err(e) => {
+                c.stop_requested.store(false, SeqCst);
                 if origin == Origin::Meeting {
                     indicator::hide();
                 }
@@ -240,6 +264,7 @@ fn stop_status(res: &Result<(), String>, path: &std::path::Path, file_len: Optio
 fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
     let _ = weak.upgrade_in_event_loop(move |ui| {
         indicator::hide();
+        c.stop_requested.store(false, SeqCst);
         c.busy.store(false, SeqCst);
         ui.set_busy(false);
         ui.set_recording(false);
