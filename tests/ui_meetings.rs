@@ -222,30 +222,77 @@ fn open_prompt(f: &Fixture) {
     f.ui.set_meeting_prompt_open(true);
 }
 
+/// Tabs until the prompt card holds the focus (at most 60 presses); returns how many it took.
+fn tab_to_prompt(f: &Fixture) -> usize {
+    for i in 1..=60 {
+        key(&f.win, "	");
+        if f.ui.get_meeting_prompt_has_focus() {
+            return i;
+        }
+    }
+    panic!("Tab never reached the meeting prompt");
+}
+
 #[test]
-fn prompt_keyboard_starts_on_not_now_and_ignores_early_enter() {
+fn prompt_never_takes_focus_by_itself() {
+    let f = Fixture::new();
+    let n = prompt_counts(&f.ui);
+    f.ui.set_meeting_detect(true);
+    f.shot();
+    open_prompt(&f);
+    f.shot();
+    // focus ring is drawn only while the card has focus
+    assert!(!f.ui.get_meeting_prompt_has_focus(), "the prompt took the focus on open");
+    // keys meant for the app do not answer it
+    key(&f.win, "
+");
+    key(&f.win, " ");
+    key(&f.win, Key::Escape);
+    assert_eq!(n.get(), [0, 0, 0]);
+    assert!(f.ui.get_meeting_prompt_open());
+}
+
+#[test]
+fn prompt_keyboard_tab_lands_on_not_now_and_ignores_early_enter() {
     let f = Fixture::new();
     let n = prompt_counts(&f.ui);
     f.shot();
     open_prompt(&f);
     draw_now(&f.win, f.size.0, f.size.1);
-    assert_eq!(f.ui.get_meeting_prompt_focused(), 1, "focus must start on Not now");
-    key(&f.win, "\n");
+    tab_to_prompt(&f);
+    assert_eq!(f.ui.get_meeting_prompt_focused(), 1, "Tab must land on Not now");
+    key(&f.win, "
+");
     key(&f.win, " ");
     assert_eq!(n.get(), [0, 0, 0], "Enter/Space within 500 ms of appearing must do nothing");
     f.shot(); // the fake clock moves past 500 ms
-    key(&f.win, "\n");
+    key(&f.win, "
+");
     assert_eq!(n.get(), [0, 1, 0]);
     key(&f.win, Key::Escape);
-    assert_eq!(n.get(), [0, 2, 0], "Escape = Not now");
+    assert_eq!(n.get(), [0, 2, 0], "Escape = Not now while the card has focus");
     key(&f.win, Key::Backtab);
     assert_eq!(f.ui.get_meeting_prompt_focused(), 0);
-    key(&f.win, "\n");
-    key(&f.win, "\t");
-    key(&f.win, "\t");
+    key(&f.win, "
+");
+    key(&f.win, "	");
+    key(&f.win, "	");
     assert_eq!(f.ui.get_meeting_prompt_focused(), 2);
     key(&f.win, " ");
     assert_eq!(n.get(), [1, 2, 1]);
+}
+
+#[test]
+fn click_on_the_card_focuses_not_now() {
+    let f = Fixture::new();
+    f.shot();
+    open_prompt(&f);
+    f.shot();
+    let r = f.ui.get_meeting_record_at();
+    click(&f.win, r.x, r.y - 40.0); // the title text, not a button
+    f.shot();
+    assert!(f.ui.get_meeting_prompt_has_focus());
+    assert_eq!(f.ui.get_meeting_prompt_focused(), 1);
 }
 
 #[test]

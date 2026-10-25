@@ -3,9 +3,10 @@ import { Pt } from "../pt.slint";
 import { Button, ButtonVariant } from "button.slint";
 import { FocusRing } from "focus-ring.slint";
 
-// Non-modal "Meeting detected" card, bottom-right of its parent; the page behind stays usable. Keyboard: focus starts
-// on Not now, Tab / Shift+Tab or Left/Right move between the three buttons, Enter or Space activate the focused one
-// (ignored for the first 500 ms so a keystroke meant for the page cannot answer it), Escape = Not now.
+// Non-modal "Meeting detected" card, bottom-right of its parent; the page behind stays usable. It never takes the
+// keyboard focus by itself (typing elsewhere goes on); Tab or a click on the card gives it focus, on Not now. Then
+// Tab / Shift+Tab or Left/Right move between the three buttons, Enter or Space activate the focused one (ignored for
+// the first 500 ms after the card appeared), Escape = Not now.
 export component MeetingPrompt inherits Rectangle {
     in property <bool> open;
     in property <string> text;
@@ -14,8 +15,9 @@ export component MeetingPrompt inherits Rectangle {
     callback not-now();
     callback never();
 
-    // 0 Record, 1 Not now, 2 Never
+    // 0 Record, 1 Not now, 2 Never; meaningful only while `has-focus`
     out property <int> focused: 1;
+    out property <bool> has-focus: scope.has-focus;
     out property <Pt> record-at: { x: rec.absolute-position.x + rec.width / 2, y: rec.absolute-position.y + rec.height / 2 };
     out property <Pt> not-now-at: { x: later.absolute-position.x + later.width / 2, y: later.absolute-position.y + later.height / 2 };
     out property <Pt> never-at: { x: nev.absolute-position.x + nev.width / 2, y: nev.absolute-position.y + nev.height / 2 };
@@ -27,6 +29,9 @@ export component MeetingPrompt inherits Rectangle {
     property <duration> opened-at;
 
     visible: root.open;
+    changed open => {
+        if (root.open) { root.opened-at = animation-tick(); }
+    }
 
     card := Rectangle {
         width: min(360px, parent.width - 32px);
@@ -41,14 +46,13 @@ export component MeetingPrompt inherits Rectangle {
         drop-shadow-offset-y: Tokens.shadow-e3-offset-y;
         drop-shadow-color: Tokens.shadow-e3-color;
 
-        TouchArea { }
-        if root.open: FocusScope {
+        TouchArea { clicked => { scope.focus(); } }
+        scope := FocusScope {
             width: 0px;
             height: 0px;
-            init => {
-                root.focused = 1;
-                root.opened-at = animation-tick();
-                self.focus();
+            enabled: root.open;
+            changed has-focus => {
+                if (self.has-focus) { root.focused = 1; }
             }
             key-pressed(event) => {
                 if (event.text == Key.Escape) {
@@ -91,18 +95,18 @@ export component MeetingPrompt inherits Rectangle {
                     variant: ButtonVariant.ghost;
                     text: root.never-text;
                     clicked => { root.never(); }
-                    if root.open && root.focused == 2: FocusRing { host-width: parent.width; host-height: parent.height; }
+                    if root.open && scope.has-focus && root.focused == 2: FocusRing { host-width: parent.width; host-height: parent.height; }
                 }
                 later := Button {
                     variant: ButtonVariant.outline;
                     text: "Not now";
                     clicked => { root.not-now(); }
-                    if root.open && root.focused == 1: FocusRing { host-width: parent.width; host-height: parent.height; }
+                    if root.open && scope.has-focus && root.focused == 1: FocusRing { host-width: parent.width; host-height: parent.height; }
                 }
                 rec := Button {
                     text: "Record";
                     clicked => { root.record(); }
-                    if root.open && root.focused == 0: FocusRing { host-width: parent.width; host-height: parent.height; }
+                    if root.open && scope.has-focus && root.focused == 0: FocusRing { host-width: parent.width; host-height: parent.height; }
                 }
             }
         }
