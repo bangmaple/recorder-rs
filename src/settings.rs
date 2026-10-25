@@ -83,9 +83,12 @@ impl Settings {
     /// Only the `recorder-mcp` binary uses it, so the GUI build does not carry it.
     #[cfg(feature = "mcp")]
     pub fn peek(path: &Path) -> Settings {
-        std::fs::read_to_string(path)
+        use std::io::Read;
+        let mut t = String::new();
+        std::fs::File::open(path)
+            .and_then(|f| f.take(1 << 20).read_to_string(&mut t))
             .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|_| serde_json::from_str::<serde_json::Value>(&t).ok())
             .and_then(|v| serde_json::from_value(migrate(v)).ok())
             .unwrap_or_default()
     }
@@ -363,6 +366,11 @@ mod tests {
         std::fs::write(&path, "{not json").unwrap();
         assert_eq!(Settings::peek(&path), Settings::default());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{not json");
+        let pad = "a".repeat(2 << 20);
+        std::fs::write(&path, format!(r#"{{"fps":30,"pad":"{pad}"}}"#)).unwrap();
+        assert_eq!(Settings::peek(&path), Settings::default(), "a file over 1 MiB is not read");
+        std::fs::write(&path, r#"{"fps":30}"#).unwrap();
+        assert_eq!(Settings::peek(&path).fps, 30);
         assert!(!dir.join("settings.json.bad").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
