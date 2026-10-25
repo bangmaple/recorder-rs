@@ -1,0 +1,702 @@
+#![cfg(feature = "mcp")]
+//! The `recorder-mcp` server driven by a real rmcp client over an in-memory duplex pipe, against a fake GUI on a
+//! unique named pipe. Nothing here touches the real pipe, token file, settings or Videos folder.
+
+mod common;
+#[allow(dead_code)]
+#[path = "../src/bin/recorder-mcp.rs"]
+mod server;
+
+use common::{gen, scratch, Spec};
+use recorder::control::pipe::{self, Config};
+use recorder::control::wire;
+use recorder::control::{AudioArg, Reply, Request, Response, Status, NOT_RUNNING};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ReadResourceRequestParams, ResourceContents};
+use rmcp::service::{RoleClient, RunningService};
+use rmcp::ServiceExt;
+use serde_json::{json, Value};
+use server::{RecorderMcp, Timeouts};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const TOKEN2: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+static N: AtomicUsize = AtomicUsize::new(0);
+
+fn pipe_name() -> String {
+    format!("{}-stdio-{}-{}", pipe::pipe_name().unwrap(), std::process::id(), N.fetch_add(1, Ordering::SeqCst))
+}
+
+/// A fake GUI: serves `reply` on a unique pipe and records every request it was given.
+struct Gui {
+    name: String,
+    token: Arc<Mutex<String>>,
+    seen: Arc<Mutex<Vec<Request>>>,
+    server: Option<pipe::Server>,
+}
+
+impl Gui {
+    fn new(token: &str, reply: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Gui {
+        let name = pipe_name();
+        let token = Arc::new(Mutex::new(token.to_string()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let handler: pipe::Handler = Arc::new(move |r| {
+            s.lock().unwrap().push(r.clone());
+            reply(&r)
+        });
+        let server = pipe::serve_with(&name, token.clone(), handler, Config::default(), Arc::new(AtomicBool::new(false))).unwrap();
+        Gui { name, token, seen, server: Some(server) }
+    }
+    fn seen(&self) -> Vec<Request> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Gui {
+    fn drop(&mut self) {
+        if let Some(s) = self.server.take() {
+            let _ = s.stop();
+        }
+    }
+}
+
+fn status_reply(recording: bool) -> Status {
+    Status { gui_running: true, recording, elapsed_s: 7, engine: "ffmpeg".into(), output_name: recording.then(|| "rec_x.mp4".to_string()), started_by_agent: recording }
+}
+
+fn happy(r: &Request) -> Reply {
+    match r {
+        Request::Status => Ok(Response::Status(status_reply(false))),
+        Request::StartRecording { .. } => Ok(Response::Started { name: "rec_2026-01-02_10-00-00.mp4".into() }),
+        Request::StopRecording => Ok(Response::Stopped { name: "rec_2026-01-02_10-00-00.mp4".into() }),
+        _ => Err("unsupported".into()),
+    }
+}
+
+fn token_file(dir: &Path, token: &str) -> PathBuf {
+    let p = dir.join("mcp.token");
+    wire::write_token(&p, token).unwrap();
+    p
+}
+
+fn fast() -> Timeouts {
+    Timeouts { consent: Duration::from_secs(10), short: Duration::from_secs(2), status: Duration::from_secs(2) }
+}
+
+/// Server on a missing pipe and a token file under `dir`; videos folder is `dir/videos`.
+fn offline(dir: &Path) -> RecorderMcp {
+    let v = dir.join("videos");
+    std::fs::create_dir_all(&v).unwrap();
+    RecorderMcp::new(v, pipe_name(), token_file(dir, TOKEN)).with_timeouts(fast())
+}
+
+fn online(dir: &Path, gui: &Gui) -> RecorderMcp {
+    let v = dir.join("videos");
+    std::fs::create_dir_all(&v).unwrap();
+    RecorderMcp::new(v, gui.name.clone(), token_file(dir, TOKEN)).with_timeouts(fast())
+}
+
+type Client = RunningService<RoleClient, ()>;
+
+async fn connect(s: RecorderMcp) -> (Client, tokio::task::JoinHandle<()>) {
+    let (st, ct) = tokio::io::duplex(1 << 16);
+    let h = tokio::spawn(async move {
+        let r = s.serve(st).await.expect("server start");
+        let _ = r.waiting().await;
+    });
+    (().serve(ct).await.expect("client start"), h)
+}
+
+async fn finish(c: Client, h: tokio::task::JoinHandle<()>) {
+    let _ = c.cancel().await;
+    tokio::time::timeout(Duration::from_secs(10), h).await.expect("server did not exit").unwrap();
+}
+
+/// Every test body runs under a hard limit so a hang fails instead of blocking the suite.
+async fn limited<F: Future<Output = ()>>(f: F) {
+    tokio::time::timeout(Duration::from_secs(60), f).await.expect("test hung");
+}
+
+async fn call(c: &Client, tool: &'static str, args: Value) -> CallToolResult {
+    let mut p = CallToolRequestParams::new(tool);
+    if let Some(o) = args.as_object() {
+        p = p.with_arguments(o.clone());
+    }
+    c.call_tool(p).await.unwrap_or_else(|e| panic!("{tool}: protocol error {e}"))
+}
+
+fn text(r: &CallToolResult) -> String {
+    r.content.iter().filter_map(|c| c.as_text().map(|t| t.text.clone())).collect::<Vec<_>>().join("\n")
+}
+
+fn ok_json(r: &CallToolResult) -> Value {
+    assert_ne!(r.is_error, Some(true), "unexpected tool error: {}", text(r));
+    serde_json::from_str(&text(r)).unwrap()
+}
+
+fn err_text(r: &CallToolResult) -> String {
+    assert_eq!(r.is_error, Some(true), "expected a tool error, got: {}", text(r));
+    text(r)
+}
+
+async fn tool_schemas(c: &Client) -> std::collections::BTreeMap<String, (Value, String)> {
+    c.list_all_tools().await.unwrap().into_iter().map(|t| (t.name.to_string(), (Value::Object((*t.input_schema).clone()), t.description.map(|d| d.to_string()).unwrap_or_default()))).collect()
+}
+
+/// The integer bounds of a (nullable) property.
+fn bounds(schema: &Value, prop: &str) -> (Option<u64>, Option<u64>) {
+    let p = &schema["properties"][prop];
+    (p["minimum"].as_u64(), p["maximum"].as_u64())
+}
+
+#[tokio::test]
+async fn tools_and_schemas_match_the_wire_contract() {
+    limited(async {
+        let d = scratch("stdio-tools");
+        let (c, h) = connect(offline(&d)).await;
+        let t = tool_schemas(&c).await;
+        assert_eq!(t.keys().map(String::as_str).collect::<Vec<_>>(), ["get_recording_info", "list_recordings", "start_recording", "status", "stop_recording"]);
+        for (name, (schema, desc)) in &t {
+            assert_eq!(schema["type"], "object", "{name}");
+            assert!(!desc.is_empty(), "{name}");
+        }
+        assert_eq!(bounds(&t["list_recordings"].0, "limit"), (Some(1), Some(200)));
+        assert_eq!(bounds(&t["start_recording"].0, "max_seconds"), (Some(1), Some(recorder::control::MAX_SECONDS as u64)));
+        assert_eq!(t["get_recording_info"].0["required"], json!(["name"]));
+        assert_eq!(t["get_recording_info"].0["properties"]["name"]["type"], "string");
+        for n in ["get_recording_info", "list_recordings", "start_recording"] {
+            assert_eq!(t[n].0["additionalProperties"], json!(false), "{n} must refuse unknown arguments like control::Request");
+        }
+        for n in ["status", "stop_recording"] {
+            assert_eq!(t[n].0["properties"], json!({}), "{n}");
+        }
+        // the audio enum is exactly what control::AudioArg accepts on the wire
+        let want: Vec<Value> = [AudioArg::System, AudioArg::Mic, AudioArg::Both, AudioArg::None].iter().map(|a| serde_json::to_value(a).unwrap()).collect();
+        assert_eq!(t["start_recording"].0["$defs"]["Audio"]["enum"], Value::Array(want));
+        // what an agent reads: consent, stop rule, bare names
+        assert!(t["start_recording"].1.contains("Allow") && t["start_recording"].1.contains("60 seconds"), "{}", t["start_recording"].1);
+        assert!(t["stop_recording"].1.contains("only stops a recording that an agent started"), "{}", t["stop_recording"].1);
+        assert!(t["get_recording_info"].1.contains("bare file name") && t["get_recording_info"].1.contains("Videos folder"));
+        assert!(t["list_recordings"].1.contains("untrusted"));
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn status_without_gui_says_not_running() {
+    limited(async {
+        let d = scratch("stdio-status-off");
+        let (c, h) = connect(offline(&d)).await;
+        let r = call(&c, "status", json!({})).await;
+        let v = ok_json(&r);
+        assert_eq!(v["gui_running"], false);
+        assert_eq!((v["recording"].clone(), v["output_name"].clone()), (json!(false), Value::Null));
+        assert_eq!(r.structured_content.as_ref().unwrap()["gui_running"], false);
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn status_with_gui_reports_its_state() {
+    limited(async {
+        let d = scratch("stdio-status-on");
+        let gui = Gui::new(TOKEN, |_| Ok(Response::Status(status_reply(true))));
+        let (c, h) = connect(online(&d, &gui)).await;
+        let v = ok_json(&call(&c, "status", json!({})).await);
+        assert_eq!((v["gui_running"].clone(), v["recording"].clone(), v["output_name"].clone()), (json!(true), json!(true), json!("rec_x.mp4")));
+        assert_eq!(gui.seen(), vec![Request::Status]);
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn status_refused_by_the_gui_is_a_tool_error_not_not_running() {
+    limited(async {
+        let d = scratch("stdio-status-refused");
+        let gui = Gui::new(TOKEN, |_| Err("Busy".into()));
+        let (c, h) = connect(online(&d, &gui)).await;
+        assert_eq!(err_text(&call(&c, "status", json!({})).await), "Busy");
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn list_and_info_work_without_the_gui() {
+    limited(async {
+        let d = scratch("stdio-list");
+        let v = d.join("videos");
+        std::fs::create_dir_all(&v).unwrap();
+        gen(&v, "old.mp4", Spec::new(160, 120, 10, 1));
+        std::thread::sleep(Duration::from_millis(1100));
+        gen(&v, "new.mp4", Spec::new(320, 240, 10, 1));
+        std::fs::write(v.join("notes.txt"), b"x").unwrap();
+        std::fs::write(v.join("busy.part.mp4"), b"x").unwrap();
+        let (c, h) = connect(offline(&d)).await;
+        let names = |j: &Value| j["recordings"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let all = ok_json(&call(&c, "list_recordings", json!({})).await);
+        assert_eq!(names(&all), ["new.mp4", "old.mp4"], "newest first, only recordings");
+        assert!(all["recordings"][0]["size_bytes"].as_u64().unwrap() > 0 && all["recordings"][0]["modified_unix"].as_i64().unwrap() > 0);
+        assert_eq!(names(&ok_json(&call(&c, "list_recordings", json!({"limit": 1})).await)), ["new.mp4"]);
+        for bad in [0, 201] {
+            assert_eq!(err_text(&call(&c, "list_recordings", json!({"limit": bad})).await), "limit must be 1 to 200");
+        }
+        let info = ok_json(&call(&c, "get_recording_info", json!({"name": "new.mp4"})).await);
+        assert_eq!((info["width"].as_u64(), info["height"].as_u64()), (Some(320), Some(240)));
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn path_traversal_names_are_tool_errors() {
+    limited(async {
+        let d = scratch("stdio-names");
+        let v = d.join("videos");
+        std::fs::create_dir_all(&v).unwrap();
+        gen(&d, "outside.mp4", Spec::new(64, 64, 10, 1));
+        gen(&v, "a.mp4", Spec::new(64, 64, 10, 1));
+        let (c, h) = connect(offline(&d)).await;
+        let outside = d.join("outside.mp4").to_string_lossy().to_string();
+        for bad in [r"..\outside.mp4", "../outside.mp4", outside.as_str(), r"sub\a.mp4", "a.mp4:zone", "nul.mp4", "a.mp4 ", "a.part.mp4", "", "missing.mp4", "\u{202e}a.mp4", "a\n.mp4"] {
+            let e = err_text(&call(&c, "get_recording_info", json!({"name": bad})).await);
+            assert!(e.starts_with("invalid name"), "{bad:?}: {e}");
+            assert!(!e.contains("outside"), "{bad:?}: {e}");
+        }
+        assert_eq!(ok_json(&call(&c, "get_recording_info", json!({"name": "a.mp4"})).await)["width"], 64);
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn mutating_tools_without_gui_return_the_fixed_not_running_error() {
+    limited(async {
+        let d = scratch("stdio-notrunning");
+        let (c, h) = connect(offline(&d)).await;
+        for (tool, args) in [("start_recording", json!({})), ("start_recording", json!({"audio": "mic", "max_seconds": 5})), ("stop_recording", json!({}))] {
+            assert_eq!(err_text(&call(&c, tool, args).await), NOT_RUNNING, "{tool}");
+        }
+        finish(c, h).await;
+        // no token file at all is the same answer
+        let d2 = scratch("stdio-notoken");
+        let s = RecorderMcp::new(d2.join("videos"), pipe_name(), d2.join("missing.token")).with_timeouts(fast());
+        let (c, h) = connect(s).await;
+        assert_eq!(err_text(&call(&c, "start_recording", json!({})).await), NOT_RUNNING);
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn start_validates_max_seconds_before_asking_the_gui() {
+    limited(async {
+        let d = scratch("stdio-maxsec");
+        let gui = Gui::new(TOKEN, happy);
+        let (c, h) = connect(online(&d, &gui)).await;
+        for bad in [0, 14401] {
+            assert_eq!(err_text(&call(&c, "start_recording", json!({"max_seconds": bad})).await), recorder::control::BAD_MAX_SECONDS);
+        }
+        assert!(gui.seen().is_empty());
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn start_and_stop_reach_the_gui_with_the_requested_arguments() {
+    limited(async {
+        let d = scratch("stdio-startstop");
+        let gui = Gui::new(TOKEN, happy);
+        let (c, h) = connect(online(&d, &gui)).await;
+        let v = ok_json(&call(&c, "start_recording", json!({"audio": "mic", "max_seconds": 60})).await);
+        assert_eq!(v, json!({"started": true, "name": "rec_2026-01-02_10-00-00.mp4"}));
+        let v = ok_json(&call(&c, "start_recording", json!({})).await);
+        assert_eq!(v["name"], "rec_2026-01-02_10-00-00.mp4");
+        let v = ok_json(&call(&c, "stop_recording", json!({})).await);
+        assert_eq!(v, json!({"stopped": true, "name": "rec_2026-01-02_10-00-00.mp4"}));
+        assert_eq!(
+            gui.seen(),
+            vec![
+                Request::StartRecording { audio: Some(AudioArg::Mic), max_seconds: Some(60) },
+                Request::StartRecording { audio: None, max_seconds: None },
+                Request::StopRecording
+            ]
+        );
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn every_audio_choice_maps_to_the_same_wire_value() {
+    limited(async {
+        let d = scratch("stdio-audio");
+        let gui = Gui::new(TOKEN, happy);
+        let (c, h) = connect(online(&d, &gui)).await;
+        for (arg, want) in [("system", AudioArg::System), ("mic", AudioArg::Mic), ("both", AudioArg::Both), ("none", AudioArg::None)] {
+            ok_json(&call(&c, "start_recording", json!({"audio": arg})).await);
+            assert_eq!(gui.seen().last(), Some(&Request::StartRecording { audio: Some(want), max_seconds: None }), "{arg}");
+        }
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn app_refusals_come_back_as_tool_errors_with_the_apps_text() {
+    limited(async {
+        let d = scratch("stdio-refusal");
+        let gui = Gui::new(TOKEN, |r| match r {
+            Request::StartRecording { .. } => Err(recorder::control::DENIED.into()),
+            _ => Err(recorder::control::NOT_AGENTS.into()),
+        });
+        let (c, h) = connect(online(&d, &gui)).await;
+        assert_eq!(err_text(&call(&c, "start_recording", json!({})).await), recorder::control::DENIED);
+        assert_eq!(err_text(&call(&c, "stop_recording", json!({})).await), recorder::control::NOT_AGENTS);
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[test]
+fn bad_token_is_retried_exactly_once_with_a_fresh_read() {
+    let reads = AtomicUsize::new(0);
+    let calls = Mutex::new(Vec::new());
+    let r = server::retry_once(
+        || Ok(["old", "new"][reads.fetch_add(1, Ordering::SeqCst).min(1)].to_string()),
+        |t| {
+            calls.lock().unwrap().push(t.to_string());
+            if t == "old" {
+                Ok(Err("bad token".into()))
+            } else {
+                Ok(Ok(Response::Stopped { name: "x.mp4".into() }))
+            }
+        },
+    );
+    assert_eq!(r, Ok(Ok(Response::Stopped { name: "x.mp4".into() })));
+    assert_eq!(*calls.lock().unwrap(), ["old", "new"]);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn bad_token_twice_gives_up_after_one_retry() {
+    let calls = AtomicUsize::new(0);
+    let r = server::retry_once(
+        || Ok("t".into()),
+        |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Err("bad token".into()))
+        },
+    );
+    assert_eq!(r, Ok(Err("bad token".into())));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn other_failures_and_success_are_not_retried() {
+    for first in [Ok(Err("Busy".to_string())), Err("timed out waiting for the recorder".to_string()), Ok(Ok(Response::Opened))] {
+        let calls = AtomicUsize::new(0);
+        let r = server::retry_once(
+            || Ok("t".into()),
+            |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                first.clone()
+            },
+        );
+        assert_eq!(r, first);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+    assert_eq!(server::retry_once(|| Err("gone".into()), |_| panic!("no token, no call")), Err("gone".into()));
+}
+
+#[tokio::test]
+async fn a_token_regenerated_between_calls_is_picked_up_from_the_file() {
+    limited(async {
+        let d = scratch("stdio-regen");
+        let gui = Gui::new(TOKEN, happy);
+        let (c, h) = connect(online(&d, &gui)).await;
+        let file = d.join("mcp.token");
+        ok_json(&call(&c, "start_recording", json!({})).await);
+        *gui.token.lock().unwrap() = TOKEN2.to_string();
+        wire::write_token(&file, TOKEN2).unwrap();
+        ok_json(&call(&c, "start_recording", json!({})).await);
+        // a file that disagrees with the app is a tool error, never a hang
+        wire::write_token(&file, TOKEN).unwrap();
+        assert_eq!(err_text(&call(&c, "start_recording", json!({})).await), "bad token");
+        assert_eq!(gui.seen().len(), 2);
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[test]
+fn timeouts_are_70_s_for_consent_ops_and_shorter_for_the_rest() {
+    let s = RecorderMcp::new(PathBuf::new(), String::new(), PathBuf::new());
+    let t = |r: Request| s.timeout_for(&r).as_secs();
+    assert_eq!(t(Request::StartRecording { audio: None, max_seconds: None }), 70);
+    assert_eq!(t(Request::StopRecording), 70);
+    assert_eq!(t(Request::Status), 1);
+    assert_eq!(t(Request::ListRecordings { limit: None }), 5);
+}
+
+#[tokio::test]
+async fn consent_calls_outwait_the_status_probe() {
+    limited(async {
+        let d = scratch("stdio-timeouts");
+        let gui = Gui::new(TOKEN, |r| {
+            std::thread::sleep(Duration::from_millis(700));
+            happy(r)
+        });
+        let t = Timeouts { consent: Duration::from_secs(8), short: Duration::from_secs(8), status: Duration::from_millis(200) };
+        let (c, h) = connect(online(&d, &gui).with_timeouts(t)).await;
+        // start waits for the slow answer, status gives up quickly and falls back
+        assert_eq!(ok_json(&call(&c, "start_recording", json!({})).await)["started"], true);
+        assert_eq!(ok_json(&call(&c, "status", json!({})).await)["gui_running"], false);
+        finish(c, h).await;
+        // and a consent wait that is too short is a tool error, not a hang
+        let t = Timeouts { consent: Duration::from_millis(200), short: Duration::from_secs(8), status: Duration::from_secs(8) };
+        let (c, h) = connect(online(&d, &gui).with_timeouts(t)).await;
+        let e = err_text(&call(&c, "start_recording", json!({})).await);
+        assert!(e.contains("timed out"), "{e}");
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_second_call_waits_behind_an_in_flight_consent() {
+    limited(async {
+        let d = scratch("stdio-behind");
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let go_rx = Mutex::new(go_rx);
+        let (in_tx, in_rx) = std::sync::mpsc::channel::<()>();
+        let in_tx = Mutex::new(in_tx);
+        let gui = Gui::new(TOKEN, move |r| {
+            if let Request::StartRecording { .. } = r {
+                in_tx.lock().unwrap().send(()).unwrap();
+                let _ = go_rx.lock().unwrap().recv_timeout(Duration::from_secs(20));
+            }
+            happy(r)
+        });
+        let t = Timeouts { consent: Duration::from_secs(15), short: Duration::from_secs(1), status: Duration::from_millis(300) };
+        let (c, h) = connect(online(&d, &gui).with_timeouts(t)).await;
+        let c = Arc::new(c);
+        let c2 = c.clone();
+        let first = tokio::spawn(async move { call(&c2, "start_recording", json!({})).await });
+        tokio::task::spawn_blocking(move || in_rx.recv_timeout(Duration::from_secs(10)).expect("start never reached the app")).await.unwrap();
+        let st = ok_json(&call(&c, "status", json!({})).await);
+        assert_eq!(st["gui_running"], false, "the status probe times out behind the open dialog and falls back");
+        go_tx.send(()).unwrap();
+        assert_eq!(ok_json(&first.await.unwrap())["started"], true);
+        assert_eq!(ok_json(&call(&c, "status", json!({})).await)["gui_running"], true);
+        finish(Arc::try_unwrap(c).ok().expect("client still shared"), h).await;
+    })
+    .await;
+}
+
+async fn resource(c: &Client, uri: &str) -> Result<(String, String), String> {
+    let r = c.read_resource(ReadResourceRequestParams::new(uri)).await.map_err(|e| e.to_string())?;
+    match &r.contents[0] {
+        ResourceContents::TextResourceContents { text, mime_type, .. } => Ok((text.clone(), mime_type.clone().unwrap_or_default())),
+        _ => panic!("blob"),
+    }
+}
+
+#[tokio::test]
+async fn resources_are_readable_and_hide_the_folder_path() {
+    limited(async {
+        let d = scratch("stdio-res");
+        let v = d.join("videos");
+        std::fs::create_dir_all(&v).unwrap();
+        gen(&v, "r.mp4", Spec::new(64, 64, 10, 1));
+        let settings = d.join("settings.json");
+        std::fs::write(&settings, serde_json::to_string(&json!({"output_dir": v, "fps": 24, "mcp_enabled": true, "mcp_can_stop_user_recordings": true})).unwrap()).unwrap();
+        let s = RecorderMcp::new(PathBuf::new(), pipe_name(), token_file(&d, TOKEN)).with_settings(settings);
+        let (c, h) = connect(s).await;
+        let mut uris = c.list_all_resources().await.unwrap().into_iter().map(|r| r.uri).collect::<Vec<_>>();
+        uris.sort();
+        assert_eq!(uris, ["recorder://recordings", "recorder://settings"]);
+        let (rec, mime) = resource(&c, "recorder://recordings").await.unwrap();
+        assert_eq!(mime, "application/json");
+        let list = ok_json(&call(&c, "list_recordings", json!({})).await);
+        assert_eq!(serde_json::from_str::<Value>(&rec).unwrap(), list, "same JSON as the tool");
+        assert_eq!(list["recordings"][0]["name"], "r.mp4");
+        let (set, mime) = resource(&c, "recorder://settings").await.unwrap();
+        assert_eq!(mime, "application/json");
+        let sv: Value = serde_json::from_str(&set).unwrap();
+        assert_eq!((sv["fps"].clone(), sv["mcp_enabled"].clone(), sv["mcp_can_stop_user_recordings"].clone()), (json!(24), json!(true), json!(true)));
+        assert!(sv.get("output_dir").is_none() && !set.contains("videos") && !set.contains(TOKEN), "{set}");
+        assert!(resource(&c, "recorder://nope").await.is_err());
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_videos_folder_follows_the_settings_file_and_a_bad_file_is_left_alone() {
+    limited(async {
+        let d = scratch("stdio-follow");
+        let (a, b) = (d.join("a"), d.join("b"));
+        for (dir, n) in [(&a, "from_a.mp4"), (&b, "from_b.mp4")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let settings = d.join("settings.json");
+        let set = |dir: &Path| std::fs::write(&settings, serde_json::to_string(&json!({"output_dir": dir})).unwrap()).unwrap();
+        set(&a);
+        let s = RecorderMcp::new(PathBuf::new(), pipe_name(), token_file(&d, TOKEN)).with_settings(settings.clone());
+        let (c, h) = connect(s).await;
+        let first = |j: Value| j["recordings"][0]["name"].as_str().unwrap().to_string();
+        assert_eq!(first(ok_json(&call(&c, "list_recordings", json!({})).await)), "from_a.mp4");
+        set(&b);
+        assert_eq!(first(ok_json(&call(&c, "list_recordings", json!({})).await)), "from_b.mp4");
+        std::fs::write(&settings, "{not json").unwrap();
+        assert!(resource(&c, "recorder://settings").await.is_ok());
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{not json", "the app's settings file must not be moved or rewritten");
+        assert!(!d.join("settings.json.bad").exists());
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_token_never_appears_in_any_result() {
+    limited(async {
+        let d = scratch("stdio-leak");
+        let mut seen = String::new();
+        // app refuses the token, app answers, app is away: every path an error or result can take
+        let bad = Gui::new(TOKEN2, happy);
+        let good = Gui::new(TOKEN, happy);
+        for s in [online(&d, &bad), online(&d, &good), offline(&d)] {
+            let (c, h) = connect(s).await;
+            for (tool, args) in [
+                ("status", json!({})),
+                ("start_recording", json!({"audio": "both"})),
+                ("stop_recording", json!({})),
+                ("list_recordings", json!({})),
+                ("get_recording_info", json!({"name": "x.mp4"})),
+            ] {
+                seen += &serde_json::to_string(&call(&c, tool, args).await).unwrap();
+            }
+            for u in ["recorder://recordings", "recorder://settings"] {
+                seen += &resource(&c, u).await.map(|r| r.0).unwrap_or_else(|e| e);
+            }
+            seen += &serde_json::to_string(&c.list_all_tools().await.unwrap()).unwrap();
+            seen += &serde_json::to_string(&c.peer_info()).unwrap();
+            finish(c, h).await;
+        }
+        assert!(seen.len() > 500);
+        for t in [TOKEN, TOKEN2, &TOKEN[..16]] {
+            assert!(!seen.contains(t), "token leaked");
+        }
+    })
+    .await;
+}
+
+mod real_bin {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    fn spawn(d: &Path, pipe: &str) -> std::process::Child {
+        let v = d.join("videos");
+        std::fs::create_dir_all(&v).unwrap();
+        let settings = d.join("settings.json");
+        std::fs::write(&settings, serde_json::to_string(&json!({"output_dir": v})).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_recorder-mcp"))
+            .env("RECORDER_MCP_PIPE", pipe)
+            .env("RECORDER_MCP_TOKEN_FILE", token_file(d, TOKEN))
+            .env("RECORDER_MCP_SETTINGS", settings)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    /// Reads a pipe on a thread so a silent process fails the test by timeout instead of hanging it.
+    fn lines(r: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for l in BufReader::new(r).lines() {
+                if tx.send(l.unwrap_or_default()).is_err() {
+                    break;
+                }
+            }
+        });
+        rx
+    }
+
+    fn reap(mut c: std::process::Child) {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if c.try_wait().unwrap().is_some() {
+                return;
+            }
+            if std::time::Instant::now() > end {
+                let _ = c.kill();
+                let _ = c.wait();
+                panic!("recorder-mcp did not exit");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn closed_stdin_exits_with_nothing_on_stdout_and_no_token_on_stderr() {
+        if !cfg!(debug_assertions) {
+            return; // the path overrides exist in debug builds only
+        }
+        let d = scratch("stdio-bin-closed");
+        let mut c = spawn(&d, &pipe_name());
+        let (out, err) = (lines(c.stdout.take().unwrap()), lines(c.stderr.take().unwrap()));
+        drop(c.stdin.take());
+        reap(c);
+        assert!(out.recv_timeout(Duration::from_millis(500)).is_err(), "stdout must carry only protocol bytes");
+        let e: Vec<String> = err.try_iter().collect();
+        assert!(!e.join("\n").contains(TOKEN), "{e:?}");
+    }
+
+    #[test]
+    fn stdout_is_only_json_rpc_lines() {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let d = scratch("stdio-bin-rpc");
+        let mut c = spawn(&d, &pipe_name());
+        let (out, err) = (lines(c.stdout.take().unwrap()), lines(c.stderr.take().unwrap()));
+        let mut stdin = c.stdin.take().unwrap();
+        let mut send = |v: Value| writeln!(stdin, "{v}").unwrap();
+        send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}));
+        send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{}}}));
+        send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"start_recording","arguments":{}}}));
+        let mut got = Vec::new();
+        while got.len() < 3 {
+            let l = out.recv_timeout(Duration::from_secs(20)).expect("no reply");
+            let v: Value = serde_json::from_str(&l).unwrap_or_else(|_| panic!("stdout line is not JSON: {l:?}"));
+            assert_eq!(v["jsonrpc"], "2.0", "{l}");
+            got.push(v);
+        }
+        let by = |id: i64| got.iter().find(|v| v["id"] == id).unwrap_or_else(|| panic!("no reply {id}")).clone();
+        assert!(by(1)["result"]["capabilities"]["tools"].is_object());
+        assert!(by(2)["result"]["content"][0]["text"].as_str().unwrap().contains("\"gui_running\":false"));
+        assert_eq!(by(3)["result"]["isError"], true);
+        assert!(by(3)["result"]["content"][0]["text"].as_str().unwrap().contains(NOT_RUNNING));
+        drop(stdin);
+        reap(c);
+        for l in out.try_iter() {
+            serde_json::from_str::<Value>(&l).unwrap_or_else(|_| panic!("stdout line is not JSON: {l:?}"));
+        }
+        let e: Vec<String> = err.try_iter().collect();
+        assert!(!e.join("\n").contains(TOKEN), "{e:?}");
+    }
+}
