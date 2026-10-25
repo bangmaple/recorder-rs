@@ -621,11 +621,11 @@ mod tests {
             self.note(format!("export {}", p.clips.len()));
             on_progress(0.3);
             on_progress(0.2); // goes back: the flow must not
-            if cancel.load(SeqCst) {
-                return Err("export cancelled".into());
-            }
             if let Some(e) = &self.fail_all {
                 return Err(e.clone());
+            }
+            if cancel.load(SeqCst) {
+                return Err("export cancelled".into());
             }
             let first = &p.clips[0].path;
             let out = first.with_file_name(format!("{}_edited.mp4", first.file_stem().unwrap().to_string_lossy()));
@@ -692,6 +692,9 @@ mod tests {
         assert_eq!(e, EXPORT_FAILED);
         let e = run_export(&t.0, &args("a.mp4"), &Fake::default(), &AtomicBool::new(true), &mut |_| {}).unwrap_err();
         assert_eq!(e, CANCELLED);
+        // killed by the cancel: the engine's text is not the cancel text, the flag decides
+        let e = run_export(&t.0, &args("a.mp4"), &steps, &AtomicBool::new(true), &mut |_| {}).unwrap_err();
+        assert_eq!(e, CANCELLED);
         assert_eq!(names_in(&t.0), ["a.mp4"]);
     }
 
@@ -732,9 +735,11 @@ mod tests {
         let e = run_transcribe(&t.0, &m.0, "a.mp4", "en", &steps, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
         assert_eq!(e, TRANSCRIBE_FAILED);
         assert_eq!(names_in(&t.0), ["a.mp4"], "the empty claimed .srt is removed");
-        let e = run_transcribe(&t.0, &m.0, "a.mp4", "en", &Fake::default(), &AtomicBool::new(true), &mut |_| {}).unwrap_err();
+        let idle = Fake::default();
+        let e = run_transcribe(&t.0, &m.0, "a.mp4", "en", &idle, &AtomicBool::new(true), &mut |_| {}).unwrap_err();
         assert_eq!(e, CANCELLED);
         assert_eq!(names_in(&t.0), ["a.mp4"], "cancelled before anything was claimed");
+        assert!(idle.calls().is_empty(), "a cancelled job must not start whisper");
         let e = run_transcribe(&t.0, &m.0, "a.mp4", "en:x", &Fake::default(), &AtomicBool::new(false), &mut |_| {}).unwrap_err();
         assert_eq!(e, BAD_LANGUAGE);
     }
@@ -791,6 +796,33 @@ mod tests {
         assert_ne!(id, id2);
         assert_eq!(wait_done(&j, id2).result, Some(Err("x".to_string())));
         assert!(j.state(9999).is_none());
+    }
+
+    #[test]
+    fn the_result_is_stored_before_the_slot_is_free() {
+        let j = Jobs::default();
+        let (stop, bad, cur) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        // an observer that spins on "the slot looks free" and then reads the current job: it must find the result
+        let watcher = {
+            let (j, stop, bad, cur) = (j.clone(), stop.clone(), bad.clone(), cur.clone());
+            std::thread::spawn(move || {
+                while !stop.load(SeqCst) {
+                    let id = cur.load(SeqCst) as u64;
+                    if id != 0 && !j.running() && j.state(id).is_some_and(|s| s.result.is_none()) {
+                        bad.fetch_add(1, SeqCst);
+                    }
+                }
+            })
+        };
+        for _ in 0..1500 {
+            let id = j.start(JobKind::Export, |_, _| Ok(PathBuf::from("o.mp4"))).unwrap();
+            cur.store(id as usize, SeqCst);
+            wait_free(&j);
+            assert!(j.state(id).unwrap().result.is_some(), "the slot was free before the result was there");
+        }
+        stop.store(true, SeqCst);
+        watcher.join().unwrap();
+        assert_eq!(bad.load(SeqCst), 0, "a slot looked free while its job had no result yet");
     }
 
     #[test]
