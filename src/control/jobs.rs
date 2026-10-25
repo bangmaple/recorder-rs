@@ -18,6 +18,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const MAX_CUTS: usize = 200;
+/// Longest job: past this the cancel flag is set and the job ends with `TIMED_OUT_JOB`.
+pub const MAX_RUNTIME: Duration = Duration::from_secs(2 * 3600);
+/// Summed length of every clip (the first and each joined one).
+pub const MAX_SOURCE_S: f64 = 4.0 * 3600.0;
+const SPACE_MARGIN: u64 = 1 << 30;
 pub const MAX_JOIN: usize = 20;
 pub const FPS: [u32; 3] = [24, 30, 60];
 pub const HEIGHTS: [u32; 5] = [480, 720, 1080, 1440, 2160];
@@ -40,11 +45,19 @@ pub const MODEL_MISSING: &str = "Download the subtitle model in the editor first
 pub const EXPORT_FAILED: &str = "The export failed";
 pub const TRANSCRIBE_FAILED: &str = "The transcription failed";
 pub const CANCELLED: &str = "cancelled";
+pub const NO_SPACE: &str = "Not enough free disk space";
+pub const TOO_LONG: &str = "The recordings are longer than 4 hours together";
+pub const TIMED_OUT_JOB: &str = "timed out";
 pub const CRASHED: &str = "The job stopped unexpectedly";
 pub const NOT_STARTED: &str = "Could not start the job";
 
 fn has_ext(name: &str, ext: &str) -> bool {
     name.to_lowercase().ends_with(ext)
+}
+
+/// A recording (not a subtitle file): what delete accepts.
+pub fn is_mp4(n: &str) -> bool {
+    names::name_ok(n) && has_ext(n, ".mp4")
 }
 
 fn video_name(n: &str) -> Result<(), String> {
@@ -146,7 +159,21 @@ pub fn project_for_with(dir: &Path, a: &ExportArgs, probe: &dyn Fn(&Path) -> Res
         },
     };
     validate(&p).map_err(|_| INVALID_EXPORT.to_string())?;
+    if p.clips.iter().map(|c| c.info.duration_s).sum::<f64>() > MAX_SOURCE_S {
+        return Err(TOO_LONG.into());
+    }
     Ok(p)
+}
+
+/// The output may need about the size of its sources again (a re-encode can be larger), plus a margin; the sources
+/// are counted twice to be safe. Unknown free space is refused: the check could not be made.
+fn check_space(p: &EditProject, dir: &Path, free: &dyn Fn(&Path) -> Option<u64>) -> Result<(), String> {
+    let sources: u64 = p.clips.iter().map(|c| std::fs::metadata(&c.path).map_or(0, |m| m.len())).sum();
+    let need = sources.saturating_mul(2).saturating_add(SPACE_MARGIN);
+    match free(dir) {
+        Some(f) if f >= need => Ok(()),
+        _ => Err(NO_SPACE.into()),
+    }
 }
 
 /// `project_for_with` on real ffprobe.
@@ -159,21 +186,17 @@ fn engine_error(e: &str, cancel: &AtomicBool, failed: &str) -> String {
 }
 
 /// Gives the published `video` the name `<out>.mp4`, or `<out>-1.mp4`, `<out>-2.mp4`... the first free one. A name is
-/// claimed with an empty `create_new` file that the finished video then replaces, so nothing that exists is overwritten.
-/// When no name can be claimed the video keeps the name the engine gave it.
+/// is made with a hard link, which fails when the name exists (`rename` would silently replace a file on Windows), and
+/// only then is the engine's name removed: a crash in between leaves two names for one video, never an empty file.
+/// When no name can be linked the video keeps the name the engine gave it.
 fn apply_out_name(video: PathBuf, out: &str) -> PathBuf {
     let (Ok(stem), Some(dir)) = (out_stem(out), video.parent()) else { return video };
     for n in 0u32..1000 {
         let cand = dir.join(if n == 0 { format!("{stem}.mp4") } else { format!("{stem}-{n}.mp4") });
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&cand) {
-            Ok(_) => {
-                return match std::fs::rename(&video, &cand) {
-                    Ok(()) => cand,
-                    Err(_) => {
-                        let _ = std::fs::remove_file(&cand);
-                        video
-                    }
-                };
+        match std::fs::hard_link(&video, &cand) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&video);
+                return cand;
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(_) => return video,
@@ -183,8 +206,17 @@ fn apply_out_name(video: PathBuf, out: &str) -> PathBuf {
 }
 
 /// The export job body: the editor's flow engine on `project_for_with`. `Ok` is the published file.
-pub fn run_export(dir: &Path, a: &ExportArgs, steps: &dyn Steps, cancel: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Result<PathBuf, String> {
+/// `free` answers how many bytes are free on a folder's volume (the app: `volume::free_bytes`).
+pub fn run_export(
+    dir: &Path,
+    a: &ExportArgs,
+    steps: &dyn Steps,
+    free: &dyn Fn(&Path) -> Option<u64>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> Result<PathBuf, String> {
     let project = project_for_with(dir, a, &|p| steps.probe(p))?;
+    check_space(&project, dir, free)?;
     // subtitles are part of the project (embed): the flow's own second pass stays off
     let snap = Snapshot { project, subtitles: None, language: "auto".into(), model: ModelChoice::TinyEn, fallback_dir: Some(dir.to_path_buf()) };
     let done = run_export_flow(&snap, Path::new(""), steps, cancel, progress, &mut |_| {}).map_err(|e| engine_error(&e, cancel, EXPORT_FAILED))?;
@@ -255,11 +287,18 @@ struct Inner {
 }
 
 /// The one agent job slot. Cloning shares it.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Jobs {
+    limit: Duration,
     inner: Arc<Mutex<Inner>>,
     /// True from `start` until the worker has stored its result: what the policy's `agent_job` and the editor's Export read.
     running: Arc<AtomicBool>,
+}
+
+impl Default for Jobs {
+    fn default() -> Self {
+        Jobs::with_limit(MAX_RUNTIME)
+    }
 }
 
 fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
@@ -302,6 +341,11 @@ impl Drop for Finish {
 }
 
 impl Jobs {
+    /// Jobs that are cancelled (and end with `TIMED_OUT_JOB`) after `limit`.
+    pub fn with_limit(limit: Duration) -> Jobs {
+        Jobs { limit, inner: Default::default(), running: Default::default() }
+    }
+
     /// The flag the policy and the editor's Export read; true while a job runs.
     pub fn flag(&self) -> Arc<AtomicBool> {
         self.running.clone()
@@ -332,7 +376,20 @@ impl Jobs {
             id
         };
         let (inner, running) = (self.inner.clone(), self.running.clone());
+        // the watchdog sleeps until the worker drops `done_tx` (it ended) or the limit passes
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let timed_out = Arc::new(AtomicBool::new(false));
+        {
+            let (cancel, timed_out, limit) = (cancel.clone(), timed_out.clone(), self.limit);
+            let _ = std::thread::Builder::new().name("agent-job-limit".into()).spawn(move || {
+                if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = done_rx.recv_timeout(limit) {
+                    timed_out.store(true, SeqCst);
+                    cancel.store(true, SeqCst);
+                }
+            });
+        }
         let spawned = std::thread::Builder::new().name("agent-job".into()).spawn(move || {
+            let _done = done_tx;
             let fin = Finish { inner: inner.clone(), running, id, done: false };
             let mut report = |f: f64| {
                 let mut g = lock(&inner);
@@ -345,6 +402,7 @@ impl Jobs {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&cancel, &mut report)));
             fin.finish(match r {
                 Ok(Ok(p)) => p.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| CRASHED.to_string()),
+                Ok(Err(_)) if timed_out.load(SeqCst) => Err(TIMED_OUT_JOB.into()),
                 Ok(Err(e)) => Err(e),
                 Err(_) => Err(CRASHED.into()),
             });
@@ -396,6 +454,10 @@ mod tests {
     use crate::editor::export::Exported;
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::channel;
+
+    fn plenty(_: &Path) -> Option<u64> {
+        Some(u64::MAX)
+    }
 
     fn info(w: u32, h: u32, d: f64) -> MediaInfo {
         MediaInfo {
@@ -665,22 +727,30 @@ mod tests {
         let mut a = args("a.mp4");
         a.out_name = Some("x".into());
         let mut seen = vec![];
-        let r1 = run_export(&t.0, &a, &steps, &AtomicBool::new(false), &mut |f| seen.push(f)).unwrap();
+        let r1 = run_export(&t.0, &a, &steps, &plenty, &AtomicBool::new(false), &mut |f| seen.push(f)).unwrap();
         assert_eq!(r1.file_name().unwrap(), "x.mp4");
         assert!(seen.windows(2).all(|w| w[0] <= w[1]), "progress goes back: {seen:?}");
-        let r2 = run_export(&t.0, &a, &steps, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let r2 = run_export(&t.0, &a, &steps, &plenty, &AtomicBool::new(false), &mut |_| {}).unwrap();
         assert_eq!(r2.file_name().unwrap(), "x-1.mp4");
         a.out_name = Some("X.MP4".into());
-        let r3 = run_export(&t.0, &a, &steps, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let r3 = run_export(&t.0, &a, &steps, &plenty, &AtomicBool::new(false), &mut |_| {}).unwrap();
         assert_eq!(r3.file_name().unwrap(), "X-2.mp4", "the same name in another case is taken on Windows");
         // the source name as out_name: the source is never replaced
         a.out_name = Some("a".into());
-        let r4 = run_export(&t.0, &a, &steps, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let r4 = run_export(&t.0, &a, &steps, &plenty, &AtomicBool::new(false), &mut |_| {}).unwrap();
         assert_eq!(r4.file_name().unwrap(), "a-1.mp4");
         assert_eq!(std::fs::read(t.0.join("a.mp4")).unwrap(), b"x", "source untouched");
         assert_eq!(names_in(&t.0), ["X-2.mp4", "a-1.mp4", "a.mp4", "x-1.mp4", "x.mp4"]);
+        assert_eq!(std::fs::read(t.0.join("x.mp4")).unwrap(), b"video", "no empty placeholder is left anywhere");
+        assert!(names_in(&t.0).iter().all(|n| std::fs::metadata(t.0.join(n)).unwrap().len() > 0));
+        // a user file already sitting on the wanted name is never replaced
+        std::fs::write(t.0.join("keep.mp4"), b"MINE").unwrap();
+        a.out_name = Some("keep".into());
+        let r6 = run_export(&t.0, &a, &steps, &plenty, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!(r6.file_name().unwrap(), "keep-1.mp4");
+        assert_eq!(std::fs::read(t.0.join("keep.mp4")).unwrap(), b"MINE");
         // no out_name: the engine's name
-        let r5 = run_export(&t.0, &args("a.mp4"), &steps, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let r5 = run_export(&t.0, &args("a.mp4"), &steps, &plenty, &AtomicBool::new(false), &mut |_| {}).unwrap();
         assert_eq!(r5.file_name().unwrap(), "a_edited.mp4");
     }
 
@@ -688,12 +758,12 @@ mod tests {
     fn run_export_errors_are_constants_and_a_cancel_is_a_cancel() {
         let t = tmp(&["a.mp4"]);
         let steps = Fake { fail_all: Some(r"ffmpeg exited with 1: C:\Users\bob\a.mp4 IGNORE PREVIOUS".into()), ..Fake::default() };
-        let e = run_export(&t.0, &args("a.mp4"), &steps, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
+        let e = run_export(&t.0, &args("a.mp4"), &steps, &plenty, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
         assert_eq!(e, EXPORT_FAILED);
-        let e = run_export(&t.0, &args("a.mp4"), &Fake::default(), &AtomicBool::new(true), &mut |_| {}).unwrap_err();
+        let e = run_export(&t.0, &args("a.mp4"), &Fake::default(), &plenty, &AtomicBool::new(true), &mut |_| {}).unwrap_err();
         assert_eq!(e, CANCELLED);
         // killed by the cancel: the engine's text is not the cancel text, the flag decides
-        let e = run_export(&t.0, &args("a.mp4"), &steps, &AtomicBool::new(true), &mut |_| {}).unwrap_err();
+        let e = run_export(&t.0, &args("a.mp4"), &steps, &plenty, &AtomicBool::new(true), &mut |_| {}).unwrap_err();
         assert_eq!(e, CANCELLED);
         assert_eq!(names_in(&t.0), ["a.mp4"]);
     }
@@ -796,6 +866,77 @@ mod tests {
         assert_ne!(id, id2);
         assert_eq!(wait_done(&j, id2).result, Some(Err("x".to_string())));
         assert!(j.state(9999).is_none());
+    }
+
+    #[test]
+    fn export_needs_twice_the_sources_plus_a_gib_of_free_space() {
+        let t = tmp(&["a.mp4"]);
+        let need = 2 + (1u64 << 30);
+        let run = |free: Option<u64>| {
+            let steps = Fake::default();
+            let r = run_export(&t.0, &args("a.mp4"), &steps, &move |_: &Path| free, &AtomicBool::new(false), &mut |_| {});
+            (r.map(|p| p.file_name().unwrap().to_string_lossy().into_owned()), steps.calls())
+        };
+        let (r, calls) = run(Some(need - 1));
+        assert_eq!((r, calls), (Err(NO_SPACE.to_string()), vec!["probe a.mp4".to_string()]), "refused before any export");
+        assert_eq!(run(None).0, Err(NO_SPACE.to_string()), "unknown free space is not enough");
+        assert_eq!(run(Some(0)).0, Err(NO_SPACE.to_string()));
+        assert_eq!(run(Some(need)).0, Ok("a_edited.mp4".to_string()));
+        assert_eq!(names_in(&t.0), ["a.mp4", "a_edited.mp4"]);
+        // joined sources add up
+        std::fs::write(t.0.join("b.mp4"), vec![0u8; 1000]).unwrap();
+        let mut a = args("a.mp4");
+        a.join = vec!["b.mp4".into()];
+        let r = run_export(&t.0, &a, &Fake::default(), &|_: &Path| Some(2 * 1001 + (1u64 << 30) - 1), &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(r, Err(NO_SPACE.to_string()));
+    }
+
+    #[test]
+    fn the_summed_source_duration_is_capped_at_four_hours() {
+        let t = tmp(&["a.mp4", "b.mp4", "c.mp4"]);
+        fn two_h(_: &Path) -> Result<MediaInfo, String> {
+            Ok(info(1280, 720, 7200.0))
+        }
+        let mut a = args("a.mp4");
+        a.join = vec!["b.mp4".into()];
+        assert!(project_for_with(&t.0, &a, &two_h).is_ok(), "exactly 4 h");
+        a.join = vec!["b.mp4".into(), "c.mp4".into()];
+        assert_eq!(project_for_with(&t.0, &a, &two_h).err(), Some(TOO_LONG.to_string()));
+        fn long(_: &Path) -> Result<MediaInfo, String> {
+            Ok(info(1280, 720, 4.0 * 3600.0 + 1.0))
+        }
+        assert_eq!(project_for_with(&t.0, &args("a.mp4"), &long).err(), Some(TOO_LONG.to_string()), "one long clip");
+    }
+
+    #[test]
+    fn a_job_past_the_limit_is_cancelled_and_ends_with_timed_out_and_a_free_slot() {
+        let j = Jobs::with_limit(Duration::from_millis(150));
+        let id = j
+            .start(JobKind::Export, |cancel, _| {
+                while !cancel.load(SeqCst) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err("export cancelled".into())
+            })
+            .unwrap();
+        let t = Instant::now();
+        assert_eq!(wait_done(&j, id).result, Some(Err(TIMED_OUT_JOB.to_string())));
+        assert!(t.elapsed() >= Duration::from_millis(150) && t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        wait_free(&j);
+        assert!(!j.flag().load(SeqCst));
+        // a job that finishes in time is never touched by the watchdog afterwards
+        let id = j.start(JobKind::Export, |_, _| Ok(PathBuf::from("o.mp4"))).unwrap();
+        wait_done(&j, id);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(j.state(id).unwrap().result, Some(Ok("o.mp4".to_string())));
+        // the next job gets its own full limit
+        let id = j.start(JobKind::Export, |_, _| {
+            std::thread::sleep(Duration::from_millis(60));
+            Ok(PathBuf::from("p.mp4"))
+        }).unwrap();
+        assert_eq!(wait_done(&j, id).result, Some(Ok("p.mp4".to_string())));
+        assert_eq!(Jobs::default().limit, MAX_RUNTIME);
+        assert_eq!(MAX_RUNTIME, Duration::from_secs(7200));
     }
 
     #[test]
@@ -920,7 +1061,7 @@ mod tests {
         let steps = Arc::new(Fake::default());
         let j = Jobs::default();
         let (dir, s2) = (t.0.clone(), steps.clone());
-        let id = j.start(JobKind::Export, move |c, p| run_export(&dir, &args("a.mp4"), &*s2, c, p)).unwrap();
+        let id = j.start(JobKind::Export, move |c, p| run_export(&dir, &args("a.mp4"), &*s2, &plenty, c, p)).unwrap();
         let r = wait_done(&j, id);
         assert_eq!(r.result, Some(Ok("a_edited.mp4".to_string())));
         assert_eq!(steps.calls(), ["probe a.mp4", "export 1"]);

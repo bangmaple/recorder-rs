@@ -402,11 +402,14 @@ impl RecorderMcp {
     }
 
     #[tool(
-        description = "Move a recording to the Recycle Bin. The user must click Allow in a dialog in the Recorder app, so this call can take up to about 60 seconds and is refused if the user denies or does not answer. Set `confirm` to true only when the user asked to delete this recording. Refused for a recording that is being recorded, is open in the editor, or while a job runs. If refused, do not retry; tell the user."
+        description = "Move a recording (an .mp4 file) to the Recycle Bin. The user must click Allow in a dialog in the Recorder app, so this call can take up to about 60 seconds and is refused if the user denies or does not answer. Set `confirm` to true only when the user asked to delete this recording. Refused for a recording that is being recorded, is open in the editor, or while a job runs, and on a drive that has no Recycle Bin. If refused, do not retry; tell the user."
     )]
     async fn delete_recording(&self, Parameters(a): Parameters<DeleteArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, String> {
         if !a.confirm {
             return Err(control::policy::NEEDS_CONFIRM.into());
+        }
+        if !jobs::is_mp4(&a.name) {
+            return Err(control::BAD_NAME.into());
         }
         match self.ask_tool(Request::DeleteRecording { name: a.name, confirm: true }, &ctx).await? {
             Response::Deleted => tool_ok(serde_json::json!({ "deleted": true })),

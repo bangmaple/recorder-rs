@@ -834,6 +834,7 @@ async fn bad_job_arguments_are_refused_locally_with_the_apps_own_constants() {
             ("transcribe_to_srt", json!({"name": "a.mp4", "language": "en:x"}), BAD_LANGUAGE.into()),
             ("transcribe_to_srt", json!({"name": "CON.mp4"}), recorder::control::BAD_NAME.into()),
             ("delete_recording", json!({"name": "a.mp4", "confirm": false}), recorder::control::policy::NEEDS_CONFIRM.into()),
+            ("delete_recording", json!({"name": "a.srt", "confirm": true}), recorder::control::BAD_NAME.into()),
         ];
         for (tool, args, want) in table {
             assert_eq!(err_text(&call(&c, tool, args.clone()).await), want, "{tool} {args}");

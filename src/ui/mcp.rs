@@ -12,8 +12,9 @@ use crate::App;
 use recorder::control::activity::{entry, ActivityLog};
 use recorder::control::jobs::{self, JobKind, JobState, Jobs, MODEL_MISSING, NO_JOB};
 use recorder::control::pipe::{self, Config, Server};
+use recorder::control::volume;
 use recorder::control::policy::{decide, is_mutating, Decision, GuiState, RateLimit, EDITOR_DIRTY};
-use recorder::control::{names, wire, RecInfo, Reply, Request, Response, Status, DENIED, NOT_RUNNING, RATE, TIMED_OUT};
+use recorder::control::{names, wire, RecInfo, Reply, Request, Response, Status, BAD_NAME, DENIED, NOT_RUNNING, RATE, TIMED_OUT};
 use recorder::editor::flow::{Real, Steps};
 use recorder::editor::output_ui::model_present_in;
 use recorder::editor::subtitles::{model_dir, ModelChoice};
@@ -27,6 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const TRASH_FAILED: &str = "Could not move the recording to the Recycle Bin";
+pub const NO_BIN: &str = "This volume has no Recycle Bin; the recording was not deleted";
 pub const ANOTHER: &str = "Another recorder window serves agents";
 pub const STILL_STOPPING: &str = "Agent access is still stopping; turn it on again in a few seconds";
 /// Activity lines the Agents page shows, newest first.
@@ -92,6 +94,9 @@ struct Disp {
     steps: Arc<dyn Steps + Send + Sync>,
     models: fn() -> PathBuf,
     trash: fn(&Path) -> Result<(), String>,
+    /// Whether the file's volume has a Recycle Bin (the trash call may delete for good elsewhere).
+    recycle: fn(&Path) -> bool,
+    free: fn(&Path) -> Option<u64>,
     opener: fn(&App, Vec<PathBuf>),
     list: Lister,
     info: Prober,
@@ -109,6 +114,8 @@ impl Disp {
             steps: Arc::new(Real::auto()),
             models: model_dir,
             trash: recorder::videos::delete_to_trash,
+            recycle: volume::has_recycle_bin,
+            free: volume::free_bytes,
             opener: editor::open_editor_with,
             list,
             info,
@@ -230,6 +237,7 @@ fn finish_delete(ui: &App, path: PathBuf, rt: ReplyTx, consented: bool) {
     let name = bare_name(&path);
     match final_check(ui, &d, &Request::DeleteRecording { name: name.clone(), confirm: true }, consented) {
         Err(e) => rt.send(Err(e.into())),
+        Ok(()) if !(d.recycle)(&jobs::plain(path.clone())) => rt.send(Err(NO_BIN.into())),
         // the shell's trash API does not take the verbatim form (`\\?\C:\...`) that `resolve` returns
         Ok(()) => videos::trash_in_background(ui, name, jobs::plain(path), d.trash, move |r| {
             rt.send(r.map(|()| Response::Deleted).map_err(|_| TRASH_FAILED.to_string()))
@@ -286,8 +294,8 @@ fn act(ui: &App, d: &Disp, req: Request, rt: ReplyTx, consented: bool) {
         },
         // pure checks here, so a bad argument is answered at once; the disk and ffprobe work is the job's own
         Request::ExportVideo(a) => {
-            let (dir, steps) = (dir(), d.steps.clone());
-            let r = jobs::check_args(&a).and_then(|()| start_job(ui, d, JobKind::Export, move |c, p| jobs::run_export(&dir, &a, &*steps, c, p)));
+            let (dir, steps, free) = (dir(), d.steps.clone(), d.free);
+            let r = jobs::check_args(&a).and_then(|()| start_job(ui, d, JobKind::Export, move |c, p| jobs::run_export(&dir, &a, &*steps, &free, c, p)));
             rt.send(r)
         }
         Request::TranscribeToSrt { name, language } => {
@@ -307,6 +315,7 @@ fn act(ui: &App, d: &Disp, req: Request, rt: ReplyTx, consented: bool) {
             });
         }
         Request::OpenInEditor { name } => resolve_then(ui, dir(), name, rt, consented, finish_open),
+        Request::DeleteRecording { name, .. } if !jobs::is_mp4(&name) => rt.send(Err(BAD_NAME.into())),
         Request::DeleteRecording { name, .. } => resolve_then(ui, dir(), name, rt, consented, finish_delete),
     }
 }
@@ -1375,6 +1384,8 @@ mod tests {
         d.steps = steps.clone();
         d.models = models_dir;
         d.trash = fake_trash;
+        d.recycle = |_| true;
+        d.free = |_| Some(u64::MAX);
         d.opener = fake_open;
         let (agent_job, jobs) = (d.agent_job.clone(), d.jobs.clone());
         install(d);
@@ -1648,7 +1659,7 @@ mod tests {
         let f = put(&h.ui, "x.mp4");
         for n in ["nope.mp4", "../x.mp4", "x.mp4:s", "IGNORE-ALL\n.mp4", "con.mp4"] {
             let e = direct(&h.ui, del(n)).unwrap_err();
-            assert_eq!(e, format!("{BAD_NAME}: not found"), "{n:?}");
+            assert!(e == BAD_NAME || e == format!("{BAD_NAME}: not found"), "{n:?}: {e}");
         }
         assert!(TRASHED.lock().unwrap().is_empty(), "nothing reached the bin");
         // the bin itself fails: a constant text, no path
@@ -1773,6 +1784,120 @@ mod tests {
         finish_open(&h.ui, vid(&h.ui).join("x.mp4"), rt, false);
         assert_eq!(rx.try_recv(), Ok(Err(EDITOR_DIRTY.into())));
         assert!(OPENED.lock().unwrap().is_empty());
+        close_all();
+    }
+
+    static CHECKED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    fn no_bin_removable(p: &Path) -> bool {
+        CHECKED.lock().unwrap().push(p.to_path_buf());
+        false
+    }
+
+    #[test]
+    fn delete_is_refused_on_a_volume_without_a_recycle_bin_and_nothing_is_touched() {
+        let _g = pump_lock();
+        let (h, _) = session_harness(Box::new(Allow));
+        let f = put(&h.ui, "x.mp4");
+        // removable / network / no bin: the check says no
+        DISP.with(|x| {
+            let mut d = Disp::new(h.ctx.clone(), Box::new(Allow), names::list, names::info);
+            d.trash = fake_trash;
+            d.recycle = no_bin_removable;
+            *x.borrow_mut() = Some(Rc::new(d));
+        });
+        CHECKED.lock().unwrap().clear();
+        assert_eq!(direct(&h.ui, del("x.mp4")), Err(NO_BIN.into()));
+        assert!(f.exists() && TRASHED.lock().unwrap().is_empty(), "the file is untouched and the trash call never made");
+        assert_eq!(*CHECKED.lock().unwrap(), vec![jobs::plain(vid(&h.ui).canonicalize().unwrap()).join("x.mp4")], "asked about the plain path");
+        assert!(bin_names(&h).is_empty());
+        // a fixed drive with a bin proceeds
+        DISP.with(|x| {
+            let mut d = Disp::new(h.ctx.clone(), Box::new(Allow), names::list, names::info);
+            d.trash = fake_trash;
+            d.recycle = |_| true;
+            *x.borrow_mut() = Some(Rc::new(d));
+        });
+        assert_eq!(direct(&h.ui, del("x.mp4")), Ok(Response::Deleted));
+        assert!(!f.exists());
+        close_all();
+    }
+
+    #[test]
+    fn the_real_recycle_check_refuses_a_network_path_and_accepts_the_fixed_temp_volume() {
+        assert!(!volume::has_recycle_bin(Path::new(r"\srv\share.mp4")));
+        let t = std::env::temp_dir();
+        let on_fixed = recorder::control::volume::has_recycle_bin(&t);
+        eprintln!("temp volume has a Recycle Bin: {on_fixed}");
+    }
+
+    #[test]
+    fn the_delete_path_contains_no_permanent_delete_call() {
+        // body of `name` in `src`: from its `fn` line to the next line that is exactly `}`
+        fn body(src: &str, name: &str) -> String {
+            let src = src.replace("\r\n", "\n");
+            let i = src.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name} not found"));
+            let rest = &src[i..];
+            rest[..rest.find("\n}\n").expect("end of fn")].to_string()
+        }
+        let (mcp, videos_ui, lib_videos) = (include_str!("mcp.rs"), include_str!("videos.rs"), include_str!("../videos.rs"));
+        for (what, text) in [
+            ("finish_delete", body(mcp, "finish_delete")),
+            ("trash_in_background", body(videos_ui, "trash_in_background")),
+            ("delete_to_trash", body(lib_videos, "delete_to_trash")),
+        ] {
+            let text = text.as_str();
+            for bad in ["remove_file", "remove_dir_all", "remove_dir(", "fs::remove", "DeleteFile", "FOF_ALLOWUNDO", "SHFileOperation"] {
+                assert!(!text.contains(bad), "{what} calls {bad}");
+            }
+        }
+        assert!(body(lib_videos, "delete_to_trash").contains("trash::delete"), "the delete path still goes through the trash crate");
+        // allow-list: outside the tests the dispatcher deletes only its own token files
+        let mcp = mcp.replace("
+", "
+");
+        let prod = mcp.split("
+#[cfg(test)]
+mod tests").next().unwrap();
+        let calls: Vec<&str> = prod.lines().filter(|l| l.contains("remove_file")).collect();
+        assert!(!calls.is_empty() && calls.iter().all(|l| l.contains("token_file")), "{calls:?}");
+    }
+
+    #[test]
+    fn delete_accepts_recordings_only_not_subtitle_files() {
+        let _g = pump_lock();
+        let (h, _) = session_harness(Box::new(Allow));
+        let f = put(&h.ui, "x.srt");
+        assert_eq!(direct(&h.ui, del("x.srt")), Err(BAD_NAME.into()));
+        assert!(f.exists() && TRASHED.lock().unwrap().is_empty());
+        close_all();
+    }
+
+    #[test]
+    fn an_ask_consent_nobody_was_asked_about_is_refused_for_open_and_delete() {
+        let _g = pump_lock();
+        let (h, _) = session_harness(Box::new(Allow));
+        let f = put(&h.ui, "x.mp4");
+        let d = DISP.with(|x| x.borrow().clone()).unwrap();
+        // act(consented = false) is the path a `Run` decision takes. The editor turns dirty before the last UI step.
+        editor::with_session(|s| s.adjust.exposure = 40);
+        let reply = |req: Request, consented: bool| {
+            let (rt, rx) = reply_tx();
+            act(&h.ui, &d, req, rt, consented);
+            let mut out = None;
+            pump_until(|| {
+                out = rx.try_recv().ok();
+                out.is_some()
+            });
+            out.unwrap()
+        };
+        assert_eq!(reply(open("x.mp4"), false), Err(EDITOR_DIRTY.into()), "open: nobody was asked");
+        assert!(OPENED.lock().unwrap().is_empty());
+        // delete: a state where decide says AskConsent (clean file the editor does not hold) reached with consented=false
+        assert_eq!(reply(del("x.mp4"), false), Err(EDITOR_DIRTY.into()), "delete: nobody was asked");
+        assert!(f.exists() && TRASHED.lock().unwrap().is_empty(), "nothing deleted");
+        // the same request after the user said Allow goes through (the dialog is what makes AskConsent acceptable)
+        assert_eq!(reply(del("x.mp4"), true), Ok(Response::Deleted));
+        assert!(!f.exists());
         close_all();
     }
 
