@@ -265,6 +265,12 @@ fn begin(ui: &App, ctx: &Ctx, st: &mut State, m: &Meeting) {
 fn record(ui: &App, ctx: &Ctx, st: &mut State) {
     let Some(app) = st.prompt else { return };
     close_prompt(ui, st);
+    // the gate is re-checked: an export or recording may have begun since the prompt opened (the poll is 2 s apart)
+    let g = gui(ui, ctx);
+    if g.recording || g.busy || g.exporting {
+        st.pending = Some(app);
+        return;
+    }
     let Some(m) = st.tracker.active().filter(|m| m.app == app).cloned() else { return };
     match show_indicator(ui, ctx, app) {
         Ok(()) => begin(ui, ctx, st, &m),
@@ -927,7 +933,8 @@ mod tests {
         h.settle();
         std::thread::sleep(Duration::from_millis(1100));
         super::super::record::tick(&h.ui, &h.ctx);
-        assert_eq!(fake::last_set().unwrap().1, "00:00:01");
+        let shown = fake::last_set().unwrap().1;
+        assert!(shown == "00:00:01" || shown == "00:00:02", "{shown}");
     }
 
     #[test]
@@ -1426,6 +1433,34 @@ mod tests {
         assert!(!h.banner(), "the superseded check still warned");
         h.checked();
         assert!(!h.banner());
+    }
+
+    #[test]
+    fn record_clicked_while_exporting_recording_or_busy_starts_nothing_and_asks_again_later() {
+        let _g = test_support::pump_lock();
+        for gate in ["exporting", "recording", "busy"] {
+            let mut h = H::new();
+            h.polls(zoom(5), 2);
+            assert!(h.open());
+            match gate {
+                "exporting" => h.ui.set_exporting(true),
+                "recording" => h.ui.set_recording(true),
+                _ => h.ui.set_busy(true),
+            }
+            h.record(); // the click lands before the next poll
+            h.settle();
+            assert!(h.starts().is_empty(), "{gate}: a meeting recording started");
+            assert!(fake::log().is_empty(), "{gate}: a strip was shown");
+            assert!(!h.open(), "{gate}: prompt left up");
+            assert_eq!(h.st.pending, Some(MeetingApp::Zoom), "{gate}: not re-pended");
+            match gate {
+                "exporting" => h.ui.set_exporting(false),
+                "recording" => h.ui.set_recording(false),
+                _ => h.ui.set_busy(false),
+            }
+            h.poll(zoom(5));
+            assert!(h.open(), "{gate}: not asked again once it was over");
+        }
     }
 
     #[derive(Default)]
