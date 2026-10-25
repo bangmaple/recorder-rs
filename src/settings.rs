@@ -80,6 +80,8 @@ impl Settings {
     }
 
     /// Read-only `load` for other processes: an unreadable file yields defaults and is left where it is (no `.bad` move).
+    /// Only the `recorder-mcp` binary uses it, so the GUI build does not carry it.
+    #[cfg(feature = "mcp")]
     pub fn peek(path: &Path) -> Settings {
         std::fs::read_to_string(path)
             .ok()
@@ -348,6 +350,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(feature = "mcp")]
     #[test]
     fn peek_reads_like_load_but_never_moves_a_bad_file() {
         let dir = temp_dir("peek");
