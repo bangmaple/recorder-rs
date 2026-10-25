@@ -79,6 +79,15 @@ impl Settings {
         Settings::load_with_report(path).0
     }
 
+    /// Read-only `load` for other processes: an unreadable file yields defaults and is left where it is (no `.bad` move).
+    pub fn peek(path: &Path) -> Settings {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| serde_json::from_value(migrate(v)).ok())
+            .unwrap_or_default()
+    }
+
     /// Like `load`, plus a status message when an existing file could not be used. The unreadable file is moved
     /// to `settings.json.bad` (`.bad.1`, `.bad.2`, ... if one exists: earlier backups are never overwritten, the
     /// last slot is reused when all are taken) so the next save does not destroy it. A missing file is normal: no message.
@@ -335,6 +344,22 @@ mod tests {
         let want = Settings { fps: 30, ..Settings::default() };
         want.save(&path).unwrap();
         assert_eq!(Settings::load_with_report(&path), (want, None));
+        assert!(!dir.join("settings.json.bad").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn peek_reads_like_load_but_never_moves_a_bad_file() {
+        let dir = temp_dir("peek");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        assert_eq!(Settings::peek(&path), Settings::default());
+        let want = Settings { fps: 30, ..Settings::default() };
+        want.save(&path).unwrap();
+        assert_eq!(Settings::peek(&path), want);
+        std::fs::write(&path, "{not json").unwrap();
+        assert_eq!(Settings::peek(&path), Settings::default());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{not json");
         assert!(!dir.join("settings.json.bad").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
