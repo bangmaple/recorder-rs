@@ -8,8 +8,8 @@ name = "recorder"
 path = "src/lib.rs"
 
 [features]
-# MCP stdio server binary only; the GUI build and its dependency tree never see rmcp or tokio. `rmcp/client` is for tests/mcp_stdio.rs.
-mcp = ["dep:rmcp", "dep:tokio", "dep:schemars", "rmcp/client"]
+# MCP stdio server binary only; the GUI build and its dependency tree never see rmcp or tokio.
+mcp = ["dep:rmcp", "dep:tokio", "dep:schemars"]
 
 [[bin]]
 name = "recorder-mcp"
@@ -66,3 +66,5 @@ slint-build = "1"
 # test-only: offscreen software renderer harness (tests/common/ui.rs); the app build is unaffected.
 [dev-dependencies]
 slint = { version = "1", features = ["software-renderer-systemfonts"] }
+# tests/mcp_stdio.rs drives the server with an rmcp client; the bin itself carries no client code.
+rmcp = { version = "~3.6", features = ["client", "server", "macros", "transport-io"] }

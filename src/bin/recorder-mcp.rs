@@ -22,11 +22,14 @@ use rmcp::{
 };
 use serde::Deserialize;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const RECORDINGS_URI: &str = "recorder://recordings";
 const SETTINGS_URI: &str = "recorder://settings";
 const DEFAULT_LIMIT: u32 = 50;
+pub const SETTINGS_KEYS: [&str; 8] = ["engine", "audio", "codec", "quality", "fps", "after_record", "mcp_enabled", "mcp_can_stop_user_recordings"];
 
 /// How long a call may wait for the app: `consent` covers calls that wait for the user's Allow (the app's own
 /// consent timeout is 60 s, so this must exceed it), `short` every other call, `status` the status probe.
@@ -135,12 +138,16 @@ impl RecorderMcp {
             Some(p) => Settings::peek(p),
             None => Settings { output_dir: self.videos_dir.clone(), ..Settings::default() },
         };
-        let mut v = serde_json::to_value(s).unwrap_or_default();
-        // The folder path carries the Windows user name; agents only ever use bare file names.
-        if let Some(o) = v.as_object_mut() {
-            o.remove("output_dir");
+        // Allow-list: a key added to Settings later (a path, a secret) stays hidden until it is listed here.
+        // output_dir is left out on purpose: the path carries the Windows user name and agents only use bare file names.
+        let all = serde_json::to_value(s).unwrap_or_default();
+        let mut out = serde_json::Map::new();
+        for k in SETTINGS_KEYS {
+            if let Some(v) = all.get(k) {
+                out.insert(k.to_string(), v.clone());
+            }
         }
-        v
+        serde_json::Value::Object(out)
     }
 
     async fn recordings_json(&self, limit: u32) -> Result<serde_json::Value, String> {
@@ -158,23 +165,49 @@ impl RecorderMcp {
     }
 
     /// One request to the app. `Err` = no usable pipe conversation; `Ok(Err(..))` = the app refused.
-    async fn ask(&self, req: Request) -> Result<control::Reply, String> {
+    ///
+    /// If the MCP client cancels the request (or this future is dropped) the pipe handle is closed within ~50 ms, so
+    /// the app sees a client that left and a consent answered later starts nothing.
+    async fn ask(&self, req: Request, ctx: &RequestContext<RoleServer>) -> Result<control::Reply, String> {
         let (pipe_name, token_file, timeout) = (self.pipe.clone(), self.token_file.clone(), self.timeout_for(&req));
-        tokio::task::spawn_blocking(move || {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let _on_drop = CancelOnDrop(cancel.clone());
+        let c = cancel.clone();
+        let job = tokio::task::spawn_blocking(move || {
             let deadline = Instant::now() + timeout;
             retry_once(
                 || wire::read_token(&token_file).map_err(|_| NOT_RUNNING.to_string()),
-                |token| pipe::call(&pipe_name, token, &req, deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1))),
+                |token| pipe::call_cancellable(&pipe_name, token, &req, deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)), c.clone()),
             )
-        })
-        .await
-        .map_err(|_| "internal error".to_string())?
+        });
+        tokio::select! {
+            r = job => r.map_err(|_| "internal error".to_string())?,
+            _ = ctx.ct.cancelled() => {
+                cancel.store(true, Ordering::SeqCst);
+                Err("cancelled".into())
+            }
+        }
     }
 
-    async fn ask_tool(&self, req: Request) -> Result<Response, String> {
-        self.ask(req).await?
+    async fn ask_tool(&self, req: Request, ctx: &RequestContext<RoleServer>) -> Result<Response, String> {
+        self.ask(req, ctx).await?
     }
 }
+
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The app is not there at all (no pipe, no token file, or the pipe is not served by this user).
+pub fn app_is_gone(e: &str) -> bool {
+    e == NOT_RUNNING || e == "pipe not owned by this user"
+}
+
+pub const APP_BUSY: &str = "Recorder app is busy (waiting for the user)";
 
 /// Reads the token on every attempt (the user may regenerate it any time) and, on a single `bad token` reply,
 /// reads it again and retries once.
@@ -194,10 +227,12 @@ impl RecorderMcp {
     #[tool(
         description = "Report whether the Recorder desktop app is running and whether it is recording (gui_running, recording, elapsed_s, engine, output_name, started_by_agent). Works when the app is closed: then gui_running is false. Read-only."
     )]
-    async fn status(&self) -> Result<CallToolResult, String> {
+    async fn status(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, String> {
         let gone = serde_json::json!(control::Status { gui_running: false, recording: false, elapsed_s: 0, engine: String::new(), output_name: None, started_by_agent: false });
-        match self.ask(Request::Status).await {
-            Err(_) => tool_ok(gone),
+        match self.ask(Request::Status, &ctx).await {
+            Err(e) if app_is_gone(&e) => tool_ok(gone),
+            Err(e) if e.contains("timed out") => Err(APP_BUSY.into()),
+            Err(e) => Err(e),
             Ok(Ok(Response::Status(s))) => tool_ok(serde_json::json!(s)),
             Ok(Ok(_)) => Err(unexpected()),
             Ok(Err(m)) => Err(m),
@@ -225,26 +260,26 @@ impl RecorderMcp {
     }
 
     #[tool(
-        description = "Start a screen recording. The user must click Allow in a dialog in the Recorder app, so this call can take up to about 60 seconds and is refused if the user denies or does not answer. Refused while the app is closed, already recording or busy exporting. Returns the bare file name of the new recording. Set max_seconds so an unattended recording ends by itself."
+        description = "Start a screen recording. The user must click Allow in a dialog in the Recorder app, so this call can take up to about 60 seconds and is refused if the user denies or does not answer. Refused while the app is closed, already recording or busy exporting. Returns the bare file name of the new recording. Set max_seconds so an unattended recording ends by itself. If refused, do not retry; tell the user."
     )]
-    async fn start_recording(&self, Parameters(a): Parameters<StartArgs>) -> Result<CallToolResult, String> {
+    async fn start_recording(&self, Parameters(a): Parameters<StartArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, String> {
         if let Some(m) = a.max_seconds {
             if !(1..=control::MAX_SECONDS).contains(&m) {
                 return Err(control::BAD_MAX_SECONDS.into());
             }
         }
         let req = Request::StartRecording { audio: a.audio.map(Into::into), max_seconds: a.max_seconds };
-        match self.ask_tool(req).await? {
+        match self.ask_tool(req, &ctx).await? {
             Response::Started { name } => tool_ok(serde_json::json!({ "started": true, "name": name })),
             _ => Err(unexpected()),
         }
     }
 
     #[tool(
-        description = "Stop the current recording. By default this only stops a recording that an agent started (through start_recording); a recording the user started is refused unless the user enabled that in the app. Returns the bare file name of the finished recording."
+        description = "Stop the current recording. By default this only stops a recording that an agent started (through start_recording); a recording the user started is refused unless the user enabled that in the app. Returns the bare file name of the finished recording. If refused, do not retry; tell the user."
     )]
-    async fn stop_recording(&self) -> Result<CallToolResult, String> {
-        match self.ask_tool(Request::StopRecording).await? {
+    async fn stop_recording(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, String> {
+        match self.ask_tool(Request::StopRecording, &ctx).await? {
             Response::Stopped { name } => tool_ok(serde_json::json!({ "stopped": true, "name": name })),
             _ => Err(unexpected()),
         }
@@ -277,33 +312,63 @@ impl ServerHandler for RecorderMcp {
     }
 }
 
-/// Debug builds (tests) may redirect the three files; release builds always use the real ones.
-fn override_or(var: &str, real: PathBuf) -> PathBuf {
-    if cfg!(debug_assertions) {
-        if let Some(v) = std::env::var_os(var) {
-            return PathBuf::from(v);
+/// stdin that reports its own end of file, so `main` can leave without waiting for rmcp to drain.
+struct EofWatch<R>(R, Arc<tokio::sync::Notify>);
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for EofWatch<R> {
+    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let r = std::pin::Pin::new(&mut self.0).poll_read(cx, buf);
+        if matches!(&r, std::task::Poll::Ready(Ok(())) if buf.filled().len() == before) || matches!(&r, std::task::Poll::Ready(Err(_))) {
+            self.1.notify_one();
         }
+        r
     }
+}
+
+/// Debug builds (tests) may redirect the pipe, token file and settings file; release builds do not contain this code.
+#[cfg(debug_assertions)]
+fn override_or(var: &str, real: PathBuf) -> PathBuf {
+    match std::env::var_os(var) {
+        Some(v) => {
+            eprintln!("recorder-mcp: debug override {var} active");
+            PathBuf::from(v)
+        }
+        None => real,
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn override_or(_var: &str, real: PathBuf) -> PathBuf {
     real
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
     use rmcp::ServiceExt;
-    let pipe = match std::env::var("RECORDER_MCP_PIPE").ok().filter(|_| cfg!(debug_assertions)).map(Ok).unwrap_or_else(pipe::pipe_name) {
-        Ok(p) => p,
+    let pipe = match pipe::pipe_name() {
+        Ok(p) => PathBuf::from(p),
         Err(e) => {
             eprintln!("recorder-mcp: {e}");
             return std::process::ExitCode::FAILURE;
         }
     };
+    let pipe = override_or("RECORDER_MCP_PIPE", pipe).to_string_lossy().into_owned();
     let token_file = override_or("RECORDER_MCP_TOKEN_FILE", wire::token_path());
     let settings = override_or("RECORDER_MCP_SETTINGS", Settings::default_path());
     let server = RecorderMcp::new(Settings::peek(&settings).output_dir, pipe, token_file).with_settings(settings);
-    match server.serve(rmcp::transport::stdio()).await {
+    let (stdin, stdout) = rmcp::transport::stdio();
+    let eof = Arc::new(tokio::sync::Notify::new());
+    match server.serve((EofWatch(stdin, eof.clone()), stdout)).await {
         Ok(running) => {
-            let _ = running.waiting().await;
-            std::process::ExitCode::SUCCESS
+            // rmcp waits up to 5 s for in-flight handlers after stdin closes, and dropping the runtime waits for a
+            // blocking pipe call. The agent is gone, so leave at once: exiting closes the pipe handle, the app sees
+            // the client gone and a late Allow starts nothing.
+            tokio::select! {
+                _ = running.waiting() => {}
+                _ = eof.notified() => {}
+            }
+            std::process::exit(0)
         }
         Err(e) => {
             eprintln!("recorder-mcp: {e}");

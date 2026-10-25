@@ -182,6 +182,9 @@ async fn tools_and_schemas_match_the_wire_contract() {
         assert!(t["stop_recording"].1.contains("only stops a recording that an agent started"), "{}", t["stop_recording"].1);
         assert!(t["get_recording_info"].1.contains("bare file name") && t["get_recording_info"].1.contains("Videos folder"));
         assert!(t["list_recordings"].1.contains("untrusted"));
+        for n in ["start_recording", "stop_recording"] {
+            assert!(t[n].1.contains("If refused, do not retry; tell the user."), "{n}: {}", t[n].1);
+        }
         finish(c, h).await;
     })
     .await;
@@ -224,6 +227,77 @@ async fn status_refused_by_the_gui_is_a_tool_error_not_not_running() {
         let (c, h) = connect(online(&d, &gui)).await;
         assert_eq!(err_text(&call(&c, "status", json!({})).await), "Busy");
         finish(c, h).await;
+    })
+    .await;
+}
+
+#[test]
+fn only_a_missing_app_counts_as_gone() {
+    assert!(server::app_is_gone(NOT_RUNNING));
+    assert!(server::app_is_gone("pipe not owned by this user"));
+    for other in ["timed out waiting for the recorder", "timed out", "recorder closed the connection", "bad reply", "cancelled", ""] {
+        assert!(!server::app_is_gone(other), "{other:?}");
+    }
+}
+
+#[tokio::test]
+async fn status_has_three_outcomes_gone_busy_and_error() {
+    limited(async {
+        let d = scratch("stdio-status-classes");
+        // gone: no pipe, and no token file
+        let (c, h) = connect(offline(&d)).await;
+        assert_eq!(ok_json(&call(&c, "status", json!({})).await)["gui_running"], false);
+        finish(c, h).await;
+        let s = RecorderMcp::new(d.join("videos"), pipe_name(), d.join("missing.token")).with_timeouts(fast());
+        let (c, h) = connect(s).await;
+        assert_eq!(ok_json(&call(&c, "status", json!({})).await)["gui_running"], false);
+        finish(c, h).await;
+        // busy: the app holds the line past the status timeout
+        let gui = Gui::new(TOKEN, |r| {
+            std::thread::sleep(Duration::from_millis(600));
+            happy(r)
+        });
+        let t = Timeouts { consent: Duration::from_secs(8), short: Duration::from_secs(8), status: Duration::from_millis(200) };
+        let (c, h) = connect(online(&d, &gui).with_timeouts(t)).await;
+        assert_eq!(err_text(&call(&c, "status", json!({})).await), server::APP_BUSY);
+        finish(c, h).await;
+        // any other failure is a tool error carrying its own text, never "not running" and never busy
+        let gui2 = Gui::new(TOKEN2, happy);
+        let (c, h) = connect(online(&d, &gui2)).await;
+        let e = err_text(&call(&c, "status", json!({})).await);
+        assert_eq!(e, "bad token");
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn dropping_an_in_flight_start_closes_the_pipe_so_a_late_allow_starts_nothing() {
+    limited(async {
+        let d = scratch("stdio-drop");
+        let name = pipe_name();
+        let raw = common::rawpipe::RawGui::start(&name);
+        let s = RecorderMcp::new(d.join("videos"), name, token_file(&d, TOKEN)).with_timeouts(Timeouts { consent: Duration::from_secs(30), short: Duration::from_secs(5), status: Duration::from_secs(1) });
+        let (c, h) = connect(s).await;
+        let c = Arc::new(c);
+        let c2 = c.clone();
+        let task = tokio::spawn(async move { call(&c2, "start_recording", json!({})).await });
+        let raw = tokio::task::spawn_blocking(move || {
+            assert!(raw.wait_request(Duration::from_secs(10)), "start never reached the app");
+            raw
+        })
+        .await
+        .unwrap();
+        task.abort();
+        let _ = task.await;
+        let raw = tokio::task::spawn_blocking(move || {
+            assert!(raw.client_gone(Duration::from_secs(5)).is_some(), "the pipe stayed open after the agent abandoned the call");
+            raw
+        })
+        .await
+        .unwrap();
+        tokio::task::spawn_blocking(move || raw.finish()).await.unwrap();
+        finish(Arc::try_unwrap(c).ok().expect("client still shared"), h).await;
     })
     .await;
 }
@@ -459,7 +533,7 @@ async fn consent_calls_outwait_the_status_probe() {
         let (c, h) = connect(online(&d, &gui).with_timeouts(t)).await;
         // start waits for the slow answer, status gives up quickly and falls back
         assert_eq!(ok_json(&call(&c, "start_recording", json!({})).await)["started"], true);
-        assert_eq!(ok_json(&call(&c, "status", json!({})).await)["gui_running"], false);
+        assert_eq!(err_text(&call(&c, "status", json!({})).await), server::APP_BUSY, "a slow app is busy, not gone");
         finish(c, h).await;
         // and a consent wait that is too short is a tool error, not a hang
         let t = Timeouts { consent: Duration::from_millis(200), short: Duration::from_secs(8), status: Duration::from_secs(8) };
@@ -492,8 +566,8 @@ async fn a_second_call_waits_behind_an_in_flight_consent() {
         let c2 = c.clone();
         let first = tokio::spawn(async move { call(&c2, "start_recording", json!({})).await });
         tokio::task::spawn_blocking(move || in_rx.recv_timeout(Duration::from_secs(10)).expect("start never reached the app")).await.unwrap();
-        let st = ok_json(&call(&c, "status", json!({})).await);
-        assert_eq!(st["gui_running"], false, "the status probe times out behind the open dialog and falls back");
+        let st = err_text(&call(&c, "status", json!({})).await);
+        assert_eq!(st, server::APP_BUSY, "the status probe times out behind the open dialog: busy, not gone");
         go_tx.send(()).unwrap();
         assert_eq!(ok_json(&first.await.unwrap())["started"], true);
         assert_eq!(ok_json(&call(&c, "status", json!({})).await)["gui_running"], true);
@@ -534,6 +608,9 @@ async fn resources_are_readable_and_hide_the_folder_path() {
         let sv: Value = serde_json::from_str(&set).unwrap();
         assert_eq!((sv["fps"].clone(), sv["mcp_enabled"].clone(), sv["mcp_can_stop_user_recordings"].clone()), (json!(24), json!(true), json!(true)));
         assert!(sv.get("output_dir").is_none() && !set.contains("videos") && !set.contains(TOKEN), "{set}");
+        let mut keys: Vec<&str> = sv.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(keys, ["after_record", "audio", "codec", "engine", "fps", "mcp_can_stop_user_recordings", "mcp_enabled", "quality"], "exact allow-listed key set");
         assert!(resource(&c, "recorder://nope").await.is_err());
         finish(c, h).await;
     })
@@ -650,6 +727,17 @@ mod real_bin {
         }
     }
 
+    /// The three debug overrides announce themselves on stderr; without them the test would run against the real files.
+    fn expect_overrides(err: &std::sync::mpsc::Receiver<String>) {
+        let mut seen = Vec::new();
+        while seen.len() < 3 {
+            seen.push(err.recv_timeout(Duration::from_secs(20)).expect("recorder-mcp did not announce its test overrides"));
+        }
+        for v in ["RECORDER_MCP_PIPE", "RECORDER_MCP_TOKEN_FILE", "RECORDER_MCP_SETTINGS"] {
+            assert!(seen.iter().any(|l| l.contains(&format!("debug override {v} active"))), "{v} not active: {seen:?}");
+        }
+    }
+
     #[test]
     fn closed_stdin_exits_with_nothing_on_stdout_and_no_token_on_stderr() {
         if !cfg!(debug_assertions) {
@@ -658,6 +746,7 @@ mod real_bin {
         let d = scratch("stdio-bin-closed");
         let mut c = spawn(&d, &pipe_name());
         let (out, err) = (lines(c.stdout.take().unwrap()), lines(c.stderr.take().unwrap()));
+        expect_overrides(&err);
         drop(c.stdin.take());
         reap(c);
         assert!(out.recv_timeout(Duration::from_millis(500)).is_err(), "stdout must carry only protocol bytes");
@@ -673,12 +762,13 @@ mod real_bin {
         let d = scratch("stdio-bin-rpc");
         let mut c = spawn(&d, &pipe_name());
         let (out, err) = (lines(c.stdout.take().unwrap()), lines(c.stderr.take().unwrap()));
+        expect_overrides(&err);
         let mut stdin = c.stdin.take().unwrap();
         let mut send = |v: Value| writeln!(stdin, "{v}").unwrap();
         send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}));
         send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
         send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{}}}));
-        send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"start_recording","arguments":{}}}));
+        send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"start_recording","arguments":{"max_seconds":0}}}));
         let mut got = Vec::new();
         while got.len() < 3 {
             let l = out.recv_timeout(Duration::from_secs(20)).expect("no reply");
@@ -690,7 +780,7 @@ mod real_bin {
         assert!(by(1)["result"]["capabilities"]["tools"].is_object());
         assert!(by(2)["result"]["content"][0]["text"].as_str().unwrap().contains("\"gui_running\":false"));
         assert_eq!(by(3)["result"]["isError"], true);
-        assert!(by(3)["result"]["content"][0]["text"].as_str().unwrap().contains(NOT_RUNNING));
+        assert!(by(3)["result"]["content"][0]["text"].as_str().unwrap().contains(recorder::control::BAD_MAX_SECONDS));
         drop(stdin);
         reap(c);
         for l in out.try_iter() {
@@ -698,5 +788,46 @@ mod real_bin {
         }
         let e: Vec<String> = err.try_iter().collect();
         assert!(!e.join("\n").contains(TOKEN), "{e:?}");
+    }
+
+    #[test]
+    fn stdin_eof_with_a_start_in_flight_exits_fast_and_closes_the_pipe() {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let d = scratch("stdio-bin-eof");
+        let name = pipe_name();
+        let raw = common::rawpipe::RawGui::start(&name);
+        let mut c = spawn(&d, &name);
+        let (out, err) = (lines(c.stdout.take().unwrap()), lines(c.stderr.take().unwrap()));
+        expect_overrides(&err);
+        let mut stdin = c.stdin.take().unwrap();
+        let mut send = |v: Value| writeln!(stdin, "{v}").unwrap();
+        send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}));
+        send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        out.recv_timeout(Duration::from_secs(20)).expect("no initialize reply");
+        send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"start_recording","arguments":{}}}));
+        assert!(raw.wait_request(Duration::from_secs(20)), "start never reached the fake app");
+        let t0 = std::time::Instant::now();
+        drop(stdin);
+        reap_within(c, Duration::from_secs(2));
+        let gone = raw.client_gone(Duration::from_secs(2)).expect("the pipe stayed open after the agent left");
+        assert!(gone.duration_since(t0) < Duration::from_secs(2));
+        raw.finish();
+    }
+
+    fn reap_within(mut c: std::process::Child, limit: Duration) {
+        let end = std::time::Instant::now() + limit;
+        loop {
+            if c.try_wait().unwrap().is_some() {
+                return;
+            }
+            if std::time::Instant::now() > end {
+                let _ = c.kill();
+                let _ = c.wait();
+                panic!("recorder-mcp did not exit within {limit:?} of stdin closing");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
