@@ -159,7 +159,7 @@ async fn tools_and_schemas_match_the_wire_contract() {
         let d = scratch("stdio-tools");
         let (c, h) = connect(offline(&d)).await;
         let t = tool_schemas(&c).await;
-        assert_eq!(t.keys().map(String::as_str).collect::<Vec<_>>(), ["get_recording_info", "list_recordings", "start_recording", "status", "stop_recording"]);
+        assert_eq!(t.keys().map(String::as_str).collect::<Vec<_>>(), ["delete_recording", "export_video", "get_recording_info", "job_status", "list_recordings", "open_in_editor", "start_recording", "status", "stop_recording", "transcribe_to_srt"]);
         for (name, (schema, desc)) in &t {
             assert_eq!(schema["type"], "object", "{name}");
             assert!(!desc.is_empty(), "{name}");
@@ -182,8 +182,8 @@ async fn tools_and_schemas_match_the_wire_contract() {
         assert!(t["stop_recording"].1.contains("only stops a recording that an agent started"), "{}", t["stop_recording"].1);
         assert!(t["get_recording_info"].1.contains("bare file name") && t["get_recording_info"].1.contains("Videos folder"));
         assert!(t["list_recordings"].1.contains("untrusted"));
-        for n in ["start_recording", "stop_recording"] {
-            assert!(t[n].1.contains("If refused, do not retry; tell the user."), "{n}: {}", t[n].1);
+        for n in ["start_recording", "stop_recording", "export_video", "transcribe_to_srt", "open_in_editor", "delete_recording"] {
+            assert!(t[n].1.ends_with("If refused, do not retry; tell the user."), "{n}: {}", t[n].1);
         }
         finish(c, h).await;
     })
@@ -355,7 +355,16 @@ async fn mutating_tools_without_gui_return_the_fixed_not_running_error() {
     limited(async {
         let d = scratch("stdio-notrunning");
         let (c, h) = connect(offline(&d)).await;
-        for (tool, args) in [("start_recording", json!({})), ("start_recording", json!({"audio": "mic", "max_seconds": 5})), ("stop_recording", json!({}))] {
+        for (tool, args) in [
+            ("start_recording", json!({})),
+            ("start_recording", json!({"audio": "mic", "max_seconds": 5})),
+            ("stop_recording", json!({})),
+            ("export_video", json!({"name": "a.mp4"})),
+            ("transcribe_to_srt", json!({"name": "a.mp4"})),
+            ("open_in_editor", json!({"name": "a.mp4"})),
+            ("delete_recording", json!({"name": "a.mp4", "confirm": true})),
+            ("job_status", json!({"id": 1})),
+        ] {
             assert_eq!(err_text(&call(&c, tool, args).await), NOT_RUNNING, "{tool}");
         }
         finish(c, h).await;
@@ -519,6 +528,60 @@ fn timeouts_are_70_s_for_consent_ops_and_shorter_for_the_rest() {
     assert_eq!(t(Request::StopRecording), 70);
     assert_eq!(t(Request::Status), 1);
     assert_eq!(t(Request::ListRecordings { limit: None }), 5);
+    assert_eq!(t(Request::OpenInEditor { name: "a.mp4".into() }), 70);
+    assert_eq!(t(Request::DeleteRecording { name: "a.mp4".into(), confirm: true }), 70);
+    assert_eq!(t(Request::JobStatus { id: 1 }), 5);
+    assert_eq!(t(Request::TranscribeToSrt { name: "a.mp4".into(), language: "en".into() }), 5);
+    assert_eq!(t(Request::ExportVideo(export_args("a.mp4"))), 5);
+}
+
+fn export_args(name: &str) -> recorder::control::ExportArgs {
+    recorder::control::ExportArgs { name: name.into(), cuts: vec![], join: vec![], fps: None, height: None, subtitles: None, out_name: None }
+}
+
+/// Any request the app can answer only after the user clicked must be waited for longer than the app's own 60 s.
+#[test]
+fn every_request_that_can_wait_for_consent_outwaits_the_60_s_consent_timeout() {
+    use recorder::control::policy::{decide, Decision, GuiState, Origin};
+    let s = RecorderMcp::new(PathBuf::new(), String::new(), PathBuf::new());
+    let reqs = vec![
+        Request::Status,
+        Request::ListRecordings { limit: None },
+        Request::GetRecordingInfo { name: "x.mp4".into() },
+        Request::StartRecording { audio: None, max_seconds: None },
+        Request::StopRecording,
+        Request::OpenInEditor { name: "x.mp4".into() },
+        Request::ExportVideo(export_args("x.mp4")),
+        Request::TranscribeToSrt { name: "x.mp4".into(), language: "en".into() },
+        Request::JobStatus { id: 1 },
+        Request::DeleteRecording { name: "x.mp4".into(), confirm: true },
+    ];
+    let mut asking = std::collections::BTreeSet::new();
+    for bits in 0..64u32 {
+        for origin in [None, Some(Origin::User), Some(Origin::Agent)] {
+            for (name, clips) in [(None, vec![]), (Some("x.mp4".to_string()), vec!["x.mp4".to_string()]), (Some("y.mp4".to_string()), vec!["y.mp4".to_string()])] {
+                let st = GuiState {
+                    recording: bits & 1 != 0,
+                    busy: bits & 2 != 0,
+                    exporting: bits & 4 != 0,
+                    agent_job: bits & 8 != 0,
+                    can_stop_user: bits & 16 != 0,
+                    editor_dirty: bits & 32 != 0,
+                    current_origin: origin,
+                    active_name: None,
+                    editor_name: name,
+                    editor_clips: clips,
+                };
+                for r in &reqs {
+                    if decide(r, &st) == Decision::AskConsent {
+                        asking.insert(serde_json::to_value(r).unwrap()["op"].as_str().unwrap().to_string());
+                        assert!(s.timeout_for(r) > Duration::from_secs(60), "{r:?} can wait for the user but is given {:?}", s.timeout_for(r));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(asking.into_iter().collect::<Vec<_>>(), ["delete_recording", "open_in_editor", "start_recording"], "the policy changed: re-check the timeouts");
 }
 
 #[tokio::test]
@@ -674,6 +737,234 @@ async fn the_token_never_appears_in_any_result() {
         for t in [TOKEN, TOKEN2, &TOKEN[..16]] {
             assert!(!seen.contains(t), "token leaked");
         }
+    })
+    .await;
+}
+
+
+fn jobs_gui() -> Gui {
+    Gui::new(TOKEN, |r| match r {
+        Request::ExportVideo(_) => Ok(Response::Job { id: 3 }),
+        Request::TranscribeToSrt { .. } => Ok(Response::Job { id: 4 }),
+        Request::OpenInEditor { .. } => Ok(Response::Opened),
+        Request::DeleteRecording { .. } => Ok(Response::Deleted),
+        Request::JobStatus { id: 3 } => Ok(Response::JobState { id: 3, done: false, progress: 0.4, result: None }),
+        Request::JobStatus { id: 4 } => Ok(Response::JobState { id: 4, done: true, progress: 1.0, result: Some(Ok("a_edited.mp4".into())) }),
+        Request::JobStatus { id: 5 } => Ok(Response::JobState { id: 5, done: true, progress: 0.2, result: Some(Err("The export failed".into())) }),
+        _ => Err(recorder::control::jobs::NO_JOB.into()),
+    })
+}
+
+#[tokio::test]
+async fn the_job_tools_reach_the_app_with_the_wire_values_and_return_ids_and_names_only() {
+    limited(async {
+        let d = scratch("stdio-jobs");
+        let gui = jobs_gui();
+        let (c, h) = connect(online(&d, &gui)).await;
+        let v = ok_json(&call(&c, "export_video", json!({"name": "a.mp4", "cuts": [{"start_s": 1.0, "end_s": 2.5}], "join": ["b.mp4"], "fps": 30, "height": 720, "out_name": "x"})).await);
+        assert_eq!(v, json!({"started": true, "job_id": 3}));
+        let v = ok_json(&call(&c, "export_video", json!({"name": "a.mp4", "subtitles": "a.srt"})).await);
+        assert_eq!(v["job_id"], 3);
+        assert_eq!(ok_json(&call(&c, "transcribe_to_srt", json!({"name": "a.mp4"})).await), json!({"started": true, "job_id": 4}));
+        assert_eq!(ok_json(&call(&c, "transcribe_to_srt", json!({"name": "a.mp4", "language": "pt-BR"})).await)["job_id"], 4);
+        assert_eq!(ok_json(&call(&c, "open_in_editor", json!({"name": "a.mp4"})).await), json!({"opened": true}));
+        assert_eq!(ok_json(&call(&c, "delete_recording", json!({"name": "a.mp4", "confirm": true})).await), json!({"deleted": true}));
+        assert_eq!(
+            ok_json(&call(&c, "job_status", json!({"id": 3})).await),
+            json!({"id": 3, "done": false, "progress": 0.4, "output_name": null, "error": null})
+        );
+        assert_eq!(
+            ok_json(&call(&c, "job_status", json!({"id": 4})).await),
+            json!({"id": 4, "done": true, "progress": 1.0, "output_name": "a_edited.mp4", "error": null})
+        );
+        let v = ok_json(&call(&c, "job_status", json!({"id": 5})).await);
+        assert_eq!((v["error"].as_str(), v["output_name"].is_null()), (Some("The export failed"), true));
+        assert_eq!(err_text(&call(&c, "job_status", json!({"id": 99})).await), recorder::control::jobs::NO_JOB);
+        use recorder::control::{Cut, ExportArgs};
+        assert_eq!(
+            gui.seen(),
+            vec![
+                Request::ExportVideo(ExportArgs {
+                    name: "a.mp4".into(),
+                    cuts: vec![Cut { start_s: 1.0, end_s: 2.5 }],
+                    join: vec!["b.mp4".into()],
+                    fps: Some(30),
+                    height: Some(720),
+                    subtitles: None,
+                    out_name: Some("x".into())
+                }),
+                Request::ExportVideo(ExportArgs { subtitles: Some("a.srt".into()), ..export_args("a.mp4") }),
+                Request::TranscribeToSrt { name: "a.mp4".into(), language: "auto".into() },
+                Request::TranscribeToSrt { name: "a.mp4".into(), language: "pt-BR".into() },
+                Request::OpenInEditor { name: "a.mp4".into() },
+                Request::DeleteRecording { name: "a.mp4".into(), confirm: true },
+                Request::JobStatus { id: 3 },
+                Request::JobStatus { id: 4 },
+                Request::JobStatus { id: 5 },
+                Request::JobStatus { id: 99 },
+            ]
+        );
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn bad_job_arguments_are_refused_locally_with_the_apps_own_constants() {
+    limited(async {
+        let d = scratch("stdio-jobs-local");
+        // a live app that would answer anything: it must never be asked
+        let gui = jobs_gui();
+        let (c, h) = connect(online(&d, &gui)).await;
+        use recorder::control::jobs::*;
+        let cuts = |n: usize| json!((0..n).map(|i| json!({"start_s": i as f64 * 2.0, "end_s": i as f64 * 2.0 + 1.0})).collect::<Vec<_>>());
+        let table: Vec<(&'static str, Value, String)> = vec![
+            ("export_video", json!({"name": "a.mp4", "fps": 25}), BAD_FPS.into()),
+            ("export_video", json!({"name": "a.mp4", "height": 1000}), BAD_HEIGHT.into()),
+            ("export_video", json!({"name": "a.mp4", "cuts": [{"start_s": 2.0, "end_s": 1.0}]}), BAD_CUTS.into()),
+            ("export_video", json!({"name": "a.mp4", "cuts": [{"start_s": -1.0, "end_s": 1.0}]}), BAD_CUTS.into()),
+            ("export_video", json!({"name": "a.mp4", "cuts": [{"start_s": 0.0, "end_s": 1.0}, {"start_s": 0.5, "end_s": 3.0}]}), BAD_CUTS.into()),
+            ("export_video", json!({"name": "a.mp4", "cuts": cuts(MAX_CUTS + 1)}), BAD_CUTS.into()),
+            ("export_video", json!({"name": "../a.mp4"}), recorder::control::BAD_NAME.into()),
+            ("export_video", json!({"name": "a.mp4", "join": ["..\\b.mp4"]}), recorder::control::BAD_NAME.into()),
+            ("export_video", json!({"name": "a.mp4", "out_name": "x/y"}), recorder::control::BAD_NAME.into()),
+            ("export_video", json!({"name": "a.mp4", "subtitles": "a.mp4"}), recorder::control::BAD_NAME.into()),
+            ("export_video", json!({"name": "a.mp4", "subtitles": "a.srt", "cuts": [{"start_s": 0.0, "end_s": 1.0}]}), BAD_SUBTITLES.into()),
+            ("export_video", json!({"name": "a.mp4", "join": vec!["b.mp4"; MAX_JOIN + 1]}), BAD_JOIN.into()),
+            ("transcribe_to_srt", json!({"name": "a.mp4", "language": "en:x"}), BAD_LANGUAGE.into()),
+            ("transcribe_to_srt", json!({"name": "CON.mp4"}), recorder::control::BAD_NAME.into()),
+            ("delete_recording", json!({"name": "a.mp4", "confirm": false}), recorder::control::policy::NEEDS_CONFIRM.into()),
+        ];
+        for (tool, args, want) in table {
+            assert_eq!(err_text(&call(&c, tool, args.clone()).await), want, "{tool} {args}");
+        }
+        // unknown fields and wrong types never reach the app either (a protocol-level refusal)
+        for (tool, args) in [
+            ("export_video", json!({"name": "a.mp4", "codec": "h264"})),
+            ("export_video", json!({"name": "a.mp4", "cuts": [{"start_s": 0.0, "end_s": 1.0, "x": 1}]})),
+            ("export_video", json!({"name": "a.mp4", "fps": "30"})),
+            ("export_video", json!({})),
+            ("delete_recording", json!({"name": "a.mp4"})),
+            ("delete_recording", json!({"name": "a.mp4", "confirm": true, "force": true})),
+            ("open_in_editor", json!({"name": "a.mp4", "path": "C:\\x"})),
+            ("job_status", json!({"id": -1})),
+            ("job_status", json!({"id": 1, "all": true})),
+            ("transcribe_to_srt", json!({"name": "a.mp4", "model": "base"})),
+        ] {
+            let mut p = CallToolRequestParams::new(tool);
+            p = p.with_arguments(args.as_object().unwrap().clone());
+            let r = c.call_tool(p).await;
+            assert!(r.is_err() || r.as_ref().unwrap().is_error == Some(true), "{tool} {args} was accepted: {r:?}");
+        }
+        assert!(gui.seen().is_empty(), "the app was asked: {:?}", gui.seen());
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn new_tool_schemas_match_the_wire_types() {
+    limited(async {
+        let d = scratch("stdio-jobs-schema");
+        let (c, h) = connect(offline(&d)).await;
+        let t = tool_schemas(&c).await;
+        for n in ["export_video", "transcribe_to_srt", "open_in_editor", "delete_recording", "job_status"] {
+            assert_eq!(t[n].0["additionalProperties"], json!(false), "{n} must refuse unknown arguments");
+        }
+        let e = &t["export_video"].0;
+        // the same field names as control::ExportArgs
+        let wire: Value = serde_json::to_value(export_args("a.mp4")).unwrap();
+        let mut want: Vec<&str> = wire.as_object().unwrap().keys().map(String::as_str).collect();
+        want.sort();
+        let mut got: Vec<&str> = e["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+        got.sort();
+        assert_eq!(got, want);
+        assert_eq!(e["required"], json!(["name"]));
+        let enum_of = |p: &str| -> Vec<u64> { e["properties"][p]["enum"].as_array().unwrap().iter().filter_map(Value::as_u64).collect() };
+        assert_eq!(enum_of("fps"), recorder::control::jobs::FPS.map(u64::from));
+        assert_eq!(enum_of("height"), recorder::control::jobs::HEIGHTS.map(u64::from));
+        assert_eq!(e["properties"]["cuts"]["maxItems"], json!(recorder::control::jobs::MAX_CUTS));
+        assert_eq!(e["properties"]["join"]["maxItems"], json!(recorder::control::jobs::MAX_JOIN));
+        let cut = &e["$defs"]["CutArgs"];
+        assert_eq!(cut["additionalProperties"], json!(false));
+        let cut_wire = serde_json::to_value(recorder::control::Cut { start_s: 0.0, end_s: 1.0 }).unwrap();
+        let mut cw: Vec<&str> = cut_wire.as_object().unwrap().keys().map(String::as_str).collect();
+        cw.sort();
+        let mut cg: Vec<&str> = cut["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+        cg.sort();
+        assert_eq!(cg, cw);
+        assert_eq!(cut["properties"]["start_s"]["minimum"], json!(0.0));
+        assert_eq!(t["delete_recording"].0["required"], json!(["name", "confirm"]));
+        assert_eq!(t["delete_recording"].0["properties"]["confirm"]["type"], "boolean");
+        assert_eq!(t["job_status"].0["required"], json!(["id"]));
+        assert_eq!(t["transcribe_to_srt"].0["required"], json!(["name"]));
+        let pat = t["transcribe_to_srt"].0["properties"]["language"]["pattern"].as_str().unwrap().to_string();
+        assert!(pat.contains("auto"), "{pat}");
+        // descriptions: never a file name, never transcript text; what the agent must know
+        let all: String = t.values().map(|v| v.1.clone()).collect();
+        assert!(t["transcribe_to_srt"].1.contains("transcript text itself is never returned"));
+        assert!(t["transcribe_to_srt"].1.contains("nothing is downloaded"));
+        assert!(t["export_video"].1.contains("never overwritten") && t["export_video"].1.contains("original is never changed"));
+        assert!(t["delete_recording"].1.contains("Allow") && t["delete_recording"].1.contains("60 seconds"));
+        assert!(t["job_status"].1.contains("poll"));
+        assert!(!all.contains("rec_") && !all.contains(".wav"), "{all}");
+        finish(c, h).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn dropping_any_new_tool_call_closes_the_pipe() {
+    limited(async {
+        let d = scratch("stdio-drop-all");
+        for (tool, args) in [
+            ("export_video", json!({"name": "a.mp4"})),
+            ("transcribe_to_srt", json!({"name": "a.mp4"})),
+            ("open_in_editor", json!({"name": "a.mp4"})),
+            ("delete_recording", json!({"name": "a.mp4", "confirm": true})),
+            ("job_status", json!({"id": 1})),
+        ] {
+            let name = pipe_name();
+            let raw = common::rawpipe::RawGui::start(&name);
+            let t = Timeouts { consent: Duration::from_secs(30), short: Duration::from_secs(30), status: Duration::from_secs(1) };
+            let s = RecorderMcp::new(d.join("videos"), name, token_file(&d, TOKEN)).with_timeouts(t);
+            let (c, h) = connect(s).await;
+            let c = Arc::new(c);
+            let c2 = c.clone();
+            let task = tokio::spawn(async move { call(&c2, tool, args).await });
+            let raw = tokio::task::spawn_blocking(move || {
+                assert!(raw.wait_request(Duration::from_secs(10)), "{tool} never reached the app");
+                raw
+            })
+            .await
+            .unwrap();
+            task.abort();
+            let _ = task.await;
+            let raw = tokio::task::spawn_blocking(move || {
+                assert!(raw.client_gone(Duration::from_secs(5)).is_some(), "{tool}: the pipe stayed open after the agent abandoned the call");
+                raw
+            })
+            .await
+            .unwrap();
+            tokio::task::spawn_blocking(move || raw.finish()).await.unwrap();
+            finish(Arc::try_unwrap(c).ok().expect("client still shared"), h).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn job_status_polls_are_quick_calls() {
+    limited(async {
+        let d = scratch("stdio-jobs-fast");
+        let gui = jobs_gui();
+        let (c, h) = connect(online(&d, &gui)).await;
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            ok_json(&call(&c, "job_status", json!({"id": 3})).await);
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "ten polls took {:?}", t.elapsed());
+        finish(c, h).await;
     })
     .await;
 }

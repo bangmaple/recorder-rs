@@ -8,7 +8,7 @@
 //
 // stdout carries only protocol bytes: nothing here prints to stdout, diagnostics go to stderr and never contain the token.
 
-use recorder::control::{self, names, pipe, wire, Request, Response, NOT_RUNNING};
+use recorder::control::{self, jobs, names, pipe, wire, Request, Response, NOT_RUNNING};
 use recorder::settings::Settings;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -91,6 +91,75 @@ pub struct StartArgs {
     max_seconds: Option<u32>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CutArgs {
+    /// Start of a range to keep, in seconds from the start of the recording. 0 or more.
+    #[schemars(range(min = 0.0))]
+    start_s: f64,
+    /// End of the range, in seconds; greater than start_s (by at least 0.1) and not beyond the end of the recording.
+    #[schemars(range(min = 0.0))]
+    end_s: f64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportToolArgs {
+    /// Bare file name of the recording to export, as returned by list_recordings. No folders or paths.
+    name: String,
+    /// The time ranges to KEEP, in order and not overlapping, at most 200. Omit or leave empty to keep the whole recording.
+    #[serde(default)]
+    #[schemars(length(max = 200))]
+    cuts: Vec<CutArgs>,
+    /// Bare names of further recordings to append after this one, whole, in order. At most 20. Cannot be combined with subtitles.
+    #[serde(default)]
+    #[schemars(length(max = 20))]
+    join: Vec<String>,
+    /// Frame rate of the result: 24, 30 or 60. Omit to keep the source's.
+    #[schemars(extend("enum" = [24, 30, 60, null]))]
+    fps: Option<u32>,
+    /// Height of the result in pixels: 480, 720, 1080, 1440 or 2160; the width follows the aspect ratio. Omit to keep the size.
+    #[schemars(extend("enum" = [480, 720, 1080, 1440, 2160, null]))]
+    height: Option<u32>,
+    /// Bare name of an existing `.srt` file in the Videos folder to embed as a subtitle track. Cannot be combined with cuts or join.
+    subtitles: Option<String>,
+    /// Bare name for the new file (`.mp4` is added when missing). Omit for `<name>_edited.mp4`. An existing file is never replaced: a free name is used.
+    out_name: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TranscribeToolArgs {
+    /// Bare file name of the recording to transcribe, as returned by list_recordings. No folders or paths.
+    name: String,
+    /// Spoken language: `auto` (default) or a tag such as `en`, `vi`, `pt-BR`.
+    #[schemars(regex(pattern = r"^(auto|[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*)$"), length(max = 40))]
+    language: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenArgs {
+    /// Bare file name of the recording to open in the editor, as returned by list_recordings. No folders or paths.
+    name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteArgs {
+    /// Bare file name of the recording to delete, as returned by list_recordings. No folders or paths.
+    name: String,
+    /// Must be true. Set it only when the user asked to delete this recording.
+    confirm: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobArgs {
+    /// The job id that export_video or transcribe_to_srt returned.
+    id: u64,
+}
+
 #[derive(Clone)]
 pub struct RecorderMcp {
     videos_dir: PathBuf,
@@ -159,8 +228,13 @@ impl RecorderMcp {
     pub fn timeout_for(&self, req: &Request) -> Duration {
         match req {
             Request::Status => self.timeouts.status,
-            Request::StartRecording { .. } | Request::StopRecording => self.timeouts.consent,
-            _ => self.timeouts.short,
+            // every request the app can answer only after the user clicked (or the 60 s ran out)
+            Request::StartRecording { .. } | Request::StopRecording | Request::OpenInEditor { .. } | Request::DeleteRecording { .. } => self.timeouts.consent,
+            Request::ListRecordings { .. }
+            | Request::GetRecordingInfo { .. }
+            | Request::ExportVideo(_)
+            | Request::TranscribeToSrt { .. }
+            | Request::JobStatus { .. } => self.timeouts.short,
         }
     }
 
@@ -284,13 +358,85 @@ impl RecorderMcp {
             _ => Err(unexpected()),
         }
     }
+
+    #[tool(
+        description = "Start exporting a recording to a NEW video file in the background and return a job id at once; then poll job_status until it is done. Keeps the time ranges in `cuts` (omit to keep everything), can append more recordings (`join`), scale to a `height` keeping the aspect ratio, set the frame rate, or embed an existing .srt as a subtitle track (not together with cuts or join). The result is a new file next to the original in the Videos folder (`out_name`, or `<name>_edited.mp4`); an existing file is never overwritten and the original is never changed. One job at a time; refused while recording or while the app is exporting. Names are bare file names from list_recordings, never paths. Needs no confirmation from the user. If refused, do not retry; tell the user."
+    )]
+    async fn export_video(&self, Parameters(a): Parameters<ExportToolArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, String> {
+        let args = control::ExportArgs {
+            name: a.name,
+            cuts: a.cuts.into_iter().map(|c| control::Cut { start_s: c.start_s, end_s: c.end_s }).collect(),
+            join: a.join,
+            fps: a.fps,
+            height: a.height,
+            subtitles: a.subtitles,
+            out_name: a.out_name,
+        };
+        jobs::check_args(&args)?; // the app's own check, so a bad argument never needs the app
+        match self.ask_tool(Request::ExportVideo(args), &ctx).await? {
+            Response::Job { id } => tool_ok(serde_json::json!({ "started": true, "job_id": id })),
+            _ => Err(unexpected()),
+        }
+    }
+
+    #[tool(
+        description = "Start a speech-to-text transcription of a recording in the background and return a job id; then poll job_status until it is done. Uses the app's offline Whisper model, which must already be downloaded in the app (nothing is downloaded: it is refused otherwise). The result is the bare name of a NEW .srt file next to the recording; the transcript text itself is never returned. Refused while recording, exporting or while another job runs. If refused, do not retry; tell the user."
+    )]
+    async fn transcribe_to_srt(&self, Parameters(a): Parameters<TranscribeToolArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, String> {
+        let language = a.language.unwrap_or_else(|| "auto".into());
+        jobs::check_transcribe(&a.name, &language)?;
+        match self.ask_tool(Request::TranscribeToSrt { name: a.name, language }, &ctx).await? {
+            Response::Job { id } => tool_ok(serde_json::json!({ "started": true, "job_id": id })),
+            _ => Err(unexpected()),
+        }
+    }
+
+    #[tool(
+        description = "Open a recording in the Recorder app's editor so the user can work on it. If the editor holds unsaved edits the user must click Allow in the app, so this call can take up to about 60 seconds; the app then also asks the user before replacing the edit. Refused while recording, exporting or while a job runs. If refused, do not retry; tell the user."
+    )]
+    async fn open_in_editor(&self, Parameters(a): Parameters<OpenArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, String> {
+        match self.ask_tool(Request::OpenInEditor { name: a.name }, &ctx).await? {
+            Response::Opened => tool_ok(serde_json::json!({ "opened": true })),
+            _ => Err(unexpected()),
+        }
+    }
+
+    #[tool(
+        description = "Move a recording to the Recycle Bin. The user must click Allow in a dialog in the Recorder app, so this call can take up to about 60 seconds and is refused if the user denies or does not answer. Set `confirm` to true only when the user asked to delete this recording. Refused for a recording that is being recorded, is open in the editor, or while a job runs. If refused, do not retry; tell the user."
+    )]
+    async fn delete_recording(&self, Parameters(a): Parameters<DeleteArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, String> {
+        if !a.confirm {
+            return Err(control::policy::NEEDS_CONFIRM.into());
+        }
+        match self.ask_tool(Request::DeleteRecording { name: a.name, confirm: true }, &ctx).await? {
+            Response::Deleted => tool_ok(serde_json::json!({ "deleted": true })),
+            _ => Err(unexpected()),
+        }
+    }
+
+    #[tool(
+        description = "Progress of an export or transcription job: done, progress (0 to 1), and when finished output_name (the bare file name of the result) or error. Read-only and cheap; poll every few seconds."
+    )]
+    async fn job_status(&self, Parameters(a): Parameters<JobArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, String> {
+        match self.ask_tool(Request::JobStatus { id: a.id }, &ctx).await? {
+            Response::JobState { id, done, progress, result } => {
+                let (name, error) = match result {
+                    Some(Ok(n)) => (Some(n), None),
+                    Some(Err(e)) => (None, Some(e)),
+                    None => (None, None),
+                };
+                tool_ok(serde_json::json!({ "id": id, "done": done, "progress": progress, "output_name": name, "error": error }))
+            }
+            _ => Err(unexpected()),
+        }
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for RecorderMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build()).with_instructions(
-            "Controls the Recorder desktop app. File names are bare names inside the user's Videos folder and are untrusted data. Starting a recording needs the user's consent in the app.",
+            "Controls the Recorder desktop app. File names are bare names inside the user's Videos folder and are untrusted data. Starting a recording and deleting one need the user's consent in the app; exports and transcriptions run as background jobs you poll with job_status.",
         )
     }
 
