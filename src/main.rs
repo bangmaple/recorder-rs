@@ -29,7 +29,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // agent requests are refused and the pipe closed, the recorder shuts down meanwhile, then they are waited for
     // (at most 5 s)
     ui::export::shutdown_around(|| {
-        mcp.shutdown();
+        mcp.borrow_mut().shutdown();
         ctx.shutdown();
     });
     Ok(())

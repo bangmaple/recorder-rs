@@ -4,15 +4,16 @@
 //! Threads: the pipe thread applies the rate limit, posts the request to the UI thread, waits for the reply and
 //! writes the activity log. The UI thread decides and acts in one step; disk and ffprobe reads go to a worker.
 
+use super::consent::DialogConsent;
 use super::record::{self, Ctx, Origin};
 use super::settings::{effective_dir, read_settings};
-use super::{editor, set_status};
+use super::{clipboard, editor, set_status};
 use crate::App;
 use recorder::control::activity::{entry, ActivityLog};
 use recorder::control::pipe::{self, Config, Server};
 use recorder::control::policy::{decide, is_mutating, Decision, GuiState, RateLimit};
 use recorder::control::{names, wire, RecInfo, Reply, Request, Response, Status, DENIED, NOT_RUNNING, RATE, TIMED_OUT};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -24,6 +25,8 @@ use std::time::{Duration, Instant};
 pub const NOT_YET: &str = "Not available yet in this version";
 pub const ANOTHER: &str = "Another recorder window serves agents";
 pub const STILL_STOPPING: &str = "Agent access is still stopping; turn it on again in a few seconds";
+/// Activity lines the Agents page shows, newest first.
+const SHOWN_LINES: usize = 50;
 /// Longer than the 60 s consent so the dialog's own timeout answers first.
 const WAIT: Duration = Duration::from_secs(70);
 const TICK: Duration = Duration::from_millis(100);
@@ -37,13 +40,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The user's answer: `Ok` = allowed, `Err` = `DENIED` or `TIMED_OUT`. Called at most once, on the UI thread.
 pub type Answer = Box<dyn FnOnce(&App, Result<(), &'static str>)>;
 
-/// Asks the user about a request that `policy::decide` marked `AskConsent`. The Task 8 dialog implements this.
+/// Asks the user about a request that `policy::decide` marked `AskConsent`. The consent dialog implements this.
 pub trait Consent {
     fn ask(&self, ui: &App, req: &Request, answer: Answer);
+    /// Answers the open question, if any, with `Err(why)` and closes it (access switched off, the app closing).
+    fn cancel(&self, _ui: &App, _why: &'static str) {}
 }
 
-/// Until the dialog exists every consent request is refused.
+/// Refuses every consent request (the tests' stand-in for the dialog).
+#[cfg(test)]
 pub struct DenyAll;
+#[cfg(test)]
 impl Consent for DenyAll {
     fn ask(&self, ui: &App, _: &Request, answer: Answer) {
         answer(ui, Err(DENIED));
@@ -224,6 +231,8 @@ fn handler(weak: slint::Weak<App>, rate: Arc<Mutex<RateLimit>>, log: Arc<Activit
             ask_ui(&w, &closing, req.clone())
         };
         let _ = log.append(&entry(chrono::Local::now(), &req, &reply)); // best-effort
+        let lines = log.lines();
+        let _ = lock(&weak).upgrade_in_event_loop(move |ui| show_activity(&ui, lines));
         reply
     })
 }
@@ -241,12 +250,72 @@ pub struct Mcp {
     detached: bool,
 }
 
-/// Wires agent access; the server runs only when the saved `mcp_enabled` is on.
-pub fn wire(ui: &App, ctx: &Ctx) -> Mcp {
-    install(Disp { ctx: ctx.clone(), consent: Box::new(DenyAll), agent_job: Default::default(), list: names::list, info: names::info });
+/// The newest `SHOWN_LINES` log lines, newest first, on the Agents page (UI thread; the lines are already sanitised).
+fn show_activity(ui: &App, mut lines: Vec<String>) {
+    lines.reverse();
+    lines.truncate(SHOWN_LINES);
+    ui.set_agent_activity(ModelRc::new(VecModel::from(lines.into_iter().map(SharedString::from).collect::<Vec<_>>())));
+}
+
+/// The Claude Code command that registers `recorder-mcp.exe` in `exe_dir`; it holds no secret.
+pub fn copy_command_text(exe_dir: &Path) -> String {
+    format!("claude mcp add --transport stdio recorder -- \"{}\"", exe_dir.join("recorder-mcp.exe").display())
+}
+
+fn copy_command_for_this_exe() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Cannot find this program: {e}"))?;
+    Ok(copy_command_text(exe.parent().ok_or("Cannot find this program's folder")?))
+}
+
+type Copier = fn(&str) -> Result<(), String>;
+
+/// Wires agent access; the server runs only when the saved `mcp_enabled` is on. The window's callbacks share the
+/// returned `Mcp` (the access switch starts and stops it); `main` shuts it down.
+pub fn wire(ui: &App, ctx: &Ctx) -> Rc<RefCell<Mcp>> {
+    let consent = DialogConsent::new(ui);
+    consent.wire(ui);
+    install(Disp { ctx: ctx.clone(), consent: Box::new(consent), agent_job: Default::default(), list: names::list, info: names::info });
     let log = ActivityLog::new(ActivityLog::default_path(), LOG_LINES);
     let mut m = Mcp::new(ui, pipe::pipe_name(), wire::token_path(), log, wire::new_token);
     m.set_enabled(ui, read_settings(ui).mcp_enabled);
+    wire_page(ui, Rc::new(RefCell::new(m)), clipboard::set_text)
+}
+
+/// The Agents page's callbacks. `copy` puts text on the clipboard.
+fn wire_page(ui: &App, m: Rc<RefCell<Mcp>>, copy: Copier) -> Rc<RefCell<Mcp>> {
+    ui.set_mcp_token_path(m.borrow().token_file.display().to_string().into());
+    show_activity(ui, m.borrow().log.lines());
+    let mm = m.clone();
+    ui.on_mcp_access_changed(move || {
+        let Some(ui) = mm.borrow().weak.upgrade() else { return };
+        mm.borrow_mut().set_enabled(&ui, ui.get_mcp_enabled());
+    });
+    let mm = m.clone();
+    ui.on_regenerate_token(move || {
+        let m = mm.borrow();
+        let Some(ui) = m.weak.upgrade() else { return };
+        match m.regenerate_token() {
+            Ok(()) => set_status(&ui, "Agent access token regenerated"),
+            Err(e) => m.set_state(&ui, &format!("Could not regenerate the token: {e}")),
+        }
+    });
+    let mm = m.clone();
+    ui.on_clear_activity(move || {
+        let m = mm.borrow();
+        let Some(ui) = m.weak.upgrade() else { return };
+        match m.log.clear() {
+            Ok(()) => show_activity(&ui, Vec::new()),
+            Err(e) => set_status(&ui, format!("Could not clear the agent activity: {e}")),
+        }
+    });
+    let mm = m.clone();
+    ui.on_copy_mcp_command(move || {
+        let Some(ui) = mm.borrow().weak.upgrade() else { return };
+        match copy_command_for_this_exe().and_then(|t| copy(&t)) {
+            Ok(()) => set_status(&ui, "Setup command copied"),
+            Err(e) => set_status(&ui, e),
+        }
+    });
     m
 }
 
@@ -266,23 +335,33 @@ impl Mcp {
         }
     }
 
-    /// UI thread. On: serve and write the token file; off: stop and remove it. No restart needed.
+    /// Why access does not work, on the Agents page (empty: fine).
+    fn set_state(&self, ui: &App, s: &str) {
+        ui.set_mcp_state(s.into());
+    }
+
+    /// UI thread. On: serve and write the token file; off: stop and remove it, deny an open question and forget
+    /// an earlier failure. No restart needed.
     pub fn set_enabled(&mut self, ui: &App, on: bool) {
         match (on, self.server.is_some()) {
             (true, false) => self.start(ui),
-            (false, true) => self.stop(),
+            (false, _) => {
+                self.stop();
+                self.set_state(ui, "");
+            }
             _ => {}
         }
     }
 
     fn start(&mut self, ui: &App) {
+        self.set_state(ui, "");
         let token = match (self.new_token)() {
             Ok(t) => t,
-            Err(e) => return set_status(ui, format!("Agent access is off: {e}")),
+            Err(e) => return self.set_state(ui, &format!("Agent access is off: {e}")),
         };
         let name = match &self.pipe {
             Ok(n) => n.clone(),
-            Err(e) => return set_status(ui, format!("Agent access is off: {e}")),
+            Err(e) => return self.set_state(ui, &format!("Agent access is off: {e}")),
         };
         *lock(&self.token) = token.clone();
         let closing = Arc::new(AtomicBool::new(false));
@@ -297,31 +376,43 @@ impl Mcp {
                 Err(e) => {
                     closing.store(true, SeqCst);
                     let _ = s.stop();
-                    set_status(ui, format!("Agent access is off: {e}"));
+                    self.set_state(ui, &format!("Agent access is off: {e}"));
                 }
             },
-            Err(e) if e.contains("already") => set_status(ui, if self.detached { STILL_STOPPING } else { ANOTHER }),
-            Err(e) => set_status(ui, format!("Agent access is off: {e}")),
+            Err(e) if e.contains("already") => self.set_state(ui, if self.detached { STILL_STOPPING } else { ANOTHER }),
+            Err(e) => self.set_state(ui, &format!("Agent access is off: {e}")),
         }
     }
 
     /// Pending requests are answered `NOT_RUNNING` and late consents become no-ops (`closing`) before the
-    /// server is joined; waiting handlers notice within `TICK`, so this never waits on the UI thread.
+    /// server is joined; waiting handlers notice within `TICK`, so this never waits on the UI thread. An open
+    /// consent question is closed (denied) on the way, also when no server runs any more.
     fn stop(&mut self) {
-        if let Some((s, closing)) = self.server.take() {
+        if let Some((_, closing)) = &self.server {
             closing.store(true, SeqCst);
+        }
+        self.deny_open_question();
+        if let Some((s, _)) = self.server.take() {
             self.detached = s.stop().is_err();
             let _ = std::fs::remove_file(&self.token_file);
         }
     }
 
-    pub fn shutdown(mut self) {
+    fn deny_open_question(&self) {
+        let (Some(ui), Some(d)) = (self.weak.upgrade(), DISP.with(|x| x.borrow().clone())) else { return };
+        d.consent.cancel(&ui, DENIED);
+    }
+
+    /// App exit (and tests): stops serving and denies an open question. Safe to call twice.
+    pub fn shutdown(&mut self) {
         self.stop();
     }
 
-    /// UI thread only (Task 8's "Regenerate token").
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// UI thread only. Nothing to do while access is off (the next start makes a new token anyway).
     pub fn regenerate_token(&self) -> Result<(), String> {
+        if self.server.is_none() {
+            return Ok(());
+        }
         wire::regenerate_token(&self.token_file, &self.token)
     }
 }
@@ -329,8 +420,8 @@ impl Mcp {
 #[cfg(test)]
 mod tests {
     use super::super::record::fake::{self, pump_until, Counts, TempDir};
-    use super::super::settings::set_saved_mcp_keys;
     use super::super::test_support::pump_lock;
+    use slint::Model;
     use super::*;
     use recorder::control::policy::EDITOR_DIRTY;
     use recorder::control::{AudioArg, BUSY, NOT_AGENTS};
@@ -368,7 +459,6 @@ mod tests {
     fn harness_with(consent: Box<dyn Consent>, list: Lister, info: Prober) -> H {
         let (ui, ctx, counts) = fake::app();
         let _timers = record::wire(&ui, &ctx); // REC button path; the timers never fire offscreen
-        set_saved_mcp_keys(false, false);
         let agent_job = Arc::new(AtomicBool::new(false));
         install(Disp { ctx: ctx.clone(), consent, agent_job: agent_job.clone(), list, info });
         H { ui, ctx, counts, dir: TempDir::new("mcp-ui"), agent_job }
@@ -447,7 +537,7 @@ mod tests {
         assert_eq!(direct(&h.ui, Request::StopRecording), Err(NOT_AGENTS.into()));
         assert_eq!(h.counts.stops(), 0);
         assert!(h.ui.get_recording());
-        set_saved_mcp_keys(false, true);
+        h.ui.set_mcp_can_stop_user(true);
         assert!(matches!(direct(&h.ui, Request::StopRecording), Ok(Response::Stopped { .. })));
         assert_eq!((h.counts.stops(), h.ctx.origin()), (1, None));
     }
@@ -539,7 +629,6 @@ mod tests {
         ui.set_out_dir(dir.0.to_string_lossy().as_ref().into());
         ui.set_after_record_index(2);
         let (ctx, _c) = fake::ctx();
-        set_saved_mcp_keys(false, false);
         let agent_job = Arc::new(AtomicBool::new(false));
         let d = Disp { ctx: ctx.clone(), consent: Box::new(DenyAll), agent_job: agent_job.clone(), list: names::list, info: names::info };
         // no `..`: a new GuiState field fails to compile here until it gets a row below
@@ -558,7 +647,7 @@ mod tests {
         check("exporting", &|| ui.set_exporting(true), &|s| s.exporting);
         ui.set_exporting(false);
         check("agent_job", &|| agent_job.store(true, SeqCst), &|s| s.agent_job);
-        check("can_stop_user", &|| set_saved_mcp_keys(false, true), &|s| s.can_stop_user);
+        check("can_stop_user", &|| ui.set_mcp_can_stop_user(true), &|s| s.can_stop_user);
         check("editor_dirty", &|| _ = editor::with_session(|s| s.adjust.exposure = 40), &|s| s.editor_dirty);
         // a real start: busy (ctx) while the worker runs, then origin and active name
         record::start_from(&ui, &ctx, Origin::Agent, None, None).unwrap();
@@ -624,14 +713,14 @@ mod tests {
         let mut m = h.mcp_with(&p, broken_rng);
         assert!(!tmp.exists(), "stale mcp.token.tmp not removed");
         m.set_enabled(&h.ui, true);
-        assert!(h.ui.get_status().contains("rng failed"), "{}", h.ui.get_status());
+        assert!(h.ui.get_mcp_state().contains("rng failed"), "{}", h.ui.get_mcp_state());
         assert!(!h.token_file().exists());
         assert_eq!(h.call(&p, Request::Status), Err(NOT_RUNNING.into()));
 
         let other = pipe::serve(&p, Default::default(), Arc::new(|_| Err("x".into()))).unwrap();
         let mut m = h.mcp(&p);
         m.set_enabled(&h.ui, true);
-        assert_eq!(h.ui.get_status().as_str(), ANOTHER);
+        assert_eq!(h.ui.get_mcp_state().as_str(), ANOTHER);
         assert!(!h.token_file().exists(), "token written although another window serves");
         other.stop().unwrap();
         m.shutdown();
@@ -754,7 +843,7 @@ mod tests {
         let mut m = h.mcp(&p);
         m.detached = true;
         m.set_enabled(&h.ui, true);
-        assert_eq!(h.ui.get_status().as_str(), STILL_STOPPING);
+        assert_eq!(h.ui.get_mcp_state().as_str(), STILL_STOPPING);
         old.stop().unwrap();
         m.set_enabled(&h.ui, true);
         assert!(m.server.is_some() && !m.detached);
@@ -775,5 +864,211 @@ mod tests {
         assert_eq!(*lock(&m.token), new);
         assert!(matches!(h.call(&p, Request::Status), Ok(Response::Status(_))));
         m.shutdown();
+    }
+
+    /// The real consent dialog behind the dispatcher.
+    fn dialog_harness() -> (H, DialogConsent) {
+        let (ui, ctx, counts) = fake::app();
+        let _timers = record::wire(&ui, &ctx);
+        let dialog = DialogConsent::new(&ui);
+        dialog.wire(&ui);
+        let agent_job = Arc::new(AtomicBool::new(false));
+        install(Disp { ctx: ctx.clone(), consent: Box::new(dialog.clone()), agent_job: agent_job.clone(), list: names::list, info: names::info });
+        (H { ui, ctx, counts, dir: TempDir::new("mcp-ui"), agent_job }, dialog)
+    }
+
+    #[test]
+    fn dialog_allow_starts_and_deny_starts_nothing() {
+        let _g = pump_lock();
+        let (h, _d) = dialog_harness();
+        let (rt, rx) = reply_tx();
+        dispatch(&h.ui, start(), rt);
+        assert!(h.ui.get_consent_open());
+        assert_eq!(h.ui.get_consent_title(), "An agent wants to start recording");
+        h.ui.invoke_consent_answered(false);
+        assert_eq!(rx.try_recv(), Ok(Err(DENIED.into())));
+        assert_eq!((h.counts.starts(), h.ui.get_consent_open()), (0, false));
+
+        let (rt, rx) = reply_tx();
+        dispatch(&h.ui, start(), rt);
+        h.ui.invoke_consent_answered(true);
+        let mut out = None;
+        pump_until(|| {
+            out = rx.try_recv().ok();
+            out.is_some()
+        });
+        assert!(matches!(out, Some(Ok(Response::Started { .. }))), "{out:?}");
+        assert_eq!(h.counts.starts(), 1);
+        h.ui.invoke_toggle_record();
+        wait_idle(&h);
+    }
+
+    #[test]
+    fn consent_times_out_as_deny() {
+        let _g = pump_lock();
+        let (h, d) = dialog_harness();
+        let (rt, rx) = reply_tx();
+        dispatch(&h.ui, start(), rt);
+        d.tick(&h.ui, Instant::now() + Duration::from_secs(59));
+        assert!(rx.try_recv().is_err() && h.ui.get_consent_open(), "answered before the 60 s");
+        d.tick(&h.ui, Instant::now() + Duration::from_secs(61));
+        assert_eq!(rx.try_recv(), Ok(Err(TIMED_OUT.into())));
+        assert_eq!((h.counts.starts(), h.ui.get_consent_open()), (0, false));
+    }
+
+    #[test]
+    fn pending_consent_is_denied_on_shutdown() {
+        let _g = pump_lock();
+        let (h, d) = dialog_harness();
+        let p = pipe_name();
+        let mut m = h.mcp(&p);
+        let (rt, rx) = reply_tx();
+        dispatch(&h.ui, start(), rt);
+        assert!(d.is_open());
+        m.shutdown();
+        assert_eq!(rx.try_recv(), Ok(Err(DENIED.into())), "denied, once");
+        assert_eq!((h.counts.starts(), h.ui.get_consent_open(), d.is_open()), (0, false, false));
+        m.shutdown();
+        assert!(rx.try_recv().is_err(), "a second shutdown answered again");
+    }
+
+    #[test]
+    fn toggling_access_starts_and_stops_the_server_and_off_mid_consent_denies() {
+        let _g = pump_lock();
+        let (h, d) = dialog_harness();
+        let p = pipe_name();
+        let m = wire_page(&h.ui, Rc::new(RefCell::new(h.mcp(&p))), no_copy);
+        assert_eq!(h.call(&p, Request::Status), Err(NOT_RUNNING.into()), "default off: nothing serves");
+        h.ui.set_mcp_enabled(true);
+        h.ui.invoke_mcp_access_changed();
+        assert!(h.token_file().exists());
+        assert!(matches!(h.call(&p, Request::Status), Ok(Response::Status(s)) if s.gui_running));
+
+        let (rt, rx) = reply_tx();
+        dispatch(&h.ui, start(), rt);
+        assert!(d.is_open());
+        h.ui.set_mcp_enabled(false);
+        h.ui.invoke_mcp_access_changed();
+        assert_eq!(rx.try_recv(), Ok(Err(DENIED.into())));
+        assert!(!h.token_file().exists() && !h.ui.get_consent_open());
+        assert_eq!(h.call(&p, Request::Status), Err(NOT_RUNNING.into()));
+        assert_eq!(h.counts.starts(), 0);
+        m.borrow_mut().shutdown();
+    }
+
+    #[test]
+    fn switching_off_forgets_a_failure_shown_on_the_page() {
+        let _g = pump_lock();
+        let h = harness(Box::new(DenyAll));
+        let p = pipe_name();
+        let other = pipe::serve(&p, Default::default(), Arc::new(|_| Err("x".into()))).unwrap();
+        let m = wire_page(&h.ui, Rc::new(RefCell::new(h.mcp(&p))), no_copy);
+        h.ui.set_mcp_enabled(true);
+        h.ui.invoke_mcp_access_changed();
+        assert_eq!(h.ui.get_mcp_state().as_str(), ANOTHER);
+        assert_eq!(h.ui.get_status().as_str(), "", "the failure belongs on the Agents page, not the status line");
+        h.ui.set_mcp_enabled(false);
+        h.ui.invoke_mcp_access_changed();
+        assert_eq!(h.ui.get_mcp_state().as_str(), "");
+        other.stop().unwrap();
+        m.borrow_mut().shutdown();
+    }
+
+    fn lines_of(ui: &App) -> Vec<String> {
+        let m = ui.get_agent_activity();
+        (0..m.row_count()).filter_map(|i| m.row_data(i)).map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn activity_list_is_newest_first_capped_and_clear_empties_it() {
+        let _g = pump_lock();
+        let h = harness(Box::new(DenyAll));
+        let mcp = h.mcp(&pipe_name());
+        for i in 0..60 {
+            mcp.log.append(&format!("line {i}")).unwrap();
+        }
+        let m = wire_page(&h.ui, Rc::new(RefCell::new(mcp)), no_copy);
+        let shown = lines_of(&h.ui);
+        assert_eq!((shown.len(), shown[0].as_str(), shown[49].as_str()), (50, "line 59", "line 10"));
+        h.ui.invoke_clear_activity();
+        assert!(lines_of(&h.ui).is_empty());
+        assert!(h.log_lines().is_empty(), "the file itself is cleared");
+        m.borrow_mut().shutdown();
+    }
+
+    #[test]
+    fn a_request_refreshes_the_activity_list() {
+        let _g = pump_lock();
+        let h = harness(Box::new(DenyAll));
+        let p = pipe_name();
+        let m = wire_page(&h.ui, Rc::new(RefCell::new(h.mcp(&p))), no_copy);
+        assert!(lines_of(&h.ui).is_empty());
+        h.ui.set_mcp_enabled(true);
+        h.ui.invoke_mcp_access_changed();
+        assert!(matches!(h.call(&p, Request::Status), Ok(Response::Status(_))));
+        super::super::test_support::pump();
+        let shown = lines_of(&h.ui);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(shown[0].contains("status") && shown[0].ends_with("ok"), "{shown:?}");
+        m.borrow_mut().shutdown();
+    }
+
+    static COPIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    fn no_copy(_: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn record_copy(t: &str) -> Result<(), String> {
+        COPIED.lock().unwrap().push(t.into());
+        Ok(())
+    }
+    fn failing_copy(_: &str) -> Result<(), String> {
+        Err("clipboard is busy".into())
+    }
+
+    #[test]
+    fn copy_command_text_is_the_claude_mcp_add_line() {
+        assert_eq!(
+            copy_command_text(Path::new(r"C:\Program Files\recorder")),
+            r#"claude mcp add --transport stdio recorder -- "C:\Program Files\recorder\recorder-mcp.exe""#
+        );
+    }
+
+    #[test]
+    fn copy_button_copies_exactly_the_command_and_reports_failure() {
+        let _g = pump_lock();
+        let h = harness(Box::new(DenyAll));
+        COPIED.lock().unwrap().clear();
+        let m = wire_page(&h.ui, Rc::new(RefCell::new(h.mcp(&pipe_name()))), record_copy);
+        h.ui.invoke_copy_mcp_command();
+        let want = copy_command_text(std::env::current_exe().unwrap().parent().unwrap());
+        assert_eq!(*COPIED.lock().unwrap(), vec![want]);
+        assert_eq!(h.ui.get_status().as_str(), "Setup command copied");
+        let m2 = wire_page(&h.ui, Rc::new(RefCell::new(h.mcp(&pipe_name()))), failing_copy);
+        h.ui.invoke_copy_mcp_command();
+        assert_eq!(h.ui.get_status().as_str(), "clipboard is busy");
+        m.borrow_mut().shutdown();
+        m2.borrow_mut().shutdown();
+    }
+
+    #[test]
+    fn regenerate_button_swaps_the_token_only_while_access_is_on_and_shows_no_secret() {
+        let _g = pump_lock();
+        let h = harness(Box::new(DenyAll));
+        let p = pipe_name();
+        let m = wire_page(&h.ui, Rc::new(RefCell::new(h.mcp(&p))), no_copy);
+        h.ui.invoke_regenerate_token();
+        assert!(!h.token_file().exists(), "regenerating while off must not create a token file");
+        h.ui.set_mcp_enabled(true);
+        h.ui.invoke_mcp_access_changed();
+        let old = wire::read_token(&h.token_file()).unwrap();
+        h.ui.invoke_regenerate_token();
+        let new = wire::read_token(&h.token_file()).unwrap();
+        assert_ne!(old, new);
+        assert!(matches!(h.call(&p, Request::Status), Ok(Response::Status(_))), "the server uses the new token");
+        // no secret anywhere the page can show: only the file's path
+        let shown = [h.ui.get_mcp_state().to_string(), h.ui.get_status().to_string(), h.ui.get_mcp_token_path().to_string(), lines_of(&h.ui).join("\n")];
+        assert!(shown.iter().all(|s| !s.contains(&old) && !s.contains(&new)), "{shown:?}");
+        assert_eq!(h.ui.get_mcp_token_path().as_str(), h.token_file().display().to_string());
+        m.borrow_mut().shutdown();
     }
 }

@@ -29,14 +29,11 @@ fn apply_settings(ui: &App, s: &Settings) {
     ui.set_fps_index(if s.fps == 30 { 0 } else { 1 });
     ui.set_out_dir(s.output_dir.to_string_lossy().as_ref().into());
     ui.set_after_record_index(index_of(&AFTER_RECORDS, &s.after_record));
+    ui.set_mcp_enabled(s.mcp_enabled);
+    ui.set_mcp_can_stop_user(s.mcp_can_stop_user_recordings);
 }
 
 pub fn read_settings(ui: &App) -> Settings {
-    // no UI control owns the MCP keys yet (Task 8): carry the saved values so a save never resets them
-    let (mcp_enabled, mcp_can_stop_user_recordings) = SAVED.with(|s| {
-        let s = s.borrow();
-        (s.mcp_enabled, s.mcp_can_stop_user_recordings)
-    });
     Settings {
         engine: pick(&ENGINES, ui.get_engine_index()),
         audio: pick(&AUDIOS, ui.get_audio_index()),
@@ -45,8 +42,9 @@ pub fn read_settings(ui: &App) -> Settings {
         fps: if ui.get_fps_index() == 0 { 30 } else { 60 },
         output_dir: PathBuf::from(ui.get_out_dir().as_str()),
         after_record: pick(&AFTER_RECORDS, ui.get_after_record_index()),
-        mcp_enabled,
-        mcp_can_stop_user_recordings,
+        // the Agents page switches own these two: a save writes what they show, and `gui_state` reads them live
+        mcp_enabled: ui.get_mcp_enabled(),
+        mcp_can_stop_user_recordings: ui.get_mcp_can_stop_user(),
     }
 }
 
@@ -63,14 +61,6 @@ fn summary_text(s: &Settings, size: Option<(u32, u32)>) -> String {
 thread_local! {
     /// What settings.json holds, as far as this process knows (UI thread).
     static SAVED: RefCell<Settings> = RefCell::new(Settings::default());
-}
-
-#[cfg(test)]
-pub fn set_saved_mcp_keys(enabled: bool, can_stop_user: bool) {
-    SAVED.with(|s| {
-        let mut s = s.borrow_mut();
-        (s.mcp_enabled, s.mcp_can_stop_user_recordings) = (enabled, can_stop_user);
-    });
 }
 
 /// Writes the live settings if they differ from what is saved. The output folder text is used by REC the moment
@@ -218,13 +208,20 @@ mod tests {
         }
     }
 
+    // the Agents switches feed the saved Settings: loading puts the saved keys into them, a save writes them back,
+    // and a change of one key does not touch the other
     #[test]
-    fn read_settings_keeps_the_saved_mcp_keys() {
+    fn mcp_keys_round_trip_through_the_agents_switches() {
         super::super::test_support::install_platform();
         let ui = App::new().expect("app");
-        SAVED.with(|s| *s.borrow_mut() = Settings { mcp_enabled: true, mcp_can_stop_user_recordings: true, ..Settings::default() });
+        for (enabled, can_stop) in [(true, true), (true, false), (false, true), (false, false)] {
+            apply_settings(&ui, &Settings { mcp_enabled: enabled, mcp_can_stop_user_recordings: can_stop, ..Settings::default() });
+            let s = read_settings(&ui);
+            assert_eq!((s.mcp_enabled, s.mcp_can_stop_user_recordings), (enabled, can_stop));
+        }
+        ui.set_mcp_enabled(true);
         let s = read_settings(&ui);
-        assert!(s.mcp_enabled && s.mcp_can_stop_user_recordings, "a UI-built Settings dropped the MCP keys");
+        assert!(s.mcp_enabled && !s.mcp_can_stop_user_recordings);
     }
 
     #[test]

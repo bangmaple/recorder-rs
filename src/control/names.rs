@@ -26,7 +26,7 @@ pub(crate) fn is_invisible(c: char) -> bool {
 
 /// Name rules only (no file system): no separators, stream or wildcard characters, control or bidi/zero-width
 /// characters, device names or `.part.mp4`; only `.mp4` (recordings) and `.srt` (subtitles) are allowed.
-pub(crate) fn name_ok(name: &str) -> bool {
+pub fn name_ok(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
     let lower = name.to_lowercase();
     name.chars().count() <= MAX_NAME
