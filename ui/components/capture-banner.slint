@@ -9,10 +9,10 @@ export component CaptureBanner inherits Rectangle {
     in-out property <bool> open;
     in property <string> text;
     out property <Pt> dismiss-at: { x: dismiss.absolute-position.x + dismiss.width / 2, y: dismiss.absolute-position.y + dismiss.height / 2 };
+    out property <bool> dismiss-focused: dismiss.has-focus;
     out property <length> text-bottom: msg.absolute-position.y + msg.height;
     out property <length> text-width: msg.width;
 
-    visible: root.open;
     height: root.open ? row.preferred-height : 0px;
     background: Tokens.color-muted;
     clip: true;

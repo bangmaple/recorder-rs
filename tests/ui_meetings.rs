@@ -368,7 +368,7 @@ fn indicator_renders_light_dark_with_red_dot_readable_text_and_stop() {
     }
 }
 
-const CAPTURE_TEXT: &str = "This meeting window may be blocking screen capture (shown black). Your recording may show a black window. Try recording the whole screen or ask the meeting app to allow capture.";
+const CAPTURE_TEXT: &str = "Google Meet may be blocking screen capture: its window may be black in the recording.";
 
 #[test]
 fn capture_banner_is_closed_by_default_and_dismiss_closes_and_collapses_it() {
@@ -398,6 +398,7 @@ fn capture_banner_renders_light_dark_720x520_and_640x480_without_covering_rec() 
             f.ui.set_capture_warning_open(true);
             let shot = f.shot();
             let bh = f.ui.get_capture_banner_height();
+            assert!(bh < 62.0, "{name} {w}x{h}: text needs more than 2 lines ({bh})");
             assert!(f.ui.get_capture_banner_text_bottom() <= f.ui.get_status_row_bottom() + bh + 1.0, "{name} {w}x{h}: text outside its banner");
             let rec = f.ui.get_rec_at();
             assert!(rec.y < f.ui.get_status_row_bottom(), "{name} {w}x{h}: REC is not above the banner");
@@ -414,4 +415,28 @@ fn capture_banner_renders_light_dark_720x520_and_640x480_without_covering_rec() 
             shot.save_png(&format!("capture-banner-{name}-{w}x{h}"));
         }
     }
+}
+
+#[test]
+fn tab_reaches_the_banner_dismiss_button_and_enter_dismisses_it_only_while_open() {
+    let f = Fixture::new();
+    f.ui.set_page(0);
+    f.shot();
+    for _ in 0..80 {
+        key(&f.win, "\t");
+        assert!(!f.ui.get_capture_dismiss_focused(), "Tab landed on a closed banner");
+    }
+    let f = Fixture::new();
+    f.ui.set_page(0);
+    f.ui.set_capture_warning_text(CAPTURE_TEXT.into());
+    f.ui.set_capture_warning_open(true);
+    f.shot();
+    let mut n = 0;
+    while !f.ui.get_capture_dismiss_focused() {
+        n += 1;
+        assert!(n <= 80, "Tab never reached the dismiss button");
+        key(&f.win, "\t");
+    }
+    key(&f.win, "\n");
+    assert!(!f.ui.get_capture_warning_open(), "Enter did not dismiss");
 }
