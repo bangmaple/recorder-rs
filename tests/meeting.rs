@@ -193,6 +193,15 @@ mod win_tests {
     }
 
     #[test]
+    fn region_to_measure_is_none_only_when_nothing_is_left() {
+        let strip = r(760, 8, 1160, 48);
+        assert_eq!(region_to_measure(r(0, 0, 1920, 1040), None), Some(r(0, 0, 1920, 1040)));
+        assert_eq!(region_to_measure(r(0, 0, 1920, 1040), Some(strip)), Some(r(0, 48, 1920, 1040)));
+        assert_eq!(region_to_measure(r(800, 10, 1000, 40), Some(strip)), None, "fully covered");
+        assert_eq!(region_to_measure(r(5, 5, 5, 50), None), None, "empty stays empty");
+    }
+
+    #[test]
     fn region_excluding_keeps_the_largest_part_the_strip_does_not_cover() {
         let strip = r(760, 8, 1160, 48); // 400x40, top-centre of a 1920 screen
         let max = r(0, 0, 1920, 1040);

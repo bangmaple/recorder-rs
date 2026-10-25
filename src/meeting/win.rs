@@ -58,6 +58,12 @@ pub fn region_excluding(win: Rect, strip: Rect) -> Rect {
     .unwrap_or(win)
 }
 
+/// What to measure of the on-screen part of a window: the part outside `avoid`, or None when nothing is left.
+pub fn region_to_measure(visible: Rect, avoid: Option<Rect>) -> Option<Rect> {
+    let r = avoid.map_or(visible, |a| region_excluding(visible, a));
+    (!r.is_empty()).then_some(r)
+}
+
 pub fn scan_plan() -> [(&'static str, bool); 2] {
     [("", true), ("NonPackaged", false)]
 }
@@ -197,13 +203,7 @@ pub fn mean_luma_of_window_excluding(hwnd: isize, avoid: Option<Rect>) -> Option
         }
         let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
         let screen = Rect { left: x, top: y, right: x + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: y + GetSystemMetrics(SM_CYVIRTUALSCREEN) };
-        let mut r = visible_part(Rect { left: wr.left, top: wr.top, right: wr.right, bottom: wr.bottom }, screen)?;
-        if let Some(a) = avoid {
-            r = region_excluding(r, a);
-            if r.is_empty() {
-                return None;
-            }
-        }
+        let r = region_to_measure(visible_part(Rect { left: wr.left, top: wr.top, right: wr.right, bottom: wr.bottom }, screen)?, avoid)?;
         let sdc = GetDC(None);
         if sdc.is_invalid() {
             return None;
