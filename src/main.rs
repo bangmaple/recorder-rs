@@ -20,11 +20,17 @@ fn main() -> Result<(), slint::PlatformError> {
     // a settings file that could not be read is the first thing the user must see
     // (and so is an exit-save that failed last time)
     ui::set_status(&ui, ui::startup_status(load_report, ui::take_exit_failure()));
+    // after the startup status: an agent-access failure (off by default) replaces it
+    let mcp = ui::mcp::wire(&ui, &ctx);
 
     ui.run()?;
     ui::settings::save_at_exit(&ui);
     // an export or a model download that is still running is told to stop at once (the engine deletes its .part.mp4),
-    // the recorder shuts down meanwhile, then they are waited for (at most 5 s)
-    ui::export::shutdown_around(|| ctx.shutdown());
+    // agent requests are refused and the pipe closed, the recorder shuts down meanwhile, then they are waited for
+    // (at most 5 s)
+    ui::export::shutdown_around(|| {
+        mcp.shutdown();
+        ctx.shutdown();
+    });
     Ok(())
 }

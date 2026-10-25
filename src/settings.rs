@@ -61,6 +61,8 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient_apps")]
     pub meeting_never: Vec<MeetingApp>,
     pub meeting_notice_seen: bool,
+    pub mcp_enabled: bool,
+    pub mcp_can_stop_user_recordings: bool,
     /// Set on the per-recording clone only, never saved.
     #[serde(skip)]
     pub loopback_pid: Option<u32>,
@@ -87,6 +89,8 @@ impl Default for Settings {
             meeting_app_audio_only: true,
             meeting_never: Vec::new(),
             meeting_notice_seen: false,
+            mcp_enabled: false,
+            mcp_can_stop_user_recordings: false,
             loopback_pid: None,
         }
     }
@@ -234,6 +238,8 @@ mod tests {
             meeting_app_audio_only: false,
             meeting_never: vec![MeetingApp::Meet, MeetingApp::Teams],
             meeting_notice_seen: true,
+            mcp_enabled: true,
+            mcp_can_stop_user_recordings: true,
             loopback_pid: None,
         };
         s.save(&path).unwrap();
@@ -266,6 +272,18 @@ mod tests {
         Settings { loopback_pid: Some(7), ..Settings::default() }.save(&path).unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("loopback_pid"));
         assert_eq!(Settings::load(&path).loopback_pid, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_keys_default_off_and_old_files_load() {
+        let s = Settings::default();
+        assert!(!s.mcp_enabled && !s.mcp_can_stop_user_recordings);
+        let dir = temp_dir("mcpkeys"); std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"fps":30}"#).unwrap();
+        let (s, msg) = Settings::load_with_report(&path);
+        assert_eq!((s.mcp_enabled, s.fps, msg), (false, 30, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

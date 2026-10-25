@@ -51,6 +51,11 @@ fn apply_settings(ui: &App, s: &Settings) {
 
 pub fn read_settings(ui: &App) -> Settings {
     let (meeting_auto, meeting_never) = lists_from([ui.get_meeting_teams_index(), ui.get_meeting_zoom_index(), ui.get_meeting_meet_index()]);
+    // no UI control owns the MCP keys yet (Task 8): carry the saved values so a save never resets them
+    let (mcp_enabled, mcp_can_stop_user_recordings) = SAVED.with(|s| {
+        let s = s.borrow();
+        (s.mcp_enabled, s.mcp_can_stop_user_recordings)
+    });
     Settings {
         engine: pick(&ENGINES, ui.get_engine_index()),
         audio: pick(&AUDIOS, ui.get_audio_index()),
@@ -64,6 +69,8 @@ pub fn read_settings(ui: &App) -> Settings {
         meeting_app_audio_only: ui.get_meeting_audio_only(),
         meeting_never,
         meeting_notice_seen: NOTICE_SEEN.with(Cell::get),
+        mcp_enabled,
+        mcp_can_stop_user_recordings,
         loopback_pid: None,
     }
 }
@@ -83,6 +90,14 @@ thread_local! {
     static NOTICE_SEEN: Cell<bool> = const { Cell::new(false) };
     /// What settings.json holds, as far as this process knows (UI thread).
     static SAVED: RefCell<Settings> = RefCell::new(Settings::default());
+}
+
+#[cfg(test)]
+pub fn set_saved_mcp_keys(enabled: bool, can_stop_user: bool) {
+    SAVED.with(|s| {
+        let mut s = s.borrow_mut();
+        (s.mcp_enabled, s.mcp_can_stop_user_recordings) = (enabled, can_stop_user);
+    });
 }
 
 /// Writes the live settings if they differ from what is saved. The output folder text is used by REC the moment
@@ -370,6 +385,15 @@ mod tests {
         settings_changed(&ui, None, &path);
         assert!(!ui.get_meeting_notice_open(), "notice came back after OK");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn read_settings_keeps_the_saved_mcp_keys() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        SAVED.with(|s| *s.borrow_mut() = Settings { mcp_enabled: true, mcp_can_stop_user_recordings: true, ..Settings::default() });
+        let s = read_settings(&ui);
+        assert!(s.mcp_enabled && s.mcp_can_stop_user_recordings, "a UI-built Settings dropped the MCP keys");
     }
 
     #[test]
