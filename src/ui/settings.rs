@@ -93,6 +93,11 @@ thread_local! {
 }
 
 #[cfg(test)]
+pub fn set_notice_seen(seen: bool) {
+    NOTICE_SEEN.with(|n| n.set(seen));
+}
+
+#[cfg(test)]
 pub fn set_saved_mcp_keys(enabled: bool, can_stop_user: bool) {
     SAVED.with(|s| {
         let mut s = s.borrow_mut();

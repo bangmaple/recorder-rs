@@ -5,6 +5,7 @@ pub mod editor;
 mod errlog;
 pub mod export;
 pub mod mcp;
+pub mod meeting;
 mod output;
 pub mod preview;
 pub mod record;

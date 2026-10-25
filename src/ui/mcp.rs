@@ -167,7 +167,7 @@ fn act(ui: &App, d: &Disp, req: Request, rt: ReplyTx) {
             off_ui(rt, move || info(&dir, &name).map(Response::Info));
         }
         Request::StartRecording { audio, max_seconds } => {
-            match record::start_from(ui, &d.ctx, Origin::Agent, audio.map(Into::into), max_seconds) {
+            match record::start_from(ui, &d.ctx, Origin::Agent, audio.map(Into::into), max_seconds, None) {
                 Ok(()) => d.ctx.set_reply(Box::new(move |r| rt.send(r))),
                 Err(e) => rt.send(Err(e)),
             }
@@ -561,7 +561,7 @@ mod tests {
         check("can_stop_user", &|| set_saved_mcp_keys(false, true), &|s| s.can_stop_user);
         check("editor_dirty", &|| _ = editor::with_session(|s| s.adjust.exposure = 40), &|s| s.editor_dirty);
         // a real start: busy (ctx) while the worker runs, then origin and active name
-        record::start_from(&ui, &ctx, Origin::Agent, None, None).unwrap();
+        record::start_from(&ui, &ctx, Origin::Agent, None, None, None).unwrap();
         ui.set_busy(false); // only the Ctx flag remains
         assert!(gui_state(&ui, &d).busy, "busy (ctx) not read");
         pump_until(|| ui.get_recording());

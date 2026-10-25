@@ -78,6 +78,11 @@ impl Ctx {
         lock(&self.origin).is_some_and(|(_, d)| d.is_some_and(|d| now >= d))
     }
 
+    /// Saves the live settings through the same path REC uses (a no-op writer in tests).
+    pub fn persist(&self, ui: &App) -> Result<bool, String> {
+        (self.persist)(ui)
+    }
+
     pub fn is_busy(&self) -> bool {
         self.busy.load(SeqCst)
     }
@@ -118,12 +123,20 @@ fn file_name_of(p: &Path) -> String {
 
 /// REC button and F12: always a user recording.
 fn toggle(ui: &App, c: &Ctx) {
-    let _ = if lock(&c.rec).is_some() { stop_from(ui, c) } else { start_from(ui, c, Origin::User, None, None) };
+    let _ = if lock(&c.rec).is_some() { stop_from(ui, c) } else { start_from(ui, c, Origin::User, None, None, None) };
 }
 
 /// Spawns the start worker; `finish_start` records `origin` in the UI step that sets recording=true.
-/// `audio` overrides the saved audio source for this recording only.
-pub fn start_from(ui: &App, c: &Ctx, origin: Origin, audio: Option<AudioSource>, max_seconds: Option<u32>) -> Result<(), String> {
+/// `audio` overrides the saved audio source and `loopback_pid` limits system sound to one process tree, for this
+/// recording only (never saved).
+pub fn start_from(
+    ui: &App,
+    c: &Ctx,
+    origin: Origin,
+    audio: Option<AudioSource>,
+    max_seconds: Option<u32>,
+    loopback_pid: Option<u32>,
+) -> Result<(), String> {
     if c.busy.swap(true, SeqCst) {
         return Err(BUSY.into());
     }
@@ -136,7 +149,7 @@ pub fn start_from(ui: &App, c: &Ctx, origin: Origin, audio: Option<AudioSource>,
     let c = c.clone();
     c.working.store(true, SeqCst);
     set_status(ui, "Starting…");
-    if let Err(e) = (c.persist)(ui) {
+    if let Err(e) = c.persist(ui) {
         eprintln!("{e}"); // not fatal for recording; the same save is retried on the next change and at exit
     }
     let mut s = read_settings(ui);
@@ -144,6 +157,7 @@ pub fn start_from(ui: &App, c: &Ctx, origin: Origin, audio: Option<AudioSource>,
     if let Some(a) = audio {
         s.audio = a;
     }
+    s.loopback_pid = loopback_pid;
     let path = s.output_dir.join(file_name(SystemTime::now()));
     std::thread::spawn(move || {
         let res = ensure_output_dir(&s.output_dir).and_then(|_| (c.start)(&s, &path)).map(|r| {
@@ -480,7 +494,7 @@ mod tests {
     fn max_seconds_stops_through_the_normal_stop_path() {
         let _g = test_support::pump_lock();
         let (ui, ctx, f) = fake::app();
-        start_from(&ui, &ctx, Origin::Agent, None, Some(0)).unwrap();
+        start_from(&ui, &ctx, Origin::Agent, None, Some(0), None).unwrap();
         fake::pump_until(|| ui.get_recording());
         tick(&ui, &ctx);
         fake::pump_until(|| !ui.get_recording() && !ui.get_busy());

@@ -1,0 +1,566 @@
+//! Meeting detection glue: a 2 s poll on a worker feeds the `Tracker`; a detected meeting opens the non-modal prompt,
+//! and every start/stop goes through the same `record::start_from`/`stop_from` as REC and F12.
+//!
+//! Stop rule: only a recording with `Origin::Meeting` is stopped when the meeting ends, and that holds even after
+//! detection was turned off mid-recording (polling continues until that recording is over), so it is never stranded.
+//! A recording the user started (REC/F12) or an agent started is never stopped here.
+
+use super::record::{start_from, stop_from, Ctx, Origin};
+use super::set_status;
+use super::settings::read_settings;
+use crate::App;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use recorder::meeting::tracker::{Event, Tracker};
+use recorder::meeting::win::WinSources;
+use recorder::meeting::{decide_action, detect, detector_may_run, Action, Gui, Meeting, MeetingApp, Sources};
+use recorder::settings::AudioSource;
+use slint::{ComponentHandle, Timer, TimerMode};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{FlashWindowEx, FLASHWINFO, FLASHW_TIMERNOFG, FLASHW_TRAY};
+
+const POLL: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct State {
+    tracker: Tracker,
+    /// A Started meeting not acted on yet (the user was recording, busy or exporting); re-evaluated each poll.
+    pending: Option<MeetingApp>,
+    prompt: Option<MeetingApp>,
+    /// The meeting ended; a meeting-origin recording is stopped once no start/stop is in flight.
+    stop_due: bool,
+    /// Our stop is in flight; its Saved line becomes `Recording saved …` when it lands.
+    saving: bool,
+    in_flight: Option<JoinHandle<()>>,
+}
+
+type Shared = Arc<Mutex<State>>;
+
+fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn gui(ui: &App, ctx: &Ctx) -> Gui {
+    Gui { recording: ui.get_recording(), busy: ctx.is_busy() || ui.get_busy(), exporting: ui.get_exporting() }
+}
+
+fn close_prompt(ui: &App, st: &mut State) {
+    st.prompt = None;
+    ui.set_meeting_prompt_open(false);
+}
+
+fn open_prompt(ui: &App, st: &mut State, app: MeetingApp) {
+    st.prompt = Some(app);
+    ui.set_meeting_prompt_text(format!("Meeting detected ({}) — Record?", app.label()).into());
+    ui.set_meeting_never_text(format!("Never for {}", app.label()).into());
+    ui.set_meeting_prompt_open(true);
+    flash(ui);
+}
+
+/// Taskbar flash until the window is in front; never takes the focus. Nothing for the offscreen test window.
+fn flash(ui: &App) {
+    let Ok(h) = ui.window().window_handle().window_handle().map(|h| h.as_raw()) else { return };
+    if let RawWindowHandle::Win32(w) = h {
+        let info = FLASHWINFO {
+            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd: HWND(w.hwnd.get() as _),
+            dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+            uCount: 0,
+            dwTimeout: 0,
+        };
+        unsafe {
+            let _ = FlashWindowEx(&info);
+        }
+    }
+}
+
+/// Whether the poll runs: detection may run, or a meeting recording (or our stop of it) still needs the Ended event.
+fn should_poll(ui: &App, ctx: &Ctx, st: &State) -> bool {
+    detector_may_run(&read_settings(ui)) || ctx.origin() == Some(Origin::Meeting) || st.stop_due || st.saving
+}
+
+/// One poll result, on the UI thread.
+fn step(ui: &App, ctx: &Ctx, st: &mut State, seen: Option<Meeting>, now: Instant) {
+    match st.tracker.poll(seen, now) {
+        Some(Event::Started(m)) => st.pending = Some(m.app),
+        Some(Event::Ended(_)) => {
+            st.pending = None;
+            close_prompt(ui, st);
+            st.stop_due = true;
+        }
+        None => {}
+    }
+    if st.stop_due && !ctx.is_busy() {
+        st.stop_due = false;
+        if ctx.origin() == Some(Origin::Meeting) {
+            st.saving = stop_from(ui, ctx).is_ok();
+        }
+    }
+    if st.saving && !ctx.is_busy() {
+        st.saving = false;
+        if let Some(rest) = ui.get_status().strip_prefix("Saved ") {
+            let s = format!("Recording saved {rest}");
+            set_status(ui, s);
+        }
+    }
+    let Some(app) = st.pending else { return };
+    // gone (or replaced) while it waited: nothing to ask about
+    if st.tracker.active().map(|m| m.app) != Some(app) {
+        st.pending = None;
+        return;
+    }
+    match decide_action(&read_settings(ui), app, gui(ui, ctx)) {
+        Action::Ignore => st.pending = None,
+        Action::Wait => {}
+        // Task 8: AutoStart starts with the indicator; until then it asks like Prompt (never silent)
+        Action::Prompt | Action::AutoStart => {
+            st.pending = None;
+            open_prompt(ui, st, app);
+        }
+    }
+}
+
+/// Record on the prompt: pid from the meeting as it is now (the app may have restarted since Started).
+fn record(ui: &App, ctx: &Ctx, st: &mut State) {
+    let Some(app) = st.prompt else { return };
+    close_prompt(ui, st);
+    let Some(m) = st.tracker.active().filter(|m| m.app == app).cloned() else { return };
+    let (audio, pid) = if read_settings(ui).meeting_app_audio_only { (Some(AudioSource::System), Some(m.pid)) } else { (None, None) };
+    if let Err(e) = start_from(ui, ctx, Origin::Meeting, audio, None, pid) {
+        set_status(ui, e);
+    }
+}
+
+fn not_now(ui: &App, st: &mut State) {
+    close_prompt(ui, st);
+    st.tracker.dismiss();
+}
+
+/// Same path as picking Never on the Meetings page: the control index (so the page shows it, without an echo) and the
+/// settings save; `read_settings` builds both lists from those indices, so Never also leaves Start automatically.
+fn never(ui: &App, ctx: &Ctx, st: &mut State) {
+    let Some(app) = st.prompt else { return };
+    match app {
+        MeetingApp::Teams => ui.set_meeting_teams_index(2),
+        MeetingApp::Zoom => ui.set_meeting_zoom_index(2),
+        MeetingApp::Meet => ui.set_meeting_meet_index(2),
+    }
+    if let Err(e) = ctx.persist(ui) {
+        set_status(ui, e);
+    }
+    not_now(ui, st);
+}
+
+/// One timer tick: skipped while the previous poll runs; the sources are read on a worker.
+fn tick(ui: &App, ctx: &Ctx, shared: &Shared, src: &Arc<dyn Sources + Send + Sync>) {
+    let mut st = lock(shared);
+    if st.in_flight.is_some() {
+        return;
+    }
+    if !should_poll(ui, ctx, &st) {
+        if st.prompt.is_some() || st.pending.is_some() || st.tracker.active().is_some() {
+            close_prompt(ui, &mut st);
+            *st = State::default();
+        }
+        return;
+    }
+    let (weak, ctx, shared2, src) = (ui.as_weak(), ctx.clone(), shared.clone(), src.clone());
+    st.in_flight = Some(std::thread::spawn(move || {
+        let seen = detect(&*src);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let mut st = lock(&shared2);
+            if let Some(h) = st.in_flight.take() {
+                let _ = h.join(); // the worker's last act was posting this
+            }
+            step(&ui, &ctx, &mut st, seen, Instant::now());
+        });
+    }));
+}
+
+fn wire_with(ui: &App, ctx: &Ctx, src: Arc<dyn Sources + Send + Sync>) -> (Timer, Shared) {
+    let shared: Shared = Default::default();
+    let cb = |f: fn(&App, &Ctx, &mut State)| {
+        let (weak, ctx, shared) = (ui.as_weak(), ctx.clone(), shared.clone());
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                f(&ui, &ctx, &mut lock(&shared));
+            }
+        }
+    };
+    ui.on_meeting_record(cb(record));
+    ui.on_meeting_not_now(cb(|ui, _, st| not_now(ui, st)));
+    ui.on_meeting_never(cb(never));
+    let timer = Timer::default();
+    let (weak, ctx, sh) = (ui.as_weak(), ctx.clone(), shared.clone());
+    timer.start(TimerMode::Repeated, POLL, move || {
+        if let Some(ui) = weak.upgrade() {
+            tick(&ui, &ctx, &sh, &src);
+        }
+    });
+    (timer, shared)
+}
+
+/// Wires the prompt and the 2 s poll; the timer must live as long as the UI runs.
+pub fn wire(ui: &App, ctx: &Ctx) -> Timer {
+    wire_with(ui, ctx, Arc::new(WinSources)).0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::record::fake::{pump_until, TempDir};
+    use super::super::{settings, test_support};
+    use super::*;
+    use recorder::engine::Recorder;
+    use recorder::meeting::{MicUser, Proc, Win};
+    use recorder::settings::Settings;
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    thread_local! {
+        static PERSISTS: Cell<usize> = const { Cell::new(0) };
+    }
+    fn count_persist(_: &App) -> Result<bool, String> {
+        PERSISTS.with(|p| p.set(p.get() + 1));
+        Ok(true)
+    }
+
+    struct Fake(Arc<AtomicUsize>);
+    impl Recorder for Fake {
+        fn stop(self: Box<Self>) -> Result<(), String> {
+            self.0.fetch_add(1, SeqCst);
+            Ok(())
+        }
+        fn alive(&self) -> bool {
+            true
+        }
+        fn info(&self) -> String {
+            "fake".into()
+        }
+    }
+
+    /// (audio, loopback_pid) of each start.
+    type Starts = Arc<Mutex<Vec<(AudioSource, Option<u32>)>>>;
+
+    struct H {
+        ui: App,
+        ctx: Ctx,
+        st: State,
+        t0: Instant,
+        n: u64,
+        starts: Starts,
+        stops: Arc<AtomicUsize>,
+        _dir: TempDir,
+    }
+
+    impl H {
+        fn new() -> H {
+            test_support::install_platform();
+            let ui = App::new().expect("app");
+            let dir = TempDir::new("meeting");
+            ui.set_out_dir(dir.0.to_string_lossy().as_ref().into());
+            ui.set_after_record_index(2);
+            ui.set_meeting_detect(true);
+            settings::set_notice_seen(true);
+            let (starts, stops): (Starts, Arc<AtomicUsize>) = Default::default();
+            let (s2, st2) = (starts.clone(), stops.clone());
+            let ctx = Ctx::with_engine(
+                Arc::new(move |s: &Settings, _: &std::path::Path| {
+                    lock_v(&s2).push((s.audio, s.loopback_pid));
+                    Ok(Box::new(Fake(st2.clone())) as Box<dyn Recorder>)
+                }),
+                count_persist,
+            );
+            H { ui, ctx, st: State::default(), t0: Instant::now(), n: 0, starts, stops, _dir: dir }
+        }
+        /// One poll 2 s after the previous one.
+        fn poll(&mut self, seen: Option<Meeting>) {
+            self.n += 2;
+            step(&self.ui, &self.ctx, &mut self.st, seen, self.t0 + Duration::from_secs(self.n));
+        }
+        fn polls(&mut self, seen: Option<Meeting>, k: usize) {
+            for _ in 0..k {
+                self.poll(seen.clone());
+            }
+        }
+        fn open(&self) -> bool {
+            self.ui.get_meeting_prompt_open()
+        }
+        fn record(&mut self) {
+            record(&self.ui, &self.ctx, &mut self.st);
+        }
+        fn settle(&self) {
+            pump_until(|| !self.ctx.is_busy());
+        }
+        fn starts(&self) -> Vec<(AudioSource, Option<u32>)> {
+            lock_v(&self.starts).clone()
+        }
+        /// Polls with the meeting gone until Ended has been handled and any stop finished.
+        fn end(&mut self) {
+            self.polls(None, 7);
+            self.settle();
+            self.poll(None);
+        }
+    }
+
+    fn lock_v<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn zoom(pid: u32) -> Option<Meeting> {
+        Some(Meeting { app: MeetingApp::Zoom, pid, hwnd: None })
+    }
+
+    #[test]
+    fn prompt_then_record_starts_once_with_meeting_origin_and_pid_at_click() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.poll(zoom(1));
+        assert!(!h.open(), "one sighting is not a meeting");
+        h.poll(zoom(1));
+        assert!(h.open());
+        assert_eq!(h.ui.get_meeting_prompt_text(), "Meeting detected (Zoom) — Record?");
+        assert_eq!(h.ui.get_meeting_never_text(), "Never for Zoom");
+        assert!(h.starts().is_empty(), "the prompt itself never starts anything");
+        h.poll(zoom(77)); // Zoom restarted while the prompt was up
+        h.record();
+        h.settle();
+        assert!(!h.open());
+        assert_eq!(h.ctx.origin(), Some(Origin::Meeting));
+        assert_eq!(h.starts(), vec![(AudioSource::System, Some(77))]);
+        h.record();
+        assert_eq!(h.starts().len(), 1, "a second Record without a prompt does nothing");
+    }
+
+    #[test]
+    fn record_without_app_audio_only_keeps_saved_audio_and_no_pid() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.ui.set_meeting_audio_only(false);
+        h.ui.set_audio_index(2); // Mic
+        h.polls(zoom(5), 2);
+        h.record();
+        h.settle();
+        assert_eq!(h.starts(), vec![(AudioSource::Mic, None)]);
+    }
+
+    #[test]
+    fn meeting_end_stops_meeting_recording_and_says_saved() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.polls(zoom(5), 2);
+        h.record();
+        h.settle();
+        h.polls(zoom(5), 3);
+        assert_eq!(h.stops.load(SeqCst), 0);
+        h.end();
+        assert_eq!(h.stops.load(SeqCst), 1);
+        assert!(!h.ui.get_recording());
+        assert!(h.ui.get_status().starts_with("Recording saved "), "{}", h.ui.get_status());
+    }
+
+    #[test]
+    fn meeting_end_never_stops_a_user_recording() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.polls(zoom(5), 2);
+        not_now(&h.ui, &mut h.st);
+        start_from(&h.ui, &h.ctx, Origin::User, None, None, None).unwrap();
+        h.settle();
+        h.end();
+        assert_eq!(h.stops.load(SeqCst), 0);
+        assert_eq!(h.ctx.origin(), Some(Origin::User));
+        // and while the user records, a new meeting does not prompt
+        h.polls(zoom(5), 3);
+        assert!(!h.open());
+    }
+
+    #[test]
+    fn not_now_is_not_reprompted_until_the_meeting_ends() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.polls(zoom(5), 2);
+        not_now(&h.ui, &mut h.st);
+        assert!(!h.open());
+        h.polls(zoom(5), 20);
+        assert!(!h.open(), "re-prompted during the same meeting");
+        h.end();
+        h.polls(zoom(5), 2);
+        assert!(h.open(), "a new meeting must prompt again");
+        assert!(h.starts().is_empty());
+    }
+
+    #[test]
+    fn never_writes_the_setting_and_does_not_prompt_again() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.ui.set_meeting_zoom_index(1); // Start automatically (prompts until Task 8)
+        h.polls(zoom(5), 2);
+        assert!(h.open());
+        let before = PERSISTS.with(Cell::get);
+        never(&h.ui, &h.ctx, &mut h.st);
+        assert!(!h.open());
+        assert_eq!(PERSISTS.with(Cell::get), before + 1, "Never must be saved");
+        let s = read_settings(&h.ui);
+        assert_eq!((s.meeting_never, s.meeting_auto), (vec![MeetingApp::Zoom], vec![]));
+        assert_eq!(h.ui.get_meeting_zoom_index(), 2, "the Meetings page shows Never");
+        h.end();
+        h.polls(zoom(5), 3);
+        assert!(!h.open(), "Never must win over a later meeting");
+        assert!(h.starts().is_empty());
+    }
+
+    #[test]
+    fn blocked_while_exporting_then_prompts() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.ui.set_exporting(true);
+        h.polls(zoom(5), 4);
+        assert!(!h.open());
+        h.ui.set_exporting(false);
+        h.poll(zoom(5));
+        assert!(h.open(), "the meeting is still on once the export ends: ask");
+    }
+
+    #[test]
+    fn ended_clears_a_pending_blocked_meeting() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.ui.set_exporting(true);
+        h.polls(zoom(5), 2);
+        h.polls(None, 6); // the meeting ends while the export runs
+        h.ui.set_exporting(false);
+        h.polls(None, 3);
+        assert!(!h.open(), "stale prompt for a meeting that is over");
+    }
+
+    #[test]
+    fn meeting_gone_while_blocked_does_not_prompt() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.ui.set_exporting(true);
+        h.polls(zoom(5), 2);
+        h.st.tracker = Tracker::new(); // the tracker no longer has it, before any Ended reached us
+        h.ui.set_exporting(false);
+        h.poll(None);
+        assert!(!h.open());
+    }
+
+    #[test]
+    fn notice_unseen_or_detection_off_never_prompts() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        settings::set_notice_seen(false);
+        h.polls(zoom(5), 3);
+        assert!(!h.open(), "prompted before the notice was acknowledged");
+        h.end();
+        settings::set_notice_seen(true);
+        h.ui.set_meeting_detect(false);
+        h.polls(zoom(5), 3);
+        assert!(!h.open());
+    }
+
+    #[test]
+    fn detection_off_mid_recording_still_stops_on_ended() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.polls(zoom(5), 2);
+        h.record();
+        h.settle();
+        h.ui.set_meeting_detect(false);
+        assert!(should_poll(&h.ui, &h.ctx, &h.st), "polling must go on while a meeting recording runs");
+        h.end();
+        assert_eq!(h.stops.load(SeqCst), 1);
+        assert!(!should_poll(&h.ui, &h.ctx, &h.st));
+    }
+
+    #[test]
+    fn ended_while_meeting_start_in_flight_still_stops_it() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.polls(zoom(5), 2);
+        h.record(); // start worker not landed yet: busy, no origin
+        h.polls(None, 7);
+        assert_eq!(h.stops.load(SeqCst), 0);
+        h.settle();
+        h.poll(None);
+        h.settle();
+        assert_eq!(h.stops.load(SeqCst), 1, "meeting recording stranded after an early end");
+    }
+
+    #[test]
+    fn prompt_closes_when_meeting_ends_unanswered() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.polls(zoom(5), 2);
+        assert!(h.open());
+        h.polls(None, 7);
+        assert!(!h.open());
+        h.record();
+        assert!(h.starts().is_empty());
+    }
+
+    #[derive(Default)]
+    struct CountingSources(AtomicUsize);
+    impl Sources for CountingSources {
+        fn mic_users(&self) -> Vec<MicUser> {
+            self.0.fetch_add(1, SeqCst);
+            vec![]
+        }
+        fn processes(&self) -> Vec<Proc> {
+            vec![]
+        }
+        fn windows(&self) -> Vec<Win> {
+            vec![]
+        }
+    }
+
+    #[test]
+    fn detection_off_never_polls_and_on_polls_on_a_worker() {
+        let _g = test_support::pump_lock();
+        let h = H::new();
+        h.ui.set_meeting_detect(false);
+        let src = Arc::new(CountingSources::default());
+        let dyn_src: Arc<dyn Sources + Send + Sync> = src.clone();
+        let (_timer, shared) = wire_with(&h.ui, &h.ctx, dyn_src.clone());
+        tick(&h.ui, &h.ctx, &shared, &dyn_src);
+        assert!(lock(&shared).in_flight.is_none());
+        assert_eq!(src.0.load(SeqCst), 0, "sources read while detection is off");
+        h.ui.set_meeting_detect(true);
+        tick(&h.ui, &h.ctx, &shared, &dyn_src);
+        tick(&h.ui, &h.ctx, &shared, &dyn_src); // skipped: the first poll may still run
+        pump_until(|| lock(&shared).in_flight.is_none());
+        assert_eq!(src.0.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn prompt_callbacks_are_wired() {
+        let _g = test_support::pump_lock();
+        let h = H::new();
+        let src: Arc<dyn Sources + Send + Sync> = Arc::new(CountingSources::default());
+        let (_timer, shared) = wire_with(&h.ui, &h.ctx, src);
+        let show = || {
+            let mut st = lock(&shared);
+            st.tracker = Tracker::new();
+            let t = Instant::now();
+            step(&h.ui, &h.ctx, &mut st, zoom(3), t);
+            step(&h.ui, &h.ctx, &mut st, zoom(3), t + POLL);
+            assert!(h.open());
+        };
+        show();
+        h.ui.invoke_meeting_not_now();
+        assert!(!h.open());
+        show();
+        h.ui.invoke_meeting_record();
+        pump_until(|| h.ui.get_recording());
+        assert_eq!(h.ctx.origin(), Some(Origin::Meeting));
+        pump_until(|| !h.ctx.is_busy());
+        h.ui.set_meeting_zoom_index(0);
+        stop_from(&h.ui, &h.ctx).unwrap();
+        pump_until(|| !h.ctx.is_busy());
+        show();
+        h.ui.invoke_meeting_never();
+        assert_eq!(h.ui.get_meeting_zoom_index(), 2);
+    }
+}

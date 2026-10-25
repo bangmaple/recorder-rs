@@ -22,6 +22,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui::set_status(&ui, ui::startup_status(load_report, ui::take_exit_failure()));
     // after the startup status: an agent-access failure (off by default) replaces it
     let mcp = ui::mcp::wire(&ui, &ctx);
+    let _meeting_timer = ui::meeting::wire(&ui, &ctx);
 
     ui.run()?;
     ui::settings::save_at_exit(&ui);
