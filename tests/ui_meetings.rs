@@ -367,3 +367,51 @@ fn indicator_renders_light_dark_with_red_dot_readable_text_and_stop() {
         ui.hide().expect("hide");
     }
 }
+
+const CAPTURE_TEXT: &str = "This meeting window may be blocking screen capture (shown black). Your recording may show a black window. Try recording the whole screen or ask the meeting app to allow capture.";
+
+#[test]
+fn capture_banner_is_closed_by_default_and_dismiss_closes_and_collapses_it() {
+    let f = Fixture::new();
+    f.ui.set_page(0);
+    f.shot();
+    assert!(!f.ui.get_capture_warning_open());
+    assert_eq!(f.ui.get_capture_banner_height(), 0.0);
+    f.ui.set_capture_warning_text(CAPTURE_TEXT.into());
+    f.ui.set_capture_warning_open(true);
+    f.shot();
+    assert!(f.ui.get_capture_banner_height() > 20.0);
+    f.click(|ui| ui.get_capture_dismiss_at());
+    assert!(!f.ui.get_capture_warning_open(), "Dismiss did not close the banner");
+    assert_eq!(f.ui.get_capture_banner_height(), 0.0);
+}
+
+#[test]
+fn capture_banner_renders_light_dark_720x520_and_640x480_without_covering_rec() {
+    for (name, scheme) in [("light", 1), ("dark", 2)] {
+        for (w, h) in [(720, 520), (640, 480)] {
+            let f = Fixture::sized(scheme, w, h);
+            f.ui.set_page(0);
+            f.ui.set_recording(true);
+            let before = f.shot();
+            f.ui.set_capture_warning_text(CAPTURE_TEXT.into());
+            f.ui.set_capture_warning_open(true);
+            let shot = f.shot();
+            let bh = f.ui.get_capture_banner_height();
+            assert!(f.ui.get_capture_banner_text_bottom() <= f.ui.get_status_row_bottom() + bh + 1.0, "{name} {w}x{h}: text outside its banner");
+            let rec = f.ui.get_rec_at();
+            assert!(rec.y < f.ui.get_status_row_bottom(), "{name} {w}x{h}: REC is not above the banner");
+            let (rx, ry) = (rec.x as i32, rec.y as i32);
+            for (dx, dy) in [(0, 0), (10, 0), (0, 10), (-10, 0), (0, -10)] {
+                let (x, y) = ((rx + dx) as u32, (ry + dy) as u32);
+                assert_eq!(before.pixel(x, y), shot.pixel(x, y), "{name} {w}x{h}: banner changed the REC/Stop control");
+            }
+            let top = f.ui.get_status_row_bottom() as u32 + 2;
+            let band = (top..top + bh as u32 - 4).flat_map(|y| { let shot = &shot; (0..w).map(move |x| common::ui::luma(&shot.pixel(x, y))) }).collect::<Vec<_>>();
+            let (lo, hi) = band.iter().fold((255.0f64, 0.0f64), |(a, b), &l| (a.min(l), b.max(l)));
+            assert!(hi - lo > 100.0, "{name} {w}x{h}: banner text unreadable (luma {lo:.0}..{hi:.0})");
+            assert!(f.ui.get_capture_banner_text_width() <= w as f32, "{name} {w}x{h}: text wider than the window");
+            shot.save_png(&format!("capture-banner-{name}-{w}x{h}"));
+        }
+    }
+}

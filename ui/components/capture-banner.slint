@@ -1,0 +1,47 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Icons } from "../icons.slint";
+import { Pt } from "../pt.slint";
+import { Button, ButtonVariant, ButtonSize } from "button.slint";
+
+// Dismissible advisory row (full width, in flow, so it pushes the page down and never covers the REC controls).
+// Zero height while closed. `open` is owned by the app: Rust sets it, Dismiss clears it.
+export component CaptureBanner inherits Rectangle {
+    in-out property <bool> open;
+    in property <string> text;
+    out property <Pt> dismiss-at: { x: dismiss.absolute-position.x + dismiss.width / 2, y: dismiss.absolute-position.y + dismiss.height / 2 };
+    out property <length> text-bottom: msg.absolute-position.y + msg.height;
+    out property <length> text-width: msg.width;
+
+    visible: root.open;
+    height: root.open ? row.preferred-height : 0px;
+    background: Tokens.color-muted;
+    clip: true;
+
+    Rectangle { x: 0; width: 4px; background: Tokens.color-destructive; }
+    row := HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 8px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 8px;
+        msg := Text {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            text: root.text;
+            font-size: Tokens.typography-body-sm-size;
+            color: Tokens.color-foreground;
+        }
+        VerticalLayout {
+            alignment: start;
+            dismiss := Button {
+                variant: ButtonVariant.ghost;
+                size: ButtonSize.icon;
+                icon: Icons.x;
+                enabled: root.open;
+                clicked => { root.open = false; }
+            }
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Tokens.color-border-hairline; }
+}

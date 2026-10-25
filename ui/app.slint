@@ -21,6 +21,7 @@ import { Adj } from "pages/editor-adjust.slint";
 import { VideosPage, VideoRow } from "pages/videos.slint";
 import { ConfirmDialog } from "components/confirm-dialog.slint";
 import { MeetingPrompt } from "components/meeting-prompt.slint";
+import { CaptureBanner } from "components/capture-banner.slint";
 import { IndicatorWindow } from "indicator.slint";
 
 export { Pt, VideoRow, ClipRow, TimelineSeg, Adj, IndicatorWindow }
@@ -56,6 +57,9 @@ export component App inherits Window {
     callback meeting-record();
     callback meeting-not-now();
     callback meeting-never();
+    // advisory: the meeting window may be blocking capture; set from Rust, Dismiss clears it
+    in-out property <bool> capture-warning-open;
+    in property <string> capture-warning-text;
     in property <bool> recording;
     in property <bool> busy;
     in property <string> elapsed: "00:00:00";
@@ -246,6 +250,10 @@ export component App inherits Window {
     out property <Pt> meeting-record-at: meeting-prompt.record-at;
     out property <Pt> meeting-not-now-at: meeting-prompt.not-now-at;
     out property <Pt> meeting-never-at: meeting-prompt.never-at;
+    out property <Pt> capture-dismiss-at: capture-banner.dismiss-at;
+    out property <length> capture-banner-height: capture-banner.height;
+    out property <length> capture-banner-text-bottom: capture-banner.text-bottom;
+    out property <length> capture-banner-text-width: capture-banner.text-width;
     out property <int> meeting-prompt-focused: meeting-prompt.focused;
     out property <bool> meeting-prompt-has-focus: meeting-prompt.has-focus;
     out property <string> empty-text: videos-page.empty-text;
@@ -499,6 +507,7 @@ export component App inherits Window {
             }
         }
         Separator { }
+        capture-banner := CaptureBanner { open <=> root.capture-warning-open; text: root.capture-warning-text; }
 
         // sidebar + content
         HorizontalLayout {
