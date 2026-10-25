@@ -97,10 +97,10 @@ fn install(d: Disp) {
 
 /// Live state for `decide`; every field comes from the flag that really guards that action.
 fn gui_state(ui: &App, d: &Disp) -> GuiState {
-    let (editor_dirty, editor_name) = editor::with_session(|s| {
-        (s.is_dirty(), s.selected_path().file_name().map(|n| n.to_string_lossy().into_owned()))
+    let (editor_dirty, editor_name, editor_clips) = editor::with_session(|s| {
+        (s.is_dirty(), s.selected_path().file_name().map(|n| n.to_string_lossy().into_owned()), s.clip_list().into_iter().map(|(n, _)| n).collect())
     })
-    .unwrap_or((false, None));
+    .unwrap_or((false, None, Vec::new()));
     GuiState {
         recording: ui.get_recording(),
         busy: ui.get_busy() || d.ctx.is_busy(),
@@ -112,6 +112,7 @@ fn gui_state(ui: &App, d: &Disp) -> GuiState {
         active_name: d.ctx.session().map(|(_, n)| n),
         editor_dirty,
         editor_name,
+        editor_clips,
     }
 }
 
@@ -654,10 +655,10 @@ mod tests {
         let agent_job = Arc::new(AtomicBool::new(false));
         let d = Disp { ctx: ctx.clone(), consent: Box::new(DenyAll), agent_job: agent_job.clone(), list: names::list, info: names::info };
         // no `..`: a new GuiState field fails to compile here until it gets a row below
-        let GuiState { recording, busy, exporting, agent_job: job, current_origin, can_stop_user, active_name, editor_dirty, editor_name } =
+        let GuiState { recording, busy, exporting, agent_job: job, current_origin, can_stop_user, active_name, editor_dirty, editor_name, editor_clips } =
             gui_state(&ui, &d);
         assert!(!recording && !busy && !exporting && !job && current_origin.is_none() && !can_stop_user && active_name.is_none() && !editor_dirty);
-        assert_eq!(editor_name.as_deref(), Some("a.mp4"));
+        assert_eq!((editor_name.as_deref(), editor_clips.as_slice()), (Some("a.mp4"), &["a.mp4".to_string()][..]));
         let check = |what: &str, set: &dyn Fn(), get: &dyn Fn(&GuiState) -> bool| {
             set();
             assert!(get(&gui_state(&ui, &d)), "{what} not read from live state");

@@ -129,7 +129,7 @@ pub fn claim_srt(video: &Path) -> Result<PathBuf, String> {
 }
 
 /// Deletes `path` when it is still the empty file `claim_srt` made (the transcriber did not get to write it).
-fn release_srt(path: &Path) {
+pub fn release_srt(path: &Path) {
     if std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
         let _ = std::fs::remove_file(path);
     }

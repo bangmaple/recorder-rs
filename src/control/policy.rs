@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 pub const NEEDS_CONFIRM: &str = "confirm must be true";
 pub const EDITOR_DIRTY: &str = "The recording has unsaved edits in the editor";
+pub const IN_EDITOR: &str = "The recording is open in the editor";
 const MIN_GAP: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +25,8 @@ pub struct GuiState {
     pub active_name: Option<String>,
     pub editor_dirty: bool,
     pub editor_name: Option<String>,
+    /// File name of EVERY clip the editor session holds (not only the selected one).
+    pub editor_clips: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +103,8 @@ pub fn decide(req: &Request, s: &GuiState) -> Decision {
                 Decision::Refuse(BUSY)
             } else if s.editor_dirty && same(&s.editor_name) {
                 Decision::Refuse(EDITOR_DIRTY)
+            } else if same(&s.editor_name) || s.editor_clips.iter().any(|c| same_file_name(c, name)) {
+                Decision::Refuse(IN_EDITOR)
             } else {
                 Decision::AskConsent
             }
@@ -186,13 +191,17 @@ mod tests {
         for bits in 0..16u8 {
             for o in [None, Some(Origin::User), Some(Origin::Agent)] {
                 for can in [false, true] {
-                    for (an, en, dirty) in [
-                        (None, None, false),
-                        (Some("a.mp4"), None, false),
-                        (Some("A.MP4"), Some("b.mp4"), true),
-                        (Some("b.mp4"), Some("a.mp4"), false),
-                        (None, Some("A.mp4"), true),
-                        (None, Some("a.mp4"), false),
+                    for (an, en, dirty, clips) in [
+                        (None, None, false, &[][..]),
+                        (Some("a.mp4"), None, false, &[][..]),
+                        (Some("A.MP4"), Some("b.mp4"), true, &[][..]),
+                        (Some("b.mp4"), Some("a.mp4"), false, &[][..]),
+                        (None, Some("A.mp4"), true, &[][..]),
+                        (None, Some("a.mp4"), false, &[][..]),
+                        // the file is a clip that is not the selected one
+                        (None, Some("b.mp4"), false, &["b.mp4", "A.mp4"][..]),
+                        (None, Some("b.mp4"), true, &["b.mp4", "a.mp4."][..]),
+                        (None, Some("b.mp4"), false, &["b.mp4", "c.mp4"][..]),
                     ] {
                         v.push(GuiState {
                             recording: bits & 1 != 0,
@@ -204,6 +213,7 @@ mod tests {
                             active_name: an.map(String::from),
                             editor_dirty: dirty,
                             editor_name: en.map(String::from),
+                            editor_clips: clips.iter().map(|c| c.to_string()).collect(),
                         });
                     }
                 }
@@ -430,7 +440,7 @@ mod tests {
     #[test]
     fn delete_of_editor_file() {
         let s = GuiState { editor_name: Some("x.mp4".into()), ..idle() };
-        assert_eq!(decide(&del("X.mp4.", true), &s), Decision::AskConsent);
+        assert_eq!(decide(&del("X.mp4.", true), &s), Decision::Refuse(IN_EDITOR), "open in the editor, clean or not");
         assert_eq!(decide(&del("y.mp4", true), &s), Decision::AskConsent);
         let dirty = GuiState { editor_dirty: true, ..s.clone() };
         assert_eq!(decide(&del("X.mp4.", true), &dirty), Decision::Refuse(EDITOR_DIRTY));
@@ -477,10 +487,13 @@ mod tests {
                             .editor_name
                             .as_deref()
                             .is_some_and(|a| a.eq_ignore_ascii_case("a.mp4"));
+                        let clip = s.editor_clips.iter().any(|c| c.trim_end_matches('.').eq_ignore_ascii_case("a.mp4"));
                         let want = if locked || s.exporting || s.agent_job || active {
                             Decision::Refuse(BUSY)
                         } else if editor && s.editor_dirty {
                             Decision::Refuse(EDITOR_DIRTY)
+                        } else if editor || clip {
+                            Decision::Refuse(IN_EDITOR)
                         } else {
                             Decision::AskConsent
                         };
