@@ -12,7 +12,7 @@ use recorder::settings::{ensure_output_dir, file_name, AfterRecord, AudioSource,
 use slint::{ComponentHandle, Timer, TimerMode, Weak};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F12};
@@ -41,6 +41,9 @@ pub struct Ctx {
     reply: Arc<Mutex<Option<ReplyFn>>>,
     /// Stop was asked for while a start was still in flight; honoured when the start lands.
     stop_requested: Arc<AtomicBool>,
+    /// Bumped when a meeting recording is scheduled and when any recording stops; a capture check that finished under
+    /// an older value is stale and dropped.
+    epoch: Arc<AtomicU64>,
     start: StartFn,
     persist: fn(&App) -> Result<bool, String>,
 }
@@ -61,6 +64,7 @@ impl Ctx {
             origin: Default::default(),
             reply: Default::default(),
             stop_requested: Default::default(),
+            epoch: Default::default(),
             start,
             persist,
         }
@@ -84,6 +88,15 @@ impl Ctx {
 
     pub fn clear_origin(&self) {
         lock(&self.origin).take();
+        self.next_epoch();
+    }
+
+    pub fn next_epoch(&self) -> u64 {
+        self.epoch.fetch_add(1, SeqCst) + 1
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(SeqCst)
     }
 
     pub fn max_reached(&self, now: Instant) -> bool {
@@ -264,6 +277,7 @@ fn stop_status(res: &Result<(), String>, path: &std::path::Path, file_len: Optio
 fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
     let _ = weak.upgrade_in_event_loop(move |ui| {
         indicator::hide();
+        ui.set_capture_warning_open(false);
         c.stop_requested.store(false, SeqCst);
         c.busy.store(false, SeqCst);
         ui.set_busy(false);

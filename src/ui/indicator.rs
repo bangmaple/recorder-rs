@@ -4,6 +4,7 @@
 
 use crate::IndicatorWindow;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use recorder::meeting::win::Rect;
 use recorder::meeting::MeetingApp;
 use slint::{CloseRequestResponse, ComponentHandle};
 use std::cell::{Cell, RefCell};
@@ -23,6 +24,8 @@ pub fn indicator_text(elapsed_secs: u64, app: MeetingApp) -> (String, String) {
 /// A shown strip; dropping it hides the window.
 pub trait Surface {
     fn set(&self, text: &str, elapsed: &str);
+    /// Where the strip is on screen (physical pixels), if known.
+    fn rect(&self) -> Option<Rect>;
 }
 
 pub type Stop = Box<dyn Fn()>;
@@ -71,6 +74,11 @@ pub fn hide() {
     drop(s);
 }
 
+/// The shown strip's screen rectangle, so a capture check can leave it out.
+pub fn rect() -> Option<Rect> {
+    SHOWN.with(|c| c.borrow().as_ref().and_then(|(_, s)| s.rect()))
+}
+
 pub fn is_shown() -> bool {
     SHOWN.with(|c| c.borrow().is_some())
 }
@@ -96,6 +104,10 @@ impl Surface for Real {
     fn set(&self, text: &str, elapsed: &str) {
         self.0.set_text(text.into());
         self.0.set_elapsed(elapsed.into());
+    }
+    fn rect(&self) -> Option<Rect> {
+        let (p, s) = (self.0.window().position(), self.0.window().size());
+        Some(Rect { left: p.x, top: p.y, right: p.x + s.width as i32, bottom: p.y + s.height as i32 })
     }
 }
 
@@ -155,7 +167,13 @@ pub mod fake {
         fn set(&self, text: &str, elapsed: &str) {
             SETS.with(|l| l.borrow_mut().push((text.into(), elapsed.into())));
         }
+        fn rect(&self) -> Option<Rect> {
+            Some(STRIP)
+        }
     }
+
+    /// Where the fake strip "is": top-centre of a 1920 screen.
+    pub const STRIP: Rect = Rect { left: 760, top: 8, right: 1160, bottom: 48 };
     impl Drop for S {
         fn drop(&mut self) {
             let _ = LOG.try_with(|l| l.borrow_mut().push("hide".into())); // may run at thread exit

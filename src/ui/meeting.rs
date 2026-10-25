@@ -13,7 +13,7 @@ use crate::App;
 #[cfg(not(test))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use recorder::meeting::tracker::{Event, Tracker};
-use recorder::meeting::win::WinSources;
+use recorder::meeting::win::{looks_blocked, mean_luma_of_window_excluding, Rect, WinSources};
 use recorder::meeting::{decide_action, detect, detector_may_run, Action, Gui, Meeting, MeetingApp, Sources};
 use recorder::settings::AudioSource;
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -26,6 +26,44 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{FlashWindowEx, FLASHWINFO, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY};
 
 const POLL: Duration = Duration::from_secs(2);
+/// The meeting window needs a moment to paint after the recording starts; then 3 samples, 1 s apart.
+const SAMPLE_DELAY: Duration = Duration::from_secs(5);
+const SAMPLE_GAP: Duration = Duration::from_secs(1);
+const SAMPLES: usize = 3;
+
+pub const CAPTURE_WARNING: &str = "This meeting window may be blocking screen capture (shown black). Your recording may show a black window. Try recording the whole screen or ask the meeting app to allow capture.";
+
+/// What the capture check measures and waits with; tests swap in a fake clock so nothing really sleeps.
+trait Probe: Send + Sync {
+    fn luma(&self, hwnd: isize, avoid: Option<Rect>) -> Option<f64>;
+    fn sleep(&self, d: Duration);
+}
+
+struct RealProbe;
+
+impl Probe for RealProbe {
+    fn luma(&self, hwnd: isize, avoid: Option<Rect>) -> Option<f64> {
+        mean_luma_of_window_excluding(hwnd, avoid)
+    }
+    fn sleep(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
+
+/// True only when every one of the samples looks black. A window that cannot be measured (minimised, cloaked, off
+/// screen: `None`) or any bright sample means no warning: the check is advisory and must not cry wolf.
+fn all_blocked(p: &dyn Probe, hwnd: isize, avoid: Option<Rect>) -> bool {
+    p.sleep(SAMPLE_DELAY);
+    for i in 0..SAMPLES {
+        if i > 0 {
+            p.sleep(SAMPLE_GAP);
+        }
+        if !p.luma(hwnd, avoid).is_some_and(looks_blocked) {
+            return false;
+        }
+    }
+    true
+}
 
 #[derive(Default)]
 struct State {
@@ -38,6 +76,10 @@ struct State {
     /// Our stop is in flight; its Saved line becomes `Recording saved …` when it lands.
     saving: bool,
     in_flight: Option<JoinHandle<()>>,
+    /// The capture check of the current meeting recording; never joined while it may still be waiting.
+    sampler: Option<JoinHandle<()>>,
+    /// None: the real screen; tests inject a fake.
+    probe: Option<Arc<dyn Probe>>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -143,9 +185,9 @@ fn step(ui: &App, ctx: &Ctx, st: &mut State, seen: Option<Meeting>, now: Instant
         // never silent: the strip is up before capture starts; without it the user is asked instead
         Action::AutoStart => {
             st.pending = None;
-            let Some(pid) = st.tracker.active().map(|m| m.pid) else { return };
+            let Some(m) = st.tracker.active().cloned() else { return };
             match show_indicator(ui, ctx, app) {
-                Ok(()) => begin(ui, ctx, pid),
+                Ok(()) => begin(ui, ctx, st, &m),
                 Err(e) => {
                     set_status(ui, e);
                     open_prompt(ui, st, app);
@@ -169,13 +211,40 @@ fn show_indicator(ui: &App, ctx: &Ctx, app: MeetingApp) -> Result<(), String> {
     .map(|_| ())
 }
 
+/// Once per meeting recording, off the UI thread: after a short wait, measure the meeting window (never the strip)
+/// and, only if it looks black every time, show the advisory banner. No lock is held while sampling; a result that
+/// outlives its recording (stopped, restarted, someone else's recording) is dropped. Nothing here can stop or alter
+/// the recording.
+fn watch_capture(ui: &App, ctx: &Ctx, st: &mut State, hwnd: Option<isize>) {
+    ui.set_capture_warning_open(false);
+    let epoch = ctx.next_epoch();
+    let Some(hwnd) = hwnd else { return };
+    let avoid = indicator::rect();
+    let probe = st.probe.clone().unwrap_or_else(|| Arc::new(RealProbe));
+    let (weak, ctx) = (ui.as_weak(), ctx.clone());
+    st.sampler = Some(std::thread::spawn(move || {
+        if !all_blocked(&*probe, hwnd, avoid) {
+            return;
+        }
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if ctx.epoch() == epoch && ctx.origin() == Some(Origin::Meeting) {
+                ui.set_capture_warning_text(CAPTURE_WARNING.into());
+                ui.set_capture_warning_open(true);
+            }
+        });
+    }));
+}
+
 /// Starts the meeting recording (the strip is already up); a refused start takes the strip down again.
-fn begin(ui: &App, ctx: &Ctx, pid: u32) {
+fn begin(ui: &App, ctx: &Ctx, st: &mut State, m: &Meeting) {
     // app-only replaces system sound with the meeting app's; the mic stays so the user's own voice is recorded
-    let (audio, pid) = if read_settings(ui).meeting_app_audio_only { (Some(AudioSource::Both), Some(pid)) } else { (None, None) };
-    if let Err(e) = start_from(ui, ctx, Origin::Meeting, audio, None, pid) {
-        indicator::hide();
-        set_status(ui, e);
+    let (audio, pid) = if read_settings(ui).meeting_app_audio_only { (Some(AudioSource::Both), Some(m.pid)) } else { (None, None) };
+    match start_from(ui, ctx, Origin::Meeting, audio, None, pid) {
+        Ok(()) => watch_capture(ui, ctx, st, m.hwnd),
+        Err(e) => {
+            indicator::hide();
+            set_status(ui, e);
+        }
     }
 }
 
@@ -185,7 +254,7 @@ fn record(ui: &App, ctx: &Ctx, st: &mut State) {
     close_prompt(ui, st);
     let Some(m) = st.tracker.active().filter(|m| m.app == app).cloned() else { return };
     match show_indicator(ui, ctx, app) {
-        Ok(()) => begin(ui, ctx, m.pid),
+        Ok(()) => begin(ui, ctx, st, &m),
         Err(e) => set_status(ui, e),
     }
 }
@@ -313,6 +382,7 @@ mod tests {
         dead: Arc<AtomicBool>,
         fail_start: Arc<AtomicBool>,
         _dir: TempDir,
+        probes: Vec<Arc<FakeProbe>>,
     }
 
     impl H {
@@ -338,7 +408,7 @@ mod tests {
                 }),
                 count_persist,
             );
-            H { ui, ctx, st: State::default(), t0: Instant::now(), n: 0, starts, stops, dead, fail_start, _dir: dir }
+            H { ui, ctx, st: State::default(), t0: Instant::now(), n: 0, starts, stops, dead, fail_start, _dir: dir, probes: Vec::new() }
         }
         /// One poll 2 s after the previous one.
         fn poll(&mut self, seen: Option<Meeting>) {
@@ -902,10 +972,10 @@ mod tests {
     #[test]
     fn a_meeting_start_refused_at_once_takes_the_strip_down() {
         let _g = test_support::pump_lock();
-        let h = H::new();
+        let mut h = H::new();
         start_from(&h.ui, &h.ctx, Origin::User, None, None, None).unwrap(); // in flight: busy
         show_indicator(&h.ui, &h.ctx, MeetingApp::Zoom).unwrap();
-        begin(&h.ui, &h.ctx, 5);
+        begin(&h.ui, &h.ctx, &mut h.st, &Meeting { app: MeetingApp::Zoom, pid: 5, hwnd: None });
         assert!(!indicator::is_shown(), "strip left up after the start was refused");
         h.settle();
         assert_eq!(h.starts().len(), 1);
@@ -920,6 +990,300 @@ mod tests {
         h.polls(zoom(5), 2);
         h.settle();
         assert!(indicator::is_shown() && h.ui.get_recording());
+    }
+
+    use std::collections::VecDeque;
+    use std::sync::mpsc;
+    use std::thread::ThreadId;
+
+    /// Scripted luma values and a clock that only logs. The first sleep waits for `release()`, so the check cannot
+    /// finish before the recording it belongs to has landed (the real 5 s wait guarantees that in production).
+    struct FakeProbe {
+        tx: Mutex<mpsc::Sender<()>>,
+        script: Mutex<VecDeque<Option<f64>>>,
+        log: Mutex<Vec<String>>,
+        threads: Mutex<Vec<ThreadId>>,
+        seen: Mutex<Vec<(isize, Option<Rect>)>>,
+        gate: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl FakeProbe {
+        fn new(script: &[Option<f64>]) -> Arc<FakeProbe> {
+            let (tx, rx) = mpsc::channel();
+            Arc::new(FakeProbe {
+                tx: Mutex::new(tx),
+                script: Mutex::new(script.iter().copied().collect()),
+                log: Default::default(),
+                threads: Default::default(),
+                seen: Default::default(),
+                gate: Mutex::new(Some(rx)),
+            })
+        }
+        fn release(&self) {
+            let _ = lock_v(&self.tx).send(());
+        }
+        fn log(&self) -> Vec<String> {
+            lock_v(&self.log).clone()
+        }
+        fn lumas(&self) -> usize {
+            self.log().iter().filter(|l| *l == "luma").count()
+        }
+    }
+
+    impl Probe for FakeProbe {
+        fn luma(&self, hwnd: isize, avoid: Option<Rect>) -> Option<f64> {
+            lock_v(&self.threads).push(std::thread::current().id());
+            lock_v(&self.seen).push((hwnd, avoid));
+            lock_v(&self.log).push("luma".into());
+            lock_v(&self.script).pop_front().flatten()
+        }
+        fn sleep(&self, d: Duration) {
+            lock_v(&self.threads).push(std::thread::current().id());
+            lock_v(&self.log).push(format!("sleep {}ms", d.as_millis()));
+            let gate = lock_v(&self.gate).take();
+            if let Some(rx) = gate {
+                rx.recv_timeout(Duration::from_secs(10)).expect("the test never released the check");
+            }
+        }
+    }
+
+    fn zoom_at(pid: u32, hwnd: Option<isize>) -> Option<Meeting> {
+        Some(Meeting { app: MeetingApp::Zoom, pid, hwnd })
+    }
+
+    const HW: isize = 99;
+
+    impl H {
+        fn probe(&mut self, p: &Arc<FakeProbe>) {
+            self.st.probe = Some(p.clone());
+            self.probes.push(p.clone());
+        }
+        /// A prompted Record of a meeting whose window is `hwnd`, landed.
+        fn record_meeting(&mut self, hwnd: Option<isize>) {
+            self.polls(zoom_at(5, hwnd), 2);
+            self.record();
+            self.settle();
+        }
+        /// Joins the capture check (if one was started) and delivers what it posted.
+        fn checked(&mut self) {
+            self.probes.iter().for_each(|p| p.release());
+            if let Some(j) = self.st.sampler.take() {
+                j.join().expect("capture check panicked");
+            }
+            for _ in 0..3 {
+                test_support::pump();
+            }
+        }
+        fn banner(&self) -> bool {
+            self.ui.get_capture_warning_open()
+        }
+    }
+
+    const BLACK3: [Option<f64>; 3] = [Some(0.5), Some(1.0), Some(0.0)];
+
+    #[test]
+    fn the_rule_is_all_three_black_and_waits_before_the_first_sample() {
+        let b = |s: &[Option<f64>]| {
+            let p = FakeProbe::new(s);
+            p.release();
+            (all_blocked(&*p, HW, None), p.log())
+        };
+        let (w, log) = b(&BLACK3);
+        assert!(w);
+        assert_eq!(log, ["sleep 5000ms", "luma", "sleep 1000ms", "luma", "sleep 1000ms", "luma"]);
+        assert!(!b(&[Some(0.5), Some(1.0), Some(2.0)]).0, "2.0 is not black");
+        assert!(!b(&[Some(9.0), Some(0.0), Some(0.0)]).0, "bright first");
+        assert!(!b(&[Some(0.0), Some(9.0), Some(0.0)]).0, "bright middle");
+        assert!(!b(&[Some(0.0), Some(0.0), Some(9.0)]).0, "bright last: 2 of 3 is not enough");
+        assert!(!b(&[None, Some(0.0), Some(0.0)]).0, "unmeasurable first");
+        assert!(!b(&[Some(0.0), None, Some(0.0)]).0, "unmeasurable middle");
+        assert!(!b(&[Some(0.0), Some(0.0), None]).0, "unmeasurable last");
+        assert!(!b(&[]).0);
+        let (w, log) = b(&[Some(9.0)]);
+        assert!(!w);
+        assert_eq!(log, ["sleep 5000ms", "luma"], "stops sampling at the first bright sample");
+    }
+
+    #[test]
+    fn three_black_samples_warn_once_off_the_ui_thread_and_leave_the_recording_alone() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        let p = FakeProbe::new(&BLACK3);
+        h.probe(&p);
+        h.record_meeting(Some(HW));
+        assert_eq!(h.ctx.origin(), Some(Origin::Meeting));
+        h.checked();
+        assert!(h.banner(), "all three samples were black");
+        assert_eq!(h.ui.get_capture_warning_text(), CAPTURE_WARNING);
+        // advisory: the recording is untouched and the status line is the recording's own
+        assert!(h.ui.get_recording() && !h.ctx.is_busy());
+        assert_eq!(h.ctx.origin(), Some(Origin::Meeting));
+        assert_eq!(h.stops.load(SeqCst), 0);
+        assert!(h.ui.get_status().starts_with("Recording "), "{}", h.ui.get_status());
+        // fake clock: it only ever logged its sleeps
+        assert_eq!(p.log(), ["sleep 5000ms", "luma", "sleep 1000ms", "luma", "sleep 1000ms", "luma"]);
+        // the window and the strip as they were when the recording started
+        assert_eq!(lock_v(&p.seen).clone(), vec![(HW, Some(fake::STRIP)); 3]);
+        // worker, never the UI thread
+        let me = std::thread::current().id();
+        let t = lock_v(&p.threads).clone();
+        assert!(!t.is_empty() && t.iter().all(|id| *id != me), "sampled on the UI thread");
+        assert!(t.windows(2).all(|w| w[0] == w[1]), "one worker");
+    }
+
+    #[test]
+    fn two_black_one_bright_sample_does_not_warn() {
+        let _g = test_support::pump_lock();
+        for script in [[Some(0.0), Some(0.0), Some(9.0)], [Some(0.0), Some(9.0), Some(0.0)], [Some(9.0), Some(0.0), Some(0.0)]] {
+            let mut h = H::new();
+            h.probe(&FakeProbe::new(&script));
+            h.record_meeting(Some(HW));
+            h.checked();
+            assert!(!h.banner(), "{script:?}");
+            assert!(h.ui.get_recording());
+        }
+    }
+
+    #[test]
+    fn a_minimised_or_unmeasurable_window_never_warns() {
+        let _g = test_support::pump_lock();
+        for script in [[None, None, None], [Some(0.0), None, Some(0.0)], [None, Some(0.0), Some(0.0)]] {
+            let mut h = H::new();
+            h.probe(&FakeProbe::new(&script));
+            h.record_meeting(Some(HW));
+            h.checked();
+            assert!(!h.banner(), "{script:?}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_window_starts_no_check_at_all() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        let p = FakeProbe::new(&BLACK3);
+        h.probe(&p);
+        h.record_meeting(None);
+        assert!(h.st.sampler.is_none(), "a worker was started without a window to measure");
+        h.checked();
+        assert!(!h.banner() && p.log().is_empty());
+        assert!(h.ui.get_recording());
+    }
+
+    #[test]
+    fn auto_start_checks_the_window_too() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        h.probe(&FakeProbe::new(&BLACK3));
+        h.polls(zoom_at(5, Some(HW)), 2);
+        h.settle();
+        h.checked();
+        assert!(h.banner());
+    }
+
+    #[test]
+    fn a_result_that_outlives_its_recording_is_dropped_even_when_another_meeting_recording_runs() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        let first = FakeProbe::new(&BLACK3);
+        h.probe(&first);
+        h.record_meeting(Some(HW));
+        let first_worker = h.st.sampler.take().expect("first check");
+        // the user stops, then the same meeting is recorded again (origin Meeting once more)
+        stop_from(&h.ui, &h.ctx).unwrap();
+        h.settle();
+        assert!(!h.banner());
+        h.probe(&FakeProbe::new(&[Some(9.0)])); // the second recording's window is fine
+        show_indicator(&h.ui, &h.ctx, MeetingApp::Zoom).unwrap();
+        begin(&h.ui, &h.ctx, &mut h.st, &Meeting { app: MeetingApp::Zoom, pid: 5, hwnd: Some(HW) });
+        h.settle();
+        assert_eq!(h.ctx.origin(), Some(Origin::Meeting));
+        first.release();
+        first_worker.join().unwrap();
+        for _ in 0..3 {
+            test_support::pump();
+        }
+        assert!(!h.banner(), "a stale sample warned about the second recording");
+        h.checked();
+        assert!(!h.banner());
+    }
+
+    #[test]
+    fn a_late_result_never_warns_over_a_recording_that_is_not_a_meeting_one() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        let p = FakeProbe::new(&BLACK3);
+        h.probe(&p);
+        h.fail_start.store(true, SeqCst); // the meeting start is refused after the check was scheduled
+        h.polls(zoom_at(5, Some(HW)), 2);
+        h.record();
+        h.settle();
+        assert!(!h.ui.get_recording());
+        h.fail_start.store(false, SeqCst);
+        start_from(&h.ui, &h.ctx, Origin::User, None, None, None).unwrap();
+        h.settle();
+        assert_eq!(h.ctx.origin(), Some(Origin::User));
+        h.checked();
+        assert!(!h.banner(), "warned about a recording the user started");
+    }
+
+    #[test]
+    fn the_banner_clears_when_the_recording_stops_by_any_route() {
+        let _g = test_support::pump_lock();
+        for route in ["user", "meeting end"] {
+            let mut h = H::new();
+            h.probe(&FakeProbe::new(&BLACK3));
+            h.record_meeting(Some(HW));
+            h.checked();
+            assert!(h.banner());
+            if route == "user" {
+                stop_from(&h.ui, &h.ctx).unwrap();
+                h.settle();
+            } else {
+                h.end();
+            }
+            assert!(!h.banner(), "banner left up after a stop ({route})");
+            assert!(!h.ui.get_recording());
+        }
+    }
+
+    #[test]
+    fn it_warns_at_most_once_per_recording_and_dismiss_sticks() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        let p = FakeProbe::new(&[Some(0.0); 12]);
+        h.probe(&p);
+        h.record_meeting(Some(HW));
+        h.checked();
+        assert!(h.banner());
+        h.ui.set_capture_warning_open(false); // Dismiss
+        h.polls(zoom_at(5, Some(HW)), 10);
+        h.checked();
+        assert!(!h.banner(), "warned again after Dismiss");
+        assert_eq!(p.lumas(), 3, "sampled more than once for one recording");
+    }
+
+    #[test]
+    fn a_user_recording_is_never_sampled() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        let p = FakeProbe::new(&BLACK3);
+        h.probe(&p);
+        start_from(&h.ui, &h.ctx, Origin::User, None, None, None).unwrap();
+        h.settle();
+        h.checked();
+        assert!(h.st.sampler.is_none() && p.log().is_empty() && !h.banner());
+    }
+
+    #[test]
+    fn a_new_recording_starts_with_the_banner_closed() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.ui.set_capture_warning_open(true); // left over from somewhere
+        h.probe(&FakeProbe::new(&[Some(9.0)]));
+        h.record_meeting(Some(HW));
+        assert!(!h.banner());
+        h.checked();
     }
 
     #[derive(Default)]
