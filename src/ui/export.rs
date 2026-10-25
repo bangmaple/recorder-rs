@@ -782,13 +782,16 @@ mod tests {
     #[test]
     fn close_stops_the_export_before_the_recorder_shutdown_and_waits_after_it() {
         // a worker on a real thread that needs 100 ms of clean-up once it sees the cancel flag
-        struct UntilCancelled;
+        struct UntilCancelled(Arc<AtomicBool>);
         impl Steps for UntilCancelled {
             fn export(&self, _: &EditProject, _: Option<&Path>, _: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
                 while !cancel.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                // clean-up lasts until the recorder's shutdown says it may end (no timing margin)
+                while !self.0.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 Err("export cancelled".into())
             }
             fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
@@ -802,23 +805,25 @@ mod tests {
             }
         }
         let (ui, mail) = fresh();
-        start_with(&ui, Arc::new(UntilCancelled), spawn_thread, mail.post());
+        let release: Arc<AtomicBool> = Default::default();
+        start_with(&ui, Arc::new(UntilCancelled(release.clone())), spawn_thread, mail.post());
         let cancel_flag = STATE.with(|s| s.borrow().run.as_ref().map(|r| r.cancel.clone())).unwrap_or_default();
         let working = STATE.with(|s| s.borrow().run.as_ref().map(|r| r.working.clone())).unwrap_or_default();
-        let mut seen = (false, true);
+        let mut seen = (false, false);
         let stopped = shutdown_around_with(
             || {
-                // the recorder's shutdown runs here and takes its time (200 ms)
+                // the recorder's shutdown runs here; the export is still cleaning up until released
                 seen.0 = cancel_flag.load(Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(50));
                 seen.1 = working.load(Ordering::SeqCst);
+                release.store(true, Ordering::SeqCst);
             },
             Duration::from_secs(5),
             Duration::from_millis(5),
         );
         assert!(stopped);
         assert!(seen.0, "the export was not told to stop before the recorder's shutdown began");
-        assert!(!seen.1, "the export's clean-up did not overlap the recorder's shutdown");
+        assert!(seen.1, "the export's clean-up did not overlap the recorder's shutdown");
         assert!(!working.load(Ordering::SeqCst));
         // the wait is bounded when the work never stops
         let (ui, mail) = fresh();
