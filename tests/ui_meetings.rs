@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 slint::slint! {
     import { Palette } from "std-widgets.slint";
-    import { App, Pt } from "../ui/app.slint";
-    export { App, Pt, Palette }
+    import { App, Pt, IndicatorWindow } from "../ui/app.slint";
+    export { App, Pt, Palette, IndicatorWindow }
 }
 
 const MEETINGS: i32 = 6;
@@ -334,5 +334,36 @@ fn prompt_renders_light_dark_and_640x480() {
             assert!(changed > 2000, "{name} {w}x{h}: prompt not drawn");
             shot.save_png(&format!("meeting-prompt-{name}-{w}x{h}"));
         }
+    }
+}
+
+#[test]
+fn indicator_renders_light_dark_with_red_dot_readable_text_and_stop() {
+    use common::ui::luma;
+    for (name, scheme) in [("light", slint::language::ColorScheme::Light), ("dark", slint::language::ColorScheme::Dark)] {
+        install_platform();
+        let ui = IndicatorWindow::new().expect("indicator");
+        ui.show().expect("show");
+        let win = window(400, 40);
+        ui.global::<Palette>().set_color_scheme(scheme);
+        ui.set_text("Recording meeting (Google Meet)".into());
+        ui.set_elapsed("01:02:05".into());
+        let shot = capture(ui.window(), &win, 400, 40);
+        shot.save_png(&format!("meeting-indicator-{name}"));
+        let reddish = |x0: u32, x1: u32| {
+            (x0..x1).flat_map(|x| (0..40).map(move |y| (x, y))).filter(|&(x, y)| {
+                let p = shot.pixel(x, y);
+                p[0] > 150 && p[1] < 90 && p[2] < 90
+            }).count()
+        };
+        assert!(reddish(8, 28) >= 40, "{name}: no red recording dot ({} red px)", reddish(8, 28));
+        assert!(reddish(330, 400) >= 200, "{name}: no red Stop button");
+        let spread = |x0: u32, x1: u32| {
+            let l: Vec<f64> = (x0..x1).flat_map(|x| (8..32).map(move |y| (x, y))).map(|(x, y)| luma(&shot.pixel(x, y))).collect();
+            l.iter().cloned().fold(f64::MIN, f64::max) - l.iter().cloned().fold(f64::MAX, f64::min)
+        };
+        assert!(spread(30, 250) > 60.0, "{name}: title text has no contrast ({})", spread(30, 250));
+        assert!(spread(260, 325) > 40.0, "{name}: elapsed text has no contrast ({})", spread(260, 325));
+        ui.hide().expect("hide");
     }
 }

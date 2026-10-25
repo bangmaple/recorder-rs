@@ -1,0 +1,59 @@
+import { Tokens } from "theme/tokens.slint";
+import { Button, ButtonVariant, ButtonSize } from "components/button.slint";
+
+// Always-visible "meeting is being recorded" strip: its own small window, no frame, on top. The app makes it
+// non-activating and excludes it from capture (src/ui/indicator.rs). Stop is also F12 / REC.
+export component IndicatorWindow inherits Window {
+    in property <string> text;
+    in property <string> elapsed;
+    callback stop();
+
+    title: "Recording";
+    always-on-top: true;
+    no-frame: true;
+    width: 400px;
+    height: 40px;
+    background: Tokens.color-card;
+
+    Rectangle {
+        border-width: 1px;
+        border-color: Tokens.color-border-hairline-strong;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 6px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 8px;
+            Rectangle {
+                width: 10px;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 5px;
+                    background: Tokens.color-destructive-solid;
+                }
+            }
+            Text {
+                text: root.text;
+                vertical-alignment: center;
+                overflow: elide;
+                font-size: Tokens.typography-body-size;
+                font-weight: Tokens.typography-weight-semibold;
+                color: Tokens.color-card-foreground;
+            }
+            Text {
+                text: root.elapsed;
+                vertical-alignment: center;
+                font-size: Tokens.typography-body-size;
+                color: Tokens.color-muted-foreground;
+            }
+            Button {
+                variant: ButtonVariant.danger;
+                size: ButtonSize.sm;
+                text: "Stop";
+                clicked => { root.stop(); }
+            }
+        }
+    }
+}
