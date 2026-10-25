@@ -191,6 +191,23 @@ mod win_tests {
     fn scan_plan_reads_root_without_container_and_nonpackaged_whole() {
         assert_eq!(scan_plan(), [("", true), ("NonPackaged", false)]);
     }
+
+    #[test]
+    fn region_excluding_keeps_the_largest_part_the_strip_does_not_cover() {
+        let strip = r(760, 8, 1160, 48); // 400x40, top-centre of a 1920 screen
+        let max = r(0, 0, 1920, 1040);
+        assert_eq!(region_excluding(max, strip), r(0, 48, 1920, 1040), "maximised window: measure below the strip");
+        assert_eq!(region_excluding(r(100, 100, 900, 700), strip), r(100, 100, 900, 700), "no overlap: untouched");
+        assert_eq!(region_excluding(r(0, 60, 1920, 1040), strip), r(0, 60, 1920, 1040), "touching edges is no overlap");
+        assert_eq!(region_excluding(r(1000, 0, 1920, 100), strip), r(1160, 0, 1920, 100), "strip over the left: right part");
+        assert_eq!(region_excluding(r(0, 0, 900, 100), strip), r(0, 0, 760, 100), "strip over the right: left part");
+        assert_eq!(region_excluding(r(0, 0, 1900, 40), strip), r(0, 0, 760, 40), "wide short bar: larger side wins");
+        assert!(region_excluding(r(800, 10, 1000, 40), strip).is_empty(), "fully covered: nothing to measure");
+        assert!(!region_excluding(max, strip).is_empty());
+        let (o, e) = (region_excluding(max, strip), strip);
+        assert!(visible_part(o, e).is_none(), "the result must not overlap the strip");
+    }
+
 }
 
 #[test]

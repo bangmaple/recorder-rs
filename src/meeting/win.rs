@@ -34,6 +34,30 @@ pub fn visible_part(win: Rect, screen: Rect) -> Option<Rect> {
     (r.right > r.left && r.bottom > r.top).then_some(r)
 }
 
+impl Rect {
+    pub fn is_empty(&self) -> bool {
+        self.right <= self.left || self.bottom <= self.top
+    }
+    fn area(&self) -> i64 {
+        if self.is_empty() { 0 } else { (self.right - self.left) as i64 * (self.bottom - self.top) as i64 }
+    }
+}
+
+/// The largest part of `win` that `strip` does not cover (empty when nothing is left): the recording strip sits
+/// top-centre, where a maximised meeting window is too, and must not be what gets measured.
+pub fn region_excluding(win: Rect, strip: Rect) -> Rect {
+    let Some(o) = visible_part(win, strip) else { return win };
+    [
+        Rect { bottom: o.top, ..win },
+        Rect { top: o.bottom, ..win },
+        Rect { right: o.left, ..win },
+        Rect { left: o.right, ..win },
+    ]
+    .into_iter()
+    .max_by_key(Rect::area)
+    .unwrap_or(win)
+}
+
 pub fn scan_plan() -> [(&'static str, bool); 2] {
     [("", true), ("NonPackaged", false)]
 }
@@ -156,6 +180,11 @@ const W: i32 = 64;
 const H: i32 = 36;
 
 pub fn mean_luma_of_window(hwnd: isize) -> Option<f64> {
+    mean_luma_of_window_excluding(hwnd, None)
+}
+
+/// As `mean_luma_of_window`, measuring only the part of the window `avoid` (screen coordinates) does not cover.
+pub fn mean_luma_of_window_excluding(hwnd: isize, avoid: Option<Rect>) -> Option<f64> {
     unsafe {
         let h = HWND(hwnd as *mut _);
         let mut wr = RECT::default();
@@ -168,7 +197,13 @@ pub fn mean_luma_of_window(hwnd: isize) -> Option<f64> {
         }
         let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
         let screen = Rect { left: x, top: y, right: x + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: y + GetSystemMetrics(SM_CYVIRTUALSCREEN) };
-        let r = visible_part(Rect { left: wr.left, top: wr.top, right: wr.right, bottom: wr.bottom }, screen)?;
+        let mut r = visible_part(Rect { left: wr.left, top: wr.top, right: wr.right, bottom: wr.bottom }, screen)?;
+        if let Some(a) = avoid {
+            r = region_excluding(r, a);
+            if r.is_empty() {
+                return None;
+            }
+        }
         let sdc = GetDC(None);
         if sdc.is_invalid() {
             return None;
