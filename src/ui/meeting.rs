@@ -831,8 +831,9 @@ mod tests {
         auto(&h);
         h.polls(zoom(5), 2);
         h.settle();
+        std::thread::sleep(Duration::from_millis(1100));
         super::super::record::tick(&h.ui, &h.ctx);
-        assert_eq!(fake::last_set().unwrap().1, "00:00:00");
+        assert_eq!(fake::last_set().unwrap().1, "00:00:01");
     }
 
     #[derive(Default)]
