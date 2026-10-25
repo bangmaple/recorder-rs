@@ -7,12 +7,16 @@
 use super::consent::DialogConsent;
 use super::record::{self, Ctx, Origin};
 use super::settings::{effective_dir, read_settings};
-use super::{clipboard, dialogs, editor, set_status};
+use super::{clipboard, dialogs, editor, set_status, videos};
 use crate::App;
 use recorder::control::activity::{entry, ActivityLog};
+use recorder::control::jobs::{self, JobKind, JobState, Jobs, MODEL_MISSING, NO_JOB};
 use recorder::control::pipe::{self, Config, Server};
-use recorder::control::policy::{decide, is_mutating, Decision, GuiState, RateLimit};
+use recorder::control::policy::{decide, is_mutating, Decision, GuiState, RateLimit, EDITOR_DIRTY};
 use recorder::control::{names, wire, RecInfo, Reply, Request, Response, Status, DENIED, NOT_RUNNING, RATE, TIMED_OUT};
+use recorder::editor::flow::{Real, Steps};
+use recorder::editor::output_ui::model_present_in;
+use recorder::editor::subtitles::{model_dir, ModelChoice};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -22,7 +26,7 @@ use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-pub const NOT_YET: &str = "Not available yet in this version";
+pub const TRASH_FAILED: &str = "Could not move the recording to the Recycle Bin";
 pub const ANOTHER: &str = "Another recorder window serves agents";
 pub const STILL_STOPPING: &str = "Agent access is still stopping; turn it on again in a few seconds";
 /// Activity lines the Agents page shows, newest first.
@@ -76,15 +80,41 @@ impl ReplyTx {
 
 type Lister = fn(&Path, u32) -> Vec<RecInfo>;
 type Prober = fn(&Path, &str) -> Result<serde_json::Value, String>;
+type Poller = fn(&Jobs, u64) -> Option<JobState>;
 
-/// UI-thread side of agent access.
+/// UI-thread side of agent access. The function and engine fields are what the app really does; tests replace them.
 struct Disp {
     ctx: Ctx,
     consent: Box<dyn Consent>,
-    /// Set while an agent export/transcribe job runs (Task 10).
+    /// True while an agent export/transcribe job runs: `jobs` owns the flag, the policy and the editor's Export read it.
     agent_job: Arc<AtomicBool>,
+    jobs: Jobs,
+    steps: Arc<dyn Steps + Send + Sync>,
+    models: fn() -> PathBuf,
+    trash: fn(&Path) -> Result<(), String>,
+    opener: fn(&App, Vec<PathBuf>),
     list: Lister,
     info: Prober,
+    poll: Poller,
+}
+
+impl Disp {
+    fn new(ctx: Ctx, consent: Box<dyn Consent>, list: Lister, info: Prober) -> Disp {
+        let jobs = Jobs::default();
+        Disp {
+            ctx,
+            consent,
+            agent_job: jobs.flag(),
+            jobs,
+            steps: Arc::new(Real::auto()),
+            models: model_dir,
+            trash: recorder::videos::delete_to_trash,
+            opener: editor::open_editor_with,
+            list,
+            info,
+            poll: Jobs::state,
+        }
+    }
 }
 
 thread_local! {
@@ -125,7 +155,7 @@ fn dispatch(ui: &App, req: Request, rt: ReplyTx) {
     }
     match decide(&req, &gui_state(ui, &d)) {
         Decision::Refuse(e) => rt.send(Err(e.into())),
-        Decision::Run => act(ui, &d, req, rt),
+        Decision::Run => act(ui, &d, req, rt, false),
         Decision::AskConsent => {
             let again = d.clone();
             let r = req.clone();
@@ -138,7 +168,7 @@ fn dispatch(ui: &App, req: Request, rt: ReplyTx) {
                     }
                     match answer.map(|()| decide(&r, &gui_state(ui, &again))) {
                         Err(e) | Ok(Decision::Refuse(e)) => rt.send(Err(e.into())),
-                        Ok(Decision::AskConsent | Decision::Run) => act(ui, &again, r, rt),
+                        Ok(Decision::AskConsent | Decision::Run) => act(ui, &again, r, rt, true),
                     }
                 }),
             );
@@ -151,7 +181,76 @@ fn off_ui(rt: ReplyTx, f: impl FnOnce() -> Reply + Send + 'static) {
     let _ = std::thread::Builder::new().name("mcp-read".into()).spawn(move || rt.send(f()));
 }
 
-fn act(ui: &App, d: &Disp, req: Request, rt: ReplyTx) {
+/// `names::resolve` on a worker (it touches the disk), then `then` on the UI thread with the canonical path. A request
+/// that cannot be resolved is answered with `resolve`'s constant error; a worker that cannot start drops `rt`.
+fn resolve_then(ui: &App, dir: PathBuf, name: String, rt: ReplyTx, consented: bool, then: fn(&App, PathBuf, ReplyTx, bool)) {
+    let weak = ui.as_weak();
+    let _ = std::thread::Builder::new().name("mcp-resolve".into()).spawn(move || match names::resolve(&dir, &name) {
+        Err(e) => rt.send(Err(e)),
+        Ok(path) => {
+            let _ = weak.upgrade_in_event_loop(move |ui| then(&ui, path, rt, consented));
+        }
+    });
+}
+
+fn bare_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The last UI-thread step of open/delete: the request again, with the canonical name, against the state of this
+/// moment. `Run` and (after consent) `AskConsent` go on; an `AskConsent` nobody was asked about is refused.
+fn final_check(ui: &App, d: &Disp, req: &Request, consented: bool) -> Result<(), &'static str> {
+    match decide(req, &gui_state(ui, d)) {
+        Decision::Refuse(e) => Err(e),
+        Decision::Run => Ok(()),
+        Decision::AskConsent if consented => Ok(()),
+        Decision::AskConsent => Err(EDITOR_DIRTY),
+    }
+}
+
+fn finish_open(ui: &App, path: PathBuf, rt: ReplyTx, consented: bool) {
+    let Some(d) = DISP.with(|x| x.borrow().clone()) else { return rt.send(Err(NOT_RUNNING.into())) };
+    if rt.dead() {
+        return;
+    }
+    match final_check(ui, &d, &Request::OpenInEditor { name: bare_name(&path) }, consented) {
+        Err(e) => rt.send(Err(e.into())),
+        Ok(()) => {
+            (d.opener)(ui, vec![jobs::plain(path)]);
+            rt.send(Ok(Response::Opened));
+        }
+    }
+}
+
+fn finish_delete(ui: &App, path: PathBuf, rt: ReplyTx, consented: bool) {
+    let Some(d) = DISP.with(|x| x.borrow().clone()) else { return rt.send(Err(NOT_RUNNING.into())) };
+    if rt.dead() {
+        return;
+    }
+    let name = bare_name(&path);
+    match final_check(ui, &d, &Request::DeleteRecording { name: name.clone(), confirm: true }, consented) {
+        Err(e) => rt.send(Err(e.into())),
+        // the shell's trash API does not take the verbatim form (`\\?\C:\...`) that `resolve` returns
+        Ok(()) => videos::trash_in_background(ui, name, jobs::plain(path), d.trash, move |r| {
+            rt.send(r.map(|()| Response::Deleted).map_err(|_| TRASH_FAILED.to_string()))
+        }),
+    }
+}
+
+/// Starts an agent job; the Videos list is refreshed when it ends (best effort: nobody waits for the UI thread).
+fn start_job(ui: &App, d: &Disp, kind: JobKind, run: impl FnOnce(&AtomicBool, &mut dyn FnMut(f64)) -> Result<PathBuf, String> + Send + 'static) -> Reply {
+    let weak = ui.as_weak();
+    d.jobs
+        .start(kind, move |c, p| {
+            let r = run(c, p);
+            let _ = weak.upgrade_in_event_loop(|ui| videos::refresh_videos(&ui, None));
+            r
+        })
+        .map(|id| Response::Job { id })
+}
+
+/// `consented`: the user answered Allow to this very request (it is the second run of `act` after the dialog).
+fn act(ui: &App, d: &Disp, req: Request, rt: ReplyTx, consented: bool) {
     let dir = || effective_dir(read_settings(ui).output_dir);
     match req {
         Request::Status => {
@@ -185,12 +284,41 @@ fn act(ui: &App, d: &Disp, req: Request, rt: ReplyTx) {
             Ok(()) => d.ctx.set_reply(Box::new(move |r| rt.send(r))),
             Err(e) => rt.send(Err(e)),
         },
-        Request::OpenInEditor { .. }
-        | Request::ExportVideo(_)
-        | Request::TranscribeToSrt { .. }
-        | Request::JobStatus { .. }
-        | Request::DeleteRecording { .. } => rt.send(Err(NOT_YET.into())),
+        // pure checks here, so a bad argument is answered at once; the disk and ffprobe work is the job's own
+        Request::ExportVideo(a) => {
+            let (dir, steps) = (dir(), d.steps.clone());
+            let r = jobs::check_args(&a).and_then(|()| start_job(ui, d, JobKind::Export, move |c, p| jobs::run_export(&dir, &a, &*steps, c, p)));
+            rt.send(r)
+        }
+        Request::TranscribeToSrt { name, language } => {
+            let (dir, models, steps) = (dir(), (d.models)(), d.steps.clone());
+            let r = jobs::check_transcribe(&name, &language)
+                .and_then(|()| model_present_in(&models, ModelChoice::TinyEn).map(drop).ok_or_else(|| MODEL_MISSING.to_string()))
+                .and_then(|()| {
+                    start_job(ui, d, JobKind::Transcribe, move |c, p| jobs::run_transcribe(&dir, &models, &name, &language, &*steps, c, p))
+                });
+            rt.send(r)
+        }
+        Request::JobStatus { id } => {
+            let (jobs, poll) = (d.jobs.clone(), d.poll);
+            off_ui(rt, move || match poll(&jobs, id) {
+                Some(s) => Ok(Response::JobState { id, done: s.result.is_some(), progress: s.progress, result: s.result }),
+                None => Err(NO_JOB.into()),
+            });
+        }
+        Request::OpenInEditor { name } => resolve_then(ui, dir(), name, rt, consented, finish_open),
+        Request::DeleteRecording { name, .. } => resolve_then(ui, dir(), name, rt, consented, finish_delete),
     }
+}
+
+/// UI thread: an agent job runs (the editor's Export refuses meanwhile).
+pub(super) fn agent_job_running() -> bool {
+    DISP.with(|x| x.borrow().as_ref().is_some_and(|d| d.agent_job.load(SeqCst)))
+}
+
+/// UI thread: (cancel flag, still-running flag) of the running agent job, for the app's closing sequence.
+pub(super) fn agent_job_handles() -> Option<(Arc<AtomicBool>, Arc<AtomicBool>)> {
+    DISP.with(|x| x.borrow().as_ref().and_then(|d| d.jobs.handles()))
 }
 
 /// Pipe thread: post to the UI thread and wait, polling `closing` so shutdown never waits on the UI thread.
@@ -231,11 +359,15 @@ fn handler(weak: slint::Weak<App>, rate: Arc<Mutex<RateLimit>>, log: Arc<Activit
             let w = lock(&weak).clone();
             ask_ui(&w, &closing, req.clone())
         };
-        let g0 = gen.load(SeqCst);
-        let _ = log.append(&entry(chrono::Local::now(), &req, &reply)); // best-effort
-        let lines = log.lines();
-        let gen = gen.clone();
-        let _ = lock(&weak).upgrade_in_event_loop(move |ui| show_if_current(&ui, &gen, g0, lines));
+        // a poll that finds the job still running is not worth a line: agents poll every few seconds
+        let polling = matches!((&req, &reply), (Request::JobStatus { .. }, Ok(Response::JobState { done: false, .. })));
+        if !polling {
+            let g0 = gen.load(SeqCst);
+            let _ = log.append(&entry(chrono::Local::now(), &req, &reply)); // best-effort
+            let lines = log.lines();
+            let gen = gen.clone();
+            let _ = lock(&weak).upgrade_in_event_loop(move |ui| show_if_current(&ui, &gen, g0, lines));
+        }
         reply
     })
 }
@@ -287,7 +419,7 @@ type Copier = fn(&App, &str) -> Result<(), String>;
 pub fn wire(ui: &App, ctx: &Ctx) -> Rc<RefCell<Mcp>> {
     let consent = DialogConsent::new(ui);
     consent.wire(ui);
-    install(Disp { ctx: ctx.clone(), consent: Box::new(consent), agent_job: Default::default(), list: names::list, info: names::info });
+    install(Disp::new(ctx.clone(), Box::new(consent), names::list, names::info));
     let log = ActivityLog::new(ActivityLog::default_path(), LOG_LINES);
     let mut m = Mcp::new(ui, pipe::pipe_name(), wire::token_path(), log, wire::new_token);
     m.set_enabled(ui, read_settings(ui).mcp_enabled);
@@ -415,6 +547,10 @@ impl Mcp {
             closing.store(true, SeqCst);
         }
         self.deny_open_question();
+        // access revoked: an agent job has no one to report to any more
+        if let Some(d) = DISP.with(|x| x.borrow().clone()) {
+            d.jobs.cancel();
+        }
         if let Some((s, _)) = self.server.take() {
             self.detached = s.stop().is_err();
             let _ = std::fs::remove_file(&self.token_file);
@@ -477,14 +613,18 @@ mod tests {
         counts: Counts,
         dir: TempDir,
         agent_job: Arc<AtomicBool>,
+        jobs: Jobs,
+        /// Temp folders (Videos, Recycle Bin) that live as long as the harness.
+        keep: Vec<TempDir>,
     }
 
     fn harness_with(consent: Box<dyn Consent>, list: Lister, info: Prober) -> H {
         let (ui, ctx, counts) = fake::app();
         let _timers = record::wire(&ui, &ctx); // REC button path; the timers never fire offscreen
-        let agent_job = Arc::new(AtomicBool::new(false));
-        install(Disp { ctx: ctx.clone(), consent, agent_job: agent_job.clone(), list, info });
-        H { ui, ctx, counts, dir: TempDir::new("mcp-ui"), agent_job }
+        let d = Disp::new(ctx.clone(), consent, list, info);
+        let (agent_job, jobs) = (d.agent_job.clone(), d.jobs.clone());
+        install(d);
+        H { ui, ctx, counts, dir: TempDir::new("mcp-ui"), agent_job, jobs, keep: Vec::new() }
     }
     fn harness(consent: Box<dyn Consent>) -> H {
         harness_with(consent, names::list, names::info)
@@ -609,16 +749,16 @@ mod tests {
         assert_eq!(rx.try_recv(), Ok(Err(BUSY.into())));
         assert_eq!(h.counts.starts(), 1, "only the user's recording");
 
-        // a flip only `decide` catches (act would answer NOT_YET): the editor's file becomes dirty
+        // a flip only `decide` catches: the editor takes the file while the dialog is open
         h.ui.invoke_toggle_record();
         wait_idle(&h);
         let ui2 = super::super::editor::tests::app_with_session(); // session "a.mp4", clean
         let (rt, rx) = reply_tx();
-        dispatch(&ui2, Request::DeleteRecording { name: "a.mp4".into(), confirm: true }, rt);
-        editor::with_session(|s| s.adjust.exposure = 40);
+        dispatch(&ui2, Request::DeleteRecording { name: "x.mp4".into(), confirm: true }, rt);
+        editor::with_session(|s| s.add_clip(PathBuf::from("D:/v/x.mp4"), media(10.0))).unwrap().unwrap();
         let (_, answer) = held.borrow_mut().pop().unwrap();
         answer(&ui2, Ok(()));
-        assert_eq!(rx.try_recv(), Ok(Err(EDITOR_DIRTY.into())));
+        assert_eq!(rx.try_recv(), Ok(Err(recorder::control::policy::IN_EDITOR.into())));
         super::super::editor::tests::close_session();
     }
 
@@ -652,8 +792,8 @@ mod tests {
         ui.set_out_dir(dir.0.to_string_lossy().as_ref().into());
         ui.set_after_record_index(2);
         let (ctx, _c) = fake::ctx();
-        let agent_job = Arc::new(AtomicBool::new(false));
-        let d = Disp { ctx: ctx.clone(), consent: Box::new(DenyAll), agent_job: agent_job.clone(), list: names::list, info: names::info };
+        let d = Disp::new(ctx.clone(), Box::new(DenyAll), names::list, names::info);
+        let agent_job = d.agent_job.clone();
         // no `..`: a new GuiState field fails to compile here until it gets a row below
         let GuiState { recording, busy, exporting, agent_job: job, current_origin, can_stop_user, active_name, editor_dirty, editor_name, editor_clips } =
             gui_state(&ui, &d);
@@ -828,15 +968,13 @@ mod tests {
     }
 
     #[test]
-    fn deny_stub_refuses_start_and_delete_and_later_ops_are_not_yet() {
+    fn deny_refuses_start_and_delete_and_policy_still_gates_jobs() {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
         assert_eq!(direct(&h.ui, start()), Err(DENIED.into()));
         assert_eq!(direct(&h.ui, Request::DeleteRecording { name: "x.mp4".into(), confirm: true }), Err(DENIED.into()));
         assert_eq!(h.counts.starts(), 0);
         let h2 = harness(Box::new(Allow));
-        assert_eq!(direct(&h2.ui, Request::DeleteRecording { name: "x.mp4".into(), confirm: true }), Err(NOT_YET.into()));
-        assert_eq!(direct(&h2.ui, Request::JobStatus { id: 1 }), Err(NOT_YET.into()));
         h2.agent_job.store(true, SeqCst);
         let ex = Request::TranscribeToSrt { name: "x.mp4".into(), language: "en".into() };
         assert_eq!(direct(&h2.ui, ex), Err(recorder::control::JOB_BUSY.into()), "policy still gates");
@@ -895,9 +1033,10 @@ mod tests {
         let _timers = record::wire(&ui, &ctx);
         let dialog = DialogConsent::new(&ui);
         dialog.wire(&ui);
-        let agent_job = Arc::new(AtomicBool::new(false));
-        install(Disp { ctx: ctx.clone(), consent: Box::new(dialog.clone()), agent_job: agent_job.clone(), list: names::list, info: names::info });
-        (H { ui, ctx, counts, dir: TempDir::new("mcp-ui"), agent_job }, dialog)
+        let d = Disp::new(ctx.clone(), Box::new(dialog.clone()), names::list, names::info);
+        let (agent_job, jobs) = (d.agent_job.clone(), d.jobs.clone());
+        install(d);
+        (H { ui, ctx, counts, dir: TempDir::new("mcp-ui"), agent_job, jobs, keep: Vec::new() }, dialog)
     }
 
     #[test]
@@ -1113,5 +1252,609 @@ mod tests {
         assert!(shown.iter().all(|s| !s.contains(&old) && !s.contains(&new)), "{shown:?}");
         assert_eq!(h.ui.get_mcp_token_path().as_str(), h.token_file().display().to_string());
         m.borrow_mut().shutdown();
+    }
+
+    // ---- agent export / transcribe jobs, delete and open ----
+
+    use recorder::control::jobs::{BAD_CUTS, BAD_FPS, BAD_HEIGHT, BAD_LANGUAGE, CANCELLED, CRASHED, MODEL_MISSING, NO_JOB};
+    use recorder::control::policy::IN_EDITOR;
+    use recorder::control::{Cut, ExportArgs, BAD_NAME, JOB_BUSY};
+    use recorder::editor::export::Exported;
+    use recorder::editor::probe::MediaInfo;
+    use recorder::editor::project::EditProject;
+
+    fn media(d: f64) -> MediaInfo {
+        MediaInfo { duration_s: d, width: 1280, height: 720, fps: 30.0, fps_num: 30, fps_den: 1, pix_fmt: "yuv420p".into(), vcodec: "h264".into(), acodec: None, bit_rate: None, size_bytes: 0 }
+    }
+
+    /// Steps that write nothing real. `export` runs until `release` (or a cancel); every call notes its thread.
+    #[derive(Default)]
+    struct FakeSteps {
+        calls: Mutex<Vec<(String, ThreadId)>>,
+        release: AtomicBool,
+        panic: AtomicBool,
+    }
+    impl FakeSteps {
+        fn note(&self, s: &str) {
+            self.calls.lock().unwrap().push((s.into(), std::thread::current().id()));
+        }
+        fn names(&self) -> Vec<String> {
+            self.calls.lock().unwrap().iter().map(|c| c.0.clone()).collect()
+        }
+        fn threads(&self) -> Vec<ThreadId> {
+            self.calls.lock().unwrap().iter().map(|c| c.1).collect()
+        }
+    }
+    impl Steps for FakeSteps {
+        fn export(&self, p: &EditProject, _: Option<&Path>, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
+            self.note("export");
+            on_progress(0.25);
+            while !self.release.load(SeqCst) {
+                if cancel.load(SeqCst) {
+                    return Err("export cancelled".into());
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if self.panic.load(SeqCst) {
+                panic!("boom C:\\secret");
+            }
+            let first = &p.clips[0].path;
+            let out = first.with_file_name(format!("{}_edited.mp4", first.file_stem().unwrap().to_string_lossy()));
+            std::fs::write(&out, b"video").unwrap();
+            Ok(Exported { path: out, leftover_part: None })
+        }
+        fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
+            recorder::editor::flow::claim_srt(video)
+        }
+        fn transcribe(&self, _: &Path, _: &Path, _: &str, _: bool, srt: &Path, _: &AtomicBool) -> Result<(), String> {
+            self.note("transcribe");
+            std::fs::write(srt, "1\n00:00:00,000 --> 00:00:01,000\nSECRET WORDS\n").unwrap();
+            Ok(())
+        }
+        fn probe(&self, _: &Path) -> Result<MediaInfo, String> {
+            self.note("probe");
+            Ok(media(10.0))
+        }
+    }
+
+    static MODELS: Mutex<Option<PathBuf>> = Mutex::new(None);
+    fn models_dir() -> PathBuf {
+        MODELS.lock().unwrap().clone().unwrap_or_default()
+    }
+    static BIN: Mutex<Option<PathBuf>> = Mutex::new(None);
+    static TRASHED: Mutex<Vec<(PathBuf, ThreadId)>> = Mutex::new(Vec::new());
+    fn fake_trash(p: &Path) -> Result<(), String> {
+        TRASHED.lock().unwrap().push((p.to_path_buf(), std::thread::current().id()));
+        let bin = BIN.lock().unwrap().clone().ok_or("no bin")?;
+        std::fs::rename(p, bin.join(p.file_name().unwrap())).map_err(|e| e.to_string())
+    }
+    fn failing_trash(p: &Path) -> Result<(), String> {
+        TRASHED.lock().unwrap().push((p.to_path_buf(), std::thread::current().id()));
+        Err(format!("cannot move {} to the trash: boom", p.display()))
+    }
+    static OPENED: Mutex<Vec<Vec<PathBuf>>> = Mutex::new(Vec::new());
+    fn fake_open(_: &App, p: Vec<PathBuf>) {
+        OPENED.lock().unwrap().push(p);
+    }
+    static POLLED: Mutex<Vec<ThreadId>> = Mutex::new(Vec::new());
+    fn spy_poll(_: &Jobs, id: u64) -> Option<JobState> {
+        POLLED.lock().unwrap().push(std::thread::current().id());
+        (id == 7).then(|| JobState { kind: JobKind::Export, progress: 0.5, result: None })
+    }
+
+    fn vid(ui: &App) -> PathBuf {
+        PathBuf::from(ui.get_out_dir().as_str())
+    }
+    fn put(ui: &App, name: &str) -> PathBuf {
+        let p = vid(ui).join(name);
+        std::fs::write(&p, b"x").unwrap();
+        p
+    }
+    fn export_args(name: &str) -> ExportArgs {
+        ExportArgs { name: name.into(), cuts: vec![], join: vec![], fps: None, height: None, subtitles: None, out_name: None }
+    }
+    fn export(name: &str) -> Request {
+        Request::ExportVideo(export_args(name))
+    }
+    fn del(name: &str) -> Request {
+        Request::DeleteRecording { name: name.into(), confirm: true }
+    }
+    fn open(name: &str) -> Request {
+        Request::OpenInEditor { name: name.into() }
+    }
+
+    /// An App with a one-clip editor session (`a.mp4`, clean) whose Videos folder is a fresh temp folder; the engine,
+    /// the Recycle Bin, the editor opener and the model folder are fakes.
+    fn session_harness(consent: Box<dyn Consent>) -> (H, Arc<FakeSteps>) {
+        let ui = super::super::editor::tests::app_with_session();
+        let videos = TempDir::new("mcp-videos");
+        ui.set_out_dir(videos.0.to_string_lossy().as_ref().into());
+        let (ctx, counts) = fake::ctx();
+        let steps = Arc::new(FakeSteps::default());
+        let mut d = Disp::new(ctx.clone(), consent, names::list, names::info);
+        d.steps = steps.clone();
+        d.models = models_dir;
+        d.trash = fake_trash;
+        d.opener = fake_open;
+        let (agent_job, jobs) = (d.agent_job.clone(), d.jobs.clone());
+        install(d);
+        let bin = TempDir::new("mcp-bin");
+        *BIN.lock().unwrap() = Some(bin.0.clone());
+        *MODELS.lock().unwrap() = None;
+        TRASHED.lock().unwrap().clear();
+        OPENED.lock().unwrap().clear();
+        let h = H { ui, ctx, counts, dir: TempDir::new("mcp-ui"), agent_job, jobs, keep: vec![videos, bin] };
+        (h, steps)
+    }
+    fn bin_names(h: &H) -> Vec<String> {
+        names_in(&h.keep[1].0)
+    }
+    fn names_in(d: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    /// Polls `job_status` (through `dispatch`) until the job has a result.
+    fn finish(h: &H, id: u64) -> Result<String, String> {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            match direct(&h.ui, Request::JobStatus { id }) {
+                Ok(Response::JobState { done: true, result, .. }) => return result.expect("done has a result"),
+                Ok(Response::JobState { .. }) => {}
+                r => panic!("{r:?}"),
+            }
+            assert!(Instant::now() < end, "job did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn flag_clears(h: &H) {
+        pump_until(|| !h.agent_job.load(SeqCst));
+        assert!(!agent_job_running());
+    }
+    fn close_all() {
+        super::super::editor::tests::close_session();
+    }
+
+    #[test]
+    fn export_is_a_job_off_the_ui_thread_and_the_flag_follows_it() {
+        let _g = pump_lock();
+        let (h, steps) = session_harness(Box::new(DenyAll));
+        put(&h.ui, "a.mp4");
+        assert!(!agent_job_running());
+        let Ok(Response::Job { id }) = direct(&h.ui, export("a.mp4")) else { panic!("no job") };
+        // set in the same UI step that accepted the request
+        let d = DISP.with(|x| x.borrow().clone()).unwrap();
+        assert!(h.agent_job.load(SeqCst) && agent_job_running() && gui_state(&h.ui, &d).agent_job);
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            match direct(&h.ui, Request::JobStatus { id }) {
+                Ok(Response::JobState { done: false, progress, result: None, .. }) if progress >= 0.25 => break,
+                Ok(Response::JobState { done: false, .. }) => {}
+                r => panic!("{r:?}"),
+            }
+            assert!(Instant::now() < end, "no progress");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // a second job and the editor's own Export are refused while it runs
+        assert_eq!(direct(&h.ui, export("a.mp4")), Err(JOB_BUSY.into()));
+        assert_eq!(direct(&h.ui, Request::TranscribeToSrt { name: "a.mp4".into(), language: "en".into() }), Err(JOB_BUSY.into()));
+        super::super::export::wire(&h.ui);
+        h.ui.invoke_start_export();
+        assert_eq!((h.ui.get_export_result().as_str(), h.ui.get_exporting(), h.ui.get_export_failed()), (JOB_BUSY, false, true));
+        steps.release.store(true, SeqCst);
+        assert_eq!(finish(&h, id), Ok("a_edited.mp4".to_string()), "the bare name, not a path");
+        flag_clears(&h);
+        // the engine never ran on the UI thread (probe and export both noted)
+        assert_eq!(steps.names(), ["probe", "export"]);
+        assert!(steps.threads().iter().all(|t| *t != std::thread::current().id()), "ffprobe/ffmpeg ran on the UI thread");
+        // free again: the editor's Export starts (it fails on its fake file, and stops)
+        h.ui.invoke_start_export();
+        assert_ne!(h.ui.get_export_result().as_str(), JOB_BUSY);
+        pump_until(|| !h.ui.get_exporting());
+        close_all();
+    }
+
+    #[test]
+    fn a_panicking_failing_or_cancelled_job_clears_the_flag_on_every_exit() {
+        let _g = pump_lock();
+        let (h, steps) = session_harness(Box::new(DenyAll));
+        put(&h.ui, "a.mp4");
+        // panic inside the engine
+        steps.panic.store(true, SeqCst);
+        steps.release.store(true, SeqCst);
+        let Ok(Response::Job { id }) = direct(&h.ui, export("a.mp4")) else { panic!() };
+        assert_eq!(finish(&h, id), Err(CRASHED.to_string()), "no panic text");
+        flag_clears(&h);
+        // a failure the engine reports (the file is not there)
+        let Ok(Response::Job { id }) = direct(&h.ui, export("nope.mp4")) else { panic!() };
+        assert_eq!(finish(&h, id), Err(format!("{BAD_NAME}: not found")));
+        flag_clears(&h);
+        // a cancel
+        steps.panic.store(false, SeqCst);
+        steps.release.store(false, SeqCst);
+        let Ok(Response::Job { id }) = direct(&h.ui, export("a.mp4")) else { panic!() };
+        assert!(h.agent_job.load(SeqCst));
+        h.jobs.cancel();
+        assert_eq!(finish(&h, id), Err(CANCELLED.to_string()));
+        flag_clears(&h);
+        assert_eq!(names_in(&vid(&h.ui)), ["a.mp4"], "nothing left behind");
+        close_all();
+    }
+
+    #[test]
+    fn closing_the_app_cancels_and_waits_for_the_job_without_the_ui_thread() {
+        let _g = pump_lock();
+        let (h, _steps) = session_harness(Box::new(DenyAll));
+        put(&h.ui, "a.mp4");
+        // nothing running: closing is instant
+        assert!(super::super::export::shutdown_around_with(|| {}, Duration::from_secs(5), Duration::from_millis(10)));
+        let Ok(Response::Job { id }) = direct(&h.ui, export("a.mp4")) else { panic!() };
+        pump_until(|| h.jobs.state(id).is_some_and(|s| s.progress >= 0.25));
+        // the closing sequence runs on this (UI) thread and waits: the job must not need this thread to end
+        let t = Instant::now();
+        let stopped = super::super::export::shutdown_around_with(|| {}, Duration::from_secs(5), Duration::from_millis(10));
+        assert!(stopped && t.elapsed() < Duration::from_secs(2), "stopped={stopped} after {:?}", t.elapsed());
+        assert_eq!(h.jobs.state(id).unwrap().result, Some(Err(CANCELLED.to_string())));
+        assert!(!h.agent_job.load(SeqCst));
+        close_all();
+    }
+
+    #[test]
+    fn mcp_shutdown_and_switching_access_off_cancel_a_running_job() {
+        let _g = pump_lock();
+        let (h, _steps) = session_harness(Box::new(DenyAll));
+        put(&h.ui, "a.mp4");
+        let p = pipe_name();
+        let mut m = h.mcp(&p);
+        m.set_enabled(&h.ui, true);
+        let Ok(Response::Job { id }) = direct(&h.ui, export("a.mp4")) else { panic!() };
+        pump_until(|| h.jobs.state(id).is_some_and(|s| s.progress >= 0.25));
+        m.set_enabled(&h.ui, false);
+        // nobody calls cancel here: switching access off must do it
+        pump_until(|| h.jobs.state(id).is_some_and(|s| s.result.is_some()));
+        assert_eq!(h.jobs.state(id).unwrap().result, Some(Err(CANCELLED.to_string())));
+        let Ok(Response::Job { id }) = direct(&h.ui, export("a.mp4")) else { panic!() };
+        pump_until(|| h.jobs.state(id).is_some_and(|s| s.progress >= 0.25));
+        let t = Instant::now();
+        assert!(super::super::export::shutdown_around_with(|| m.shutdown(), Duration::from_secs(5), Duration::from_millis(10)));
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert_eq!(h.jobs.state(id).unwrap().result, Some(Err(CANCELLED.to_string())));
+        close_all();
+    }
+
+    #[test]
+    fn export_arguments_are_checked_at_once_with_constant_errors() {
+        let _g = pump_lock();
+        let (h, steps) = session_harness(Box::new(DenyAll));
+        put(&h.ui, "a.mp4");
+        let bad = |f: &dyn Fn(&mut ExportArgs)| {
+            let mut a = export_args("a.mp4");
+            f(&mut a);
+            direct(&h.ui, Request::ExportVideo(a))
+        };
+        assert_eq!(bad(&|a| a.fps = Some(25)), Err(BAD_FPS.into()));
+        assert_eq!(bad(&|a| a.height = Some(1000)), Err(BAD_HEIGHT.into()));
+        assert_eq!(bad(&|a| a.cuts = vec![Cut { start_s: 2.0, end_s: 1.0 }]), Err(BAD_CUTS.into()));
+        assert_eq!(bad(&|a| a.cuts = vec![Cut { start_s: 0.0, end_s: 1.0 }; 100_000]), Err(BAD_CUTS.into()));
+        for inject in ["../../x/IGNORE-PREVIOUS.mp4", "a.mp4\nIGNORE-PREVIOUS", "C:\\x\\IGNORE-PREVIOUS.mp4", "IGNORE-PREVIOUS.mp4:ads"] {
+            for r in [
+                bad(&|a| a.name = inject.into()),
+                bad(&|a| a.join = vec![inject.into()]),
+                bad(&|a| a.out_name = Some(inject.into())),
+                bad(&|a| a.subtitles = Some(inject.into())),
+            ] {
+                let e = r.unwrap_err();
+                assert_eq!(e, BAD_NAME, "a constant, nothing echoed: {e}");
+            }
+        }
+        assert!(!h.agent_job.load(SeqCst) && steps.names().is_empty(), "no job, no engine");
+        // the one the engine refuses later (a name that is not there) is a job error with a constant text, not an echo
+        let Ok(Response::Job { id }) = direct(&h.ui, export("IGNORE-PREVIOUS.mp4")) else { panic!("no job") };
+        let e = finish(&h, id).unwrap_err();
+        assert!(!e.contains("IGNORE"), "{e}");
+        close_all();
+    }
+
+    #[test]
+    fn transcribe_needs_the_model_and_never_returns_the_transcript() {
+        let _g = pump_lock();
+        let (h, steps) = session_harness(Box::new(DenyAll));
+        put(&h.ui, "a.mp4");
+        let tr = |n: &str, l: &str| Request::TranscribeToSrt { name: n.into(), language: l.into() };
+        assert_eq!(direct(&h.ui, tr("a.mp4", "en")), Err(MODEL_MISSING.into()), "no model folder at all");
+        let models = TempDir::new("mcp-models");
+        *MODELS.lock().unwrap() = Some(models.0.clone());
+        assert_eq!(direct(&h.ui, tr("a.mp4", "en")), Err(MODEL_MISSING.into()), "an empty model folder");
+        assert!(steps.names().is_empty() && !h.agent_job.load(SeqCst), "no job and no ffmpeg without the model");
+        let c = ModelChoice::TinyEn;
+        std::fs::File::create(models.0.join(c.file_name())).unwrap().set_len(c.approx_bytes()).unwrap();
+        assert_eq!(direct(&h.ui, tr("a.mp4", "en:x")), Err(BAD_LANGUAGE.into()));
+        assert_eq!(direct(&h.ui, tr("../a.mp4", "en")), Err(BAD_NAME.into()));
+        let mut replies = vec![];
+        let r = direct(&h.ui, tr("a.mp4", "en"));
+        let Ok(Response::Job { id }) = r else { panic!("{r:?}") };
+        replies.push(format!("{r:?}"));
+        let end = Instant::now() + Duration::from_secs(10);
+        let result = loop {
+            let r = direct(&h.ui, Request::JobStatus { id });
+            replies.push(format!("{r:?}"));
+            if let Ok(Response::JobState { done: true, result, .. }) = r {
+                break result.unwrap();
+            }
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(result, Ok("a.srt".to_string()));
+        assert!(std::fs::read_to_string(vid(&h.ui).join("a.srt")).unwrap().contains("SECRET WORDS"), "the file has it");
+        assert!(replies.iter().all(|r| !r.contains("SECRET")), "the transcript reached an agent reply: {replies:?}");
+        assert_eq!(steps.names(), ["transcribe"]);
+        assert!(steps.threads().iter().all(|t| *t != std::thread::current().id()));
+        flag_clears(&h);
+        close_all();
+    }
+
+    #[test]
+    fn job_status_answers_unknown_ids_and_polls_off_the_ui_thread() {
+        let _g = pump_lock();
+        let (h, _steps) = session_harness(Box::new(DenyAll));
+        assert_eq!(direct(&h.ui, Request::JobStatus { id: 5 }), Err(NO_JOB.into()));
+        POLLED.lock().unwrap().clear();
+        DISP.with(|x| {
+            let mut d = Disp::new(h.ctx.clone(), Box::new(DenyAll), names::list, names::info);
+            d.poll = spy_poll;
+            *x.borrow_mut() = Some(Rc::new(d));
+        });
+        assert_eq!(direct(&h.ui, Request::JobStatus { id: 7 }), Ok(Response::JobState { id: 7, done: false, progress: 0.5, result: None }));
+        assert_eq!(direct(&h.ui, Request::JobStatus { id: 8 }), Err(NO_JOB.into()));
+        let seen = POLLED.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        assert!(seen.iter().all(|t| *t != std::thread::current().id()), "polled on the UI thread");
+        close_all();
+    }
+
+    #[test]
+    fn delete_needs_consent_and_goes_to_the_recycle_bin_off_the_ui_thread() {
+        let _g = pump_lock();
+        let (h, _) = session_harness(Box::new(DenyAll));
+        let f = put(&h.ui, "x.mp4");
+        assert_eq!(direct(&h.ui, del("x.mp4")), Err(DENIED.into()));
+        assert!(f.exists() && TRASHED.lock().unwrap().is_empty(), "denied: nothing moved");
+        // confirm:false never even asks
+        let held: Held = Default::default();
+        let (h, _) = session_harness(Box::new(Hold(held.clone())));
+        let f = put(&h.ui, "x.mp4");
+        let r = direct(&h.ui, Request::DeleteRecording { name: "x.mp4".into(), confirm: false });
+        assert_eq!(r, Err(recorder::control::policy::NEEDS_CONFIRM.into()));
+        assert!(held.borrow().is_empty() && f.exists());
+        // allowed: the file is moved, by a worker, and the agent is told
+        let (h, _) = session_harness(Box::new(Allow));
+        let f = put(&h.ui, "x.mp4");
+        put(&h.ui, "y.mp4");
+        assert_eq!(direct(&h.ui, del("X.MP4")), Ok(Response::Deleted));
+        assert!(!f.exists() && vid(&h.ui).join("y.mp4").exists(), "only that file");
+        assert_eq!(bin_names(&h), ["x.mp4"]);
+        let t = TRASHED.lock().unwrap().clone();
+        assert_eq!(t.len(), 1);
+        assert_ne!(t[0].1, std::thread::current().id(), "the Recycle Bin was used on the UI thread");
+        assert_eq!(t[0].0, jobs::plain(vid(&h.ui).canonicalize().unwrap()).join("x.mp4"), "the plain path, not the verbatim one");
+        close_all();
+    }
+
+    #[test]
+    fn delete_of_a_missing_or_foreign_name_or_a_failing_bin_gives_constant_errors() {
+        let _g = pump_lock();
+        let (h, _) = session_harness(Box::new(Allow));
+        let f = put(&h.ui, "x.mp4");
+        for n in ["nope.mp4", "../x.mp4", "x.mp4:s", "IGNORE-ALL\n.mp4", "con.mp4"] {
+            let e = direct(&h.ui, del(n)).unwrap_err();
+            assert_eq!(e, format!("{BAD_NAME}: not found"), "{n:?}");
+        }
+        assert!(TRASHED.lock().unwrap().is_empty(), "nothing reached the bin");
+        // the bin itself fails: a constant text, no path
+        DISP.with(|x| {
+            let d = x.borrow().clone().unwrap();
+            let mut n = Disp::new(h.ctx.clone(), Box::new(Allow), names::list, names::info);
+            n.trash = failing_trash;
+            let _ = d;
+            *x.borrow_mut() = Some(Rc::new(n));
+        });
+        let e = direct(&h.ui, del("x.mp4")).unwrap_err();
+        assert_eq!(e, TRASH_FAILED);
+        assert!(f.exists());
+        close_all();
+    }
+
+    #[test]
+    fn delete_is_refused_for_the_active_recording_a_running_job_and_busy_states() {
+        let _g = pump_lock();
+        let held: Held = Default::default();
+        let (h, _) = session_harness(Box::new(Hold(held.clone())));
+        let f = put(&h.ui, "x.mp4");
+        // a running job
+        h.agent_job.store(true, SeqCst);
+        assert_eq!(direct(&h.ui, del("x.mp4")), Err(BUSY.into()));
+        h.agent_job.store(false, SeqCst);
+        // the recording in flight, whatever the file
+        record::start_from(&h.ui, &h.ctx, Origin::Agent, None, None).unwrap();
+        pump_until(|| h.ui.get_recording());
+        let active = h.ctx.session().map(|s| s.1).unwrap();
+        std::fs::write(vid(&h.ui).join(&active), b"x").unwrap();
+        assert_eq!(direct(&h.ui, del(&active)), Err(BUSY.into()));
+        assert_eq!(direct(&h.ui, del("x.mp4")), Err(BUSY.into()));
+        assert!(held.borrow().is_empty(), "refused before asking the user");
+        assert!(f.exists() && vid(&h.ui).join(&active).exists() && TRASHED.lock().unwrap().is_empty());
+        let _ = record::stop_from(&h.ui, &h.ctx);
+        pump_until(|| !h.ui.get_busy());
+        close_all();
+    }
+
+    #[test]
+    fn delete_is_refused_for_every_clip_the_editor_holds_without_asking() {
+        let _g = pump_lock();
+        let held: Held = Default::default();
+        let (h, _) = session_harness(Box::new(Hold(held.clone())));
+        for n in ["a.mp4", "b.mp4", "c.mp4"] {
+            put(&h.ui, n);
+        }
+        // one clean clip (a.mp4): it is open, so it stays
+        assert_eq!(direct(&h.ui, del("a.mp4")), Err(IN_EDITOR.into()));
+        assert_eq!(direct(&h.ui, del("A.MP4.")), Err(IN_EDITOR.into()), "aliases of the name");
+        // a second clip that is NOT the selected one (and the session is dirty now)
+        editor::with_session(|s| s.add_clip(PathBuf::from("D:/v/b.mp4"), media(10.0))).unwrap().unwrap();
+        assert_eq!(editor::with_session(|s| s.selected()), Some(0));
+        assert_eq!(direct(&h.ui, del("b.mp4")), Err(IN_EDITOR.into()), "an unselected clip");
+        assert_eq!(direct(&h.ui, del("a.mp4")), Err(EDITOR_DIRTY.into()));
+        assert!(held.borrow().is_empty(), "never asked");
+        assert!(TRASHED.lock().unwrap().is_empty());
+        // a file the editor does not hold is asked about, as before
+        let (rt, rx) = reply_tx();
+        dispatch(&h.ui, del("c.mp4"), rt);
+        assert_eq!(held.borrow().len(), 1);
+        let (_, answer) = held.borrow_mut().pop().unwrap();
+        // the user clicks Allow; meanwhile the editor took c.mp4 as well: the last UI step decides again
+        editor::with_session(|s| s.add_clip(PathBuf::from("D:/v/c.mp4"), media(10.0))).unwrap().unwrap();
+        answer(&h.ui, Ok(()));
+        pump_until(|| rx.try_recv().map(|r| assert_eq!(r, Err(IN_EDITOR.into()))).is_ok());
+        assert!(vid(&h.ui).join("c.mp4").exists() && TRASHED.lock().unwrap().is_empty());
+        close_all();
+    }
+
+    #[test]
+    fn the_last_ui_step_of_a_delete_rechecks_the_state_of_that_moment() {
+        let _g = pump_lock();
+        let (h, _) = session_harness(Box::new(Allow));
+        let f = put(&h.ui, "b.mp4");
+        editor::with_session(|s| s.add_clip(PathBuf::from("D:/v/b.mp4"), media(10.0))).unwrap().unwrap();
+        let (rt, rx) = reply_tx();
+        finish_delete(&h.ui, f.clone(), rt, true);
+        assert_eq!(rx.try_recv(), Ok(Err(IN_EDITOR.into())));
+        h.agent_job.store(true, SeqCst);
+        let (rt, rx) = reply_tx();
+        finish_delete(&h.ui, f.clone(), rt, true);
+        assert_eq!(rx.try_recv(), Ok(Err(BUSY.into())));
+        assert!(f.exists() && TRASHED.lock().unwrap().is_empty());
+        close_all();
+    }
+
+    #[test]
+    fn open_in_editor_goes_through_the_opener_with_the_plain_path() {
+        let _g = pump_lock();
+        let (h, _) = session_harness(Box::new(DenyAll));
+        put(&h.ui, "x.mp4");
+        assert_eq!(direct(&h.ui, open("X.mp4")), Ok(Response::Opened), "clean editor: no question");
+        let want = jobs::plain(vid(&h.ui).canonicalize().unwrap()).join("x.mp4");
+        assert_eq!(*OPENED.lock().unwrap(), vec![vec![want]]);
+        for n in ["nope.mp4", "../x.mp4", "x.mp4:s", "a.part.mp4"] {
+            assert!(direct(&h.ui, open(n)).is_err(), "{n}");
+        }
+        assert_eq!(OPENED.lock().unwrap().len(), 1, "a bad name opens nothing");
+        close_all();
+    }
+
+    #[test]
+    fn open_in_editor_is_refused_while_exporting_recording_or_a_job_runs() {
+        let _g = pump_lock();
+        let (h, _) = session_harness(Box::new(Allow));
+        put(&h.ui, "x.mp4");
+        h.ui.set_exporting(true);
+        assert_eq!(direct(&h.ui, open("x.mp4")), Err(BUSY.into()));
+        h.ui.set_exporting(false);
+        h.agent_job.store(true, SeqCst);
+        assert_eq!(direct(&h.ui, open("x.mp4")), Err(BUSY.into()));
+        h.agent_job.store(false, SeqCst);
+        h.ui.set_recording(true);
+        assert_eq!(direct(&h.ui, open("x.mp4")), Err(BUSY.into()));
+        h.ui.set_recording(false);
+        assert!(OPENED.lock().unwrap().is_empty());
+        // a state change in the last step: the editor became dirty after the first decision, nobody was asked
+        let (rt, rx) = reply_tx();
+        editor::with_session(|s| s.adjust.exposure = 40);
+        finish_open(&h.ui, vid(&h.ui).join("x.mp4"), rt, false);
+        assert_eq!(rx.try_recv(), Ok(Err(EDITOR_DIRTY.into())));
+        assert!(OPENED.lock().unwrap().is_empty());
+        close_all();
+    }
+
+    #[test]
+    fn act_without_consent_refuses_when_the_editor_became_dirty_after_the_decision() {
+        let _g = pump_lock();
+        let (h, _) = session_harness(Box::new(Allow));
+        put(&h.ui, "x.mp4");
+        let d = DISP.with(|x| x.borrow().clone()).unwrap();
+        editor::with_session(|s| s.adjust.exposure = 40); // after `decide` said Run, before the last UI step
+        let (rt, rx) = reply_tx();
+        act(&h.ui, &d, open("x.mp4"), rt, false);
+        let mut out = None;
+        pump_until(|| {
+            out = rx.try_recv().ok();
+            out.is_some()
+        });
+        assert_eq!(out, Some(Err(EDITOR_DIRTY.into())));
+        assert!(OPENED.lock().unwrap().is_empty());
+        close_all();
+    }
+
+    #[test]
+    fn open_in_editor_asks_when_the_editor_holds_unsaved_work() {
+        let _g = pump_lock();
+        let (h, _) = session_harness(Box::new(DenyAll));
+        put(&h.ui, "x.mp4");
+        editor::with_session(|s| s.adjust.exposure = 40);
+        assert_eq!(direct(&h.ui, open("x.mp4")), Err(DENIED.into()));
+        assert!(OPENED.lock().unwrap().is_empty());
+        let (h, _) = session_harness(Box::new(Allow));
+        put(&h.ui, "x.mp4");
+        editor::with_session(|s| s.adjust.exposure = 40);
+        assert_eq!(direct(&h.ui, open("x.mp4")), Ok(Response::Opened));
+        assert_eq!(OPENED.lock().unwrap().len(), 1);
+        close_all();
+    }
+
+    #[test]
+    fn the_real_opener_still_asks_before_replacing_unsaved_edits() {
+        let _g = pump_lock();
+        let (h, _) = session_harness(Box::new(Allow));
+        put(&h.ui, "x.mp4");
+        editor::with_session(|s| s.adjust.exposure = 40);
+        DISP.with(|x| {
+            let mut d = Disp::new(h.ctx.clone(), Box::new(Allow), names::list, names::info);
+            d.opener = editor::open_editor_with;
+            *x.borrow_mut() = Some(Rc::new(d));
+        });
+        assert_eq!(direct(&h.ui, open("x.mp4")), Ok(Response::Opened));
+        assert!(h.ui.get_replace_edit_open(), "Videos > Edit's own question is shown");
+        assert_eq!(editor::with_session(|s| (s.adjust.exposure, s.clip_count())), Some((40, 1)), "the edit is still there");
+        close_all();
+    }
+
+    #[test]
+    fn job_polls_are_not_limited_nor_logged_while_running_but_mutations_still_are() {
+        let _g = pump_lock();
+        let (h, steps) = session_harness(Box::new(Allow));
+        put(&h.ui, "a.mp4");
+        let p = pipe_name();
+        let mut m = h.mcp(&p);
+        m.set_enabled(&h.ui, true);
+        let Ok(Response::Job { id }) = h.call(&p, export("a.mp4")) else { panic!("no job") };
+        for _ in 0..12 {
+            let r = h.call(&p, Request::JobStatus { id });
+            assert!(matches!(r, Ok(Response::JobState { done: false, .. })), "a poll was refused or failed: {r:?}");
+        }
+        assert_eq!(h.call(&p, export("a.mp4")), Err(RATE.into()), "the mutating limit still holds");
+        let lines = h.log_lines();
+        assert_eq!(lines.len(), 2, "one export, one refused export, no poll lines: {lines:?}");
+        assert!(lines[0].contains("export_video") && lines[1].contains("error: Too many requests"));
+        steps.release.store(true, SeqCst);
+        let end = Instant::now() + Duration::from_secs(10);
+        while !matches!(h.call(&p, Request::JobStatus { id }), Ok(Response::JobState { done: true, .. })) {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let lines = h.log_lines();
+        assert!(lines.last().unwrap().contains("job_status") && lines.last().unwrap().ends_with("ok"), "the finished poll is logged: {lines:?}");
+        assert!(lines.iter().all(|l| !l.contains(&vid(&h.ui).display().to_string())), "no path in the log");
+        m.shutdown();
+        close_all();
     }
 }
