@@ -5,6 +5,7 @@
 //! detection was turned off mid-recording (polling continues until that recording is over), so it is never stranded.
 //! A recording the user started (REC/F12) or an agent started is never stopped here.
 
+use super::indicator;
 use super::record::{start_from, stop_from, Ctx, Origin};
 use super::set_status;
 use super::settings::read_settings;
@@ -132,11 +133,45 @@ fn step(ui: &App, ctx: &Ctx, st: &mut State, seen: Option<Meeting>, now: Instant
     match decide_action(&read_settings(ui), app, gui(ui, ctx)) {
         Action::Ignore => st.pending = None,
         Action::Wait => {}
-        // Task 8: AutoStart starts with the indicator; until then it asks like Prompt (never silent)
-        Action::Prompt | Action::AutoStart => {
+        Action::Prompt => {
             st.pending = None;
             open_prompt(ui, st, app);
         }
+        // never silent: the strip is up before capture starts; without it the user is asked instead
+        Action::AutoStart => {
+            st.pending = None;
+            let Some(pid) = st.tracker.active().map(|m| m.pid) else { return };
+            match show_indicator(ui, ctx, app) {
+                Ok(()) => begin(ui, ctx, pid),
+                Err(e) => {
+                    set_status(ui, e);
+                    open_prompt(ui, st, app);
+                }
+            }
+        }
+    }
+}
+
+/// The strip for a meeting recording; its Stop button is the same `stop_from` as REC.
+fn show_indicator(ui: &App, ctx: &Ctx, app: MeetingApp) -> Result<(), String> {
+    let (weak, ctx) = (ui.as_weak(), ctx.clone());
+    indicator::show(
+        app,
+        Box::new(move || {
+            if let Some(ui) = weak.upgrade() {
+                let _ = stop_from(&ui, &ctx);
+            }
+        }),
+    )
+}
+
+/// Starts the meeting recording (the strip is already up); a refused start takes the strip down again.
+fn begin(ui: &App, ctx: &Ctx, pid: u32) {
+    // app-only replaces system sound with the meeting app's; the mic stays so the user's own voice is recorded
+    let (audio, pid) = if read_settings(ui).meeting_app_audio_only { (Some(AudioSource::Both), Some(pid)) } else { (None, None) };
+    if let Err(e) = start_from(ui, ctx, Origin::Meeting, audio, None, pid) {
+        indicator::hide();
+        set_status(ui, e);
     }
 }
 
@@ -145,10 +180,9 @@ fn record(ui: &App, ctx: &Ctx, st: &mut State) {
     let Some(app) = st.prompt else { return };
     close_prompt(ui, st);
     let Some(m) = st.tracker.active().filter(|m| m.app == app).cloned() else { return };
-    // app-only replaces system sound with the meeting app's; the mic stays so the user's own voice is recorded
-    let (audio, pid) = if read_settings(ui).meeting_app_audio_only { (Some(AudioSource::Both), Some(m.pid)) } else { (None, None) };
-    if let Err(e) = start_from(ui, ctx, Origin::Meeting, audio, None, pid) {
-        set_status(ui, e);
+    match show_indicator(ui, ctx, app) {
+        Ok(()) => begin(ui, ctx, m.pid),
+        Err(e) => set_status(ui, e),
     }
 }
 
@@ -235,7 +269,7 @@ mod tests {
     use recorder::meeting::{MicUser, Proc, Win};
     use recorder::settings::Settings;
     use std::cell::Cell;
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
     thread_local! {
         pub(super) static FLASHES: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -246,14 +280,14 @@ mod tests {
         Ok(true)
     }
 
-    struct Fake(Arc<AtomicUsize>);
+    struct Fake(Arc<AtomicUsize>, Arc<AtomicBool>);
     impl Recorder for Fake {
         fn stop(self: Box<Self>) -> Result<(), String> {
             self.0.fetch_add(1, SeqCst);
             Ok(())
         }
         fn alive(&self) -> bool {
-            true
+            !self.1.load(SeqCst)
         }
         fn info(&self) -> String {
             "fake".into()
@@ -271,6 +305,9 @@ mod tests {
         n: u64,
         starts: Starts,
         stops: Arc<AtomicUsize>,
+        /// the running fake capture reports dead; the next start fails
+        dead: Arc<AtomicBool>,
+        fail_start: Arc<AtomicBool>,
         _dir: TempDir,
     }
 
@@ -284,15 +321,20 @@ mod tests {
             ui.set_meeting_detect(true);
             settings::set_notice_seen(true);
             let (starts, stops): (Starts, Arc<AtomicUsize>) = Default::default();
-            let (s2, st2) = (starts.clone(), stops.clone());
+            let (dead, fail_start): (Arc<AtomicBool>, Arc<AtomicBool>) = Default::default();
+            let (s2, st2, d2, f2) = (starts.clone(), stops.clone(), dead.clone(), fail_start.clone());
+            indicator::fake::install();
             let ctx = Ctx::with_engine(
                 Arc::new(move |s: &Settings, _: &std::path::Path| {
                     lock_v(&s2).push((s.audio, s.loopback_pid));
-                    Ok(Box::new(Fake(st2.clone())) as Box<dyn Recorder>)
+                    if f2.load(SeqCst) {
+                        return Err("fake start failed".into());
+                    }
+                    Ok(Box::new(Fake(st2.clone(), d2.clone())) as Box<dyn Recorder>)
                 }),
                 count_persist,
             );
-            H { ui, ctx, st: State::default(), t0: Instant::now(), n: 0, starts, stops, _dir: dir }
+            H { ui, ctx, st: State::default(), t0: Instant::now(), n: 0, starts, stops, dead, fail_start, _dir: dir }
         }
         /// One poll 2 s after the previous one.
         fn poll(&mut self, seen: Option<Meeting>) {
@@ -422,7 +464,8 @@ mod tests {
     fn never_writes_the_setting_and_does_not_prompt_again() {
         let _g = test_support::pump_lock();
         let mut h = H::new();
-        h.ui.set_meeting_zoom_index(1); // Start automatically (prompts until Task 8)
+        h.ui.set_meeting_zoom_index(1); // Start automatically; the strip cannot open, so it asks
+        indicator::fake::fail_to_open(true);
         h.polls(zoom(5), 2);
         assert!(h.open());
         let before = PERSISTS.with(Cell::get);
@@ -560,6 +603,236 @@ mod tests {
         h.polls(zoom(5), 2);
         h.polls(None, 7); // closed by Ended
         assert_eq!(FLASHES.with(|f| f.borrow().clone()), [true, false, true, false]);
+    }
+
+    use super::indicator::fake;
+
+    fn auto(h: &H) {
+        h.ui.set_meeting_zoom_index(1);
+    }
+
+    #[test]
+    fn auto_app_starts_without_prompt_and_shows_indicator_before_capture() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        h.poll(zoom(5));
+        assert!(fake::log().is_empty());
+        h.poll(zoom(5));
+        assert!(!h.open(), "auto-start must not ask");
+        assert_eq!(fake::log(), ["open Zoom"], "the strip is up as the start is requested");
+        assert!(!h.ui.get_recording(), "capture has not landed yet");
+        h.settle();
+        assert_eq!(h.ctx.origin(), Some(Origin::Meeting));
+        assert_eq!(h.starts(), vec![(AudioSource::Both, Some(5))]);
+        assert!(indicator::is_shown());
+        assert_eq!(fake::last_set().unwrap().0, "Recording meeting (Zoom)");
+    }
+
+    #[test]
+    fn auto_start_uses_the_saved_audio_when_not_app_only() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        h.ui.set_meeting_audio_only(false);
+        h.ui.set_audio_index(2); // Mic
+        h.polls(zoom(8), 2);
+        h.settle();
+        assert_eq!(h.starts(), vec![(AudioSource::Mic, None)]);
+    }
+
+    #[test]
+    fn prompted_record_also_shows_the_indicator() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.polls(zoom(5), 2);
+        assert!(fake::log().is_empty(), "the prompt alone shows no strip");
+        h.record();
+        h.settle();
+        assert_eq!(fake::log(), ["open Zoom"]);
+        assert!(indicator::is_shown());
+    }
+
+    #[test]
+    fn indicator_hidden_when_the_user_stops() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        h.polls(zoom(5), 2);
+        h.settle();
+        stop_from(&h.ui, &h.ctx).unwrap(); // what REC and F12 call
+        h.settle();
+        assert!(!indicator::is_shown());
+        assert_eq!(fake::log(), ["open Zoom", "hide"]);
+    }
+
+    #[test]
+    fn indicator_hidden_when_the_meeting_ends() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        h.polls(zoom(5), 2);
+        h.settle();
+        h.polls(zoom(5), 3);
+        assert!(indicator::is_shown());
+        h.end();
+        assert_eq!(h.stops.load(SeqCst), 1);
+        assert_eq!(fake::log(), ["open Zoom", "hide"]);
+    }
+
+    #[test]
+    fn indicator_hidden_when_the_capture_dies() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        h.polls(zoom(5), 2);
+        h.settle();
+        h.dead.store(true, SeqCst);
+        super::super::record::tick(&h.ui, &h.ctx);
+        h.settle();
+        assert!(!h.ui.get_recording());
+        assert!(!indicator::is_shown(), "strip left up after the capture died");
+    }
+
+    #[test]
+    fn indicator_hidden_when_the_start_fails() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        h.fail_start.store(true, SeqCst);
+        h.polls(zoom(5), 2);
+        h.settle();
+        assert!(!h.ui.get_recording());
+        assert!(!indicator::is_shown(), "strip left up after a failed start");
+        assert_eq!(fake::log(), ["open Zoom", "hide"]);
+        assert!(h.ui.get_status().contains("fake start failed"));
+    }
+
+    #[test]
+    fn indicator_hidden_on_shutdown() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        h.polls(zoom(5), 2);
+        h.settle();
+        h.ctx.shutdown();
+        assert!(!indicator::is_shown());
+        assert_eq!(h.stops.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn stop_button_on_the_indicator_stops_the_recording() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        h.polls(zoom(5), 2);
+        h.settle();
+        fake::press_stop();
+        h.settle();
+        assert_eq!(h.stops.load(SeqCst), 1);
+        assert!(!h.ui.get_recording());
+        assert!(!indicator::is_shown());
+    }
+
+    #[test]
+    fn indicator_that_cannot_be_created_falls_back_to_the_prompt() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        fake::fail_to_open(true);
+        h.polls(zoom(5), 2);
+        h.settle();
+        assert!(h.open(), "auto-start without a strip must ask instead");
+        assert!(h.starts().is_empty(), "recorded without an indicator");
+        assert!(h.ui.get_status().contains("recording indicator"));
+        h.record(); // Record with a broken strip: still no recording
+        h.settle();
+        assert!(h.starts().is_empty());
+        assert!(!indicator::is_shown());
+    }
+
+    #[test]
+    fn a_meeting_start_without_a_strip_is_refused() {
+        let _g = test_support::pump_lock();
+        let h = H::new();
+        assert!(start_from(&h.ui, &h.ctx, Origin::Meeting, None, None, None).is_err());
+        h.settle();
+        assert!(h.starts().is_empty());
+        assert!(!h.ctx.is_busy());
+    }
+
+    #[test]
+    fn never_wins_over_auto_and_the_unseen_notice_blocks_auto() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.ui.set_meeting_zoom_index(2); // Never
+        h.polls(zoom(5), 4);
+        assert!(!h.open() && fake::log().is_empty() && h.starts().is_empty());
+        h.end();
+        auto(&h);
+        settings::set_notice_seen(false);
+        h.polls(zoom(5), 4);
+        assert!(!h.open() && fake::log().is_empty() && h.starts().is_empty(), "auto-start before the notice was seen");
+    }
+
+    #[test]
+    fn auto_start_waits_while_busy_exporting_or_recording_then_starts() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        h.ui.set_exporting(true);
+        h.polls(zoom(5), 4);
+        assert!(fake::log().is_empty() && h.starts().is_empty() && !h.open());
+        h.ui.set_exporting(false);
+        h.ui.set_recording(true); // the user's own recording
+        h.poll(zoom(5));
+        assert!(fake::log().is_empty() && h.starts().is_empty());
+        h.ui.set_recording(false);
+        h.poll(zoom(5));
+        h.settle();
+        assert_eq!(fake::log(), ["open Zoom"]);
+        assert_eq!(h.starts().len(), 1);
+    }
+
+    #[test]
+    fn detection_off_mid_recording_keeps_the_indicator_until_the_meeting_ends() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        h.polls(zoom(5), 2);
+        h.settle();
+        h.ui.set_meeting_detect(false);
+        h.polls(zoom(5), 3);
+        assert!(indicator::is_shown());
+        h.end();
+        assert!(!indicator::is_shown());
+        assert_eq!(h.stops.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn two_meetings_in_a_row_each_get_a_strip() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        for _ in 0..2 {
+            h.polls(zoom(5), 2);
+            h.settle();
+            h.end();
+        }
+        assert_eq!(fake::log(), ["open Zoom", "hide", "open Zoom", "hide"]);
+        assert_eq!(h.starts().len(), 2);
+        assert_eq!(h.stops.load(SeqCst), 2);
+    }
+
+    #[test]
+    fn the_strip_keeps_time_while_recording() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        h.polls(zoom(5), 2);
+        h.settle();
+        super::super::record::tick(&h.ui, &h.ctx);
+        assert_eq!(fake::last_set().unwrap().1, "00:00:00");
     }
 
     #[derive(Default)]

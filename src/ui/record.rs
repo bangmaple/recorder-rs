@@ -1,6 +1,7 @@
 //! Record page glue: start/stop (REC button, F12 poll), the elapsed/size tick, and the shutdown wait.
 
 use super::settings::{effective_dir, persist_settings, read_settings};
+use super::indicator;
 use super::set_status;
 use super::videos::{refresh_videos, set_active, shell_off_ui, shell_open_worker};
 use crate::App;
@@ -110,6 +111,7 @@ impl Ctx {
         while self.working.load(SeqCst) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
         }
+        indicator::hide();
         let rec = lock(&self.rec).take();
         if let Some(rec) = rec {
             let _ = rec.stop();
@@ -137,6 +139,9 @@ pub fn start_from(
     max_seconds: Option<u32>,
     loopback_pid: Option<u32>,
 ) -> Result<(), String> {
+    if origin == Origin::Meeting && !indicator::is_shown() {
+        return Err("A meeting recording needs its indicator".into());
+    }
     if c.busy.swap(true, SeqCst) {
         return Err(BUSY.into());
     }
@@ -212,6 +217,9 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>,
                 c.answer(Ok(Response::Started { name }));
             }
             Err(e) => {
+                if origin == Origin::Meeting {
+                    indicator::hide();
+                }
                 set_status(&ui, e.clone());
                 c.answer(Err(e));
             }
@@ -231,6 +239,7 @@ fn stop_status(res: &Result<(), String>, path: &std::path::Path, file_len: Optio
 
 fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
     let _ = weak.upgrade_in_event_loop(move |ui| {
+        indicator::hide();
         c.busy.store(false, SeqCst);
         ui.set_busy(false);
         ui.set_recording(false);
@@ -286,7 +295,7 @@ fn route_after_record(
     }
 }
 
-fn tick(ui: &App, c: &Ctx) {
+pub(super) fn tick(ui: &App, c: &Ctx) {
     // Capture died by itself (ffmpeg exited, native worker ended): take the normal stop path so the reason is shown.
     if lock(&c.rec).as_ref().is_some_and(|r| !r.alive()) {
         toggle(ui, c);
@@ -300,6 +309,7 @@ fn tick(ui: &App, c: &Ctx) {
     if let Some((start, path)) = lock(&c.session).as_ref() {
         let s = start.elapsed().as_secs();
         ui.set_elapsed(format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60).into());
+        indicator::tick(s);
         let mb = std::fs::metadata(path).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0);
         ui.set_file_size(format!("{mb:.1}").into());
     }

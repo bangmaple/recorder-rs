@@ -4,6 +4,7 @@ mod dialogs;
 pub mod editor;
 mod errlog;
 pub mod export;
+pub mod indicator;
 pub mod mcp;
 pub mod meeting;
 mod output;
