@@ -533,3 +533,15 @@ fn agents_page_renders_light_and_dark_at_both_sizes() {
         }
     }
 }
+
+#[test]
+fn armed_allow_click_allows_once() {
+    let f = Fixture::new(AGENTS);
+    let c = counts(&f.ui);
+    f.open_consent("t", "d", "");
+    f.ui.set_consent_armed(true);
+    f.shot();
+    let p = f.ui.get_consent_allow_at();
+    click(&f.win, p.x, p.y);
+    assert_eq!(*c.answers.borrow(), vec![true]);
+}

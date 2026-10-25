@@ -224,6 +224,29 @@ mod tests {
         assert!(s.mcp_enabled && !s.mcp_can_stop_user_recordings);
     }
 
+    // an autosave after any other change writes the Agents switches as they are, and a switch change alone is saved
+    #[test]
+    fn autosave_keeps_the_agent_keys_through_other_changes() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        let dir = std::env::temp_dir().join(format!("rec-autosave-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut saved = Settings::default();
+        ui.set_mcp_enabled(true);
+        ui.set_mcp_can_stop_user(true);
+        assert_eq!(read_settings(&ui).save_if_changed(&path, &mut saved), Ok(true), "a switch change alone is saved");
+        ui.set_engine_index(1);
+        assert_eq!(read_settings(&ui).save_if_changed(&path, &mut saved), Ok(true));
+        let (back, report) = Settings::load_with_report(&path);
+        assert_eq!((back.mcp_enabled, back.mcp_can_stop_user_recordings, back.engine, report), (true, true, Engine::Native, None));
+        ui.set_mcp_enabled(false);
+        assert_eq!(read_settings(&ui).save_if_changed(&path, &mut saved), Ok(true));
+        let (back, _) = Settings::load_with_report(&path);
+        assert_eq!((back.mcp_enabled, back.mcp_can_stop_user_recordings), (false, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn offscreen_window_has_no_owner_handle() {
         super::super::test_support::install_platform();
