@@ -339,10 +339,29 @@ pub(in crate::ui) mod fake {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    static N: AtomicUsize = AtomicUsize::new(0);
+
+    /// A unique temp folder, removed on drop.
+    pub struct TempDir(pub PathBuf);
+    impl TempDir {
+        pub fn new(tag: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("rec-{tag}-{}-{}", std::process::id(), N.fetch_add(1, SeqCst)));
+            std::fs::create_dir_all(&d).unwrap();
+            TempDir(d)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Start/stop counters; the last clone also removes the App's recording folder.
     #[derive(Clone, Default)]
     pub struct Counts {
         starts: Arc<AtomicUsize>,
         stops: Arc<AtomicUsize>,
+        dir: Option<Arc<TempDir>>,
     }
     impl Counts {
         pub fn starts(&self) -> usize {
@@ -386,10 +405,11 @@ pub(in crate::ui) mod fake {
     pub fn app() -> (App, Ctx, Counts) {
         super::super::test_support::install_platform();
         let ui = App::new().expect("app");
-        let dir = std::env::temp_dir().join(format!("rec-fake-{}", std::process::id()));
-        ui.set_out_dir(dir.to_string_lossy().as_ref().into());
+        let dir = TempDir::new("fake");
+        ui.set_out_dir(dir.0.to_string_lossy().as_ref().into());
         ui.set_after_record_index(2); // Nothing
-        let (ctx, c) = ctx();
+        let (ctx, mut c) = ctx();
+        c.dir = Some(Arc::new(dir));
         (ui, ctx, c)
     }
 

@@ -321,7 +321,7 @@ impl Mcp {
 
 #[cfg(test)]
 mod tests {
-    use super::super::record::fake::{self, pump_until, Counts};
+    use super::super::record::fake::{self, pump_until, Counts, TempDir};
     use super::super::settings::set_saved_mcp_keys;
     use super::super::test_support::pump_lock;
     use super::*;
@@ -332,11 +332,6 @@ mod tests {
 
     static N: AtomicUsize = AtomicUsize::new(0);
 
-    fn temp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("mcp-ui-{tag}-{}-{}", std::process::id(), N.fetch_add(1, SeqCst)));
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
     fn pipe_name() -> String {
         format!(r"\\.\pipe\recorder-rs-test-ui-mcp-{}-{}", std::process::id(), N.fetch_add(1, SeqCst))
     }
@@ -359,13 +354,8 @@ mod tests {
         ui: App,
         ctx: Ctx,
         counts: Counts,
-        dir: PathBuf,
+        dir: TempDir,
         agent_job: Arc<AtomicBool>,
-    }
-    impl Drop for H {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
     }
 
     fn harness_with(consent: Box<dyn Consent>, list: Lister, info: Prober) -> H {
@@ -374,7 +364,7 @@ mod tests {
         set_saved_mcp_keys(false, false);
         let agent_job = Arc::new(AtomicBool::new(false));
         install(Disp { ctx: ctx.clone(), consent, agent_job: agent_job.clone(), list, info });
-        H { ui, ctx, counts, dir: temp("h"), agent_job }
+        H { ui, ctx, counts, dir: TempDir::new("mcp-ui"), agent_job }
     }
     fn harness(consent: Box<dyn Consent>) -> H {
         harness_with(consent, names::list, names::info)
@@ -385,13 +375,13 @@ mod tests {
             self.mcp_with(pipe, wire::new_token)
         }
         fn mcp_with(&self, pipe: &str, tok: fn() -> Result<String, String>) -> Mcp {
-            Mcp::new(&self.ui, Ok(pipe.into()), self.token_file(), ActivityLog::new(self.dir.join("act.log"), 500), tok)
+            Mcp::new(&self.ui, Ok(pipe.into()), self.token_file(), ActivityLog::new(self.dir.0.join("act.log"), 500), tok)
         }
         fn token_file(&self) -> PathBuf {
-            self.dir.join("mcp.token")
+            self.dir.0.join("mcp.token")
         }
         fn log_lines(&self) -> Vec<String> {
-            ActivityLog::new(self.dir.join("act.log"), 500).lines()
+            ActivityLog::new(self.dir.0.join("act.log"), 500).lines()
         }
         /// A real client call on another thread while this (UI) thread pumps.
         fn call(&self, pipe: &str, req: Request) -> Reply {
@@ -538,7 +528,8 @@ mod tests {
     fn gui_state_reads_every_live_flag() {
         let _g = pump_lock();
         let ui = super::super::editor::tests::app_with_session();
-        ui.set_out_dir(temp("r4").to_string_lossy().as_ref().into());
+        let dir = TempDir::new("mcp-r4");
+        ui.set_out_dir(dir.0.to_string_lossy().as_ref().into());
         ui.set_after_record_index(2);
         let (ctx, _c) = fake::ctx();
         set_saved_mcp_keys(false, false);
@@ -699,6 +690,22 @@ mod tests {
         answer(&h.ui, Ok(()));
         assert_eq!(h.counts.starts(), 0);
         assert!(!h.ui.get_busy());
+    }
+
+    // The handler stopped waiting before the UI ran the request: a Run decision must not act.
+    #[test]
+    fn request_reaching_the_ui_after_the_client_left_does_nothing() {
+        let _g = pump_lock();
+        let h = harness(Box::new(Allow));
+        assert!(matches!(direct(&h.ui, start()), Ok(Response::Started { .. })));
+        let (rt, _rx) = reply_tx();
+        rt.gone.store(true, SeqCst);
+        dispatch(&h.ui, Request::StopRecording, rt);
+        super::super::test_support::pump();
+        assert!(h.ui.get_recording() && !h.ui.get_busy());
+        assert_eq!(h.counts.stops(), 0);
+        h.ui.invoke_toggle_record();
+        wait_idle(&h);
     }
 
     #[test]
