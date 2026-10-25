@@ -20,6 +20,7 @@ import { ClipRow } from "components/clip-strip.slint";
 import { Adj } from "pages/editor-adjust.slint";
 import { VideosPage, VideoRow } from "pages/videos.slint";
 import { ConfirmDialog } from "components/confirm-dialog.slint";
+import { MeetingPrompt } from "components/meeting-prompt.slint";
 
 export { Pt, VideoRow, ClipRow, TimelineSeg, Adj }
 
@@ -47,6 +48,13 @@ export component App inherits Window {
     in-out property <bool> meeting-audio-only: true;
     in property <bool> meeting-notice-open;
     callback meeting-notice-ok();
+    // "Meeting detected" prompt, set from Rust only; non-modal
+    in property <bool> meeting-prompt-open;
+    in property <string> meeting-prompt-text;
+    in property <string> meeting-never-text;
+    callback meeting-record();
+    callback meeting-not-now();
+    callback meeting-never();
     in property <bool> recording;
     in property <bool> busy;
     in property <string> elapsed: "00:00:00";
@@ -234,6 +242,10 @@ export component App inherits Window {
     out property <length> meeting-scroll-y: meetings-page.scroll-y;
     out property <Pt> meeting-notice-ok-at: meeting-notice.confirm-at;
     out property <bool> meeting-notice-focused: meeting-notice.confirm-focused;
+    out property <Pt> meeting-record-at: meeting-prompt.record-at;
+    out property <Pt> meeting-not-now-at: meeting-prompt.not-now-at;
+    out property <Pt> meeting-never-at: meeting-prompt.never-at;
+    out property <int> meeting-prompt-focused: meeting-prompt.focused;
     out property <string> empty-text: videos-page.empty-text;
     out property <Pt> vid-play-at: videos-page.play-at;
     out property <Pt> vid-edit-at: videos-page.edit-at;
@@ -632,6 +644,18 @@ export component App inherits Window {
     }
 
     tip := NotYetTip { }
+
+    // non-modal, under the modal dialogs
+    meeting-prompt := MeetingPrompt {
+        width: parent.width;
+        height: parent.height;
+        open: root.meeting-prompt-open;
+        text: root.meeting-prompt-text;
+        never-text: root.meeting-never-text;
+        record => { root.meeting-record(); }
+        not-now => { root.meeting-not-now(); }
+        never => { root.meeting-never(); }
+    }
 
     // modal: last, so it covers the page and the hint bubble
     confirm := ConfirmDialog {

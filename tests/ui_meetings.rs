@@ -1,6 +1,6 @@
 //! Offscreen tests of the Meetings settings page and its first-run notice in the real `ui/app.slint`.
 mod common;
-use common::ui::{capture, click, install_platform, key, window, Shot};
+use common::ui::{capture, click, draw_now, install_platform, key, window, Shot};
 use slint::platform::Key;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -196,6 +196,89 @@ fn renders_light_dark_and_640x480() {
             shot.save_png(&format!("page-meetings-{name}-{w}x{h}"));
             f.ui.set_meeting_notice_open(true);
             f.shot().save_png(&format!("page-meetings-notice-{name}-{w}x{h}"));
+        }
+    }
+}
+
+fn prompt_counts(ui: &App) -> Rc<Cell<[u32; 3]>> {
+    let n = Rc::new(Cell::new([0; 3]));
+    let bump = |i: usize| {
+        let n = n.clone();
+        move || {
+            let mut v = n.get();
+            v[i] += 1;
+            n.set(v);
+        }
+    };
+    ui.on_meeting_record(bump(0));
+    ui.on_meeting_not_now(bump(1));
+    ui.on_meeting_never(bump(2));
+    n
+}
+
+fn open_prompt(f: &Fixture) {
+    f.ui.set_meeting_prompt_text("Meeting detected (Zoom) — Record?".into());
+    f.ui.set_meeting_never_text("Never for Zoom".into());
+    f.ui.set_meeting_prompt_open(true);
+}
+
+#[test]
+fn prompt_keyboard_starts_on_not_now_and_ignores_early_enter() {
+    let f = Fixture::new();
+    let n = prompt_counts(&f.ui);
+    f.shot();
+    open_prompt(&f);
+    draw_now(&f.win, f.size.0, f.size.1);
+    assert_eq!(f.ui.get_meeting_prompt_focused(), 1, "focus must start on Not now");
+    key(&f.win, "\n");
+    key(&f.win, " ");
+    assert_eq!(n.get(), [0, 0, 0], "Enter/Space within 500 ms of appearing must do nothing");
+    f.shot(); // the fake clock moves past 500 ms
+    key(&f.win, "\n");
+    assert_eq!(n.get(), [0, 1, 0]);
+    key(&f.win, Key::Escape);
+    assert_eq!(n.get(), [0, 2, 0], "Escape = Not now");
+    key(&f.win, Key::Backtab);
+    assert_eq!(f.ui.get_meeting_prompt_focused(), 0);
+    key(&f.win, "\n");
+    key(&f.win, "\t");
+    key(&f.win, "\t");
+    assert_eq!(f.ui.get_meeting_prompt_focused(), 2);
+    key(&f.win, " ");
+    assert_eq!(n.get(), [1, 2, 1]);
+}
+
+#[test]
+fn prompt_buttons_click_once_and_page_behind_stays_usable() {
+    let f = Fixture::new();
+    let n = prompt_counts(&f.ui);
+    let changed = counter(&f.ui);
+    open_prompt(&f);
+    f.click(|ui| ui.get_meeting_detect_at());
+    assert!(f.ui.get_meeting_detect(), "non-modal: the page behind must take the click");
+    assert_eq!(changed.get(), 1);
+    f.ui.set_meeting_notice_open(false);
+    f.click(|ui| ui.get_meeting_record_at());
+    f.click(|ui| ui.get_meeting_not_now_at());
+    f.click(|ui| ui.get_meeting_never_at());
+    assert_eq!(n.get(), [1, 1, 1]);
+}
+
+#[test]
+fn prompt_renders_light_dark_and_640x480() {
+    for (name, scheme) in [("light", 1), ("dark", 2)] {
+        for (w, h) in [(720, 520), (640, 480)] {
+            let f = Fixture::sized(scheme, w, h);
+            f.ui.set_page(0);
+            let before = f.shot();
+            open_prompt(&f);
+            let shot = f.shot();
+            let r = f.ui.get_meeting_record_at();
+            let nv = f.ui.get_meeting_never_at();
+            assert!(nv.x > 0.0 && r.x < w as f32 && r.y < h as f32, "{name} {w}x{h}: buttons off-window");
+            let changed = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| before.pixel(x, y) != shot.pixel(x, y)).count();
+            assert!(changed > 2000, "{name} {w}x{h}: prompt not drawn");
+            shot.save_png(&format!("meeting-prompt-{name}-{w}x{h}"));
         }
     }
 }

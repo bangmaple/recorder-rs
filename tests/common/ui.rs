@@ -114,6 +114,16 @@ pub fn capture(ui: &slint::Window, win: &MinimalSoftwareWindow, w: u32, h: u32) 
     }
 }
 
+/// Draws once without advancing the fake clock (for time-guarded input right after something appears).
+pub fn draw_now(win: &MinimalSoftwareWindow, w: u32, h: u32) {
+    let mut buf = vec![slint::Rgb8Pixel::default(); (w * h) as usize];
+    slint::platform::update_timers_and_animations();
+    win.request_redraw();
+    win.draw_if_needed(|r| {
+        r.render(&mut buf, w as usize);
+    });
+}
+
 /// Left click at a logical position (scale factor 1: logical == physical).
 pub fn click(win: &MinimalSoftwareWindow, x: f32, y: f32) {
     use slint::platform::{PointerEventButton, WindowEvent};

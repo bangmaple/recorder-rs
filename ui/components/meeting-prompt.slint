@@ -1,0 +1,110 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Button, ButtonVariant } from "button.slint";
+import { FocusRing } from "focus-ring.slint";
+
+// Non-modal "Meeting detected" card, bottom-right of its parent; the page behind stays usable. Keyboard: focus starts
+// on Not now, Tab / Shift+Tab or Left/Right move between the three buttons, Enter or Space activate the focused one
+// (ignored for the first 500 ms so a keystroke meant for the page cannot answer it), Escape = Not now.
+export component MeetingPrompt inherits Rectangle {
+    in property <bool> open;
+    in property <string> text;
+    in property <string> never-text;
+    callback record();
+    callback not-now();
+    callback never();
+
+    // 0 Record, 1 Not now, 2 Never
+    out property <int> focused: 1;
+    out property <Pt> record-at: { x: rec.absolute-position.x + rec.width / 2, y: rec.absolute-position.y + rec.height / 2 };
+    out property <Pt> not-now-at: { x: later.absolute-position.x + later.width / 2, y: later.absolute-position.y + later.height / 2 };
+    out property <Pt> never-at: { x: nev.absolute-position.x + nev.width / 2, y: nev.absolute-position.y + nev.height / 2 };
+    out property <length> card-left: card.absolute-position.x;
+    out property <length> card-top: card.absolute-position.y;
+    out property <length> card-right: card.absolute-position.x + card.width;
+    out property <length> card-bottom: card.absolute-position.y + card.height;
+
+    property <duration> opened-at;
+
+    visible: root.open;
+
+    card := Rectangle {
+        width: min(360px, parent.width - 32px);
+        height: col.preferred-height;
+        x: parent.width - self.width - 16px;
+        y: parent.height - self.height - 16px;
+        background: Tokens.color-card;
+        border-width: 1px;
+        border-color: Tokens.color-border-hairline-strong;
+        border-radius: Tokens.radius-lg;
+        drop-shadow-blur: Tokens.shadow-e3-blur;
+        drop-shadow-offset-y: Tokens.shadow-e3-offset-y;
+        drop-shadow-color: Tokens.shadow-e3-color;
+
+        TouchArea { }
+        if root.open: FocusScope {
+            width: 0px;
+            height: 0px;
+            init => {
+                root.focused = 1;
+                root.opened-at = animation-tick();
+                self.focus();
+            }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.not-now();
+                    return accept;
+                }
+                if (event.text == Key.Tab || event.text == Key.RightArrow) {
+                    root.focused = Math.mod(root.focused + 1, 3);
+                    return accept;
+                }
+                if (event.text == Key.Backtab || event.text == Key.LeftArrow) {
+                    root.focused = Math.mod(root.focused + 2, 3);
+                    return accept;
+                }
+                if (event.text == Key.Return || event.text == " ") {
+                    if (animation-tick() - root.opened-at >= 500ms) {
+                        if (root.focused == 0) { root.record(); }
+                        else if (root.focused == 1) { root.not-now(); }
+                        else { root.never(); }
+                    }
+                    return accept;
+                }
+                reject
+            }
+        }
+        col := VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+            Text {
+                text: root.text;
+                wrap: word-wrap;
+                font-size: Tokens.typography-body-size;
+                font-weight: Tokens.typography-weight-semibold;
+                color: Tokens.color-card-foreground;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                nev := Button {
+                    variant: ButtonVariant.ghost;
+                    text: root.never-text;
+                    clicked => { root.never(); }
+                    if root.open && root.focused == 2: FocusRing { host-width: parent.width; host-height: parent.height; }
+                }
+                later := Button {
+                    variant: ButtonVariant.outline;
+                    text: "Not now";
+                    clicked => { root.not-now(); }
+                    if root.open && root.focused == 1: FocusRing { host-width: parent.width; host-height: parent.height; }
+                }
+                rec := Button {
+                    text: "Record";
+                    clicked => { root.record(); }
+                    if root.open && root.focused == 0: FocusRing { host-width: parent.width; host-height: parent.height; }
+                }
+            }
+        }
+    }
+}
