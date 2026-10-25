@@ -102,6 +102,15 @@ impl Ctx {
         *lock(&self.on_landed) = f;
     }
 
+    /// Runs the armed work as a landing would.
+    #[cfg(test)]
+    pub(super) fn land(&self, ui: &App) {
+        let f = lock(&self.on_landed).take();
+        if let Some(f) = f {
+            f(ui, self);
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn has_landed(&self) -> bool {
         lock(&self.on_landed).is_some()

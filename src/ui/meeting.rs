@@ -1397,6 +1397,37 @@ mod tests {
         assert!(!h.banner());
     }
 
+    #[test]
+    fn clearing_the_origin_discards_an_armed_check() {
+        let _g = test_support::pump_lock();
+        let h = H::new();
+        h.ctx.set_landed(Some(Box::new(|_, _| {})));
+        h.ctx.clear_origin();
+        assert!(!h.ctx.has_landed());
+    }
+
+    #[test]
+    fn a_new_landing_supersedes_a_check_still_waiting() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        let first = FakeProbe::new(&BLACK3);
+        h.probe(&first);
+        h.record_meeting(Some(HW));
+        let w1 = lock_v(&h.st.sampler).take().expect("first check");
+        let second = FakeProbe::new(&[Some(9.0)]);
+        h.probe(&second);
+        arm_capture_check(&h.ctx, &h.st, &Meeting { app: MeetingApp::Zoom, pid: 5, hwnd: Some(HW) });
+        h.ctx.land(&h.ui); // a second landing without any stop in between
+        first.release();
+        w1.join().unwrap();
+        for _ in 0..3 {
+            test_support::pump();
+        }
+        assert!(!h.banner(), "the superseded check still warned");
+        h.checked();
+        assert!(!h.banner());
+    }
+
     #[derive(Default)]
     struct CountingSources(AtomicUsize);
     impl Sources for CountingSources {
