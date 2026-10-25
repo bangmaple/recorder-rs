@@ -27,6 +27,9 @@ pub type StartFn = Arc<dyn Fn(&Settings, &Path) -> Result<Rec, String> + Send + 
 /// Answers the agent request that started or stopped the recording in flight.
 pub type ReplyFn = Box<dyn FnOnce(Reply) + Send>;
 
+/// Runs on the UI thread when a start has landed (origin set), only for a meeting recording; dropped otherwise.
+pub type Landed = Box<dyn FnOnce(&App, &Ctx) + Send>;
+
 pub const NOT_RECORDING: &str = "Not recording";
 
 /// `busy` gates the UI (cleared on the UI thread); `working` marks a live worker so shutdown can wait for it.
@@ -44,6 +47,7 @@ pub struct Ctx {
     /// Bumped when a meeting recording is scheduled and when any recording stops; a capture check that finished under
     /// an older value is stale and dropped.
     epoch: Arc<AtomicU64>,
+    on_landed: Arc<Mutex<Option<Landed>>>,
     start: StartFn,
     persist: fn(&App) -> Result<bool, String>,
 }
@@ -65,6 +69,7 @@ impl Ctx {
             reply: Default::default(),
             stop_requested: Default::default(),
             epoch: Default::default(),
+            on_landed: Default::default(),
             start,
             persist,
         }
@@ -88,7 +93,18 @@ impl Ctx {
 
     pub fn clear_origin(&self) {
         lock(&self.origin).take();
+        lock(&self.on_landed).take();
         self.next_epoch();
+    }
+
+    /// Work to do once the start in flight lands as a meeting recording; None discards it.
+    pub fn set_landed(&self, f: Option<Landed>) {
+        *lock(&self.on_landed) = f;
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_landed(&self) -> bool {
+        lock(&self.on_landed).is_some()
     }
 
     pub fn next_epoch(&self) -> u64 {
@@ -244,6 +260,10 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>,
                 ui.set_elapsed("00:00:00".into());
                 ui.set_file_size("0.0".into());
                 c.set_origin(origin, max_seconds, Instant::now());
+                let landed = lock(&c.on_landed).take();
+                if let (Origin::Meeting, Some(f)) = (origin, landed) {
+                    f(&ui, &c);
+                }
                 ui.set_recording(true);
                 set_status(&ui, format!("Recording {} · {info}", path.display()));
                 ui.set_encoder_line(info.into());
@@ -254,6 +274,7 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>,
             }
             Err(e) => {
                 c.stop_requested.store(false, SeqCst);
+                lock(&c.on_landed).take();
                 if origin == Origin::Meeting {
                     indicator::hide();
                 }
