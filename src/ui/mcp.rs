@@ -1863,6 +1863,40 @@ mod tests").next().unwrap();
     }
 
     #[test]
+    fn the_app_uses_the_real_recycle_and_free_space_checks() {
+        let _g = pump_lock();
+        let h = harness(Box::new(DenyAll));
+        let d = Disp::new(h.ctx.clone(), Box::new(DenyAll), names::list, names::info);
+        assert_eq!(d.recycle as usize, volume::has_recycle_bin as fn(&Path) -> bool as usize);
+        assert_eq!(d.free as usize, volume::free_bytes as fn(&Path) -> Option<u64> as usize);
+    }
+
+    #[test]
+    fn an_export_without_enough_free_space_is_a_job_error_and_runs_no_ffmpeg() {
+        let _g = pump_lock();
+        let (h, steps) = session_harness(Box::new(DenyAll));
+        put(&h.ui, "a.mp4");
+        DISP.with(|x| {
+            let mut d = Disp::new(h.ctx.clone(), Box::new(DenyAll), names::list, names::info);
+            d.steps = steps.clone();
+            d.free = |_| Some(1000);
+            *x.borrow_mut() = Some(Rc::new(d));
+        });
+        let Ok(Response::Job { id }) = direct(&h.ui, export("a.mp4")) else { panic!("no job") };
+        let end = Instant::now() + Duration::from_secs(10);
+        let r = loop {
+            if let Ok(Response::JobState { done: true, result, .. }) = direct(&h.ui, Request::JobStatus { id }) {
+                break result.unwrap();
+            }
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(r, Err(jobs::NO_SPACE.to_string()));
+        assert!(!steps.names().contains(&"export".to_string()));
+        close_all();
+    }
+
+    #[test]
     fn delete_accepts_recordings_only_not_subtitle_files() {
         let _g = pump_lock();
         let (h, _) = session_harness(Box::new(Allow));

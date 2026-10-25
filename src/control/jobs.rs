@@ -594,6 +594,14 @@ mod tests {
     }
 
     #[test]
+    fn delete_takes_mp4_recordings_only() {
+        assert!(is_mp4("a.mp4") && is_mp4("A B.MP4"));
+        for n in ["a.srt", "a.part.mp4", "a", "", "../a.mp4", "a.mkv", "CON.mp4"] {
+            assert!(!is_mp4(n), "{n:?}");
+        }
+    }
+
+    #[test]
     fn check_transcribe_rules() {
         assert_eq!(check_transcribe("a.mp4", "en"), Ok(()));
         assert_eq!(check_transcribe("a.mp4", "auto"), Ok(()));
