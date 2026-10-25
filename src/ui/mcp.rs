@@ -7,7 +7,7 @@
 use super::consent::DialogConsent;
 use super::record::{self, Ctx, Origin};
 use super::settings::{effective_dir, read_settings};
-use super::{clipboard, editor, set_status};
+use super::{clipboard, dialogs, editor, set_status};
 use crate::App;
 use recorder::control::activity::{entry, ActivityLog};
 use recorder::control::pipe::{self, Config, Server};
@@ -17,7 +17,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -221,7 +221,7 @@ fn ask_ui(weak: &slint::Weak<App>, closing: &Arc<AtomicBool>, req: Request) -> R
 }
 
 /// One limiter for every connection and every server start: rate check, then the UI step, then the log line.
-fn handler(weak: slint::Weak<App>, rate: Arc<Mutex<RateLimit>>, log: Arc<ActivityLog>, closing: Arc<AtomicBool>) -> pipe::Handler {
+fn handler(weak: slint::Weak<App>, rate: Arc<Mutex<RateLimit>>, log: Arc<ActivityLog>, gen: Arc<AtomicU64>, closing: Arc<AtomicBool>) -> pipe::Handler {
     let weak = Mutex::new(weak);
     Arc::new(move |req: Request| {
         let reply = if is_mutating(&req) && !lock(&rate).allow(Instant::now()) {
@@ -230,9 +230,11 @@ fn handler(weak: slint::Weak<App>, rate: Arc<Mutex<RateLimit>>, log: Arc<Activit
             let w = lock(&weak).clone();
             ask_ui(&w, &closing, req.clone())
         };
+        let g0 = gen.load(SeqCst);
         let _ = log.append(&entry(chrono::Local::now(), &req, &reply)); // best-effort
         let lines = log.lines();
-        let _ = lock(&weak).upgrade_in_event_loop(move |ui| show_activity(&ui, lines));
+        let gen = gen.clone();
+        let _ = lock(&weak).upgrade_in_event_loop(move |ui| show_if_current(&ui, &gen, g0, lines));
         reply
     })
 }
@@ -245,6 +247,8 @@ pub struct Mcp {
     token: Arc<Mutex<String>>,
     rate: Arc<Mutex<RateLimit>>,
     log: Arc<ActivityLog>,
+    /// Bumped by Clear: a refresh that read the log before it must not put the cleared lines back.
+    gen: Arc<AtomicU64>,
     server: Option<(Server, Arc<AtomicBool>)>,
     /// The last stop timed out and left its thread holding the pipe name: "already" then means ours, not another window.
     detached: bool,
@@ -257,9 +261,17 @@ fn show_activity(ui: &App, mut lines: Vec<String>) {
     ui.set_agent_activity(ModelRc::new(VecModel::from(lines.into_iter().map(SharedString::from).collect::<Vec<_>>())));
 }
 
-/// The Claude Code command that registers `recorder-mcp.exe` in `exe_dir`; it holds no secret.
+/// Shows `lines` unless a Clear happened since `g0` was read (UI thread).
+fn show_if_current(ui: &App, gen: &AtomicU64, g0: u64, lines: Vec<String>) {
+    if gen.load(SeqCst) == g0 {
+        show_activity(ui, lines);
+    }
+}
+
+/// The Claude Code command that registers `recorder-mcp.exe` in `exe_dir` for the user (not just this folder); it
+/// holds no secret. Options come before the server name, the command after `--` (code.claude.com/docs/en/mcp).
 pub fn copy_command_text(exe_dir: &Path) -> String {
-    format!("claude mcp add --transport stdio recorder -- \"{}\"", exe_dir.join("recorder-mcp.exe").display())
+    format!("claude mcp add --transport stdio --scope user recorder -- \"{}\"", exe_dir.join("recorder-mcp.exe").display())
 }
 
 fn copy_command_for_this_exe() -> Result<String, String> {
@@ -267,7 +279,7 @@ fn copy_command_for_this_exe() -> Result<String, String> {
     Ok(copy_command_text(exe.parent().ok_or("Cannot find this program's folder")?))
 }
 
-type Copier = fn(&str) -> Result<(), String>;
+type Copier = fn(&App, &str) -> Result<(), String>;
 
 /// Wires agent access; the server runs only when the saved `mcp_enabled` is on. The window's callbacks share the
 /// returned `Mcp` (the access switch starts and stops it); `main` shuts it down.
@@ -278,13 +290,21 @@ pub fn wire(ui: &App, ctx: &Ctx) -> Rc<RefCell<Mcp>> {
     let log = ActivityLog::new(ActivityLog::default_path(), LOG_LINES);
     let mut m = Mcp::new(ui, pipe::pipe_name(), wire::token_path(), log, wire::new_token);
     m.set_enabled(ui, read_settings(ui).mcp_enabled);
-    wire_page(ui, Rc::new(RefCell::new(m)), clipboard::set_text)
+    wire_page(ui, Rc::new(RefCell::new(m)), |ui, t| clipboard::set_text(dialogs::native_hwnd(ui), t))
 }
 
 /// The Agents page's callbacks. `copy` puts text on the clipboard.
 fn wire_page(ui: &App, m: Rc<RefCell<Mcp>>, copy: Copier) -> Rc<RefCell<Mcp>> {
     ui.set_mcp_token_path(m.borrow().token_file.display().to_string().into());
-    show_activity(ui, m.borrow().log.lines());
+    {
+        // the file is read off the UI thread like every other refresh
+        let (weak, log, gen) = (m.borrow().weak.clone(), m.borrow().log.clone(), m.borrow().gen.clone());
+        let g0 = gen.load(SeqCst);
+        let _ = std::thread::Builder::new().name("mcp-activity".into()).spawn(move || {
+            let lines = log.lines();
+            let _ = weak.upgrade_in_event_loop(move |ui| show_if_current(&ui, &gen, g0, lines));
+        });
+    }
     let mm = m.clone();
     ui.on_mcp_access_changed(move || {
         let Some(ui) = mm.borrow().weak.upgrade() else { return };
@@ -303,6 +323,7 @@ fn wire_page(ui: &App, m: Rc<RefCell<Mcp>>, copy: Copier) -> Rc<RefCell<Mcp>> {
     ui.on_clear_activity(move || {
         let m = mm.borrow();
         let Some(ui) = m.weak.upgrade() else { return };
+        m.gen.fetch_add(1, SeqCst); // before the file is emptied: refreshes read earlier are now stale
         match m.log.clear() {
             Ok(()) => show_activity(&ui, Vec::new()),
             Err(e) => set_status(&ui, format!("Could not clear the agent activity: {e}")),
@@ -311,7 +332,7 @@ fn wire_page(ui: &App, m: Rc<RefCell<Mcp>>, copy: Copier) -> Rc<RefCell<Mcp>> {
     let mm = m.clone();
     ui.on_copy_mcp_command(move || {
         let Some(ui) = mm.borrow().weak.upgrade() else { return };
-        match copy_command_for_this_exe().and_then(|t| copy(&t)) {
+        match copy_command_for_this_exe().and_then(|t| copy(&ui, &t)) {
             Ok(()) => set_status(&ui, "Setup command copied"),
             Err(e) => set_status(&ui, e),
         }
@@ -330,6 +351,7 @@ impl Mcp {
             token: Default::default(),
             rate: Default::default(),
             log: Arc::new(log),
+            gen: Default::default(),
             server: None,
             detached: false,
         }
@@ -365,7 +387,7 @@ impl Mcp {
         };
         *lock(&self.token) = token.clone();
         let closing = Arc::new(AtomicBool::new(false));
-        let h = handler(self.weak.clone(), self.rate.clone(), self.log.clone(), closing.clone());
+        let h = handler(self.weak.clone(), self.rate.clone(), self.log.clone(), self.gen.clone(), closing.clone());
         match pipe::serve_with(&name, self.token.clone(), h, Config::default(), closing.clone()) {
             // the token file only after the pipe is ours: a second window must not overwrite the first's token
             Ok(s) => match wire::write_token(&self.token_file, &token) {
@@ -988,11 +1010,31 @@ mod tests {
             mcp.log.append(&format!("line {i}")).unwrap();
         }
         let m = wire_page(&h.ui, Rc::new(RefCell::new(mcp)), no_copy);
+        pump_until(|| lines_of(&h.ui).len() == 50); // the first read is on a worker
         let shown = lines_of(&h.ui);
         assert_eq!((shown.len(), shown[0].as_str(), shown[49].as_str()), (50, "line 59", "line 10"));
         h.ui.invoke_clear_activity();
         assert!(lines_of(&h.ui).is_empty());
         assert!(h.log_lines().is_empty(), "the file itself is cleared");
+        m.borrow_mut().shutdown();
+    }
+
+    #[test]
+    fn a_refresh_that_read_the_log_before_a_clear_does_not_restore_the_lines() {
+        let _g = pump_lock();
+        let h = harness(Box::new(DenyAll));
+        let mcp = h.mcp(&pipe_name());
+        mcp.log.append("old line").unwrap();
+        let (gen, stale) = (mcp.gen.clone(), mcp.gen.load(SeqCst));
+        let m = wire_page(&h.ui, Rc::new(RefCell::new(mcp)), no_copy);
+        pump_until(|| lines_of(&h.ui).len() == 1);
+        h.ui.invoke_clear_activity();
+        assert!(lines_of(&h.ui).is_empty());
+        // a pipe thread read the log before the Clear and its closure only now reaches the UI thread
+        show_if_current(&h.ui, &gen, stale, vec!["old line".into()]);
+        assert!(lines_of(&h.ui).is_empty(), "a stale refresh restored the cleared lines");
+        show_if_current(&h.ui, &gen, gen.load(SeqCst), vec!["new line".into()]);
+        assert_eq!(lines_of(&h.ui), vec!["new line".to_string()], "a current refresh is shown");
         m.borrow_mut().shutdown();
     }
 
@@ -1014,14 +1056,14 @@ mod tests {
     }
 
     static COPIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    fn no_copy(_: &str) -> Result<(), String> {
+    fn no_copy(_: &App, _: &str) -> Result<(), String> {
         Ok(())
     }
-    fn record_copy(t: &str) -> Result<(), String> {
+    fn record_copy(_: &App, t: &str) -> Result<(), String> {
         COPIED.lock().unwrap().push(t.into());
         Ok(())
     }
-    fn failing_copy(_: &str) -> Result<(), String> {
+    fn failing_copy(_: &App, _: &str) -> Result<(), String> {
         Err("clipboard is busy".into())
     }
 
@@ -1029,7 +1071,7 @@ mod tests {
     fn copy_command_text_is_the_claude_mcp_add_line() {
         assert_eq!(
             copy_command_text(Path::new(r"C:\Program Files\recorder")),
-            r#"claude mcp add --transport stdio recorder -- "C:\Program Files\recorder\recorder-mcp.exe""#
+            r#"claude mcp add --transport stdio --scope user recorder -- "C:\Program Files\recorder\recorder-mcp.exe""#
         );
     }
 

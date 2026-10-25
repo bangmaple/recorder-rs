@@ -73,7 +73,6 @@ impl Fixture {
     /// What Rust does when it opens the dialog: texts, countdown, Deny focused, not yet armed.
     fn open_consent(&self, title: &str, detail: &str, warning: &str) {
         self.ui.set_consent_armed(false);
-        self.ui.set_consent_allow_focused(false);
         self.ui.set_consent_title(title.into());
         self.ui.set_consent_detail(detail.into());
         self.ui.set_consent_warning(warning.into());
@@ -312,78 +311,68 @@ fn agents_page_fits_the_minimum_window() {
 // ---------------------------------------------------------------- the dialog
 
 #[test]
-fn consent_dialog_focus_starts_on_deny_and_escape_denies() {
+fn consent_dialog_escape_denies() {
     let f = Fixture::new(AGENTS);
     let c = counts(&f.ui);
     f.open_consent("An agent wants to start recording", "Audio: None. No time limit. Your screen will be recorded.", "");
     f.shot();
-    assert!(!f.ui.get_consent_allow_focused(), "default focus is Deny");
     f.key(Key::Escape);
     assert_eq!(*c.answers.borrow(), vec![false]);
-    // Rust closes it; opening again starts on Deny again, also after Tab moved to Allow
-    f.ui.set_consent_open(false);
-    f.open_consent("t", "d", "");
-    f.shot();
-    f.key(Key::Tab);
-    assert!(f.ui.get_consent_allow_focused());
-    f.ui.set_consent_open(false);
-    f.shot();
-    f.open_consent("t", "d", "");
-    f.shot();
-    assert!(!f.ui.get_consent_allow_focused(), "a reopened dialog must start on Deny");
+}
+
+// The keyboard can only refuse: every key path that used to reach Allow (Tab, Shift+Tab, the arrows, then Enter or
+// Space; unarmed or armed; at once or after a wait) now ends in a denial, never an approval.
+#[test]
+fn no_key_sequence_ever_allows() {
+    let (tab, back, right, left): (SharedString, SharedString, SharedString, SharedString) =
+        (Key::Tab.into(), Key::Backtab.into(), Key::RightArrow.into(), Key::LeftArrow.into());
+    let (enter, space): (SharedString, SharedString) = ("
+".into(), " ".into());
+    let seqs: Vec<Vec<SharedString>> = vec![
+        vec![tab.clone()],
+        vec![tab.clone(), enter.clone()],
+        vec![tab.clone(), space.clone()],
+        vec![back, enter.clone()],
+        vec![right, enter.clone()],
+        vec![left, space.clone()],
+        vec![enter.clone()],
+        vec![space.clone()],
+    ];
+    for armed_first in [false, true] {
+        for wait_ms in [0u64, 100, 600] {
+            for seq in &seqs {
+                let f = Fixture::new(AGENTS);
+                let c = counts(&f.ui);
+                f.open_consent("t", "d", "");
+                f.ui.set_consent_armed(armed_first);
+                f.settle();
+                for k in seq.iter() {
+                    key(&f.win, k.clone());
+                    advance(wait_ms);
+                    f.ui.set_consent_armed(true); // Rust arms it after 500 ms; whatever came before
+                    f.settle();
+                }
+                let want: Vec<bool> = if seq.contains(&enter) || seq.contains(&space) { vec![false] } else { vec![] };
+                assert_eq!(*c.answers.borrow(), want, "armed first {armed_first}, wait {wait_ms} ms, keys {seq:?}");
+            }
+        }
+    }
 }
 
 #[test]
-fn consent_keys_tab_between_the_two_buttons_and_enter_acts_on_the_focused_one() {
-    let f = Fixture::new(AGENTS);
-    let c = counts(&f.ui);
-    f.open_consent("t", "d", "");
-    f.ui.set_consent_armed(true);
-    f.shot();
-    f.key(Key::Tab);
-    assert!(f.ui.get_consent_allow_focused());
-    f.key(Key::Tab);
-    assert!(!f.ui.get_consent_allow_focused(), "Tab never leaves the dialog");
-    f.key(Key::Backtab);
-    assert!(f.ui.get_consent_allow_focused());
-    f.key(Key::Backtab);
-    assert!(!f.ui.get_consent_allow_focused());
-    f.key(Key::RightArrow);
-    assert!(f.ui.get_consent_allow_focused());
-    f.key("\n");
-    assert_eq!(*c.answers.borrow(), vec![true]);
-    f.ui.set_consent_open(false);
-    f.open_consent("t", "d", "");
-    f.ui.set_consent_armed(true);
-    f.shot();
-    f.key(" "); // Deny is focused
-    assert_eq!(*c.answers.borrow(), vec![true, false]);
-}
-
-#[test]
-fn consent_ignores_enter_space_and_allow_clicks_for_the_first_half_second() {
+fn consent_allow_click_is_ignored_until_armed_and_deny_always_works() {
     let f = Fixture::new(AGENTS);
     let c = counts(&f.ui);
     f.open_consent("t", "d", "");
     f.settle(); // drawn once, the clock has not moved
     assert!(!f.ui.get_consent_armed() && !f.ui.get_consent_allow_enabled());
-    key(&f.win, "\n"); // the user was typing Enter when the dialog came up
-    key(&f.win, " ");
-    key(&f.win, Key::Tab);
-    key(&f.win, "\n");
-    key(&f.win, " ");
-    assert!(c.answers.borrow().is_empty(), "Enter/Space acted inside the first 500 ms: {:?}", c.answers.borrow());
-    assert!(f.ui.get_consent_allow_focused(), "Tab still moves");
     let p = f.ui.get_consent_allow_at();
     click(&f.win, p.x, p.y);
     f.settle();
     assert!(c.answers.borrow().is_empty(), "a click on Allow inside the first 500 ms was taken");
-    // Rust arms it 500 ms after opening (tested there with an injected clock)
-    f.ui.set_consent_armed(true);
-    f.settle();
-    assert!(f.ui.get_consent_allow_enabled());
-    key(&f.win, "\n");
-    assert_eq!(*c.answers.borrow(), vec![true], "Allow answers once armed");
+    key(&f.win, "
+"); // Enter denies at once, also unarmed
+    assert_eq!(*c.answers.borrow(), vec![false]);
 }
 
 #[test]
@@ -479,11 +468,14 @@ fn check_card(f: &Fixture, what: &str) {
 #[test]
 fn consent_dialog_light_dark_renders_inside_the_window() {
     let long = format!("Move \"{}.mp4\" to the Recycle Bin?", "a".repeat(70));
+    // the longest name `name_ok` accepts (255 characters), no spaces to wrap at, an end that differs from its twin
+    let longest = format!("Move \"{}END.mp4\" to the Recycle Bin?", "w".repeat(248));
     for (force, scheme) in [(1, "light"), (2, "dark")] {
         for (w, h, size) in [(720, 520, ""), (640, 480, "-640x480")] {
             for (name, title, detail, warning) in [
                 ("start", "An agent wants to start recording", "Audio: System sound and microphone. Max 1 min 30 s. Your screen will be recorded.", ""),
                 ("delete", "An agent wants to delete a recording", long.as_str(), "This recording is open in the editor."),
+                ("delete-longest", "An agent wants to delete a recording", longest.as_str(), "This recording is open in the editor."),
             ] {
                 let f = Fixture::sized(force, AGENTS, w, h);
                 f.ui.set_summary("Fullscreen · 3840×2160 · 60 fps · HEVC".into());

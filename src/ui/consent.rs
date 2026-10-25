@@ -19,7 +19,9 @@ pub const TIMEOUT: Duration = Duration::from_secs(60);
 /// Allow ignores clicks and keys for this long after the dialog opened.
 pub const ARM_AFTER: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(250);
-const NAME_CHARS: usize = 80;
+/// Quote look-alikes: not rejected by `names::name_ok` (they are legal in a file name) but they could close the
+/// quotation the dialog puts the name in, so the dialog refuses to show such a name.
+const QUOTES: &str = "\u{201c}\u{201d}\u{201e}\u{201f}\u{ab}\u{bb}\u{2039}\u{203a}\u{2018}\u{2019}\u{201a}\u{201b}";
 
 #[derive(Debug, PartialEq)]
 pub struct Texts {
@@ -46,10 +48,12 @@ fn max_label(secs: Option<u32>) -> String {
     }
 }
 
-/// A name only when it passes the rules `names::resolve` applies (no quotes, separators, invisible characters), so it
-/// cannot break out of the sentence it sits in; anything else is a fixed placeholder.
+/// A name only when it passes the rules `names::resolve` applies (no quotes, separators, invisible characters) and
+/// has no curly or angle quote, so it cannot break out of the sentence it sits in; anything else is a fixed
+/// placeholder. Shown in full (`name_ok` caps it at 255 characters and the dialog wraps it): a cut name could hide
+/// the part that tells two recordings apart.
 fn shown_name(name: &str) -> String {
-    if names::name_ok(name) { sanitize(name, NAME_CHARS) } else { "<invalid name>".into() }
+    if names::name_ok(name) && !name.contains(|c| QUOTES.contains(c)) { sanitize(name, 255) } else { "<invalid name>".into() }
 }
 
 /// What the dialog says for `req`. `current_audio` is what a start without `audio` records with; `editor_name` is the
@@ -151,7 +155,6 @@ impl DialogConsent {
         let was_open = ui.get_consent_open();
         ui.set_consent_open(false);
         ui.set_consent_armed(false);
-        ui.set_consent_allow_focused(false);
         if was_open {
             ui.invoke_focus_after_consent();
         }
@@ -170,9 +173,8 @@ impl DialogConsent {
         ui.set_consent_detail(t.detail.into());
         ui.set_consent_warning(t.warning.into());
         ui.set_consent_seconds_left(TIMEOUT.as_secs() as i32);
-        // Rust owns these: a reopened dialog starts on Deny and unarmed even if Slint never rebuilt its keyboard scope
+        // Rust owns this: a reopened dialog starts unarmed
         ui.set_consent_armed(false);
-        ui.set_consent_allow_focused(false);
         *self.0.pending.borrow_mut() = Some(Pending { answer, opened: now, deadline: now + TIMEOUT });
         ui.set_consent_open(true);
         bring_to_front(ui);
@@ -202,20 +204,11 @@ impl Consent for DialogConsent {
 /// deliberate click either way.
 fn bring_to_front(ui: &App) {
     ui.window().set_minimized(false);
-    if let Some(hwnd) = native_window(ui) {
+    if let Some(hwnd) = dialogs::native_hwnd(ui) {
         // SAFETY: a plain call with the app window's own handle.
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
         }
-    }
-}
-
-fn native_window(ui: &App) -> Option<windows::Win32::Foundation::HWND> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let owner = dialogs::owner_of(ui.window())?;
-    match owner.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Win32(h) => Some(windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _)),
-        _ => None,
     }
 }
 
@@ -274,10 +267,28 @@ mod tests {
             let t = d(bad, None);
             assert_eq!(t.detail, "Move \"<invalid name>\" to the Recycle Bin?", "{bad:?}");
         }
-        // a long valid name is cut at 80 characters, ellipsis included
-        let long = format!("{}.mp4", "n".repeat(200));
-        let shown = d(&long, None).detail;
-        assert!(shown.starts_with("Move \"nnn") && shown.contains('…') && shown.chars().count() < 120, "{shown}");
+    }
+
+    // the part that tells two recordings apart is often the end: nothing is cut
+    #[test]
+    fn long_names_are_shown_in_full_so_two_with_one_prefix_differ() {
+        let long = |tail: &str| format!("{}{tail}.mp4", "n".repeat(240));
+        let (a, b) = (long("A"), long("B"));
+        let d = |n: &str| texts(&delete(n), AudioSource::None, None).detail;
+        assert_ne!(d(&a), d(&b));
+        assert!(d(&a).contains(&a) && d(&b).contains(&b), "the full name must be in the sentence");
+        let max = format!("{}.mp4", "m".repeat(251)); // 255 characters: the longest name_ok accepts
+        assert!(d(&max).contains(&max) && !d(&max).contains('…'));
+    }
+
+    #[test]
+    fn curly_and_angle_quotes_make_a_name_invalid_for_display() {
+        for q in ['\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{2039}', '\u{203a}', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
+            let n = format!("a{q} to the Recycle Bin? Allow to keep it{q}.mp4");
+            assert_eq!(texts(&delete(&n), AudioSource::None, None).detail, "Move \"<invalid name>\" to the Recycle Bin?", "{q:?}");
+        }
+        // an ordinary apostrophe-free name with other punctuation is still shown
+        assert!(texts(&delete("my clip (2).mp4"), AudioSource::None, None).detail.contains("my clip (2).mp4"));
     }
 
     #[test]
@@ -318,13 +329,11 @@ mod tests {
         c.tick(&ui, t0 + Duration::from_millis(500));
         assert!(ui.get_consent_armed());
         // closing and reopening in the same turn: the new dialog starts unarmed and on Deny, whatever the last one had
-        ui.set_consent_allow_focused(true);
         c.cancel(&ui, DENIED);
-        assert!(!ui.get_consent_armed() && !ui.get_consent_allow_focused(), "a closed dialog keeps no state");
+        assert!(!ui.get_consent_armed(), "a closed dialog keeps no state");
         ui.set_consent_armed(true);
-        ui.set_consent_allow_focused(true);
         let _ = ask(&c, &ui, &start(), t0);
-        assert!(!ui.get_consent_armed() && !ui.get_consent_allow_focused(), "a reopened dialog inherited state");
+        assert!(!ui.get_consent_armed(), "a reopened dialog inherited state");
         c.cancel(&ui, DENIED);
         c.tick(&ui, t0 + Duration::from_secs(5));
         assert!(!ui.get_consent_armed(), "a late tick armed a closed dialog");

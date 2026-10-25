@@ -5,13 +5,13 @@ import { FocusRing } from "focus-ring.slint";
 
 // Modal question from an agent ("An agent wants to ..."). Last child of the Window, full size; it stays in the tree
 // while closed (hidden) so tests can read the button positions. The card absorbs clicks, a click on the dimmed
-// backdrop or Escape denies. Keyboard: focus starts on Deny, Tab / Shift+Tab / Left / Right switch between Deny and
-// Allow and never leave the dialog, Enter or Space activates the focused button, every other key is swallowed.
-// A dialog can pop up while the user types or clicks, so until Rust sets `armed` (500 ms after it opened it) Allow is
-// dimmed and ignores clicks and Enter / Space (Escape and Deny always work). Rust owns `open`, `armed` and
-// `allow-focused` and resets the last two every time it opens or closes the dialog, so a dialog that is reopened in
-// the same event-loop turn can never start armed or on Allow. This component emits `allowed()` / `denied()` from user
-// input only, never because one of these changed.
+// backdrop, Escape, Enter and Space deny; ONLY a mouse click on Allow approves, so no key sequence (Tab then Enter,
+// a stray Enter while typing, a focus steal) can approve anything. Every key is swallowed (Tab and the arrows do
+// nothing), so focus never leaves the dialog. A dialog can pop up while the user clicks, so until Rust sets `armed`
+// (500 ms after it opened it) Allow is dimmed and ignores clicks; Deny always works. Rust owns `open` and `armed`
+// and resets `armed` every time it opens or closes the dialog, so a dialog reopened in the same event-loop turn can
+// never start armed. This component emits `allowed()` / `denied()` from user input only, never because one of
+// these changed.
 export component ConsentDialog inherits Rectangle {
     in property <bool> open;
     in property <string> title;
@@ -22,8 +22,6 @@ export component ConsentDialog inherits Rectangle {
     callback allowed();
     callback denied();
 
-    // which button the keyboard focus is on (Rust resets it to Deny, false, each time the dialog opens)
-    in-out property <bool> allow-focused: false;
     // false for the first 500 ms after the dialog opens
     in property <bool> armed: false;
     out property <Pt> allow-at: { x: allow.absolute-position.x + allow.width / 2, y: allow.absolute-position.y + allow.height / 2 };
@@ -51,12 +49,12 @@ export component ConsentDialog inherits Rectangle {
         key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.denied();
-            } else if (event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.LeftArrow || event.text == Key.RightArrow) {
-                root.allow-focused = !root.allow-focused;
-            } else if ((event.text == Key.Return || event.text == " ") && root.armed) {
-                if (root.allow-focused) { root.allowed(); } else { root.denied(); }
+            } else if (event.text == Key.Return || event.text == " ") {
+                // the keyboard can only ever refuse: a stray Enter or Space (typing when the dialog came up, a focus
+                // steal, Tab then Enter) must never approve a recording or a delete
+                root.denied();
             }
-            // modal: no key may reach the controls behind the backdrop
+            // modal: Tab and the arrows do nothing; no key may reach the controls behind the backdrop
             return accept;
         }
     }
@@ -89,13 +87,12 @@ export component ConsentDialog inherits Rectangle {
                     variant: ButtonVariant.outline;
                     text: "Deny";
                     clicked => { root.denied(); }
-                    if root.open && !root.allow-focused: FocusRing { host-width: parent.width; host-height: parent.height; }
+                    if root.open: FocusRing { host-width: parent.width; host-height: parent.height; }
                 }
                 allow := Button {
                     text: "Allow";
                     enabled: root.armed;
                     clicked => { root.allowed(); }
-                    if root.open && root.allow-focused: FocusRing { host-width: parent.width; host-height: parent.height; }
                 }
             }
         }

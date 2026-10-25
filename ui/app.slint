@@ -197,10 +197,9 @@ export component App inherits Window {
     in property <string> consent-detail;
     in property <string> consent-warning;
     in property <int> consent-seconds-left;
-    // false for the first 500 ms: Allow ignores clicks and keys. `consent-allow-focused`: the keyboard focus is on Allow
-    // (false = Deny). Rust resets both whenever it opens or closes the dialog.
+    // false for the first 500 ms: Allow ignores clicks (it never reacts to keys at all). Rust resets it whenever it
+    // opens or closes the dialog.
     in property <bool> consent-armed;
-    in-out property <bool> consent-allow-focused;
     callback consent-answered(bool);
     // focus goes back to something harmless when the dialog closes (Slint cannot tell which control had it before);
     // never to REC or a dialog button, whose Enter or Space would act at once
@@ -716,7 +715,6 @@ export component App inherits Window {
         warning: root.consent-warning;
         seconds-left: root.consent-seconds-left;
         armed: root.consent-armed;
-        allow-focused <=> root.consent-allow-focused;
         allowed => { root.consent-answered(true); }
         denied => { root.consent-answered(false); }
     }
