@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn curly_and_angle_quotes_make_a_name_invalid_for_display() {
         for q in ['\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{2039}', '\u{203a}', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
-            let n = format!("a{q} to the Recycle Bin? Allow to keep it{q}.mp4");
+            let n = format!("a{q} to the Recycle Bin. Allow to keep it{q}.mp4");
             assert_eq!(texts(&delete(&n), AudioSource::None, None).detail, "Move \"<invalid name>\" to the Recycle Bin?", "{q:?}");
         }
         // an ordinary apostrophe-free name with other punctuation is still shown
