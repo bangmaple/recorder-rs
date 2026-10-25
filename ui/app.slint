@@ -689,7 +689,7 @@ export component App inherits Window {
         open: root.meeting-notice-open;
         single: true;
         title: "Meeting detection is on";
-        body: "Detection only asks you before anything is recorded. It reads whether the microphone is in use and the names of running programs and open window titles; titles are never stored. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling other participants that you are recording.";
+        body: "Detection only asks you before anything is recorded. It reads whether the microphone is in use and the names of running programs and open window titles; titles are never stored. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording.";
         confirm-text: "OK";
         confirmed => { root.meeting-notice-ok(); }
         cancelled => { root.meeting-notice-ok(); }
