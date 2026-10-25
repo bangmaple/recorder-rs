@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{FlashWindowEx, FLASHWINFO, FLASHW_TIMERNOFG, FLASHW_TRAY};
+use windows::Win32::UI::WindowsAndMessaging::{FlashWindowEx, FLASHWINFO, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY};
 
 const POLL: Duration = Duration::from_secs(2);
 
@@ -47,7 +47,9 @@ fn gui(ui: &App, ctx: &Ctx) -> Gui {
 }
 
 fn close_prompt(ui: &App, st: &mut State) {
-    st.prompt = None;
+    if st.prompt.take().is_some() {
+        flash(ui, false);
+    }
     ui.set_meeting_prompt_open(false);
 }
 
@@ -56,17 +58,25 @@ fn open_prompt(ui: &App, st: &mut State, app: MeetingApp) {
     ui.set_meeting_prompt_text(format!("Meeting detected ({}) — Record?", app.label()).into());
     ui.set_meeting_never_text(format!("Never for {}", app.label()).into());
     ui.set_meeting_prompt_open(true);
-    flash(ui);
+    flash(ui, true);
 }
 
-/// Taskbar flash until the window is in front; never takes the focus. Nothing for the offscreen test window.
-fn flash(ui: &App) {
+/// Tests record the calls instead of touching the OS.
+#[cfg(test)]
+fn flash(_: &App, on: bool) {
+    tests::FLASHES.with(|f| f.borrow_mut().push(on));
+}
+
+/// `on`: taskbar flash until the window is in front, never taking the focus; off: stop it. Nothing for a window
+/// without a Win32 handle.
+#[cfg(not(test))]
+fn flash(ui: &App, on: bool) {
     let Ok(h) = ui.window().window_handle().window_handle().map(|h| h.as_raw()) else { return };
     if let RawWindowHandle::Win32(w) = h {
         let info = FLASHWINFO {
             cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
             hwnd: HWND(w.hwnd.get() as _),
-            dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+            dwFlags: if on { FLASHW_TRAY | FLASHW_TIMERNOFG } else { FLASHW_STOP },
             uCount: 0,
             dwTimeout: 0,
         };
@@ -103,6 +113,14 @@ fn step(ui: &App, ctx: &Ctx, st: &mut State, seen: Option<Meeting>, now: Instant
         if let Some(rest) = ui.get_status().strip_prefix("Saved ") {
             let s = format!("Recording saved {rest}");
             set_status(ui, s);
+        }
+    }
+    // the user started recording or exporting while the prompt was up: ask again once that is over
+    if let Some(app) = st.prompt {
+        let g = gui(ui, ctx);
+        if g.recording || g.busy || g.exporting {
+            close_prompt(ui, st);
+            st.pending = Some(app);
         }
     }
     let Some(app) = st.pending else { return };
@@ -220,6 +238,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
     thread_local! {
+        pub(super) static FLASHES: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
         static PERSISTS: Cell<usize> = const { Cell::new(0) };
     }
     fn count_persist(_: &App) -> Result<bool, String> {
@@ -507,6 +526,40 @@ mod tests {
         assert!(!h.open());
         h.record();
         assert!(h.starts().is_empty());
+    }
+
+    #[test]
+    fn prompt_closed_when_the_user_gets_busy_and_asked_again_after() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        h.polls(zoom(5), 2);
+        assert!(h.open());
+        h.ui.set_exporting(true);
+        h.poll(zoom(5));
+        assert!(!h.open(), "prompt left up while an export runs");
+        h.ui.set_exporting(false);
+        h.poll(zoom(5));
+        assert!(h.open(), "the meeting is still on: ask again");
+        start_from(&h.ui, &h.ctx, Origin::User, None, None, None).unwrap();
+        h.settle();
+        h.poll(zoom(5));
+        assert!(!h.open(), "prompt left up over a user recording");
+        h.record();
+        assert_eq!(h.starts().len(), 1, "only the user's recording");
+    }
+
+    #[test]
+    fn taskbar_flash_starts_with_the_prompt_and_stops_when_it_closes() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        FLASHES.with(|f| f.borrow_mut().clear());
+        h.polls(zoom(5), 2);
+        not_now(&h.ui, &mut h.st);
+        not_now(&h.ui, &mut h.st);
+        h.end();
+        h.polls(zoom(5), 2);
+        h.polls(None, 7); // closed by Ended
+        assert_eq!(FLASHES.with(|f| f.borrow().clone()), [true, false, true, false]);
     }
 
     #[derive(Default)]
