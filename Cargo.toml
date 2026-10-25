@@ -7,6 +7,15 @@ edition = "2021"
 name = "recorder"
 path = "src/lib.rs"
 
+[features]
+# MCP stdio server binary only; the GUI build and its dependency tree never see rmcp or tokio. `rmcp/client` is for tests/mcp_stdio.rs.
+mcp = ["dep:rmcp", "dep:tokio", "dep:schemars", "rmcp/client"]
+
+[[bin]]
+name = "recorder-mcp"
+path = "src/bin/recorder-mcp.rs"
+required-features = ["mcp"]
+
 [dependencies]
 slint = { version = "1", features = ["raw-window-handle-06"] }
 serde = { version = "1", features = ["derive"] }
@@ -46,6 +55,10 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+rmcp = { version = "~3.6", optional = true, default-features = false, features = ["server", "macros", "transport-io"] }
+tokio = { version = "1", optional = true, features = ["rt", "macros", "io-std", "sync", "time"] }
+schemars = { version = "1", optional = true }
 
 [build-dependencies]
 slint-build = "1"
