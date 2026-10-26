@@ -7,3 +7,4 @@ pub mod videos_state;
 pub mod control;
 pub mod meeting;
 pub mod transcript;
+pub mod games;
