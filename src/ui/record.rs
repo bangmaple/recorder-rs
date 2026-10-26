@@ -577,6 +577,45 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_recording_follows_the_setting_of_the_origin_that_started_it() {
+        struct Quiet;
+        impl Recorder for Quiet {
+            fn stop(self: Box<Self>) -> Result<(), String> {
+                Ok(())
+            }
+            fn alive(&self) -> bool {
+                true
+            }
+            fn info(&self) -> String {
+                "fake".into()
+            }
+        }
+        let _g = test_support::pump_lock();
+        // an agent's recording opens the editor (its status line leaves "Saved"), your own and a meeting's do nothing
+        for (origin, user, agent, opens) in [
+            (Origin::Agent, 2, 1, true),
+            (Origin::User, 2, 1, false),
+            (Origin::Agent, 0, 0, false),
+            (Origin::User, 0, 2, true),
+        ] {
+            let (ui, _, _) = fake::app();
+            ui.set_after_record_index(user); // 0 editor, 2 nothing
+            ui.set_after_record_agent_index(agent); // 0 nothing, 1 editor
+            let start: StartFn = Arc::new(|_, path| {
+                std::fs::write(path, "v").map_err(|e| e.to_string())?;
+                Ok(Box::new(Quiet) as Rec)
+            });
+            let ctx = Ctx::with_engine(start, |_| Ok(false));
+            start_from(&ui, &ctx, origin, None, None, None).unwrap();
+            fake::pump_until(|| ui.get_recording());
+            stop_from(&ui, &ctx).unwrap();
+            fake::pump_until(|| !ui.get_recording() && !ui.get_busy());
+            let status = ui.get_status().to_string();
+            assert_eq!(!status.starts_with("Saved "), opens, "{origin:?} user={user} agent={agent}: {status}");
+        }
+    }
+
+    #[test]
     fn ctx_tracks_origin_and_deadline() {
         let ctx = Ctx::default();
         let t0 = Instant::now();
