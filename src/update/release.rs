@@ -290,6 +290,18 @@ mod tests {
     }
 
     #[test]
+    fn pick_assets_enforces_caps_itself() {
+        let mut r = parse_release(fx!("newer")).unwrap();
+        r.assets[0].size = MAX_EXE + 1;
+        assert_eq!(pick_assets(&r).unwrap_err(), UpdateError::TooLarge);
+        r.assets[0].size = 1;
+        r.assets[1].size = MAX_SIG + 1;
+        assert_eq!(pick_assets(&r).unwrap_err(), UpdateError::TooLarge);
+        r.assets.remove(1);
+        assert_eq!(pick_assets(&r).unwrap_err(), UpdateError::NoAsset);
+    }
+
+    #[test]
     fn caps_match_constants() {
         assert_eq!((MAX_EXE, MAX_SIG), (67_108_864, 4096));
     }
