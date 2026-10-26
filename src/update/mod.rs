@@ -12,6 +12,7 @@ pub use source::{MockDownloader, MockSource};
 pub mod version;
 pub mod install;
 pub mod flow;
+pub mod card;
 pub use install::{cleanup_stale, DetachedRelauncher, FileInstaller, Installer, Relauncher};
 
 pub const UPDATE_REPO: &str = "";

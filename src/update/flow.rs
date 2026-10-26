@@ -577,17 +577,20 @@ pub struct UpdateView {
     /// -1 hidden
     pub progress: f32,
     pub notes_url: String,
+    /// Release notes as published (already sanitised by the flow); the card elides them, plain text only
+    pub notes: String,
+    pub disabled: bool,
 }
 
 pub fn view(s: &UpdateState, current: &str) -> UpdateView {
-    let v = |text: String, action: i32| UpdateView { text, action, progress: -1.0, notes_url: String::new() };
+    let v = |text: String, action: i32| UpdateView { text, action, progress: -1.0, notes_url: String::new(), notes: String::new(), disabled: false };
     match s {
-        UpdateState::Disabled => v(error_text(&UpdateError::Disabled), 0),
+        UpdateState::Disabled => UpdateView { disabled: true, ..v(error_text(&UpdateError::Disabled), 0) },
         UpdateState::Idle => v(format!("Version {current}"), 1),
         UpdateState::Checking => v("Checking for updates\u{2026}".into(), 0),
         UpdateState::UpToDate => v(format!("Up to date (v{current})"), 1),
         UpdateState::NoRelease => v(error_text(&UpdateError::NoRelease), 1),
-        UpdateState::Available { ver, url, .. } => UpdateView { notes_url: url.clone(), ..v(format!("Version {ver} available"), 2) },
+        UpdateState::Available { ver, url, notes, .. } => UpdateView { notes_url: url.clone(), notes: notes.clone(), ..v(format!("Version {ver} available"), 2) },
         UpdateState::Downloading { ver, progress } => {
             UpdateView { progress: f32::from(*progress) / 100.0, ..v(format!("Downloading {ver}\u{2026} {progress}%"), 0) }
         }
