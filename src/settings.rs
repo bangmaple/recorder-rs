@@ -181,19 +181,20 @@ fn migrate(mut v: serde_json::Value) -> serde_json::Value {
     v
 }
 
+/// Error texts are fixed wording plus the io error kind: they reach the UI and must not carry absolute paths.
 /// Creates the parent folder, writes beside the target (name unique per process, so two instances cannot clobber each
 /// other's temp file), flushes it to disk, then renames over the target: a crash mid-write leaves the old file intact.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            .map_err(|e| format!("cannot create the settings folder: {}", e.kind()))?;
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
     let res = write_synced(&tmp, bytes)
-        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))
-        .and_then(|_| std::fs::rename(&tmp, path).map_err(|e| format!("cannot write {}: {e}", path.display())));
+        .map_err(|e| format!("cannot write the file: {}", e.kind()))
+        .and_then(|_| std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace the file: {}", e.kind())));
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp); // no partial or orphaned temp file after a failure
     }
@@ -211,7 +212,7 @@ pub(crate) fn back_up(path: &Path) -> Result<String, String> {
     };
     let slot = (0..BACKUP_SLOTS).find(|n| !name(*n).exists()).unwrap_or(BACKUP_SLOTS - 1);
     let to = name(slot);
-    std::fs::rename(path, &to).map_err(|e| e.to_string())?;
+    std::fs::rename(path, &to).map_err(|e| e.kind().to_string())?;
     Ok(to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
 }
 
@@ -411,7 +412,7 @@ mod tests {
         let path = dir.join("settings.json");
         std::fs::create_dir_all(&path).unwrap();
         let err = Settings::default().save(&path).unwrap_err();
-        assert!(err.contains("settings.json"), "{err}");
+        assert!(err.starts_with("cannot replace the file") && !err.contains("settings.json") && !err.contains(&*dir.to_string_lossy()), "{err}");
         let tmp = dir.join(format!("settings.json.{}.tmp", std::process::id()));
         assert!(!tmp.exists(), "temp file left after a failed rename");
         assert!(path.is_dir());
