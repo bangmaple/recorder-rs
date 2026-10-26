@@ -169,4 +169,35 @@ mod tests {
         assert_eq!(l, vec![("a.txt".to_string(), false), ("sub".to_string(), true)]);
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    #[test]
+    fn real_list_is_capped_and_reports_reparse_points_as_files() {
+        let d = std::env::temp_dir().join(format!("recorder-test-{}-syslist", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("many")).unwrap();
+        for i in 0..MAX_LIST + 50 {
+            std::fs::write(d.join("many").join(format!("f{i}")), b"").unwrap();
+        }
+        assert_eq!(RealSys.list(&d.join("many")).len(), MAX_LIST);
+        std::fs::create_dir_all(d.join("target")).unwrap();
+        let made = std::os::windows::fs::symlink_dir(d.join("target"), d.join("link")).is_ok()
+            || std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(d.join("link"))
+                .arg(d.join("target"))
+                .stdout(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+        assert!(made, "could not create a symlink or junction for the test");
+        let l = RealSys.list(&d);
+        assert!(l.contains(&("target".to_string(), true)), "{l:?}");
+        assert!(l.contains(&("link".to_string(), false)), "reparse point must look like a file: {l:?}");
+        let mut f = FakeSys::new();
+        for i in 0..MAX_LIST + 5 {
+            f = f.file(&format!(r"C:\d\f{i}"), b"");
+        }
+        assert_eq!(f.list(Path::new(r"C:\d")).len(), MAX_LIST);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

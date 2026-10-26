@@ -126,6 +126,20 @@ fn steam_manifest_count_capped_and_name_must_match_id() {
 }
 
 #[test]
+fn same_appid_in_two_libraries_is_listed_once_first_wins() {
+    let s = FakeSys::new()
+        .reg(Hive::CurrentUser, r"Software\Valve\Steam", "SteamPath", r"C:\S")
+        .file(r"C:\S\steamapps\libraryfolders.vdf", b"\"libraryfolders\" { \"0\" { \"path\" \"C:\\S\" } \"1\" { \"path\" \"D:\\L\" } }")
+        .file(r"C:\S\steamapps\appmanifest_5.acf", acf("5", "First", "4", "g").as_bytes())
+        .file(r"D:\L\steamapps\appmanifest_5.acf", acf("5", "Second", "4", "g").as_bytes())
+        .file(r"D:\L\steamapps\appmanifest_6.acf", acf("6", "Six", "4", "g").as_bytes())
+        .file(r"D:\L\steamapps\appmanifest_7.dir\appmanifest_8.acf", acf("8", "Nested", "4", "g").as_bytes());
+    let g = steam::discover(&s, baseline());
+    let titles: Vec<&str> = g.iter().map(|g| g.title.as_str()).collect();
+    assert_eq!(titles, ["First", "Six"]);
+}
+
+#[test]
 fn steam_hostile_files_are_skipped_without_panic() {
     let big = format!("\"AppState\" {{ \"appid\" \"7\" \"name\" \"{}\" \"StateFlags\" \"4\" \"installdir\" \"x\" }}", "a".repeat((1 << 20) + 10));
     let deep = format!("\"AppState\" {{{}{}", "\"k\" {".repeat(40), "}".repeat(41));

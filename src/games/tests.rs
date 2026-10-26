@@ -89,17 +89,23 @@ fn library_load_revalidates_what_the_file_says() {
     dotdot.install_dir = PathBuf::from(r"C:\a\..\b");
     let mut mismatch = epic_game("A");
     mismatch.key.id = "B".into();
+    let mut exes = game("7", "Exes");
+    exes.exe_names = vec!["ok.exe".into(), r"..\evil.exe".into(), "a/b.exe".into(), "c:x.exe".into(), "z".repeat(256)];
+    let mut many_exes = game("8", "Many");
+    many_exes.exe_names = (0..100).map(|i| format!("e{i}.exe")).collect();
     let mut steam_with_epic = game("4", "S");
     steam_with_epic.epic = epic_game("A").epic;
     let mut titled = game("5", "T\u{202e}x");
     titled.install_dir = PathBuf::from(r"C:\Games\T");
     titled.art_poster = Some(PathBuf::from(r"\\srv\a.jpg"));
     titled.art_hero = Some(PathBuf::from(r"C:\ok\h.jpg"));
-    let lib = Library { schema: 1, games: vec![bad_epic, unc, dotdot, mismatch, steam_with_epic, titled, game("6", "Fine")], hidden: BTreeSet::new() };
+    let lib = Library { schema: 1, games: vec![bad_epic, unc, dotdot, mismatch, steam_with_epic, titled, game("6", "Fine"), exes, many_exes], hidden: BTreeSet::new() };
     std::fs::write(&p, serde_json::to_vec(&lib).unwrap()).unwrap();
     let got = Library::load(&p);
     let ids: Vec<&str> = got.games.iter().map(|g| g.key.id.as_str()).collect();
-    assert_eq!(ids, ["5", "6"]);
+    assert_eq!(ids, ["5", "6", "7", "8"]);
+    assert_eq!(got.games[2].exe_names, ["ok.exe"]);
+    assert_eq!(got.games[3].exe_names.len(), 64);
     assert_eq!(got.games[0].title, "Tx");
     assert_eq!(got.games[0].art_poster, None);
     assert_eq!(got.games[0].art_hero, Some(PathBuf::from(r"C:\ok\h.jpg")));
@@ -184,4 +190,19 @@ fn launch_uri_is_rebuilt_from_validated_ids_only() {
     let mut e = epic_game("App_1");
     e.epic = None;
     assert_eq!(e.launch_uri(), None);
+}
+
+#[test]
+fn library_load_caps_game_and_hidden_counts() {
+    let d = tmp("lib-count");
+    let p = d.join("library.json");
+    let games: Vec<String> = (1..=MAX_GAMES + 5).map(|i| format!(r#"{{"key":"steam:{i}","title":"x","install_dir":"C:/g"}}"#)).collect();
+    let hidden: Vec<String> = (1..=MAX_GAMES + 5).map(|i| format!("\"steam:{i}\"")).collect();
+    let text = format!(r#"{{"schema":1,"games":[{}],"hidden":[{}]}}"#, games.join(","), hidden.join(","));
+    assert!((text.len() as u64) < MAX_LIBRARY, "{}", text.len());
+    std::fs::write(&p, text).unwrap();
+    let l = Library::load(&p);
+    assert_eq!(l.games.len(), MAX_GAMES);
+    assert_eq!(l.hidden.len(), MAX_GAMES);
+    let _ = std::fs::remove_dir_all(&d);
 }
