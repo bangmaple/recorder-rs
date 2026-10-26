@@ -2,17 +2,28 @@ use super::release::{parse_release, MAX_JSON};
 use super::verify::{host_allowed, API_HOSTS, DOWNLOAD_HOSTS};
 use super::{Downloader, Release, ReleaseSource, UpdateError, MAX_EXE};
 use crate::editor::cmd::export_command;
+#[cfg(any(test, feature = "update-mock"))]
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+// Notes for the Task 10 caller (no behaviour here):
+// - A `RateLimited` reset of 0 (no header) should be treated as "now + 1 h" and any reset beyond now + 24 h clamped
+//   to now + 24 h, so a hostile or odd header cannot park the auto-check for years.
+// - `GithubSource::tmp` must be unique per process (like `recorder-test-<pid>-...`); this module deletes the two files
+//   it creates there, but two processes sharing one directory would overwrite each other's header dump.
+// - Run one updater (check or download) at a time: the part and header files are keyed by the destination path.
 
 const POLL: Duration = Duration::from_millis(50);
 const MAX_LINE: usize = 8192;
 const MAX_HEADERS: u64 = 64 * 1024;
+const MAX_HOPS: usize = 3;
+const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
 const CURL_MISSING: &str = "curl.exe not found";
 const CURLE_FILESIZE_EXCEEDED: i32 = 63;
 
@@ -34,19 +45,21 @@ fn valid_repo(repo: &str) -> bool {
     repo.split_once('/').is_some_and(|(o, n)| ok(o) && ok(n))
 }
 
-/// `-q` first so a user `.curlrc` can neither add options nor weaken the protocol limits below.
+/// One request, no redirect following (`--max-redirs 0`, no `-L`): `follow` validates every hop before the next
+/// request, so curl never contacts an unvetted host. `-q` first so a user `.curlrc` cannot undo any of this.
 pub fn api_curl_args(url: &str, hdr: &Path, body: &Path) -> Vec<OsString> {
-    let mut a = os(["-q", "-sS", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "3", "-L", "--connect-timeout", "15", "--max-time", "30"]);
+    let mut a = os(["-q", "-sS", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0", "--tlsv1.2", "--connect-timeout", "15", "--max-time", "30"]);
     a.extend(os(["-H", &user_agent(), "-H", "Accept: application/vnd.github+json", "-H", "X-GitHub-Api-Version: 2022-11-28", "-D"]));
     a.extend([hdr.into(), "-o".into(), body.into(), "-w".into(), "%{url_effective}".into(), url.into()]);
     a
 }
 
-pub fn download_curl_args(url: &str, max: u64, dest: &Path) -> Vec<OsString> {
-    let mut a = os(["-q", "-L", "--fail", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "3"]);
+/// Download hops carry only the `User-Agent`: the API headers are not sent to the signed asset hosts.
+pub fn download_curl_args(url: &str, max: u64, dest: &Path, hdr: &Path) -> Vec<OsString> {
+    let mut a = os(["-q", "--fail", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0", "--tlsv1.2"]);
     a.extend(["--max-filesize".into(), max.to_string().into()]);
-    a.extend(os(["--speed-limit", "1024", "--speed-time", "30", "--connect-timeout", "15", "--max-time", "1800", "-H", &user_agent(), "-w", "%{url_effective}", "-o"]));
-    a.extend([dest.into(), url.into()]);
+    a.extend(os(["--speed-limit", "1024", "--speed-time", "30", "--connect-timeout", "15", "--max-time", "1800", "-H", &user_agent(), "-D"]));
+    a.extend([hdr.into(), "-w".into(), "%{url_effective}".into(), "-o".into(), dest.into(), url.into()]);
     a
 }
 
@@ -56,6 +69,8 @@ pub struct Head {
     pub remaining: Option<u64>,
     pub reset: Option<u64>,
     pub retry_after: Option<u64>,
+    /// `location` of the block; two different values become `""` (rejected later)
+    pub location: Option<String>,
 }
 
 /// Last final (non-1xx) response block of a curl `-D` dump, i.e. the one after all redirects. Header names are
@@ -72,12 +87,21 @@ pub fn parse_last_head(dump: &str) -> Option<Head> {
             continue;
         }
         let Some(status) = parts.next().and_then(|s| s.parse::<u16>().ok()).filter(|s| (200..=599).contains(s)) else { continue };
-        let mut h = Head { status, remaining: None, reset: None, retry_after: None };
+        let mut h = Head { status, remaining: None, reset: None, retry_after: None, location: None };
         for line in lines.filter(|l| l.len() <= MAX_LINE) {
             let Some((name, value)) = line.split_once(':') else { continue };
+            let name = name.to_ascii_lowercase();
+            if name == "location" {
+                let v = value.trim();
+                h.location = Some(match &h.location {
+                    Some(p) if p != v => String::new(),
+                    _ => v.to_string(),
+                });
+                continue;
+            }
             let Ok(v) = value.trim().parse::<u64>() else { continue };
             let pick = |cur: Option<u64>, f: fn(u64, u64) -> u64| Some(cur.map_or(v, |c| f(c, v)));
-            match name.to_ascii_lowercase().as_str() {
+            match name.as_str() {
                 "x-ratelimit-remaining" => h.remaining = pick(h.remaining, u64::min),
                 "x-ratelimit-reset" => h.reset = pick(h.reset, u64::max),
                 "retry-after" => h.retry_after = pick(h.retry_after, u64::max),
@@ -87,6 +111,35 @@ pub fn parse_last_head(dump: &str) -> Option<Head> {
         last = Some(h);
     }
     last
+}
+
+/// `loc` resolved against `base` (an https URL) to an absolute https URL, or `None` for anything else: other
+/// schemes, backslashes, control characters or spaces, query-only references.
+pub fn resolve_location(base: &str, loc: &str) -> Option<String> {
+    if loc.is_empty() || !loc.bytes().all(|b| b.is_ascii_graphic()) || loc.contains('\\') {
+        return None;
+    }
+    if loc.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) {
+        return Some(loc.to_string());
+    }
+    if loc.starts_with("//") {
+        return Some(format!("https:{loc}"));
+    }
+    if loc.find([':', '/', '?', '#']).is_some_and(|i| loc.as_bytes()[i] == b':') {
+        return None;
+    }
+    let rest = base.get(8..)?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let origin = &base[..8 + end];
+    if loc.starts_with('/') {
+        return Some(format!("{origin}{loc}"));
+    }
+    if loc.starts_with(['?', '#']) {
+        return None;
+    }
+    let path = rest[end..].split(['?', '#']).next().unwrap_or("");
+    let dir = &path[..path.rfind('/').map_or(0, |i| i + 1)];
+    Some(format!("{origin}{}{loc}", if dir.is_empty() { "/" } else { dir }))
 }
 
 /// 200 parses the release, 404 is no release, an exhausted limit (403/429 with remaining 0, or any 429, or a 403 or 429
@@ -167,16 +220,78 @@ fn run(program: &Path, args: &[OsString], cancel: &AtomicBool, mut tick: impl Fn
     }
 }
 
-fn curl_failed(status: ExitStatus, stderr: &str) -> UpdateError {
-    if status.code() == Some(CURLE_FILESIZE_EXCEEDED) {
-        return UpdateError::TooLarge;
-    }
+/// Fixed user-facing error per curl exit class, plus the detail (exit code and stderr tail) for logs only.
+fn curl_failed(status: ExitStatus, stderr: &str) -> (UpdateError, String) {
+    let code = status.code();
     let tail: String = stderr.trim().chars().filter(|c| !c.is_control()).take(200).collect();
-    UpdateError::Network(format!("curl exit {}: {tail}", status.code().map_or("?".into(), |c| c.to_string())))
+    let detail = format!("curl exit {}: {tail}", code.map_or("?".into(), |c| c.to_string()));
+    let msg = match code {
+        Some(CURLE_FILESIZE_EXCEEDED) => return (UpdateError::TooLarge, detail),
+        Some(6) => "cannot resolve host",
+        Some(7) => "cannot connect",
+        Some(28) => "timed out",
+        Some(35 | 60) => "TLS error",
+        _ => "network error",
+    };
+    (UpdateError::Network(msg.into()), detail)
+}
+
+/// Requests `url` and follows redirects itself: every `location` is resolved, must be https on a host in `allowed`
+/// and must be new, all before the next curl is spawned (at most `MAX_HOPS` redirects). Each hop's final URL is
+/// checked again. Returns the head of the last response and its URL. `out` and `hdr` are cleared before every hop.
+#[allow(clippy::too_many_arguments)]
+fn follow(
+    program: &Path,
+    url: &str,
+    allowed: &[&str],
+    args: &dyn Fn(&str) -> Vec<OsString>,
+    hdr: &Path,
+    out: &Path,
+    cancel: &AtomicBool,
+    tick: &mut dyn FnMut() -> Result<(), UpdateError>,
+    detail: &mut String,
+) -> Result<(Head, String), UpdateError> {
+    let mut url = url.to_string();
+    let mut seen = vec![url.clone()];
+    for hop in 0..=MAX_HOPS {
+        for p in [hdr, out] {
+            let _ = std::fs::remove_file(p);
+        }
+        let (st, effective, err) = run(program, &args(&url), cancel, &mut *tick)?;
+        if !st.success() {
+            let (e, d) = curl_failed(st, &err);
+            *detail = d;
+            return Err(e);
+        }
+        if !host_allowed(effective.trim(), allowed) {
+            return Err(UpdateError::BadHost("final url".into()));
+        }
+        let head = parse_last_head(&read_capped(hdr, MAX_HEADERS)?).ok_or_else(|| UpdateError::Malformed("headers".into()))?;
+        if !REDIRECTS.contains(&head.status) {
+            return Ok((head, url));
+        }
+        if hop == MAX_HOPS {
+            return Err(UpdateError::Network("too many redirects".into()));
+        }
+        let loc = head.location.as_deref().ok_or_else(|| UpdateError::Malformed("redirect".into()))?;
+        let next = resolve_location(&url, loc).filter(|n| host_allowed(n, allowed)).ok_or_else(|| UpdateError::BadHost("redirect".into()))?;
+        if seen.contains(&next) {
+            return Err(UpdateError::Network("redirect loop".into()));
+        }
+        seen.push(next.clone());
+        url = next;
+    }
+    unreachable!("the loop returns on its last hop")
 }
 
 fn now_epoch() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn store(slot: &Mutex<String>, detail: String) {
+    if let Ok(mut s) = slot.lock() {
+        *s = detail;
+    }
 }
 
 pub struct GithubSource {
@@ -184,11 +299,13 @@ pub struct GithubSource {
     /// unique directory for the `-D` and `-o` files
     pub tmp: PathBuf,
     pub program: PathBuf,
+    /// curl exit code and stderr tail of the last failure; for logs, never shown in the UI
+    pub detail: Mutex<String>,
 }
 
 impl GithubSource {
     pub fn new(repo: String, tmp: PathBuf) -> Self {
-        Self { repo, tmp, program: default_curl() }
+        Self { repo, tmp, program: default_curl(), detail: Mutex::default() }
     }
 }
 
@@ -199,19 +316,11 @@ impl ReleaseSource for GithubSource {
         }
         std::fs::create_dir_all(&self.tmp).map_err(|_| UpdateError::Network("cannot create temp dir".into()))?;
         let (hdr, body) = (self.tmp.join("release.hdr"), self.tmp.join("release.json"));
-        for p in [&hdr, &body] {
-            let _ = std::fs::remove_file(p);
-        }
         let result = (|| {
-            let args = api_curl_args(&api_url(&self.repo), &hdr, &body);
-            let (st, effective, err) = run(&self.program, &args, &AtomicBool::new(false), || Ok(()))?;
-            if !st.success() {
-                return Err(curl_failed(st, &err));
-            }
-            if !host_allowed(effective.trim(), API_HOSTS) {
-                return Err(UpdateError::BadHost("final url".into()));
-            }
-            let head = parse_last_head(&read_capped(&hdr, MAX_HEADERS)?).ok_or_else(|| UpdateError::Malformed("headers".into()))?;
+            let mut detail = String::new();
+            let r = follow(&self.program, &api_url(&self.repo), API_HOSTS, &|u| api_curl_args(u, &hdr, &body), &hdr, &body, &AtomicBool::new(false), &mut || Ok(()), &mut detail);
+            store(&self.detail, detail);
+            let (head, _) = r?;
             let text = if head.status == 200 { read_capped(&body, MAX_JSON as u64)? } else { String::new() };
             classify(&head, &text, now_epoch())
         })();
@@ -228,31 +337,45 @@ pub fn part_path(dest: &Path) -> PathBuf {
     p.into()
 }
 
+fn hdr_path(dest: &Path) -> PathBuf {
+    let mut p = dest.as_os_str().to_owned();
+    p.push(".hdr");
+    p.into()
+}
+
 pub struct CurlDownloader {
     pub program: PathBuf,
+    /// curl exit code and stderr tail of the last failure; for logs, never shown in the UI
+    pub detail: Mutex<String>,
+}
+
+impl CurlDownloader {
+    pub fn with_program(program: PathBuf) -> Self {
+        Self { program, detail: Mutex::default() }
+    }
 }
 
 impl Default for CurlDownloader {
     fn default() -> Self {
-        Self { program: default_curl() }
+        Self::with_program(default_curl())
     }
 }
 
 impl Downloader for CurlDownloader {
     fn fetch(&self, url: &str, max: u64, dest: &Path, cancel: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Result<String, UpdateError> {
+        let max = max.min(MAX_EXE);
         if !host_allowed(url, DOWNLOAD_HOSTS) {
             return Err(UpdateError::BadHost("download url".into()));
         }
         if dest.symlink_metadata().is_ok() {
             return Err(UpdateError::Install("destination exists".into()));
         }
-        let part = part_path(dest);
+        let (part, hdr) = (part_path(dest), hdr_path(dest));
         let _ = std::fs::remove_file(&part);
         let size = || std::fs::metadata(&part).map_or(0, |m| m.len());
         let mut seen = 0;
         let result = (|| {
-            let args = download_curl_args(url, max, &part);
-            let (st, effective, err) = run(&self.program, &args, cancel, || {
+            let mut tick = || {
                 let n = size();
                 if n > max {
                     return Err(UpdateError::TooLarge);
@@ -262,13 +385,13 @@ impl Downloader for CurlDownloader {
                     progress(n);
                 }
                 Ok(())
-            })?;
-            if !st.success() {
-                return Err(curl_failed(st, &err));
-            }
-            let effective = effective.trim().to_string();
-            if !host_allowed(&effective, DOWNLOAD_HOSTS) {
-                return Err(UpdateError::BadHost("final url".into()));
+            };
+            let mut detail = String::new();
+            let r = follow(&self.program, url, DOWNLOAD_HOSTS, &|u| download_curl_args(u, max, &part, &hdr), &hdr, &part, cancel, &mut tick, &mut detail);
+            store(&self.detail, detail);
+            let (head, final_url) = r?;
+            if head.status != 200 {
+                return Err(UpdateError::Network(format!("HTTP {}", head.status)));
             }
             match size() {
                 0 => Err(UpdateError::Network("empty download".into())),
@@ -277,10 +400,11 @@ impl Downloader for CurlDownloader {
                     if n != seen {
                         progress(n);
                     }
-                    Ok(effective)
+                    Ok(final_url)
                 }
             }
         })();
+        let _ = std::fs::remove_file(&hdr);
         if result.is_err() {
             let _ = std::fs::remove_file(&part);
         }
@@ -288,8 +412,10 @@ impl Downloader for CurlDownloader {
     }
 }
 
+#[cfg(any(test, feature = "update-mock"))]
 pub struct MockSource(pub Result<Release, UpdateError>);
 
+#[cfg(any(test, feature = "update-mock"))]
 impl ReleaseSource for MockSource {
     fn latest(&self) -> Result<Release, UpdateError> {
         self.0.clone()
@@ -298,6 +424,7 @@ impl ReleaseSource for MockSource {
 
 /// `files[url]` is written to `<dest>.part` in `chunks` pieces (progress after each, `delay` between, cancel checked
 /// before each); `final_url` is what a redirect chain would end on.
+#[cfg(any(test, feature = "update-mock"))]
 pub struct MockDownloader {
     pub files: HashMap<String, Vec<u8>>,
     pub final_url: String,
@@ -305,12 +432,14 @@ pub struct MockDownloader {
     pub delay: Duration,
 }
 
+#[cfg(any(test, feature = "update-mock"))]
 impl MockDownloader {
     pub fn new(files: HashMap<String, Vec<u8>>, final_url: &str) -> Self {
         Self { files, final_url: final_url.into(), chunks: 1, delay: Duration::ZERO }
     }
 }
 
+#[cfg(any(test, feature = "update-mock"))]
 impl Downloader for MockDownloader {
     fn fetch(&self, url: &str, max: u64, dest: &Path, cancel: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Result<String, UpdateError> {
         use std::io::Write;
@@ -365,7 +494,7 @@ mod tests {
         v.iter().map(|a| a.to_string_lossy().into_owned()).collect()
     }
     fn head(status: u16, remaining: Option<u64>, reset: Option<u64>, retry_after: Option<u64>) -> Head {
-        Head { status, remaining, reset, retry_after }
+        Head { status, remaining, reset, retry_after, location: None }
     }
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("recorder-test-{}-{name}", std::process::id()));
@@ -397,7 +526,7 @@ mod tests {
         let ua = format!("User-Agent: recorder-rs/{}", env!("CARGO_PKG_VERSION"));
         let got = s(&api_curl_args("https://api.github.com/repos/o/r/releases/latest", Path::new("h.txt"), Path::new("b.json")));
         let want = [
-            "-q", "-sS", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "3", "-L", "--connect-timeout", "15", "--max-time", "30", "-H", &ua,
+            "-q", "-sS", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0", "--tlsv1.2", "--connect-timeout", "15", "--max-time", "30", "-H", &ua,
             "-H", "Accept: application/vnd.github+json", "-H", "X-GitHub-Api-Version: 2022-11-28", "-D", "h.txt", "-o", "b.json", "-w", "%{url_effective}",
             "https://api.github.com/repos/o/r/releases/latest",
         ];
@@ -407,10 +536,10 @@ mod tests {
     #[test]
     fn download_args_are_exact() {
         let ua = format!("User-Agent: recorder-rs/{}", env!("CARGO_PKG_VERSION"));
-        let got = s(&download_curl_args(EXE_URL, 67_108_864, Path::new("x.new.part")));
+        let got = s(&download_curl_args(EXE_URL, 67_108_864, Path::new("x.new.part"), Path::new("x.new.hdr")));
         let want = [
-            "-q", "-L", "--fail", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "3", "--max-filesize", "67108864",
-            "--speed-limit", "1024", "--speed-time", "30", "--connect-timeout", "15", "--max-time", "1800", "-H", &ua, "-w", "%{url_effective}", "-o", "x.new.part", EXE_URL,
+            "-q", "--fail", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0", "--tlsv1.2", "--max-filesize", "67108864",
+            "--speed-limit", "1024", "--speed-time", "30", "--connect-timeout", "15", "--max-time", "1800", "-H", &ua, "-D", "x.new.hdr", "-w", "%{url_effective}", "-o", "x.new.part", EXE_URL,
         ];
         assert_eq!(got, want);
     }
@@ -418,7 +547,7 @@ mod tests {
     #[test]
     fn the_url_is_one_argument_even_with_shell_characters() {
         let url = "https://github.com/o/r/x y;&|%PATH%\"$(x)";
-        let a = s(&download_curl_args(url, 1, Path::new("d")));
+        let a = s(&download_curl_args(url, 1, Path::new("d"), Path::new("h")));
         assert_eq!(a.last().unwrap(), url);
         assert_eq!(a.iter().filter(|x| x.contains(';')).count(), 1);
     }
@@ -442,7 +571,7 @@ mod tests {
     fn redirect_chain_uses_the_last_block_and_not_the_location_header() {
         let d = "HTTP/1.1 302 Found\r\nlocation: https://evil.example/x\r\nx-ratelimit-remaining: 0\r\n\r\nHTTP/2 301\r\nLocation: https://api.github.com/a\r\n\r\nHTTP/2 200\r\n\r\n";
         assert_eq!(parse_last_head(d), Some(head(200, None, None, None)));
-        assert_eq!(parse_last_head("HTTP/2 302\r\nlocation: https://x/\r\n\r\n"), Some(head(302, None, None, None)));
+        assert_eq!(parse_last_head("HTTP/2 302\r\nlocation: https://x/\r\n\r\n"), Some(Head { location: Some("https://x/".into()), ..head(302, None, None, None) }));
     }
 
     #[test]
@@ -573,7 +702,7 @@ mod tests {
     #[test]
     fn curl_downloader_rejects_before_spawning() {
         let d = temp("pre");
-        let dl = CurlDownloader { program: d.join("no-such-curl.exe") };
+        let dl = CurlDownloader::with_program(d.join("no-such-curl.exe"));
         let no = AtomicBool::new(false);
         for bad in ["http://github.com/x", "https://evil.example/x", "-o", "https://github.com@evil.example/x"] {
             assert_eq!(dl.fetch(bad, 9, &d.join("x"), &no, &|_| {}), Err(UpdateError::BadHost("download url".into())), "{bad}");
@@ -588,13 +717,55 @@ mod tests {
     #[test]
     fn github_source_rejects_a_bad_repo_and_a_missing_curl() {
         let d = temp("gh");
-        let mut g = GithubSource { repo: "o/r?x".into(), tmp: d.join("t"), program: d.join("no-such-curl.exe") };
+        let mut g = GithubSource::new("o/r?x".into(), d.join("t"));
+        g.program = d.join("no-such-curl.exe");
         assert_eq!(g.latest(), Err(UpdateError::Malformed("repo".into())));
         g.repo = "o/r".into();
         assert_eq!(g.latest(), Err(UpdateError::Network(CURL_MISSING.into())));
         let _ = std::fs::remove_dir_all(d);
     }
 
+
+    #[test]
+    fn location_is_parsed_per_block_and_conflicts_are_blanked() {
+        let h = |d: &str| parse_last_head(d).unwrap().location;
+        assert_eq!(h("HTTP/2 302\r\nLocation: https://github.com/a?b=c:d\r\n\r\n"), Some("https://github.com/a?b=c:d".into()));
+        assert_eq!(h("HTTP/2 302\r\nlocation: /a\r\nLOCATION: /a\r\n\r\n"), Some("/a".into()));
+        assert_eq!(h("HTTP/2 302\r\nlocation: /a\r\nlocation: /b\r\n\r\n"), Some(String::new()), "two different targets are refused");
+        assert_eq!(h("HTTP/2 302\r\nlocation: /a\r\n\r\nHTTP/2 200\r\n\r\n"), None, "a location of an earlier block does not leak");
+        assert_eq!(h("HTTP/2 302\r\n location: /a\r\n\r\n"), None, "folded line");
+    }
+
+    #[test]
+    fn resolve_location_accepts_only_absolute_https_results() {
+        let base = "https://github.com/o/r/releases/download/v1/recorder-rs.exe?x=1";
+        let r = |l: &str| resolve_location(base, l);
+        assert_eq!(r("https://objects.githubusercontent.com/x"), Some("https://objects.githubusercontent.com/x".into()));
+        assert_eq!(r("HTTPS://github.com/x"), Some("HTTPS://github.com/x".into()));
+        assert_eq!(r("//release-assets.githubusercontent.com/x"), Some("https://release-assets.githubusercontent.com/x".into()));
+        assert_eq!(r("/o/r/x"), Some("https://github.com/o/r/x".into()));
+        assert_eq!(r("other.exe"), Some("https://github.com/o/r/releases/download/v1/other.exe".into()));
+        assert_eq!(resolve_location("https://github.com", "x"), Some("https://github.com/x".into()));
+        assert_eq!(resolve_location("https://github.com?q", "/x"), Some("https://github.com/x".into()));
+        for bad in ["", "http://github.com/x", "ftp://github.com/x", "javascript:x", "?q=1", "#f", "https://a b/x", "/a\\b", "\\\\evil.example\\x", "/a\nb", "/a\rb", "/a\tb", "\u{e9}", "/\u{e9}"] {
+            assert_eq!(r(bad), None, "{bad:?}");
+        }
+        assert!(!host_allowed(&r("https://github.com@evil.example/x").unwrap(), DOWNLOAD_HOSTS), "userinfo survives resolve but not the allow-list");
+        assert!(!host_allowed(&r("//evil.example/x").unwrap(), DOWNLOAD_HOSTS));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn curl_failures_map_to_fixed_messages_and_keep_the_detail_apart() {
+        use std::os::windows::process::ExitStatusExt;
+        let f = |code: u32| curl_failed(ExitStatus::from_raw(code), "curl: (x) secret https://github.com/o/r?token=abc\n");
+        for (code, msg) in [(6, "cannot resolve host"), (7, "cannot connect"), (28, "timed out"), (35, "TLS error"), (60, "TLS error"), (22, "network error"), (1, "network error")] {
+            let (e, d) = f(code);
+            assert_eq!(e, UpdateError::Network(msg.into()), "{code}");
+            assert!(d.starts_with(&format!("curl exit {code}: ")) && d.contains("token=abc"), "{d}");
+        }
+        assert_eq!(f(63).0, UpdateError::TooLarge);
+    }
     #[test]
     fn default_curl_is_the_system32_copy() {
         let p = default_curl();

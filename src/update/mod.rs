@@ -6,7 +6,9 @@ pub use release::{offer, parse_release, pick_assets};
 pub mod verify;
 pub use verify::{MinisignVerifier, Verifier};
 pub mod source;
-pub use source::{CurlDownloader, GithubSource, MockDownloader, MockSource};
+pub use source::{CurlDownloader, GithubSource};
+#[cfg(any(test, feature = "update-mock"))]
+pub use source::{MockDownloader, MockSource};
 pub mod version;
 pub mod install;
 pub use install::{cleanup_stale, DetachedRelauncher, FileInstaller, Installer, Relauncher};

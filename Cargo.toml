@@ -10,6 +10,8 @@ path = "src/lib.rs"
 [features]
 # MCP stdio server binary only; the GUI build and its dependency tree never see rmcp or tokio.
 mcp = ["dep:rmcp", "dep:tokio", "dep:schemars"]
+# MockSource and MockDownloader outside unit tests (integration tests, UI tests of the updater).
+update-mock = []
 
 [[bin]]
 name = "recorder-mcp"
