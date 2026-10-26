@@ -63,6 +63,17 @@ pub struct Settings {
     pub meeting_notice_seen: bool,
     pub mcp_enabled: bool,
     pub mcp_can_stop_user_recordings: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    pub auto_check_updates: bool,
+    /// Unix seconds of the last update check; `load` clamps it to at most now.
+    #[serde(deserialize_with = "lenient_secs")]
+    pub last_update_check: i64,
+    /// Unix seconds before which no update check runs (rate limit); `load` clamps it to at most now + 24 h.
+    #[serde(deserialize_with = "lenient_secs")]
+    pub update_backoff_until: i64,
+    /// The release version the user answered Later to; `load` empties anything that is not a short version string.
+    #[serde(deserialize_with = "lenient_version")]
+    pub update_dismissed_version: String,
     /// Set on the per-recording clone only, never saved.
     #[serde(skip)]
     pub loopback_pid: Option<u32>,
@@ -72,6 +83,39 @@ pub struct Settings {
 fn lenient_apps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<MeetingApp>, D::Error> {
     let raw = Vec::<serde_json::Value>::deserialize(d)?;
     Ok(raw.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
+const MAX_BACKOFF_SECS: i64 = 24 * 3600;
+const MAX_VERSION_LEN: usize = 32;
+
+/// A wrong-typed update key must not reset the whole file: it falls back to its default.
+fn lenient_true<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_bool().unwrap_or(true))
+}
+
+fn lenient_secs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_i64().unwrap_or(0))
+}
+
+fn lenient_version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_str().unwrap_or_default().to_string())
+}
+
+impl Settings {
+    /// The update keys come from a file anyone can edit: never trust them as written.
+    fn clamp_update_keys(mut self, now: i64) -> Settings {
+        self.last_update_check = self.last_update_check.clamp(0, now.max(0));
+        self.update_backoff_until = self.update_backoff_until.clamp(0, now.max(0).saturating_add(MAX_BACKOFF_SECS));
+        let v = &self.update_dismissed_version;
+        if v.len() > MAX_VERSION_LEN || !v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')) {
+            self.update_dismissed_version.clear();
+        }
+        self
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 impl Default for Settings {
@@ -91,6 +135,10 @@ impl Default for Settings {
             meeting_notice_seen: false,
             mcp_enabled: false,
             mcp_can_stop_user_recordings: false,
+            auto_check_updates: true,
+            last_update_check: 0,
+            update_backoff_until: 0,
+            update_dismissed_version: String::new(),
             loopback_pid: None,
         }
     }
@@ -112,8 +160,8 @@ impl Settings {
             .and_then(|f| f.take(1 << 20).read_to_string(&mut t))
             .ok()
             .and_then(|_| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| serde_json::from_value(migrate(v)).ok())
-            .unwrap_or_default()
+            .and_then(|v| serde_json::from_value::<Settings>(migrate(v)).ok())
+            .map_or_else(Settings::default, |s| s.clamp_update_keys(unix_now()))
     }
 
     /// Like `load`, plus a status message when an existing file could not be used. The unreadable file is moved
@@ -125,8 +173,8 @@ impl Settings {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Settings::default(), None),
             Err(_) => return (Settings::default(), Some(unreadable_message(back_up(path)))),
         };
-        match serde_json::from_str::<serde_json::Value>(&text).map(migrate).and_then(serde_json::from_value) {
-            Ok(s) => (s, None),
+        match serde_json::from_str::<serde_json::Value>(&text).map(migrate).and_then(serde_json::from_value::<Settings>) {
+            Ok(s) => (s.clamp_update_keys(unix_now()), None),
             Err(_) => (Settings::default(), Some(unreadable_message(back_up(path)))),
         }
     }
@@ -254,6 +302,10 @@ mod tests {
             meeting_notice_seen: true,
             mcp_enabled: true,
             mcp_can_stop_user_recordings: true,
+            auto_check_updates: false,
+            last_update_check: 1_700_000_000,
+            update_backoff_until: 1_700_003_600,
+            update_dismissed_version: "1.2.3".into(),
             loopback_pid: None,
         };
         s.save(&path).unwrap();
@@ -299,6 +351,62 @@ mod tests {
         let (s, msg) = Settings::load_with_report(&path);
         assert_eq!((s.mcp_enabled, s.fps, msg), (false, 30, None));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn load_json(name: &str, json: &str) -> Settings {
+        let dir = temp_dir(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, json).unwrap();
+        let (s, msg) = Settings::load_with_report(&path);
+        assert_eq!(msg, None, "{json}");
+        let _ = std::fs::remove_dir_all(&dir);
+        s
+    }
+
+    #[test]
+    fn update_keys_default_and_old_files_load() {
+        let d = Settings::default();
+        assert_eq!((d.auto_check_updates, d.last_update_check, d.update_backoff_until, d.update_dismissed_version.as_str()), (true, 0, 0, ""));
+        let s = load_json("upd-old", r#"{"fps":30}"#);
+        assert_eq!((s.fps, s.auto_check_updates, s.last_update_check, s.update_backoff_until, s.update_dismissed_version.as_str()), (30, true, 0, 0, ""));
+    }
+
+    #[test]
+    fn update_keys_wrong_types_fall_back_without_resetting_the_file() {
+        let s = load_json(
+            "upd-types",
+            r#"{"fps":30,"auto_check_updates":"no","last_update_check":"x","update_backoff_until":null,"update_dismissed_version":7}"#,
+        );
+        assert_eq!((s.fps, s.auto_check_updates, s.last_update_check, s.update_backoff_until, s.update_dismissed_version.as_str()), (30, true, 0, 0, ""));
+    }
+
+    #[test]
+    fn update_keys_are_clamped_on_load() {
+        let now = unix_now();
+        let s = load_json("upd-future", &format!(r#"{{"last_update_check":{},"update_backoff_until":{}}}"#, now + 10_000_000, now + 10_000_000));
+        assert!((now..=now + 5).contains(&s.last_update_check), "future last check kept: {}", s.last_update_check);
+        let cap = now + MAX_BACKOFF_SECS;
+        assert!((cap..=cap + 5).contains(&s.update_backoff_until), "absurd backoff kept: {}", s.update_backoff_until);
+        let s = load_json("upd-huge", &format!(r#"{{"last_update_check":{0},"update_backoff_until":{0}}}"#, i64::MAX));
+        assert!(s.last_update_check <= now + 5 && s.update_backoff_until <= cap + 5);
+        let s = load_json("upd-neg", r#"{"last_update_check":-5,"update_backoff_until":-1}"#);
+        assert_eq!((s.last_update_check, s.update_backoff_until), (0, 0));
+        let ok = (now - 100, now + 3600);
+        let s = load_json("upd-ok", &format!(r#"{{"last_update_check":{},"update_backoff_until":{}}}"#, ok.0, ok.1));
+        assert_eq!((s.last_update_check, s.update_backoff_until), ok, "valid values must survive");
+    }
+
+    #[test]
+    fn dismissed_version_is_sanitised_on_load() {
+        for (raw, want) in [("1.2.3", "1.2.3"), ("1.2.3-rc.1+b5", "1.2.3-rc.1+b5"), ("1.2\\u000a3", ""), ("a b", ""), ("<b>", ""), ("é", "")] {
+            let s = load_json("upd-ver", &format!(r#"{{"update_dismissed_version":"{raw}"}}"#));
+            assert_eq!(s.update_dismissed_version, want, "{raw}");
+        }
+        let long = "1".repeat(MAX_VERSION_LEN);
+        assert_eq!(load_json("upd-ver32", &format!(r#"{{"update_dismissed_version":"{long}"}}"#)).update_dismissed_version, long);
+        let long = "1".repeat(MAX_VERSION_LEN + 1);
+        assert_eq!(load_json("upd-ver33", &format!(r#"{{"update_dismissed_version":"{long}"}}"#)).update_dismissed_version, "");
     }
 
     #[test]
@@ -428,6 +536,9 @@ mod tests {
         assert_eq!(Settings::peek(&path), Settings::default(), "a file over 1 MiB is not read");
         std::fs::write(&path, r#"{"fps":30}"#).unwrap();
         assert_eq!(Settings::peek(&path).fps, 30);
+        std::fs::write(&path, r#"{"last_update_check":99999999999999,"update_dismissed_version":"x y"}"#).unwrap();
+        let p = Settings::peek(&path);
+        assert!(p.last_update_check <= unix_now() && p.update_dismissed_version.is_empty(), "peek must clamp too");
         assert!(!dir.join("settings.json.bad").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

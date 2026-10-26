@@ -53,6 +53,7 @@ fn apply_settings(ui: &App, s: &Settings) {
 
 pub fn read_settings(ui: &App) -> Settings {
     let (meeting_auto, meeting_never) = lists_from([ui.get_meeting_teams_index(), ui.get_meeting_zoom_index(), ui.get_meeting_meet_index()]);
+    let update_keys = UPDATE_KEYS.with(|k| k.borrow().clone());
     Settings {
         engine: pick(&ENGINES, ui.get_engine_index()),
         audio: pick(&AUDIOS, ui.get_audio_index()),
@@ -69,6 +70,10 @@ pub fn read_settings(ui: &App) -> Settings {
         loopback_pid: None,
         mcp_enabled: ui.get_mcp_enabled(),
         mcp_can_stop_user_recordings: ui.get_mcp_can_stop_user(),
+        auto_check_updates: update_keys.auto_check_updates,
+        last_update_check: update_keys.last_update_check,
+        update_backoff_until: update_keys.update_backoff_until,
+        update_dismissed_version: update_keys.update_dismissed_version,
     }
 }
 
@@ -87,6 +92,40 @@ thread_local! {
     static NOTICE_SEEN: Cell<bool> = const { Cell::new(false) };
     /// What settings.json holds, as far as this process knows (UI thread).
     static SAVED: RefCell<Settings> = RefCell::new(Settings::default());
+    /// The update keys have no control of their own (the General page gets one for `auto_check_updates` later), so the live
+    /// values live here and `read_settings` carries them: an autosave never writes a stale copy over them.
+    static UPDATE_KEYS: RefCell<UpdateKeys> = RefCell::new(UpdateKeys::default());
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpdateKeys {
+    pub auto_check_updates: bool,
+    pub last_update_check: i64,
+    pub update_backoff_until: i64,
+    pub update_dismissed_version: String,
+}
+
+impl Default for UpdateKeys {
+    fn default() -> Self {
+        let d = Settings::default();
+        UpdateKeys {
+            auto_check_updates: d.auto_check_updates,
+            last_update_check: d.last_update_check,
+            update_backoff_until: d.update_backoff_until,
+            update_dismissed_version: d.update_dismissed_version,
+        }
+    }
+}
+
+#[allow(dead_code)] // used by the update wiring (Task 10)
+pub fn update_keys() -> UpdateKeys {
+    UPDATE_KEYS.with(|k| k.borrow().clone())
+}
+
+/// Changes the live update keys (UI thread); the next `persist_settings` writes them.
+#[allow(dead_code)] // used by the update wiring (Task 10)
+pub fn set_update_keys(f: impl FnOnce(&mut UpdateKeys)) {
+    UPDATE_KEYS.with(|k| f(&mut k.borrow_mut()));
 }
 
 #[cfg(test)]
@@ -145,6 +184,14 @@ fn load_from(ui: &App, path: &Path) -> Option<String> {
     let (loaded, load_report) = Settings::load_with_report(path);
     SAVED.with(|s| *s.borrow_mut() = loaded.clone());
     NOTICE_SEEN.with(|n| n.set(loaded.meeting_notice_seen));
+    UPDATE_KEYS.with(|k| {
+        *k.borrow_mut() = UpdateKeys {
+            auto_check_updates: loaded.auto_check_updates,
+            last_update_check: loaded.last_update_check,
+            update_backoff_until: loaded.update_backoff_until,
+            update_dismissed_version: loaded.update_dismissed_version.clone(),
+        }
+    });
     apply_settings(ui, &loaded);
     maybe_show_notice(ui);
     load_report
@@ -354,6 +401,48 @@ mod tests {
         let saved = Settings::load_with_report(&path).0;
         assert_eq!((saved.meeting_detect, saved.meeting_auto, saved.audio), (true, vec![MeetingApp::Zoom], AudioSource::Mic));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn update_keys_load_into_read_settings_and_autosave_keeps_them() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        let path = temp_file("update-keys");
+        let want = Settings {
+            auto_check_updates: false,
+            last_update_check: 1_700_000_000,
+            update_backoff_until: 1_700_003_600,
+            update_dismissed_version: "1.2.3".into(),
+            ..Settings::default()
+        };
+        want.save_if_changed(&path, &mut Settings::default()).unwrap();
+        load_from(&ui, &path);
+        let read = read_settings(&ui);
+        assert_eq!(
+            (read.auto_check_updates, read.last_update_check, read.update_backoff_until, read.update_dismissed_version.as_str()),
+            (false, 1_700_000_000, 1_700_003_600, "1.2.3")
+        );
+        // a stale saved copy must not win over the live keys, and a change elsewhere keeps all four on disk
+        SAVED.with(|s| s.borrow_mut().last_update_check = 5);
+        ui.set_audio_index(2);
+        settings_changed(&ui, None, &path);
+        let back = Settings::load_with_report(&path).0;
+        assert_eq!((back.audio, back.auto_check_updates, back.last_update_check, back.update_backoff_until, back.update_dismissed_version.as_str()), (AudioSource::Mic, false, 1_700_000_000, 1_700_003_600, "1.2.3"));
+        // a later update-flow change is saved by itself and survives the next unrelated autosave
+        set_update_keys(|k| k.last_update_check = 1_700_000_999);
+        settings_changed(&ui, None, &path);
+        ui.set_engine_index(1);
+        settings_changed(&ui, None, &path);
+        let back = Settings::load_with_report(&path).0;
+        assert_eq!((back.engine, back.last_update_check, back.update_dismissed_version.as_str()), (Engine::Native, 1_700_000_999, "1.2.3"));
+        // loading a file without the keys resets the live keys to the defaults
+        let empty = temp_file("update-keys-old");
+        std::fs::write(&empty, r#"{"fps":30}"#).unwrap();
+        load_from(&ui, &empty);
+        assert_eq!(update_keys(), UpdateKeys::default());
+        for p in [path, empty] {
+            let _ = std::fs::remove_dir_all(p.parent().unwrap());
+        }
     }
 
     #[test]
