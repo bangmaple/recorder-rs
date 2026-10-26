@@ -72,3 +72,9 @@ slint-build = "1"
 slint = { version = "1", features = ["software-renderer-systemfonts"] }
 # tests/mcp_stdio.rs drives the server with an rmcp client; the bin itself carries no client code.
 rmcp = { version = "~3.6", features = ["client", "server", "macros", "transport-io"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+opt-level = "z"
