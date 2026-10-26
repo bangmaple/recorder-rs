@@ -50,6 +50,10 @@ pub fn cleanup_stale(exe: &Path) {
 
 fn check_exe(path: &Path) -> Result<(), UpdateError> {
     let bad = |m: &str| UpdateError::Install(m.to_string());
+    let md = std::fs::symlink_metadata(path).map_err(|e| UpdateError::Install(format!("update file missing: {e}")))?;
+    if !md.file_type().is_file() {
+        return Err(bad("update file is not a regular file"));
+    }
     let mut f = std::fs::File::open(path).map_err(|e| UpdateError::Install(format!("update file missing: {e}")))?;
     let len = f.metadata().map_err(|e| UpdateError::Install(e.to_string()))?.len();
     if len > MAX_EXE {
@@ -336,6 +340,27 @@ mod tests {
         assert!(inst(&exe).install(&new).is_err());
         assert_eq!(fs::read(&exe).unwrap(), OLD);
         assert!(!old_path(&exe, 0).exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn rejects_symlink_and_directory_as_new_file() {
+        let (d, exe) = setup("symlink");
+        let new = new_path(&exe);
+        let target = d.join("target.exe");
+        fs::write(&target, NEW).unwrap();
+        fs::remove_file(&new).unwrap();
+        match std::os::windows::fs::symlink_file(&target, &new) {
+            Ok(()) => {
+                assert!(matches!(inst(&exe).install(&new), Err(UpdateError::Install(ref m)) if m.contains("regular file")));
+                assert_eq!(fs::read(&exe).unwrap(), OLD);
+                fs::remove_file(&new).unwrap();
+            }
+            Err(e) => eprintln!("symlink not creatable here ({e}); symlink case skipped"),
+        }
+        fs::create_dir(&new).unwrap();
+        assert!(inst(&exe).install(&new).is_err());
+        assert_eq!(fs::read(&exe).unwrap(), OLD);
         fs::remove_dir_all(d).unwrap();
     }
 
