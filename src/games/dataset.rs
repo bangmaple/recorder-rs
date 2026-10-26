@@ -138,6 +138,15 @@ mod tests {
     }
 
     #[test]
+    fn dataset_size_and_string_list_caps() {
+        let pad = " ".repeat(MAX_TEXT);
+        assert!(parse(&format!("{{\"schema\":1}}{pad}")).is_err());
+        let list = |n: usize| format!("{{\"schema\":1,\"deny_exe\":[{}]}}", vec!["\"a\""; n].join(","));
+        assert!(parse(&list(50_001)).is_err());
+        assert!(parse(&list(50_000)).is_ok());
+    }
+
+    #[test]
     fn wildcard_matching_is_literal_apart_from_star() {
         assert!(wild("*setup*.exe", "My_SETUP_x.exe"));
         assert!(!wild("unins*.exe", "xunins.exe"));
