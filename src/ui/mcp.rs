@@ -50,7 +50,8 @@ pub type Answer = Box<dyn FnOnce(&App, Result<(), &'static str>)>;
 
 /// Asks the user about a request that `policy::decide` marked `AskConsent`. The consent dialog implements this.
 pub trait Consent {
-    fn ask(&self, ui: &App, req: &Request, answer: Answer);
+    /// `withdrawn` turns true when nobody waits for the answer any more (the client left, the server is closing).
+    fn ask(&self, ui: &App, req: &Request, answer: Answer, withdrawn: Rc<dyn Fn() -> bool>);
     /// Answers the open question, if any, with `Err(why)` and closes it (access switched off, the app closing).
     fn cancel(&self, _ui: &App, _why: &'static str) {}
 }
@@ -60,7 +61,7 @@ pub trait Consent {
 pub struct DenyAll;
 #[cfg(test)]
 impl Consent for DenyAll {
-    fn ask(&self, ui: &App, _: &Request, answer: Answer) {
+    fn ask(&self, ui: &App, _: &Request, answer: Answer, _: Rc<dyn Fn() -> bool>) {
         answer(ui, Err(DENIED));
     }
 }
@@ -76,6 +77,11 @@ pub struct ReplyTx {
 impl ReplyTx {
     fn dead(&self) -> bool {
         self.gone.load(SeqCst) || self.closing.load(SeqCst)
+    }
+    /// The same test for a dialog's timer.
+    fn watcher(&self) -> Rc<dyn Fn() -> bool> {
+        let (g, c) = (self.gone.clone(), self.closing.clone());
+        Rc::new(move || g.load(SeqCst) || c.load(SeqCst))
     }
     fn send(self, r: Reply) {
         let _ = self.tx.send(r);
@@ -177,6 +183,7 @@ fn dispatch(ui: &App, req: Request, rt: ReplyTx) {
         Decision::AskConsent => {
             let again = d.clone();
             let r = req.clone();
+            let watch = rt.watcher();
             d.consent.ask(
                 ui,
                 &req,
@@ -189,6 +196,7 @@ fn dispatch(ui: &App, req: Request, rt: ReplyTx) {
                         Ok(Decision::AskConsent | Decision::Run) => act(ui, &again, r, rt, true),
                     }
                 }),
+                watch,
             );
         }
     }
@@ -622,13 +630,13 @@ mod tests {
     type Held = Rc<RefCell<Vec<(Request, Answer)>>>;
     struct Hold(Held);
     impl Consent for Hold {
-        fn ask(&self, _: &App, req: &Request, answer: Answer) {
+        fn ask(&self, _: &App, req: &Request, answer: Answer, _: Rc<dyn Fn() -> bool>) {
             self.0.borrow_mut().push((req.clone(), answer));
         }
     }
     struct Allow;
     impl Consent for Allow {
-        fn ask(&self, ui: &App, _: &Request, answer: Answer) {
+        fn ask(&self, ui: &App, _: &Request, answer: Answer, _: Rc<dyn Fn() -> bool>) {
             answer(ui, Ok(()));
         }
     }
@@ -2040,6 +2048,36 @@ mod tests").next().unwrap();
     mod security {
         use super::*;
 
+        /// The client left (`gone`) or the server is closing: the open dialog goes away by itself and says why.
+        fn withdrawn_closes_the_dialog(flag: fn(&ReplyTx) -> &Arc<AtomicBool>) {
+            let _g = pump_lock();
+            let (h, d) = dialog_harness();
+            let (tx, rx) = channel();
+            let rt = ReplyTx { tx, gone: Default::default(), closing: Default::default() };
+            let f = flag(&rt).clone();
+            dispatch(&h.ui, start(), rt);
+            assert!(h.ui.get_consent_open());
+            d.tick(&h.ui, Instant::now());
+            assert!(h.ui.get_consent_open(), "still wanted: stays open");
+            f.store(true, SeqCst);
+            d.tick(&h.ui, Instant::now());
+            assert!(!h.ui.get_consent_open(), "nobody is waiting: the dialog must close");
+            assert!(!d.is_open());
+            assert_eq!(h.ui.get_status().as_str(), crate::ui::consent::WITHDREW);
+            assert!(rx.try_recv().is_err(), "no reply is sent for a client that left");
+            assert_eq!(h.counts.starts(), 0);
+        }
+
+        #[test]
+        fn the_dialog_closes_when_the_client_left() {
+            withdrawn_closes_the_dialog(|r| &r.gone);
+        }
+
+        #[test]
+        fn the_dialog_closes_when_the_server_is_closing() {
+            withdrawn_closes_the_dialog(|r| &r.closing);
+        }
+
         #[test]
         fn a_failed_start_or_stop_tells_the_agent_no_path_and_no_engine_text() {
             let _g = pump_lock();
@@ -2245,7 +2283,7 @@ mod tests").next().unwrap();
                 let (rt, rx) = reply_tx();
                 dispatch(&h.ui, del(name), rt);
                 assert_eq!((h.ui.get_consent_open(), rx.try_recv()), (false, Ok(Err(BAD_NAME.into()))));
-                d.ask(&h.ui, &del(name), Box::new(|_, _| {}));
+                d.ask(&h.ui, &del(name), Box::new(|_, _| {}), Rc::new(|| false));
                 assert!(h.ui.get_consent_open());
                 let shown = format!("{}\n{}", h.ui.get_consent_title(), h.ui.get_consent_detail());
                 assert!(is_inert(&shown.replace('\n', " ")), "{shown:?}");

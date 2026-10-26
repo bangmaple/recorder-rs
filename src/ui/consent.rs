@@ -8,6 +8,7 @@ use super::{dialogs, editor};
 use crate::App;
 use recorder::control::activity::sanitize;
 use recorder::control::{names, policy::same_file_name, Request, BUSY, DENIED, TIMED_OUT};
+use super::set_status;
 use recorder::settings::AudioSource;
 use slint::{ComponentHandle, Timer, TimerMode};
 use std::cell::RefCell;
@@ -86,8 +87,12 @@ pub fn texts(req: &Request, current_audio: AudioSource, editor_name: Option<&str
     }
 }
 
+/// Said in the status line when the agent gave up while its question was open.
+pub const WITHDREW: &str = "The agent withdrew its request";
+
 struct Pending {
     answer: Answer,
+    withdrawn: Rc<dyn Fn() -> bool>,
     opened: Instant,
     deadline: Instant,
 }
@@ -137,11 +142,16 @@ impl DialogConsent {
     /// The 250 ms timer: arms Allow once the dialog has been up for `ARM_AFTER`, updates the countdown, denies at the
     /// deadline.
     pub fn tick(&self, ui: &App, now: Instant) {
-        let state = self.0.pending.borrow().as_ref().map(|p| (p.deadline.saturating_duration_since(now), now.saturating_duration_since(p.opened)));
+        let state = self.0.pending.borrow().as_ref().map(|p| (p.deadline.saturating_duration_since(now), now.saturating_duration_since(p.opened), (p.withdrawn)()));
         match state {
             None => self.0.timer.stop(),
-            Some((left, _)) if left.is_zero() => self.resolve(ui, Err(TIMED_OUT)),
-            Some((left, up)) => {
+            // the client left or the server is closing: nobody is waiting, so the question is taken down
+            Some((_, _, true)) => {
+                self.resolve(ui, Err(WITHDREW));
+                set_status(ui, WITHDREW);
+            }
+            Some((left, ..)) if left.is_zero() => self.resolve(ui, Err(TIMED_OUT)),
+            Some((left, up, false)) => {
                 ui.set_consent_armed(up >= ARM_AFTER);
                 ui.set_consent_seconds_left(left.as_secs_f64().ceil() as i32);
             }
@@ -163,7 +173,8 @@ impl DialogConsent {
         }
     }
 
-    pub fn ask_at(&self, ui: &App, req: &Request, answer: Answer, now: Instant) {
+    /// `withdrawn` is polled by the timer: true once nobody is waiting for the answer any more.
+    pub fn ask_at(&self, ui: &App, req: &Request, answer: Answer, withdrawn: Rc<dyn Fn() -> bool>, now: Instant) {
         if self.is_open() {
             return answer(ui, Err(BUSY));
         }
@@ -175,7 +186,7 @@ impl DialogConsent {
         ui.set_consent_seconds_left(TIMEOUT.as_secs() as i32);
         // Rust owns this: a reopened dialog starts unarmed
         ui.set_consent_armed(false);
-        *self.0.pending.borrow_mut() = Some(Pending { answer, opened: now, deadline: now + TIMEOUT });
+        *self.0.pending.borrow_mut() = Some(Pending { answer, withdrawn, opened: now, deadline: now + TIMEOUT });
         ui.set_consent_open(true);
         bring_to_front(ui);
         let weak = Rc::downgrade(&self.0);
@@ -190,8 +201,8 @@ impl DialogConsent {
 }
 
 impl Consent for DialogConsent {
-    fn ask(&self, ui: &App, req: &Request, answer: Answer) {
-        self.ask_at(ui, req, answer, Instant::now());
+    fn ask(&self, ui: &App, req: &Request, answer: Answer, withdrawn: Rc<dyn Fn() -> bool>) {
+        self.ask_at(ui, req, answer, withdrawn, Instant::now());
     }
 
     fn cancel(&self, ui: &App, why: &'static str) {
@@ -236,7 +247,7 @@ mod tests {
     fn ask(c: &DialogConsent, ui: &App, req: &Request, now: Instant) -> Got {
         let got: Got = Default::default();
         let g = got.clone();
-        c.ask_at(ui, req, Box::new(move |_, r| g.borrow_mut().push(r)), now);
+        c.ask_at(ui, req, Box::new(move |_, r| g.borrow_mut().push(r)), Rc::new(|| false), now);
         got
     }
 
