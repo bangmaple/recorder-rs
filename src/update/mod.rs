@@ -8,6 +8,8 @@ pub use verify::{MinisignVerifier, Verifier};
 pub mod source;
 pub use source::{CurlDownloader, GithubSource, MockDownloader, MockSource};
 pub mod version;
+pub mod install;
+pub use install::{cleanup_stale, DetachedRelauncher, FileInstaller, Installer, Relauncher};
 
 pub const UPDATE_REPO: &str = "";
 pub const UPDATE_PUBKEY: &str = "";
