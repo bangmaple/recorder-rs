@@ -1,3 +1,4 @@
+pub mod verify;
 pub mod version;
 
 pub const UPDATE_REPO: &str = "";
