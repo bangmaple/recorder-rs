@@ -410,6 +410,80 @@ fn cancel_raised_during_the_final_rename_still_discards_the_file() {
 }
 
 #[test]
+fn stale_new_and_part_from_a_crash_do_not_block_a_download() {
+    let (d, exe) = env("stale");
+    std::fs::write(new_path(&exe), b"MZstale").unwrap();
+    std::fs::write(part_path(&exe), b"stale").unwrap();
+    let r = download(&good_release(), &good_dl(), &ver(), &exe, CUR, &AtomicBool::new(false), &NoSleep, &|_| {});
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(std::fs::read(new_path(&exe)).unwrap(), EXE_BYTES);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn caps_handed_to_the_downloader() {
+    let (d, exe) = env("caps");
+    struct Rec(Mutex<Vec<(String, u64)>>);
+    let rec = Rec(Mutex::new(vec![]));
+    let sums = sha256_hex(EXE_BYTES).unwrap();
+    let dl = MockDownloader::new(files(EXE_BYTES, SIG_NEW, &format!("{sums}  recorder-rs.exe
+")), OBJ);
+    struct Wrap<'a>(&'a Rec, MockDownloader);
+    impl Downloader for Wrap<'_> {
+        fn fetch(&self, u: &str, m: u64, dest: &Path, c: &AtomicBool, p: &(dyn Fn(u64) + Sync)) -> Result<String, UpdateError> {
+            self.0 .0.lock().unwrap().push((u.rsplit('/').next().unwrap().into(), m));
+            self.1.fetch(u, m, dest, c, p)
+        }
+    }
+    download(&release(None), &Wrap(&rec, dl), &ver(), &exe, CUR, &AtomicBool::new(false), &NoSleep, &|_| {}).unwrap();
+    let got = rec.0.into_inner().unwrap();
+    let max = crate::update::MAX_SIG;
+    assert_eq!(
+        got,
+        [("recorder-rs.exe.minisig".to_string(), max), ("SHA256SUMS".to_string(), max), ("recorder-rs.exe".to_string(), EXE_BYTES.len() as u64)]
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn flag_raised_during_verification_stops_before_the_rename() {
+    let (d, exe) = env("flag-verify");
+    let flag = AtomicBool::new(false);
+    struct Raise<'a>(&'a AtomicBool);
+    impl Verifier for Raise<'_> {
+        fn verify(&self, _: &[u8], _: &str, _: &str) -> Result<(), UpdateError> {
+            unreachable!()
+        }
+        fn verify_read(&self, r: &mut dyn Read, sig: &str, v: &str) -> Result<(), UpdateError> {
+            self.0.store(true, Ordering::SeqCst);
+            ver().verify_read(r, sig, v)
+        }
+    }
+    let r = download(&good_release(), &good_dl(), &Raise(&flag), &exe, CUR, &flag, &NoSleep, &|_| {});
+    assert_eq!(r, Err(UpdateError::Cancelled));
+    no_files(&exe);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_second_worker_is_refused_even_when_the_state_would_allow_it() {
+    // cancel puts the state back to Cancelled (where Check is legal) while the first worker is still unwinding
+    struct CancelThenCheck(Handle, Mutex<Option<Result<(), UpdateError>>>);
+    impl ReleaseSource for CancelThenCheck {
+        fn latest(&self) -> Result<Release, UpdateError> {
+            self.0.cancel(Path::new("unused.exe"));
+            *self.1.lock().unwrap() = Some(self.0.run_check(&MockSource(Ok(good_release())), &clock(1), CUR, true));
+            Ok(good_release())
+        }
+    }
+    let h = Handle::new(true, None);
+    let s = CancelThenCheck(h.clone(), Mutex::new(None));
+    h.run_check(&s, &clock(1), CUR, true).unwrap();
+    assert_eq!(s.1.lock().unwrap().clone(), Some(Err(UpdateError::Busy)));
+    assert_eq!(h.state(), UpdateState::Cancelled);
+}
+
+#[test]
 fn rate_limit_clamps_and_blocks_immediate_retry() {
     let now = 1_800_000_000u64;
     assert_eq!(clamp_reset(0, now), now + 3600);

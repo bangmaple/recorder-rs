@@ -130,7 +130,6 @@ fn available(r: &Release) -> UpdateState {
 pub fn transition(s: &UpdateState, e: Event) -> Option<UpdateState> {
     use UpdateState as S;
     Some(match (s, e) {
-        (S::Disabled, _) => return None,
         (S::Idle | S::UpToDate | S::NoRelease | S::Error { .. } | S::Cancelled, Event::Check { .. }) => S::Checking,
         (S::Checking, Event::Checked { manual, result }) => match result {
             Ok(Some(r)) => available(&r),
