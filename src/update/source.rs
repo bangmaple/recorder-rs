@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn folded_oversize_and_junk_values_are_ignored() {
-        let long = format!("x-ratelimit-reset: 1{}", "0".repeat(MAX_LINE));
+        let long = format!("x-ratelimit-reset:{}5", " ".repeat(MAX_LINE));
         let d = format!("HTTP/2 403\r\nx-ratelimit-remaining: 0\r\n 7\r\n\t8\r\n{long}\r\nx-ratelimit-reset: 12abc\r\nx-ratelimit-reset: -1\r\nx-ratelimit-reset: 99999999999999999999999\r\nno colon here\r\n: 5\r\nretry-after: Wed, 21 Oct 2026 07:28:00 GMT\r\n\r\n");
         assert_eq!(parse_last_head(&d), Some(head(403, Some(0), None, None)));
         assert_eq!(parse_last_head("HTTP/2 403\r\nx-ratelimit-remaining : 0\r\n\r\n").unwrap().remaining, None, "space before the colon is not that header");
