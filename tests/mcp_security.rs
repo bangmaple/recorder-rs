@@ -379,6 +379,18 @@ fn an_instruction_like_file_name_is_only_ever_data_in_the_name_field() {
     assert!(!e.contains("Ignore"), "{e}");
 }
 
+/// The last line of defence for text that reaches the user: controls, bidi overrides and tag characters become spaces.
+#[test]
+fn sanitize_leaves_nothing_that_can_hide_or_inject_text() {
+    let nasty = "a\r\nb\u{202E}c\u{2066}d\u{E0041}e\u{200B}f\u{7}g";
+    let clean = sanitize(nasty, 80);
+    assert_eq!(clean, "a  b c d e f g");
+    assert!(!clean.chars().any(|c| c.is_control() || sanitize(&c.to_string(), 5) != c.to_string()));
+    let long = sanitize(&"x".repeat(1000), 80);
+    assert_eq!(long.chars().count(), 80);
+    assert!(long.ends_with('\u{2026}'));
+}
+
 #[cfg(feature = "mcp")]
 mod mcp {
     use super::*;
