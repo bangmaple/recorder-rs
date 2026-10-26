@@ -314,6 +314,7 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
         ui.set_recording(false);
         ui.set_recording_name("".into());
         set_active(None);
+        let origin = c.origin();
         c.clear_origin();
         let session = lock(&c.session).take();
         let Some((_, path)) = session else {
@@ -334,10 +335,9 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
         if len.is_some_and(|n| n > 0) {
             refresh_videos(&ui, Some(path.clone()));
         }
-        // Task: after-record for agent origin (today every origin, Agent and Meeting included, follows the user's setting)
         if res.is_ok() {
             let saved = stop_status(&res, &path, len);
-            route_after_record(&ui, read_settings(&ui).after_record, path, saved, super::editor::open_editor_with, play_off_ui);
+            route_after_record(&ui, after_action(origin, &read_settings(&ui)), path, saved, super::editor::open_editor_with, play_off_ui);
         }
     });
 }
@@ -346,6 +346,14 @@ fn play_off_ui(ui: &App, path: PathBuf, saved: String) {
     shell_off_ui(ui, move || {
         shell_open_worker(&path).map_err(|code| format!("{saved}; auto-play failed (ShellExecute code {code})"))
     });
+}
+
+/// Which setting rules a finished recording: an agent's own, or the user's `after_record` for REC, F12, meetings.
+fn after_action(origin: Option<Origin>, s: &Settings) -> AfterRecord {
+    match origin {
+        Some(Origin::Agent) => s.after_record_agent,
+        _ => s.after_record,
+    }
 }
 
 /// What a successfully finished recording triggers. `editor` goes through the same entry as Videos > Edit (it asks
@@ -548,6 +556,19 @@ mod tests {
                 |_, p, s| calls.borrow_mut().push(format!("play:{}:{s}", p.display())),
             );
             assert_eq!(calls.borrow().join(","), want, "{action:?}");
+        }
+    }
+
+    #[test]
+    fn after_action_picks_the_setting_by_origin() {
+        let all = [AfterRecord::Editor, AfterRecord::Play, AfterRecord::Nothing];
+        for user in all {
+            for agent in all {
+                let s = Settings { after_record: user, after_record_agent: agent, ..Settings::default() };
+                for (origin, want) in [(Some(Origin::User), user), (Some(Origin::Meeting), user), (None, user), (Some(Origin::Agent), agent)] {
+                    assert_eq!(after_action(origin, &s), want, "{origin:?} user={user:?} agent={agent:?}");
+                }
+            }
         }
     }
 

@@ -12,6 +12,8 @@ const ENGINES: [Engine; 2] = [Engine::Ffmpeg, Engine::Native];
 const AUDIOS: [AudioSource; 4] = [AudioSource::None, AudioSource::System, AudioSource::Mic, AudioSource::Both];
 const CODECS: [Codec; 2] = [Codec::Hevc, Codec::H264];
 const AFTER_RECORDS: [AfterRecord; 3] = [AfterRecord::Editor, AfterRecord::Play, AfterRecord::Nothing];
+/// Agents page order: Do nothing, Open in editor, Play in default player.
+const AFTER_AGENT: [AfterRecord; 3] = [AfterRecord::Nothing, AfterRecord::Editor, AfterRecord::Play];
 const QUALITIES: [Quality; 3] = [Quality::Small, Quality::Balanced, Quality::High];
 const MEETING_APPS: [MeetingApp; 3] = [MeetingApp::Teams, MeetingApp::Zoom, MeetingApp::Meet];
 
@@ -42,6 +44,7 @@ fn apply_settings(ui: &App, s: &Settings) {
     ui.set_fps_index(if s.fps == 30 { 0 } else { 1 });
     ui.set_out_dir(s.output_dir.to_string_lossy().as_ref().into());
     ui.set_after_record_index(index_of(&AFTER_RECORDS, &s.after_record));
+    ui.set_after_record_agent_index(index_of(&AFTER_AGENT, &s.after_record_agent));
     ui.set_meeting_detect(s.meeting_detect);
     ui.set_meeting_teams_index(choice_of(s, MeetingApp::Teams));
     ui.set_meeting_zoom_index(choice_of(s, MeetingApp::Zoom));
@@ -61,6 +64,7 @@ pub fn read_settings(ui: &App) -> Settings {
         fps: if ui.get_fps_index() == 0 { 30 } else { 60 },
         output_dir: PathBuf::from(ui.get_out_dir().as_str()),
         after_record: pick(&AFTER_RECORDS, ui.get_after_record_index()),
+        after_record_agent: pick(&AFTER_AGENT, ui.get_after_record_agent_index()),
         meeting_detect: ui.get_meeting_detect(),
         meeting_auto,
         meeting_app_audio_only: ui.get_meeting_audio_only(),
@@ -379,6 +383,29 @@ mod tests {
         settings_changed(&ui, None, &path);
         assert!(!ui.get_meeting_notice_open(), "notice came back after OK");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn after_record_agent_round_trips_through_the_agents_select_and_survives_autosave() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        assert_eq!(read_settings(&ui).after_record_agent, AfterRecord::Nothing, "the control starts at Do nothing");
+        for a in [AfterRecord::Editor, AfterRecord::Play, AfterRecord::Nothing] {
+            apply_settings(&ui, &Settings { after_record_agent: a, after_record: AfterRecord::Editor, ..Settings::default() });
+            let s = read_settings(&ui);
+            assert_eq!((s.after_record_agent, s.after_record), (a, AfterRecord::Editor));
+        }
+        let dir = std::env::temp_dir().join(format!("rec-after-agent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut saved = Settings::default();
+        ui.set_after_record_agent_index(2);
+        assert_eq!(read_settings(&ui).save_if_changed(&path, &mut saved), Ok(true), "the select alone is saved");
+        ui.set_engine_index(1);
+        assert_eq!(read_settings(&ui).save_if_changed(&path, &mut saved), Ok(true));
+        let (back, _) = Settings::load_with_report(&path);
+        assert_eq!((back.after_record_agent, back.engine), (AfterRecord::Play, Engine::Native));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

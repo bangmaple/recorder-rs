@@ -117,8 +117,7 @@ Also exposed as resources: `recorder://recordings` (50 newest) and `recorder://s
 - Any call (not only `status`) can get the busy answer (`Recorder app is busy (waiting for the user)`) while a dialog is open; `status` then says busy instead of reporting the app closed. The app handles one request at a time.
 - Jobs keep running if the agent disconnects. They are cancelled when you switch agent access off or close the app; a cancelled export leaves no partial file.
 - If the agent cancels a request or disconnects while your dialog is open, the dialog closes by itself (the status line says `The agent withdrew its request`) and nothing happens.
-- A recording an agent started finishes like any other: the **after-recording** action in your settings (open editor, play, or nothing) runs. This is currently the same as your own recordings.
-  TODO: planned separate setting for agent-started recordings, defaulting to doing nothing. Not implemented yet.
+- A recording an agent started finishes with its own setting, **After an agent's recording** on the Agents page: Do nothing (default), Open in editor, or Play in default player. Your own recordings (REC, F12) and meeting recordings keep using **After recording** on the General page.
 - Only one app window serves agents. A second window shows that another window serves agents and does not open the pipe.
 - The shipped `recorder-mcp.exe` ignores any `RECORDER_MCP_*` environment overrides; those exist in debug builds only.
 
