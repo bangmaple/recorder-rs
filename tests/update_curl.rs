@@ -189,7 +189,7 @@ fn cancel_kills_the_child_and_deletes_the_part_file() {
     let r = e.dl().fetch(EXE_URL, MAX_EXE, &e.dest, &cancel, &|_| {});
     t.join().unwrap();
     assert_eq!(r, Err(UpdateError::Cancelled));
-    assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     assert!(!e.part().exists(), "own part file deleted");
     assert!(e.beat() > 0);
     let b = e.beat();
