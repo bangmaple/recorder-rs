@@ -245,6 +245,8 @@ mod tests {
 
     #[test]
     fn html_url_must_be_github_https() {
+        let gone = fx!("newer").replace("\"html_url\"", "\"x_url\"");
+        mal(&gone);
         let s = fx!("newer").replace("https://github.com/o/r/releases/tag", "https://evil.example/o/r/releases/tag");
         assert!(matches!(bad(&s), UpdateError::BadHost(_)));
     }
@@ -256,7 +258,7 @@ mod tests {
         let long = fx!("newer").replace(NOTES_RAW, &"é".repeat(2500));
         let n = parse_release(&long).unwrap().notes;
         assert_eq!(n.chars().count(), 2000);
-        let long = fx!("newer").replace(NOTES_RAW, &format!("{}{}", "a".repeat(2000), bidi_raw()));
+        let long = fx!("newer").replace(NOTES_RAW, &format!("{}{}", bidi_raw(), "a".repeat(2000)));
         assert_eq!(parse_release(&long).unwrap().notes, "a".repeat(2000), "strip before cap");
     }
 
