@@ -87,7 +87,7 @@ pub fn token_path() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("recorder-rs").join("mcp.token")
 }
 
-// shortcut: no explicit ACL; relies on %LOCALAPPDATA% being user/SYSTEM/Administrators only, harden (protected DACL, current user) in Task 6/11.
+/// The temp file is created with a protected current-user-only DACL and renamed over the old token, so no other account can read the secret, not even for a moment.
 pub fn write_token(path: &Path, token: &str) -> Result<(), String> {
     if !token_ok(token) {
         return Err("malformed token".into());
@@ -96,11 +96,18 @@ pub fn write_token(path: &Path, token: &str) -> Result<(), String> {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
     let tmp = path.with_extension("token.tmp");
-    let r = std::fs::write(&tmp, token).and_then(|_| std::fs::rename(&tmp, path));
+    let _ = std::fs::remove_file(&tmp); // CREATE_NEW applies the DACL only to a file that did not exist
+    let write = || -> Result<(), String> {
+        let mut f = super::pipe::create_private_file(&tmp)?;
+        f.write_all(token.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
+        drop(f);
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    };
+    let r = write();
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    r.map_err(|e| e.to_string())
+    r
 }
 
 pub fn read_token(path: &Path) -> Result<String, String> {

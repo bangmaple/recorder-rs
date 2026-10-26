@@ -25,7 +25,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
+    CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
@@ -131,6 +131,19 @@ impl Drop for Sd {
     fn drop(&mut self) {
         unsafe { LocalFree(Some(HLOCAL(self.0 .0))) };
     }
+}
+
+/// Creates `path` (must not exist) with a protected DACL that grants only the current user: no inherited ACEs,
+/// so no other account (Users, Everyone) can read it even where the folder allows it.
+pub(super) fn create_private_file(path: &std::path::Path) -> Result<std::fs::File, String> {
+    use std::os::windows::io::{FromRawHandle, RawHandle};
+    let sd = Sd::for_current_user()?;
+    let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0 .0, bInheritHandle: false.into() };
+    let w = HSTRING::from(path.as_os_str());
+    // `sa` and the descriptor outlive this call, which is the only place they are read.
+    let h = unsafe { CreateFileW(&w, FILE_GENERIC_WRITE.0, FILE_SHARE_NONE, Some(&sa), CREATE_NEW, FILE_ATTRIBUTE_NORMAL, None) }.map_err(|e| e.to_string())?;
+    // SAFETY: `h` is a fresh, owned file handle; `File` closes it.
+    Ok(unsafe { std::fs::File::from_raw_handle(h.0 as RawHandle) })
 }
 
 fn create_instance(name: &HSTRING, sd: &Sd, first: bool) -> windows::core::Result<Owned<HANDLE>> {
