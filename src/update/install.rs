@@ -52,7 +52,7 @@ fn check_exe(path: &Path) -> Result<(), UpdateError> {
     let bad = |m: &str| UpdateError::Install(m.to_string());
     let mut f = std::fs::File::open(path).map_err(|e| UpdateError::Install(format!("update file missing: {e}")))?;
     let len = f.metadata().map_err(|e| UpdateError::Install(e.to_string()))?.len();
-    if len == 0 || len > MAX_EXE {
+    if len > MAX_EXE {
         return Err(bad("update file has a bad size"));
     }
     let mut mz = [0u8; 2];
@@ -247,6 +247,16 @@ mod tests {
         assert_eq!(fs::read(old_path(&exe, 1)).unwrap(), OLD);
         assert_eq!(fs::read(&exe).unwrap(), NEW);
         assert!(old_path(&exe, 0).join("keep").exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn stale_old_file_is_replaced() {
+        let (d, exe) = setup("stale-old");
+        fs::write(old_path(&exe, 0), b"MZstale").unwrap();
+        inst(&exe).install(&new_path(&exe)).unwrap();
+        assert_eq!(fs::read(old_path(&exe, 0)).unwrap(), OLD);
+        assert!(!old_path(&exe, 1).exists());
         fs::remove_dir_all(d).unwrap();
     }
 
