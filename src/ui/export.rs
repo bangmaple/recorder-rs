@@ -241,7 +241,9 @@ pub struct Closing {
 impl Closing {
     /// Waits until both have stopped (or none ran), at most `limit`. True when they stopped in time.
     pub fn wait(&self, limit: Duration, poll: Duration) -> bool {
-        wait_until_idle(&|| self.jobs.iter().any(|(_, w)| w.load(Ordering::SeqCst)), limit, poll)
+        let jobs = wait_until_idle(&|| self.jobs.iter().any(|(_, w)| w.load(Ordering::SeqCst)), limit, poll);
+        let transcript = super::transcript::join_close(limit);
+        jobs && transcript
     }
 }
 
@@ -253,6 +255,7 @@ pub fn begin_close() -> Closing {
     jobs.extend(super::mcp::agent_job_handles());
     let cancels: Vec<&AtomicBool> = jobs.iter().map(|(c, _)| &**c).collect();
     cancel_all(&cancels);
+    super::transcript::begin_close();
     Closing { jobs }
 }
 

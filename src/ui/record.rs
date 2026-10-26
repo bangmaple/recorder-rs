@@ -335,6 +335,9 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
         if len.is_some_and(|n| n > 0) {
             refresh_videos(&ui, Some(path.clone()));
         }
+        if res.is_ok() && len.is_some_and(|n| n > 0) && read_settings(&ui).auto_transcript {
+            super::transcript::enqueue(path.clone());
+        }
         if res.is_ok() {
             let saved = stop_status(&res, &path, len);
             route_after_record(&ui, after_action(origin, &read_settings(&ui)), path, saved, super::editor::open_editor_with, play_off_ui);
@@ -374,6 +377,7 @@ fn route_after_record(
 }
 
 pub(super) fn tick(ui: &App, c: &Ctx) {
+    super::transcript::poll(ui);
     // Capture died by itself (ffmpeg exited, native worker ended): take the normal stop path so the reason is shown.
     if lock(&c.rec).as_ref().is_some_and(|r| !r.alive()) {
         toggle(ui, c);
