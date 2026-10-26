@@ -74,7 +74,8 @@ pub fn decide(req: &Request, s: &GuiState) -> Decision {
         Request::StartRecording { max_seconds: Some(n), .. } if *n == 0 || *n > MAX_SECONDS => {
             Decision::Refuse(BAD_MAX_SECONDS)
         }
-        Request::StartRecording { .. } if locked => Decision::Refuse(BUSY),
+        // an export (editor or agent) owns CPU/GPU: a capture started now would drop frames and the export would stall
+        Request::StartRecording { .. } if locked || s.exporting || s.agent_job => Decision::Refuse(BUSY),
         Request::StartRecording { .. } => Decision::AskConsent,
         Request::StopRecording if s.busy => Decision::Refuse(BUSY),
         // Unknown origin while recording fails closed, like a user recording.
@@ -230,10 +231,12 @@ mod tests {
         ] {
             assert_eq!(decide(&start(), &s), Decision::Refuse(BUSY));
         }
-        assert_eq!(
-            decide(&start(), &GuiState { exporting: true, ..idle() }),
-            Decision::AskConsent
-        );
+        for s in [
+            GuiState { exporting: true, ..idle() },
+            GuiState { agent_job: true, ..idle() },
+        ] {
+            assert_eq!(decide(&start(), &s), Decision::Refuse(BUSY));
+        }
         assert_eq!(decide(&start(), &idle()), Decision::AskConsent);
     }
 
@@ -346,10 +349,10 @@ mod tests {
             ("r", Refuse(BUSY)),
             ("b", Refuse(BUSY)),
             ("rb", Refuse(BUSY)),
-            ("x", AskConsent),
-            ("j", AskConsent),
+            ("x", Refuse(BUSY)),
+            ("j", Refuse(BUSY)),
             ("d", AskConsent),
-            ("xjd", AskConsent),
+            ("xjd", Refuse(BUSY)),
         ];
         for (f, want) in rows {
             assert_eq!(decide(&start(), &st(f)), want, "flags {f:?}");
