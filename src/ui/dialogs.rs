@@ -45,6 +45,16 @@ pub fn owner_of(window: &slint::Window) -> Option<slint::WindowHandle> {
     (handle.window_handle().is_ok() && handle.display_handle().is_ok()).then_some(handle)
 }
 
+/// The app window's Win32 handle (None offscreen).
+pub fn native_hwnd(ui: &crate::App) -> Option<windows::Win32::Foundation::HWND> {
+    use slint::ComponentHandle;
+    let owner = owner_of(ui.window())?;
+    match owner.window_handle().ok()?.as_raw() {
+        raw_window_handle::RawWindowHandle::Win32(h) => Some(windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _)),
+        _ => None,
+    }
+}
+
 fn prepare(dialog: rfd::FileDialog, owner: Option<&slint::WindowHandle>, start: Option<PathBuf>) -> Prepared {
     match owner {
         Some(window) => Prepared { dialog: dialog.set_parent(window), #[cfg(test)] owned: true, start },

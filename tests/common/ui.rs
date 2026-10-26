@@ -114,10 +114,25 @@ pub fn capture(ui: &slint::Window, win: &MinimalSoftwareWindow, w: u32, h: u32) 
     }
 }
 
+/// Moves the fake clock by `ms` and runs due timers and animations, without drawing.
+pub fn advance(ms: u64) {
+    NOW_MS.with(|n| n.set(n.get() + ms));
+    slint::platform::update_timers_and_animations();
+}
+
 /// Draws once without advancing the fake clock (for time-guarded input right after something appears).
 pub fn draw_now(win: &MinimalSoftwareWindow, w: u32, h: u32) {
     let mut buf = vec![slint::Rgb8Pixel::default(); (w * h) as usize];
     slint::platform::update_timers_and_animations();
+    win.request_redraw();
+    win.draw_if_needed(|r| {
+        r.render(&mut buf, w as usize);
+    });
+}
+
+/// Lays out and draws once without moving the clock (a timer set to fire later stays pending).
+pub fn settle(win: &MinimalSoftwareWindow, w: u32, h: u32) {
+    let mut buf = vec![slint::Rgb8Pixel::default(); (w * h) as usize];
     win.request_redraw();
     win.draw_if_needed(|r| {
         r.render(&mut buf, w as usize);

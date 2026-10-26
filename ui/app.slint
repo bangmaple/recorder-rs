@@ -23,6 +23,8 @@ import { ConfirmDialog } from "components/confirm-dialog.slint";
 import { MeetingPrompt } from "components/meeting-prompt.slint";
 import { CaptureBanner } from "components/capture-banner.slint";
 import { IndicatorWindow } from "indicator.slint";
+import { ConsentDialog } from "components/consent-dialog.slint";
+import { AgentsPage } from "pages/agents.slint";
 
 export { Pt, VideoRow, ClipRow, TimelineSeg, Adj, IndicatorWindow }
 
@@ -68,7 +70,7 @@ export component App inherits Window {
     callback toggle-record();
     callback settings-changed();
 
-    // 0 Home, 1 General, 2 Video, 3 Audio, 4 Editor, 5 About, 6 Meetings (listed after Audio)
+    // 0 Home, 1 General, 2 Video, 3 Audio, 4 Editor, 5 About, 6 Meetings, 7 Agents
     in-out property <int> page: 0;
     // 0 Get Started, 1 Videos, 2 Images, 3 Audios
     in-out property <int> home-tab: 0;
@@ -198,6 +200,34 @@ export component App inherits Window {
     callback replace-edit-confirmed();
     callback replace-edit-cancelled();
 
+    // Agents page. `mcp-enabled` / `mcp-can-stop-user` are the saved settings (Rust pushes them from settings.json; the
+    // switches change them, then announce it once: `mcp-access-changed()` starts or stops the pipe server, and
+    // `settings-changed()` saves). `mcp-state` says why access does not work ("" when fine); `agent-activity` is the
+    // newest-first, already sanitised log. Never put the access token in any of these, `mcp-token-path` is its file.
+    in-out property <bool> mcp-enabled;
+    in-out property <bool> mcp-can-stop-user;
+    in property <string> mcp-state;
+    in property <string> mcp-token-path;
+    in property <[string]> agent-activity;
+    callback mcp-access-changed();
+    callback regenerate-token();
+    callback copy-mcp-command();
+    callback clear-activity();
+    // The agent consent dialog: Rust opens it (and decides the texts) for one request at a time and closes it again;
+    // `consent-answered(true)` is Allow. `consent-warning` is an extra line (empty: none).
+    in property <bool> consent-open;
+    in property <string> consent-title;
+    in property <string> consent-detail;
+    in property <string> consent-warning;
+    in property <int> consent-seconds-left;
+    // false for the first 500 ms: Allow ignores clicks (it never reacts to keys at all). Rust resets it whenever it
+    // opens or closes the dialog.
+    in property <bool> consent-armed;
+    callback consent-answered(bool);
+    // focus goes back to something harmless when the dialog closes (Slint cannot tell which control had it before);
+    // never to REC or a dialog button, whose Enter or Space would act at once
+    public function focus-after-consent() { if (root.page == 7) { agents-page.focus-first(); } }
+
     // Only Screen / Fullscreen exist so far; the other modes are faded and cannot change these.
     in-out property <int> capture-mode: 0;
     in-out property <int> record-mode: 1;
@@ -210,6 +240,7 @@ export component App inherits Window {
     out property <Pt> mic-at: { x: mic.absolute-position.x + mic.width / 2, y: mic.absolute-position.y + mic.height / 2 };
     out property <Pt> rec-at: { x: rec.absolute-position.x + rec.width / 2, y: rec.absolute-position.y + rec.height / 2 };
     out property <Pt> general-at: { x: general.absolute-position.x + general.width / 2, y: general.absolute-position.y + general.height / 2 };
+    out property <Pt> agents-at: { x: agents.absolute-position.x + agents.width / 2, y: agents.absolute-position.y + agents.height / 2 };
     out property <Pt> editor-at: { x: editor.absolute-position.x + editor.width / 2, y: editor.absolute-position.y + editor.height / 2 };
     out property <[Pt]> tile-at: home.tile-at;
     out property <[Pt]> tab-at: home.tab-at;
@@ -231,7 +262,7 @@ export component App inherits Window {
     out property <Pt> quality-at: video-page.quality-at;
     out property <Pt> fps-at: video-page.fps-at;
     out property <Pt> source-at: audio-page.source-at;
-    out property <length> page-bottom: root.page == 1 ? general-page.bottom : root.page == 2 ? video-page.bottom : root.page == 3 ? audio-page.bottom : root.page == 6 ? meetings-page.bottom : about-page.bottom;
+    out property <length> page-bottom: root.page == 1 ? general-page.bottom : root.page == 2 ? video-page.bottom : root.page == 3 ? audio-page.bottom : root.page == 6 ? meetings-page.bottom : root.page == 7 ? agents-page.bottom : about-page.bottom;
     out property <Pt> meeting-detect-at: meetings-page.detect-at;
     out property <bool> meeting-detect-enabled: meetings-page.detect-enabled;
     out property <Pt> meeting-teams-at: meetings-page.teams-at;
@@ -383,6 +414,42 @@ export component App inherits Window {
     out property <Pt> ed-replace-confirm-at: replace-confirm.confirm-at;
     out property <Pt> ed-replace-keep-at: replace-confirm.cancel-at;
     out property <Pt> tip-edge: { x: tip.right, y: tip.bottom };
+    // Agents page and consent dialog test hooks (tests/ui_agents.rs)
+    out property <Pt> mcp-toggle-at: agents-page.access-at;
+    out property <Pt> mcp-stop-at: agents-page.stop-at;
+    out property <Pt> mcp-copy-at: agents-page.copy-at;
+    out property <Pt> mcp-regen-at: agents-page.regen-at;
+    out property <bool> mcp-regen-enabled: agents-page.regen-enabled;
+    out property <bool> mcp-regen-confirm-visible: agents-page.confirm-visible;
+    out property <Pt> mcp-regen-yes-at: agents-page.regen-yes-at;
+    out property <Pt> mcp-regen-no-at: agents-page.regen-no-at;
+    out property <Pt> agents-clear-at: agents-page.clear-at;
+    out property <bool> agents-clear-enabled: agents-page.clear-enabled;
+    out property <Pt> agents-clear-tl: agents-page.clear-tl;
+    out property <Pt> agents-clear-br: agents-page.clear-br;
+    out property <bool> mcp-toggle-focused: agents-page.access-focused;
+    out property <bool> mcp-stop-focused: agents-page.stop-focused;
+    out property <bool> agents-clear-focused: agents-page.clear-focused;
+    out property <bool> agents-empty-visible: agents-page.empty-visible;
+    out property <string> agents-first-line: agents-page.first-line;
+    out property <length> agents-view-top: agents-page.view-top;
+    out property <length> agents-view-bottom: agents-page.view-bottom;
+    out property <length> agents-view-right: agents-page.view-right;
+    out property <length> agents-content-height: agents-page.content-height;
+    in-out property <length> agents-scroll-y <=> agents-page.scroll-y;
+    out property <length> agents-list-left: agents-page.list-left;
+    out property <length> agents-list-right: agents-page.list-right;
+    out property <string> agents-state-shown: agents-page.state-shown;
+    out property <length> agents-state-height: agents-page.state-height;
+    out property <Pt> consent-allow-at: consent.allow-at;
+    out property <Pt> consent-deny-at: consent.deny-at;
+    out property <bool> consent-allow-enabled: consent.allow-enabled;
+    out property <length> consent-card-left: consent.card-left;
+    out property <length> consent-card-right: consent.card-right;
+    out property <length> consent-card-top: consent.card-top;
+    out property <length> consent-card-bottom: consent.card-bottom;
+    out property <length> consent-detail-right: consent.detail-right;
+    out property <string> consent-countdown: consent.countdown-text;
 
     // Settings are locked while recording or while a start/stop is in flight; navigation only while busy.
     property <bool> settings-locked: root.recording || root.busy;
@@ -522,6 +589,7 @@ export component App inherits Window {
                 general := NavRow { icon: Icons.settings; text: "General"; selected: root.page == 1; enabled: !root.busy; clicked => { root.page = 1; } }
                 NavRow { icon: Icons.film; text: "Video"; selected: root.page == 2; enabled: !root.busy; clicked => { root.page = 2; } }
                 NavRow { icon: Icons.audio-lines; text: "Audio"; selected: root.page == 3; enabled: !root.busy; clicked => { root.page = 3; } }
+                agents := NavRow { icon: Icons.bot; text: "Agents"; selected: root.page == 7; enabled: !root.busy; clicked => { root.page = 7; } }
                 editor := NavRow { icon: Icons.scissors; text: "Editor"; badge: "new"; selected: root.page == 4; enabled: !root.busy; clicked => { root.page = 4; } }
                 NavRow { icon: Icons.users; text: "Meetings"; selected: root.page == 6; enabled: !root.busy; clicked => { root.page = 6; } }
                 NavRow { icon: Icons.info; text: "About"; selected: root.page == 5; enabled: !root.busy; clicked => { root.page = 5; } }
@@ -584,6 +652,19 @@ export component App inherits Window {
                     meet-index <=> root.meeting-meet-index;
                     audio-only <=> root.meeting-audio-only;
                     changed => { root.settings-changed(); }
+                }
+                agents-page := AgentsPage {
+                    visible: root.page == 7;
+                    access <=> root.mcp-enabled;
+                    can-stop-user <=> root.mcp-can-stop-user;
+                    state: root.mcp-state;
+                    token-path: root.mcp-token-path;
+                    activity: root.agent-activity;
+                    access-changed => { root.mcp-access-changed(); root.settings-changed(); }
+                    stop-changed => { root.settings-changed(); }
+                    regenerate => { root.regenerate-token(); }
+                    copy-command => { root.copy-mcp-command(); }
+                    clear-activity => { root.clear-activity(); }
                 }
                 editor-page := EditorPage {
                     visible: root.page == 4;
@@ -705,5 +786,19 @@ export component App inherits Window {
         confirm-text: "Replace";
         confirmed => { root.replace-edit-open = false; root.replace-edit-confirmed(); }
         cancelled => { root.replace-edit-open = false; root.replace-edit-cancelled(); }
+    }
+
+    // an agent's request can arrive at any time, so it covers every other dialog too
+    consent := ConsentDialog {
+        width: parent.width;
+        height: parent.height;
+        open: root.consent-open;
+        title: root.consent-title;
+        detail: root.consent-detail;
+        warning: root.consent-warning;
+        seconds-left: root.consent-seconds-left;
+        armed: root.consent-armed;
+        allowed => { root.consent-answered(true); }
+        denied => { root.consent-answered(false); }
     }
 }

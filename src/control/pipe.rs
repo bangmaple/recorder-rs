@@ -25,12 +25,12 @@ use windows::Win32::Foundation::{
 use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
+    CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, WaitNamedPipeW, NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PeekNamedPipe, WaitNamedPipeW, NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION};
 
@@ -133,6 +133,19 @@ impl Drop for Sd {
     }
 }
 
+/// Creates `path` (must not exist) with a protected DACL that grants only the current user: no inherited ACEs,
+/// so no other account (Users, Everyone) can read it even where the folder allows it.
+pub(super) fn create_private_file(path: &std::path::Path) -> Result<std::fs::File, String> {
+    use std::os::windows::io::{FromRawHandle, RawHandle};
+    let sd = Sd::for_current_user()?;
+    let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0 .0, bInheritHandle: false.into() };
+    let w = HSTRING::from(path.as_os_str());
+    // `sa` and the descriptor outlive this call, which is the only place they are read.
+    let h = unsafe { CreateFileW(&w, FILE_GENERIC_WRITE.0, FILE_SHARE_NONE, Some(&sa), CREATE_NEW, FILE_ATTRIBUTE_NORMAL, None) }.map_err(|e| e.to_string())?;
+    // SAFETY: `h` is a fresh, owned file handle; `File` closes it.
+    Ok(unsafe { std::fs::File::from_raw_handle(h.0 as RawHandle) })
+}
+
 fn create_instance(name: &HSTRING, sd: &Sd, first: bool) -> windows::core::Result<Owned<HANDLE>> {
     let (open, mode) = pipe_flags(first);
     let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0 .0, bInheritHandle: false.into() };
@@ -231,6 +244,18 @@ fn refuse(io: &Io, cfg: Config, text: &str) {
     let _ = reply_frame(io, &Err(text.to_string()));
 }
 
+thread_local! {
+    /// The connection the handler on this thread is serving (0 = none), for `client_gone`.
+    static PEER: Cell<usize> = const { Cell::new(0) };
+}
+
+/// True when the client of the request the calling handler is serving has closed its end of the pipe. A handler that
+/// waits for the user polls this so that it does not act for a client that is no longer there. False off the serving thread.
+pub fn client_gone() -> bool {
+    let h = PEER.get();
+    h != 0 && unsafe { PeekNamedPipe(HANDLE(h as *mut _), None, 0, None, None, None) }.is_err()
+}
+
 fn serve_conn(io: &Io, cfg: Config, token: &Mutex<String>, handler: &Handler) {
     let mut rd = BufReader::new(io);
     let mut limit = cfg.frame;
@@ -246,7 +271,9 @@ fn serve_conn(io: &Io, cfg: Config, token: &Mutex<String>, handler: &Handler) {
         if !token_eq(&env.token, &token.lock().unwrap_or_else(|e| e.into_inner())) {
             return refuse(io, cfg, "bad token");
         }
+        PEER.set(io.h.0 as usize);
         let reply = catch_unwind(AssertUnwindSafe(|| handler(env.request))).unwrap_or_else(|_| Err("internal error".into()));
+        PEER.set(0);
         io.deadline.set(Some(Instant::now() + cfg.frame));
         if reply_frame(io, &reply).is_err() {
             return;
@@ -377,20 +404,30 @@ fn open_client(name: &str, deadline: Instant) -> Result<Owned<HANDLE>, String> {
 }
 
 pub fn call(name: &str, token: &str, req: &Request, timeout: Duration) -> Result<Reply, String> {
-    call_with(name, token, req, timeout, &server_is_current_user)
+    call_with(name, token, req, timeout, &server_is_current_user, None)
 }
 
-fn call_with(name: &str, token: &str, req: &Request, timeout: Duration, verify: &dyn Fn(HANDLE) -> bool) -> Result<Reply, String> {
+/// Like `call`, but setting `cancel` ends the wait within ~50 ms: the pipe handle is closed, so the server sees a
+/// client that left (and a consent answered later does nothing). Err contains "cancelled".
+pub fn call_cancellable(name: &str, token: &str, req: &Request, timeout: Duration, cancel: Arc<AtomicBool>) -> Result<Reply, String> {
+    call_with(name, token, req, timeout, &server_is_current_user, Some(cancel))
+}
+
+fn call_with(name: &str, token: &str, req: &Request, timeout: Duration, verify: &dyn Fn(HANDLE) -> bool, cancel: Option<Arc<AtomicBool>>) -> Result<Reply, String> {
     let deadline = Instant::now() + timeout;
     let h = open_client(name, deadline)?;
     if !verify(*h) {
         return Err("pipe not owned by this user".into());
     }
-    let io = Io::new(*h, None).map_err(|e| e.to_string())?;
+    let io = Io::new(*h, cancel.clone()).map_err(|e| e.to_string())?;
     io.deadline.set(Some(deadline));
     let env = Envelope { token: token.to_string(), request: req.clone() };
-    write_frame(&mut &io, &serde_json::to_string(&env).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    match read_frame(&mut BufReader::new(&io))? {
+    let cancelled = || cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst));
+    if cancelled() {
+        return Err("cancelled".into());
+    }
+    write_frame(&mut &io, &serde_json::to_string(&env).map_err(|e| e.to_string())?).map_err(|e| if cancelled() { "cancelled".to_string() } else { e.to_string() })?;
+    match read_frame(&mut BufReader::new(&io)).map_err(|e| if cancelled() { "cancelled".to_string() } else { e })? {
         Some(f) => serde_json::from_str(&f).map_err(|_| "bad reply".to_string()),
         None => Err("recorder closed the connection".into()),
     }
@@ -453,7 +490,7 @@ mod tests {
         let c = calls.clone();
         let tok = "a".repeat(64);
         let s = serve(&n, Arc::new(Mutex::new(tok.clone())), Arc::new(move |_| { c.fetch_add(1, Ordering::SeqCst); Err("x".into()) })).unwrap();
-        let e = call_with(&n, &tok, &Request::Status, Duration::from_secs(2), &|_| false).unwrap_err();
+        let e = call_with(&n, &tok, &Request::Status, Duration::from_secs(2), &|_| false, None).unwrap_err();
         assert_eq!(e, "pipe not owned by this user");
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(calls.load(Ordering::SeqCst), 0);

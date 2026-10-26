@@ -325,3 +325,170 @@ mod pipe {
         }
     }
 }
+
+#[test]
+fn cancelling_a_call_returns_fast_and_closes_the_pipe() {
+    use recorder::control::pipe::{call_cancellable, pipe_name};
+    use recorder::control::Request;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    let name = format!("{}-cancel-{}", pipe_name().unwrap(), std::process::id());
+    let raw = common::rawpipe::RawGui::start(&name);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c = cancel.clone();
+    let n = name.clone();
+    let t = std::thread::spawn(move || call_cancellable(&n, &"a".repeat(64), &Request::StopRecording, Duration::from_secs(30), c));
+    assert!(raw.wait_request(Duration::from_secs(10)));
+    let t0 = Instant::now();
+    cancel.store(true, Ordering::SeqCst);
+    let r = t.join().unwrap();
+    assert_eq!(r, Err("cancelled".to_string()));
+    assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+    assert!(raw.client_gone(Duration::from_secs(2)).is_some(), "pipe handle still open");
+    raw.finish();
+}
+
+/// Agent export jobs on real ffmpeg (software encoders only, no GPU): `cargo test --test mcp_control -- --ignored`.
+mod jobs {
+    use super::common::{gen, scratch, Spec};
+    use recorder::control::jobs::{run_export, JobKind, Jobs, CANCELLED};
+    use recorder::control::{Cut, ExportArgs};
+    use recorder::editor::flow::Real;
+    use recorder::editor::probe::probe;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant, SystemTime};
+
+    fn plenty(_: &Path) -> Option<u64> {
+        Some(u64::MAX)
+    }
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+    fn args(name: &str) -> ExportArgs {
+        ExportArgs { name: name.into(), cuts: vec![], join: vec![], fps: None, height: None, subtitles: None, out_name: None }
+    }
+    fn stamp(p: &Path) -> (Vec<u8>, SystemTime) {
+        (std::fs::read(p).unwrap(), std::fs::metadata(p).unwrap().modified().unwrap())
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg"]
+    fn cut_and_scale_export_makes_a_new_file_and_leaves_the_source_alone() {
+        let d = scratch("mcp-job-cut");
+        let src = gen(&d, "in.mp4", Spec::new(640, 360, 25, 6));
+        let before = stamp(&src);
+        let mut a = args("in.mp4");
+        a.cuts = vec![Cut { start_s: 1.0, end_s: 3.0 }, Cut { start_s: 4.0, end_s: 5.5 }];
+        a.height = Some(480);
+        a.out_name = Some("cut".into());
+        let mut progress = vec![];
+        let out = run_export(&d, &a, &Real::software_only(), &plenty, &AtomicBool::new(false), &mut |f| progress.push(f)).unwrap();
+        assert_eq!(out.file_name().unwrap(), "cut.mp4");
+        let got = probe(&out).unwrap();
+        assert!((got.duration_s - 3.5).abs() < 0.4, "kept 3.5 s, got {}", got.duration_s);
+        assert_eq!((got.height, got.width, got.vcodec.as_str()), (480, 852, "h264"), "480 high, even width, libx264");
+        assert_eq!(stamp(&src), before, "the source bytes and mtime are unchanged");
+        assert_eq!(names(&d), ["cut.mp4", "in.mp4"], "one new file, no .part.mp4");
+        assert!(progress.windows(2).all(|w| w[0] <= w[1]) && progress.last() == Some(&1.0), "{progress:?}");
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg"]
+    fn exporting_twice_with_the_same_out_name_never_overwrites() {
+        let d = scratch("mcp-job-twice");
+        gen(&d, "in.mp4", Spec::new(320, 180, 25, 2));
+        let mut a = args("in.mp4");
+        a.fps = Some(30);
+        a.out_name = Some("x".into());
+        let steps = Real::software_only();
+        let one = run_export(&d, &a, &steps, &plenty, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let first_bytes = std::fs::read(&one).unwrap();
+        let two = run_export(&d, &a, &steps, &plenty, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!((one.file_name().unwrap(), two.file_name().unwrap()), ("x.mp4".as_ref(), "x-1.mp4".as_ref()));
+        assert_eq!(std::fs::read(&one).unwrap(), first_bytes, "the first export was not touched");
+        assert_eq!(names(&d), ["in.mp4", "x-1.mp4", "x.mp4"]);
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg"]
+    fn cancelling_a_running_job_removes_the_part_file_and_leaves_no_output() {
+        let d = scratch("mcp-job-cancel");
+        let src = gen(&d, "in.mp4", Spec::new(1280, 720, 30, 20));
+        let before = stamp(&src);
+        let jobs = Jobs::default();
+        let dir = d.to_path_buf();
+        let mut a = args("in.mp4");
+        a.height = Some(2160);
+        let id = jobs.start(JobKind::Export, move |c, p| run_export(&dir, &a, &Real::software_only(), &plenty, c, p)).unwrap();
+        let end = Instant::now() + Duration::from_secs(60);
+        while jobs.state(id).unwrap().progress < 0.02 {
+            assert!(Instant::now() < end && jobs.state(id).unwrap().result.is_none(), "no progress: {:?}", jobs.state(id));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let t = Instant::now();
+        assert!(jobs.cancel_and_wait(Duration::from_secs(10)), "the job did not stop");
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert_eq!(jobs.state(id).unwrap().result, Some(Err(CANCELLED.to_string())));
+        assert!(!jobs.flag().load(Ordering::SeqCst));
+        assert_eq!(names(&d), ["in.mp4"], "no .part.mp4 and no output");
+        assert_eq!(stamp(&src), before);
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg"]
+    fn nasty_file_names_cannot_reach_the_filtergraph_or_the_command_line() {
+        let d = scratch("mcp-job-nasty");
+        let src_name = "a,b;c[x]=y'z volume=0.mp4";
+        let srt_name = "s';drawtext=text=PWN,[v]x.srt";
+        let src = gen(&d, src_name, Spec::new(320, 180, 25, 2));
+        std::fs::write(d.join(srt_name), "1
+00:00:00,000 --> 00:00:01,000
+hello
+
+").unwrap();
+        let before = stamp(&src);
+        let mut a = args(src_name);
+        a.subtitles = Some(srt_name.into());
+        a.out_name = Some("o'k,[1];x".into());
+        let out = run_export(&d, &a, &Real::software_only(), &plenty, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!(out.file_name().unwrap(), "o'k,[1];x.mp4");
+        let got = probe(&out).unwrap();
+        assert!((got.duration_s - 2.0).abs() < 0.4 && got.vcodec == "h264", "{got:?}");
+        assert_eq!(stamp(&src), before);
+        assert_eq!(names(&d).len(), 3, "{:?}", names(&d));
+        // and the same names through a re-encode (cut + scale) and a join
+        let mut b = args(src_name);
+        b.cuts = vec![Cut { start_s: 0.0, end_s: 1.0 }];
+        b.height = Some(480);
+        b.join = vec![src_name.into()];
+        let out = run_export(&d, &b, &Real::software_only(), &plenty, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!(probe(&out).unwrap().duration_s > 2.0);
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg"]
+    fn a_job_past_its_time_limit_stops_ffmpeg_and_leaves_no_part_file() {
+        let d = scratch("mcp-job-limit");
+        let src = gen(&d, "in.mp4", Spec::new(1280, 720, 30, 20));
+        let before = stamp(&src);
+        let jobs = Jobs::with_limit(Duration::from_millis(1500));
+        let dir = d.to_path_buf();
+        let mut a = args("in.mp4");
+        a.height = Some(2160);
+        let id = jobs.start(JobKind::Export, move |c, p| run_export(&dir, &a, &Real::software_only(), &plenty, c, p)).unwrap();
+        let end = Instant::now() + Duration::from_secs(60);
+        while jobs.state(id).unwrap().result.is_none() {
+            assert!(Instant::now() < end, "the limit did not stop the job");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(jobs.state(id).unwrap().result, Some(Err(recorder::control::jobs::TIMED_OUT_JOB.to_string())));
+        assert!(jobs.cancel_and_wait(Duration::from_secs(10)));
+        assert!(!jobs.flag().load(Ordering::SeqCst));
+        assert_eq!(names(&d), ["in.mp4"], "no .part.mp4 and no output");
+        assert_eq!(stamp(&src), before);
+    }
+}

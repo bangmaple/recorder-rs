@@ -102,6 +102,20 @@ impl Settings {
         Settings::load_with_report(path).0
     }
 
+    /// Read-only `load` for other processes: an unreadable file yields defaults and is left where it is (no `.bad` move).
+    /// Only the `recorder-mcp` binary uses it, so the GUI build does not carry it.
+    #[cfg(feature = "mcp")]
+    pub fn peek(path: &Path) -> Settings {
+        use std::io::Read;
+        let mut t = String::new();
+        std::fs::File::open(path)
+            .and_then(|f| f.take(1 << 20).read_to_string(&mut t))
+            .ok()
+            .and_then(|_| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| serde_json::from_value(migrate(v)).ok())
+            .unwrap_or_default()
+    }
+
     /// Like `load`, plus a status message when an existing file could not be used. The unreadable file is moved
     /// to `settings.json.bad` (`.bad.1`, `.bad.2`, ... if one exists: earlier backups are never overwritten, the
     /// last slot is reused when all are taken) so the next save does not destroy it. A missing file is normal: no message.
@@ -392,6 +406,28 @@ mod tests {
         let want = Settings { fps: 30, ..Settings::default() };
         want.save(&path).unwrap();
         assert_eq!(Settings::load_with_report(&path), (want, None));
+        assert!(!dir.join("settings.json.bad").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn peek_reads_like_load_but_never_moves_a_bad_file() {
+        let dir = temp_dir("peek");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        assert_eq!(Settings::peek(&path), Settings::default());
+        let want = Settings { fps: 30, ..Settings::default() };
+        want.save(&path).unwrap();
+        assert_eq!(Settings::peek(&path), want);
+        std::fs::write(&path, "{not json").unwrap();
+        assert_eq!(Settings::peek(&path), Settings::default());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{not json");
+        let pad = "a".repeat(2 << 20);
+        std::fs::write(&path, format!(r#"{{"fps":30,"pad":"{pad}"}}"#)).unwrap();
+        assert_eq!(Settings::peek(&path), Settings::default(), "a file over 1 MiB is not read");
+        std::fs::write(&path, r#"{"fps":30}"#).unwrap();
+        assert_eq!(Settings::peek(&path).fps, 30);
         assert!(!dir.join("settings.json.bad").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

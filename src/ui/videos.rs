@@ -131,6 +131,40 @@ fn sync_deleting() {
     }
 }
 
+/// Moves `path` to the Recycle Bin (`trash`) on a worker while the page shows it as being deleted, then lists the
+/// folder again. `done` gets the outcome on the worker (an agent's reply); it is dropped unanswered when no worker starts.
+pub(super) fn trash_in_background(
+    ui: &App,
+    name: String,
+    path: PathBuf,
+    trash: impl FnOnce(&std::path::Path) -> Result<(), String> + Send + 'static,
+    done: impl FnOnce(Result<(), String>) + Send + 'static,
+) {
+    VIDEOS.with(|v| v.borrow_mut().deleting.insert(path.clone()));
+    sync_deleting();
+    let weak = ui.as_weak();
+    let worker_path = path.clone();
+    let spawned = std::thread::Builder::new().name("trash".into()).spawn(move || {
+        // a panic in the trash backend must still reach the completion below, or the file stays guarded for good
+        let res = guard_delete(|| trash(&worker_path));
+        done(res.clone());
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            VIDEOS.with(|v| v.borrow_mut().deleting.remove(&worker_path));
+            sync_deleting();
+            match res {
+                Ok(()) => set_status(&ui, format!("Moved {name} to the Recycle Bin")),
+                Err(e) => set_status(&ui, e),
+            }
+            refresh_videos(&ui, None);
+        });
+    });
+    if spawned.is_err() {
+        VIDEOS.with(|v| v.borrow_mut().deleting.remove(&path));
+        sync_deleting();
+        set_status(ui, "cannot start the delete worker");
+    }
+}
+
 /// Hands the page its model (once, at startup).
 fn install_videos_model(ui: &App) {
     ui.set_videos(ModelRc::from(VIDEOS.with(|v| v.borrow().rows.clone())));
@@ -369,29 +403,7 @@ pub fn wire(ui: &App) -> Timer {
                     return;
                 }
             };
-            VIDEOS.with(|v| v.borrow_mut().deleting.insert(e.path.clone()));
-            sync_deleting();
-            let weak = ui.as_weak();
-            let (name, path) = (e.name, e.path);
-            let worker_path = path.clone();
-            let spawned = std::thread::Builder::new().name("trash".into()).spawn(move || {
-                // a panic in the trash backend must still reach the completion below, or the file stays guarded for good
-                let res = guard_delete(|| videos::delete_to_trash(&worker_path));
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    VIDEOS.with(|v| v.borrow_mut().deleting.remove(&worker_path));
-                    sync_deleting();
-                    match res {
-                        Ok(()) => set_status(&ui, format!("Moved {name} to the Recycle Bin")),
-                        Err(e) => set_status(&ui, e),
-                    }
-                    refresh_videos(&ui, None);
-                });
-            });
-            if spawned.is_err() {
-                VIDEOS.with(|v| v.borrow_mut().deleting.remove(&path));
-                sync_deleting();
-                set_status(&ui, "cannot start the delete worker");
-            }
+            trash_in_background(&ui, e.name, e.path, videos::delete_to_trash, |_| {});
         });
     }
 

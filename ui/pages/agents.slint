@@ -1,0 +1,250 @@
+import { ScrollView } from "std-widgets.slint";
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Icons } from "../icons.slint";
+import { Button, ButtonVariant, ButtonSize } from "../components/button.slint";
+import { Switch } from "../components/switch.slint";
+import { PageTitle } from "page-title.slint";
+
+// Agents: who may drive the recorder from outside, and what they did. The two switches are two-way properties that
+// the user changes; `access-changed()` / `stop-changed()` fire once per user flip, never for values Rust pushes in.
+// Nothing here ever shows the access token, only the path of its file. The page scrolls as a whole; a control that
+// gets keyboard focus (Tab) is scrolled into view, a pointer press does not scroll.
+export component AgentsPage inherits Rectangle {
+    // "Allow AI agents to control the recorder"
+    in-out property <bool> access;
+    // "Agents may stop my recordings" (recordings the user started)
+    in-out property <bool> can-stop-user;
+    // why access does not work ("Another recorder window serves agents"), empty when fine
+    in property <string> state;
+    in property <string> token-path;
+    // newest first, already sanitised
+    in property <[string]> activity;
+    callback access-changed();
+    callback stop-changed();
+    callback regenerate();
+    callback copy-command();
+    callback clear-activity();
+
+    // the inline "are you sure" under Regenerate token; only meaningful while access is on
+    property <bool> confirming: false;
+    property <bool> confirm-shown: root.confirming && root.access;
+    changed access => { if (!root.access) { root.confirming = false; } }
+
+    public function focus-first() { access-switch.focus(); }
+
+    // Scrolls just enough to show a control that got keyboard focus (a visible one stays put).
+    function reveal(top: length, bottom: length) {
+        let view-top = sv.absolute-position.y;
+        let view-bottom = view-top + sv.visible-height;
+        let lowest = -max(0px, sv.content-height - sv.visible-height);
+        if (top < view-top) {
+            sv.content-y = clamp(sv.content-y + (view-top - top) + 4px, lowest, 0px);
+        } else if (bottom > view-bottom) {
+            sv.content-y = clamp(sv.content-y - (bottom - view-bottom) - 4px, lowest, 0px);
+        }
+    }
+
+    // test hooks (tests/ui_agents.rs); nothing in the app reads them
+    out property <Pt> access-at: { x: access-switch.absolute-position.x + 18px, y: access-switch.absolute-position.y + access-switch.height / 2 };
+    out property <Pt> stop-at: { x: stop-switch.absolute-position.x + 18px, y: stop-switch.absolute-position.y + stop-switch.height / 2 };
+    out property <Pt> copy-at: { x: copy-btn.absolute-position.x + copy-btn.width / 2, y: copy-btn.absolute-position.y + copy-btn.height / 2 };
+    out property <Pt> regen-at: { x: regen-btn.absolute-position.x + regen-btn.width / 2, y: regen-btn.absolute-position.y + regen-btn.height / 2 };
+    out property <bool> regen-enabled: regen-btn.enabled;
+    out property <bool> confirm-visible: root.confirm-shown;
+    out property <Pt> regen-yes-at: { x: regen-yes.absolute-position.x + regen-yes.width / 2, y: regen-yes.absolute-position.y + regen-yes.height / 2 };
+    out property <Pt> regen-no-at: { x: regen-no.absolute-position.x + regen-no.width / 2, y: regen-no.absolute-position.y + regen-no.height / 2 };
+    out property <Pt> clear-at: { x: clear-btn.absolute-position.x + clear-btn.width / 2, y: clear-btn.absolute-position.y + clear-btn.height / 2 };
+    out property <bool> clear-enabled: clear-btn.enabled;
+    out property <Pt> clear-tl: { x: clear-btn.absolute-position.x, y: clear-btn.absolute-position.y };
+    out property <Pt> clear-br: { x: clear-btn.absolute-position.x + clear-btn.width, y: clear-btn.absolute-position.y + clear-btn.height };
+    out property <bool> access-focused: access-switch.has-focus;
+    out property <bool> stop-focused: stop-switch.has-focus;
+    out property <bool> clear-focused: clear-btn.has-focus;
+    out property <bool> empty-visible: root.activity.length == 0;
+    out property <string> first-line: root.activity.length > 0 ? root.activity[0] : "";
+    out property <length> view-top: sv.absolute-position.y;
+    out property <length> view-bottom: sv.absolute-position.y + sv.visible-height;
+    out property <length> view-right: sv.absolute-position.x + sv.visible-width;
+    out property <length> content-height: sv.content-height;
+    in-out property <length> scroll-y <=> sv.content-y;
+    // bottom of the visible area in window coordinates, for the minimum-size test
+    out property <length> bottom: sv.absolute-position.y + sv.visible-height;
+    out property <length> list-left: list-card.absolute-position.x;
+    out property <length> list-right: list-card.absolute-position.x + list-card.width;
+    out property <length> state-height: state-box.height;
+    out property <string> state-shown: state-text.text;
+
+    sv := ScrollView {
+        horizontal-scrollbar-policy: always-off;
+        VerticalLayout {
+            alignment: start;
+            spacing: 16px;
+            // keeps the text off the scrollbar
+            padding-right: 16px;
+            PageTitle { text: "Agents"; }
+            Text {
+                text: "AI agents such as Claude Code can see your recordings and their details, and ask to start or stop a recording, export, transcribe, open in the editor or delete files. Starting a recording and deleting a file always need your click on a confirmation here. Everything agents ask for is listed below.";
+                wrap: word-wrap;
+                font-size: Tokens.typography-body-sm-size;
+                color: Tokens.color-muted-foreground;
+            }
+            VerticalLayout {
+                access-switch := Switch {
+                    label: "Allow AI agents to control the recorder";
+                    checked <=> root.access;
+                    toggled(on) => { root.access-changed(); }
+                    focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                }
+                // no room (not even a gap) while there is nothing to say
+                state-box := Rectangle {
+                    height: root.state != "" ? state-text.preferred-height + 6px : 0px;
+                    state-text := Text {
+                        y: 6px;
+                        width: parent.width;
+                        visible: root.state != "";
+                        text: root.state;
+                        wrap: word-wrap;
+                        font-size: Tokens.typography-body-sm-size;
+                        color: Tokens.color-foreground;
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                stop-switch := Switch {
+                    label: "Agents may stop my recordings";
+                    checked <=> root.can-stop-user;
+                    toggled(on) => { root.stop-changed(); }
+                    focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                }
+                Text {
+                    text: "When off, an agent can only stop a recording it started itself, never one you started with REC or F12.";
+                    wrap: word-wrap;
+                    font-size: Tokens.typography-body-sm-size;
+                    color: Tokens.color-muted-foreground;
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Text { text: "Connect an agent"; font-size: Tokens.typography-body-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-foreground; }
+                Text {
+                    text: "Copies the Claude Code command that registers recorder-mcp.exe; it contains no secret.";
+                    wrap: word-wrap;
+                    font-size: Tokens.typography-body-sm-size;
+                    color: Tokens.color-muted-foreground;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    copy-btn := Button {
+                        variant: ButtonVariant.outline;
+                        size: ButtonSize.sm;
+                        text: "Copy setup command";
+                        clicked => { root.copy-command(); }
+                        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Text { text: "Access token"; font-size: Tokens.typography-body-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-foreground; }
+                Text {
+                    text: "A new token is made each time access is switched on and kept in " + root.token-path + ". Only your Windows account can read it.";
+                    wrap: word-wrap;
+                    font-size: Tokens.typography-body-sm-size;
+                    color: Tokens.color-muted-foreground;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    regen-btn := Button {
+                        variant: ButtonVariant.outline;
+                        size: ButtonSize.sm;
+                        icon: Icons.rotate-ccw;
+                        text: "Regenerate token";
+                        enabled: root.access;
+                        clicked => { root.confirming = true; }
+                        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                    }
+                }
+                // not under an `if`: the tests read the buttons' positions; hidden, it has no height and no focus
+                Rectangle {
+                    visible: root.confirm-shown;
+                    height: root.confirm-shown ? confirm-col.preferred-height : 0px;
+                    confirm-col := VerticalLayout {
+                    height: self.preferred-height;
+                    spacing: 6px;
+                    Text {
+                        text: "Agents that are connected now stop working until they reconnect.";
+                        wrap: word-wrap;
+                        font-size: Tokens.typography-body-sm-size;
+                        color: Tokens.color-foreground;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        regen-no := Button {
+                            variant: ButtonVariant.outline;
+                            size: ButtonSize.sm;
+                            text: "Cancel";
+                            clicked => { root.confirming = false; regen-btn.focus(); }
+                            focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                        }
+                        regen-yes := Button {
+                            variant: ButtonVariant.danger;
+                            size: ButtonSize.sm;
+                            text: "Regenerate";
+                            clicked => { root.confirming = false; root.regenerate(); regen-btn.focus(); }
+                            focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                        }
+                    }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        vertical-alignment: center;
+                        text: "Agent activity";
+                        font-size: Tokens.typography-body-size;
+                        font-weight: Tokens.typography-weight-semibold;
+                        color: Tokens.color-foreground;
+                    }
+                    clear-btn := Button {
+                        variant: ButtonVariant.outline;
+                        size: ButtonSize.sm;
+                        text: "Clear";
+                        enabled: root.activity.length > 0;
+                        clicked => { root.clear-activity(); }
+                        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                    }
+                }
+                list-card := Rectangle {
+                    background: Tokens.color-card;
+                    border-width: 1px;
+                    border-color: Tokens.color-border-hairline;
+                    border-radius: Tokens.radius-lg;
+                    height: list-col.preferred-height + 16px;
+                    list-col := VerticalLayout {
+                        padding: 8px;
+                        spacing: 4px;
+                        if root.activity.length == 0: Text {
+                            text: "No agent activity yet.";
+                            font-size: Tokens.typography-body-sm-size;
+                            color: Tokens.color-muted-foreground;
+                        }
+                        for line in root.activity: Text {
+                            text: line;
+                            wrap: word-wrap;
+                            font-size: Tokens.typography-body-sm-size;
+                            color: Tokens.color-foreground;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

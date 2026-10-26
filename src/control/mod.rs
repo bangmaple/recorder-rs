@@ -4,9 +4,11 @@ use crate::settings::AudioSource;
 use serde::{Deserialize, Serialize};
 
 pub mod activity;
+pub mod jobs;
 pub mod names;
 pub mod pipe;
 pub mod policy;
+pub mod volume;
 pub mod wire;
 
 pub const NOT_RUNNING: &str = "Recorder app is not running; ask the user to open it";

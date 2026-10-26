@@ -83,11 +83,20 @@ pub fn new_token() -> Result<String, String> {
     token_from(os_fill)
 }
 
-pub fn token_path() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("recorder-rs").join("mcp.token")
+/// `%LOCALAPPDATA%\recorder-rs\mcp.token`. No usable `LOCALAPPDATA` is an error: a relative fallback would put the secret in
+/// whatever folder the process happens to run from.
+pub fn token_path() -> Result<PathBuf, String> {
+    token_path_in(std::env::var_os("LOCALAPPDATA"))
 }
 
-// shortcut: no explicit ACL; relies on %LOCALAPPDATA% being user/SYSTEM/Administrators only, harden (protected DACL, current user) in Task 6/11.
+fn token_path_in(local_app_data: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
+    match local_app_data.map(PathBuf::from) {
+        Some(d) if d.is_absolute() => Ok(d.join("recorder-rs").join("mcp.token")),
+        _ => Err("LOCALAPPDATA is not set, so there is no safe place for the token file".into()),
+    }
+}
+
+/// The temp file is created with a protected current-user-only DACL and renamed over the old token, so no other account can read the secret, not even for a moment.
 pub fn write_token(path: &Path, token: &str) -> Result<(), String> {
     if !token_ok(token) {
         return Err("malformed token".into());
@@ -96,11 +105,18 @@ pub fn write_token(path: &Path, token: &str) -> Result<(), String> {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
     let tmp = path.with_extension("token.tmp");
-    let r = std::fs::write(&tmp, token).and_then(|_| std::fs::rename(&tmp, path));
+    let _ = std::fs::remove_file(&tmp); // CREATE_NEW applies the DACL only to a file that did not exist
+    let write = || -> Result<(), String> {
+        let mut f = super::pipe::create_private_file(&tmp)?;
+        f.write_all(token.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
+        drop(f);
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    };
+    let r = write();
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    r.map_err(|e| e.to_string())
+    r
 }
 
 pub fn read_token(path: &Path) -> Result<String, String> {
@@ -309,7 +325,15 @@ mod tests {
 
     #[test]
     fn token_path_is_under_recorder_rs() {
-        assert!(token_path().ends_with(Path::new("recorder-rs").join("mcp.token")));
+        assert!(token_path().unwrap().ends_with(Path::new("recorder-rs").join("mcp.token")));
+        assert_eq!(token_path_in(Some(r"C:\Users\x\AppData\Local".into())).unwrap(), Path::new(r"C:\Users\x\AppData\Local\recorder-rs\mcp.token"));
+    }
+
+    #[test]
+    fn token_path_refuses_a_missing_or_relative_local_app_data() {
+        for bad in [None, Some("".into()), Some(r"relative\dir".into())] {
+            assert!(token_path_in(bad).is_err());
+        }
     }
 
     #[test]

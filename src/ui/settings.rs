@@ -47,15 +47,12 @@ fn apply_settings(ui: &App, s: &Settings) {
     ui.set_meeting_zoom_index(choice_of(s, MeetingApp::Zoom));
     ui.set_meeting_meet_index(choice_of(s, MeetingApp::Meet));
     ui.set_meeting_audio_only(s.meeting_app_audio_only);
+    ui.set_mcp_enabled(s.mcp_enabled);
+    ui.set_mcp_can_stop_user(s.mcp_can_stop_user_recordings);
 }
 
 pub fn read_settings(ui: &App) -> Settings {
     let (meeting_auto, meeting_never) = lists_from([ui.get_meeting_teams_index(), ui.get_meeting_zoom_index(), ui.get_meeting_meet_index()]);
-    // no UI control owns the MCP keys yet (Task 8): carry the saved values so a save never resets them
-    let (mcp_enabled, mcp_can_stop_user_recordings) = SAVED.with(|s| {
-        let s = s.borrow();
-        (s.mcp_enabled, s.mcp_can_stop_user_recordings)
-    });
     Settings {
         engine: pick(&ENGINES, ui.get_engine_index()),
         audio: pick(&AUDIOS, ui.get_audio_index()),
@@ -69,9 +66,9 @@ pub fn read_settings(ui: &App) -> Settings {
         meeting_app_audio_only: ui.get_meeting_audio_only(),
         meeting_never,
         meeting_notice_seen: NOTICE_SEEN.with(Cell::get),
-        mcp_enabled,
-        mcp_can_stop_user_recordings,
         loopback_pid: None,
+        mcp_enabled: ui.get_mcp_enabled(),
+        mcp_can_stop_user_recordings: ui.get_mcp_can_stop_user(),
     }
 }
 
@@ -95,14 +92,6 @@ thread_local! {
 #[cfg(test)]
 pub fn set_notice_seen(seen: bool) {
     NOTICE_SEEN.with(|n| n.set(seen));
-}
-
-#[cfg(test)]
-pub fn set_saved_mcp_keys(enabled: bool, can_stop_user: bool) {
-    SAVED.with(|s| {
-        let mut s = s.borrow_mut();
-        (s.mcp_enabled, s.mcp_can_stop_user_recordings) = (enabled, can_stop_user);
-    });
 }
 
 /// Writes the live settings if they differ from what is saved. The output folder text is used by REC the moment
@@ -393,12 +382,40 @@ mod tests {
     }
 
     #[test]
-    fn read_settings_keeps_the_saved_mcp_keys() {
+    fn mcp_keys_round_trip_through_the_agents_switches() {
         super::super::test_support::install_platform();
         let ui = App::new().expect("app");
-        SAVED.with(|s| *s.borrow_mut() = Settings { mcp_enabled: true, mcp_can_stop_user_recordings: true, ..Settings::default() });
+        for (enabled, can_stop) in [(true, true), (true, false), (false, true), (false, false)] {
+            apply_settings(&ui, &Settings { mcp_enabled: enabled, mcp_can_stop_user_recordings: can_stop, ..Settings::default() });
+            let s = read_settings(&ui);
+            assert_eq!((s.mcp_enabled, s.mcp_can_stop_user_recordings), (enabled, can_stop));
+        }
+        ui.set_mcp_enabled(true);
         let s = read_settings(&ui);
-        assert!(s.mcp_enabled && s.mcp_can_stop_user_recordings, "a UI-built Settings dropped the MCP keys");
+        assert!(s.mcp_enabled && !s.mcp_can_stop_user_recordings);
+    }
+
+    // an autosave after any other change writes the Agents switches as they are, and a switch change alone is saved
+    #[test]
+    fn autosave_keeps_the_agent_keys_through_other_changes() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        let dir = std::env::temp_dir().join(format!("rec-autosave-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut saved = Settings::default();
+        ui.set_mcp_enabled(true);
+        ui.set_mcp_can_stop_user(true);
+        assert_eq!(read_settings(&ui).save_if_changed(&path, &mut saved), Ok(true), "a switch change alone is saved");
+        ui.set_engine_index(1);
+        assert_eq!(read_settings(&ui).save_if_changed(&path, &mut saved), Ok(true));
+        let (back, report) = Settings::load_with_report(&path);
+        assert_eq!((back.mcp_enabled, back.mcp_can_stop_user_recordings, back.engine, report), (true, true, Engine::Native, None));
+        ui.set_mcp_enabled(false);
+        assert_eq!(read_settings(&ui).save_if_changed(&path, &mut saved), Ok(true));
+        let (back, _) = Settings::load_with_report(&path);
+        assert_eq!((back.mcp_enabled, back.mcp_can_stop_user_recordings), (false, true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

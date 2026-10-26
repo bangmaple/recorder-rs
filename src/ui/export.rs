@@ -95,6 +95,10 @@ pub fn start_with(ui: &App, steps: Arc<dyn Steps + Send + Sync>, spawn: Spawner,
         show_failure(ui, "Locked while recording");
         return;
     }
+    if super::mcp::agent_job_running() {
+        show_failure(ui, recorder::control::JOB_BUSY);
+        return;
+    }
     // Look at the models folder now: the page's copy of it may be old (a model deleted or added since).
     output::recheck();
     let dir = output::model_folder();
@@ -246,6 +250,7 @@ pub fn begin_close() -> Closing {
     let mut jobs: Vec<(Arc<AtomicBool>, Arc<AtomicBool>)> = Vec::new();
     STATE.with(|s| jobs.extend(s.borrow().run.as_ref().map(|r| (r.cancel.clone(), r.working.clone()))));
     jobs.extend(output::download_job());
+    jobs.extend(super::mcp::agent_job_handles());
     let cancels: Vec<&AtomicBool> = jobs.iter().map(|(c, _)| &**c).collect();
     cancel_all(&cancels);
     Closing { jobs }

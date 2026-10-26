@@ -1,0 +1,100 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Button, ButtonVariant } from "button.slint";
+import { FocusRing } from "focus-ring.slint";
+
+// Modal question from an agent ("An agent wants to ..."). Last child of the Window, full size; it stays in the tree
+// while closed (hidden) so tests can read the button positions. The card absorbs clicks, a click on the dimmed
+// backdrop, Escape, Enter and Space deny; ONLY a mouse click on Allow approves, so no key sequence (Tab then Enter,
+// a stray Enter while typing, a focus steal) can approve anything. Every key is swallowed (Tab and the arrows do
+// nothing), so focus never leaves the dialog. A dialog can pop up while the user clicks, so until Rust sets `armed`
+// (500 ms after it opened it) Allow is dimmed and ignores clicks; Deny always works. Rust owns `open` and `armed`
+// and resets `armed` every time it opens or closes the dialog, so a dialog reopened in the same event-loop turn can
+// never start armed. This component emits `allowed()` / `denied()` from user input only, never because one of
+// these changed.
+export component ConsentDialog inherits Rectangle {
+    in property <bool> open;
+    in property <string> title;
+    in property <string> detail;
+    // an extra warning line (empty: none)
+    in property <string> warning;
+    in property <int> seconds-left;
+    callback allowed();
+    callback denied();
+
+    // false for the first 500 ms after the dialog opens
+    in property <bool> armed: false;
+    out property <Pt> allow-at: { x: allow.absolute-position.x + allow.width / 2, y: allow.absolute-position.y + allow.height / 2 };
+    out property <Pt> deny-at: { x: deny.absolute-position.x + deny.width / 2, y: deny.absolute-position.y + deny.height / 2 };
+    out property <bool> allow-enabled: allow.enabled;
+    out property <length> card-left: card.absolute-position.x;
+    out property <length> card-right: card.absolute-position.x + card.width;
+    out property <length> card-top: card.absolute-position.y;
+    out property <length> card-bottom: card.absolute-position.y + card.height;
+    out property <length> detail-right: detail-text.absolute-position.x + detail-text.width;
+    out property <length> detail-height: detail-text.height;
+    out property <string> countdown-text: countdown.text;
+
+    visible: root.open;
+
+    Rectangle {
+        background: Tokens.color-scrim-2;
+        TouchArea { clicked => { root.denied(); } }
+    }
+    // keyboard focus while open
+    if root.open: FocusScope {
+        width: 0px;
+        height: 0px;
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.denied();
+            } else if (event.text == Key.Return || event.text == " ") {
+                // the keyboard can only ever refuse: a stray Enter or Space (typing when the dialog came up, a focus
+                // steal, Tab then Enter) must never approve a recording or a delete
+                root.denied();
+            }
+            // modal: Tab and the arrows do nothing; no key may reach the controls behind the backdrop
+            return accept;
+        }
+    }
+    card := Rectangle {
+        width: min(440px, parent.width - 32px);
+        height: col.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Tokens.color-card;
+        border-width: 1px;
+        border-color: Tokens.color-border-hairline-strong;
+        border-radius: Tokens.radius-lg;
+        drop-shadow-blur: Tokens.shadow-e3-blur;
+        drop-shadow-offset-y: Tokens.shadow-e3-offset-y;
+        drop-shadow-color: Tokens.shadow-e3-color;
+
+        TouchArea { }
+        col := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            Text { text: root.title; wrap: word-wrap; font-size: Tokens.typography-title-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-card-foreground; }
+            detail-text := Text { text: root.detail; wrap: word-wrap; font-size: Tokens.typography-body-size; color: Tokens.color-muted-foreground; }
+            if root.warning != "": Text { text: root.warning; wrap: word-wrap; font-size: Tokens.typography-body-size; font-weight: Tokens.typography-weight-medium; color: Tokens.color-destructive-text; }
+            countdown := Text { text: "Denied automatically in " + root.seconds-left + " s"; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
+            HorizontalLayout {
+                padding-top: 4px;
+                alignment: end;
+                spacing: 8px;
+                deny := Button {
+                    variant: ButtonVariant.outline;
+                    text: "Deny";
+                    clicked => { root.denied(); }
+                    if root.open: FocusRing { host-width: parent.width; host-height: parent.height; }
+                }
+                allow := Button {
+                    text: "Allow";
+                    enabled: root.armed;
+                    clicked => { root.allowed(); }
+                }
+            }
+        }
+    }
+}
