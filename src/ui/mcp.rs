@@ -256,11 +256,19 @@ fn finish_delete(ui: &App, path: PathBuf, rt: ReplyTx, consented: bool) {
     let name = bare_name(&path);
     match final_check(ui, &d, &Request::DeleteRecording { name: name.clone(), confirm: true }, consented) {
         Err(e) => rt.send(Err(e.into())),
-        Ok(()) if !(d.recycle)(&jobs::plain(path.clone())) => rt.send(Err(NO_BIN.into())),
-        // the shell's trash API does not take the verbatim form (`\\?\C:\...`) that `resolve` returns
-        Ok(()) => videos::trash_in_background(ui, name, jobs::plain(path), d.trash, move |r| {
-            rt.send(r.map(|()| Response::Deleted).map_err(|_| TRASH_FAILED.to_string()))
-        }),
+        // the shell's trash API does not take the verbatim form that `resolve` returns; the Recycle Bin check asks
+        // the shell too, so it runs on the worker with the trash call, never on the UI thread
+        Ok(()) => {
+            let (trash, recycle) = (d.trash, d.recycle);
+            let guarded = move |p: &Path| if recycle(p) { trash(p) } else { Err(NO_BIN.to_string()) };
+            videos::trash_in_background(ui, name, jobs::plain(path), guarded, move |r| {
+                rt.send(match r {
+                    Ok(()) => Ok(Response::Deleted),
+                    Err(e) if e == NO_BIN => Err(NO_BIN.to_string()),
+                    Err(_) => Err(TRASH_FAILED.to_string()),
+                })
+            })
+        }
     }
 }
 
@@ -410,6 +418,8 @@ pub struct Mcp {
     weak: slint::Weak<App>,
     pipe: Result<String, String>,
     token_file: PathBuf,
+    /// No safe token file location (`LOCALAPPDATA` missing): access stays off and the page says why.
+    token_error: Option<String>,
     new_token: fn() -> Result<String, String>,
     token: Arc<Mutex<String>>,
     rate: Arc<Mutex<RateLimit>>,
@@ -455,7 +465,12 @@ pub fn wire(ui: &App, ctx: &Ctx) -> Rc<RefCell<Mcp>> {
     consent.wire(ui);
     install(Disp::new(ctx.clone(), Box::new(consent), names::list, names::info));
     let log = ActivityLog::new(ActivityLog::default_path(), LOG_LINES);
-    let mut m = Mcp::new(ui, pipe::pipe_name(), wire::token_path(), log, wire::new_token);
+    let (token_file, token_error) = match wire::token_path() {
+        Ok(p) => (p, None),
+        Err(e) => (PathBuf::new(), Some(e)),
+    };
+    let mut m = Mcp::new(ui, pipe::pipe_name(), token_file, log, wire::new_token);
+    m.token_error = token_error;
     m.set_enabled(ui, read_settings(ui).mcp_enabled);
     wire_page(ui, Rc::new(RefCell::new(m)), |ui, t| clipboard::set_text(dialogs::native_hwnd(ui), t))
 }
@@ -514,6 +529,7 @@ impl Mcp {
             weak: ui.as_weak(),
             pipe,
             token_file,
+            token_error: None,
             new_token,
             token: Default::default(),
             rate: Default::default(),
@@ -544,6 +560,9 @@ impl Mcp {
 
     fn start(&mut self, ui: &App) {
         self.set_state(ui, "");
+        if let Some(e) = &self.token_error {
+            return self.set_state(ui, &format!("Agent access is off: {e}"));
+        }
         let token = match (self.new_token)() {
             Ok(t) => t,
             Err(e) => return self.set_state(ui, &format!("Agent access is off: {e}")),
@@ -2047,6 +2066,46 @@ mod tests").next().unwrap();
     /// fakes for trash/engine. Folders are fresh temp dirs; nothing here touches the user's Videos or Recycle Bin.
     mod security {
         use super::*;
+
+        #[test]
+        fn no_safe_token_location_keeps_access_off_with_a_message() {
+            let _g = pump_lock();
+            let h = harness(Box::new(DenyAll));
+            let p = pipe_name();
+            let mut m = h.mcp(&p);
+            m.token_error = Some("LOCALAPPDATA is not set".into());
+            m.set_enabled(&h.ui, true);
+            assert!(m.server.is_none() && !h.token_file().exists());
+            assert!(h.ui.get_mcp_state().contains("Agent access is off: LOCALAPPDATA is not set"), "{}", h.ui.get_mcp_state());
+            assert_eq!(h.call(&p, Request::Status), Err(NOT_RUNNING.into()), "nothing serves the pipe");
+        }
+
+        static RECYCLE_THREADS: Mutex<Vec<ThreadId>> = Mutex::new(Vec::new());
+        fn spy_recycle(_: &Path) -> bool {
+            RECYCLE_THREADS.lock().unwrap().push(std::thread::current().id());
+            true
+        }
+
+        #[test]
+        fn the_recycle_bin_check_runs_on_the_trash_worker_not_the_ui_thread() {
+            let _g = pump_lock();
+            let (h, _) = session_harness(Box::new(Allow));
+            let f = put(&h.ui, "x.mp4");
+            DISP.with(|x| {
+                let mut d = Disp::new(h.ctx.clone(), Box::new(Allow), names::list, names::info);
+                d.trash = fake_trash;
+                d.recycle = spy_recycle;
+                *x.borrow_mut() = Some(Rc::new(d));
+            });
+            RECYCLE_THREADS.lock().unwrap().clear();
+            assert_eq!(direct(&h.ui, del("x.mp4")), Ok(Response::Deleted));
+            assert!(!f.exists());
+            let t = RECYCLE_THREADS.lock().unwrap().clone();
+            assert_eq!(t.len(), 1, "the check ran once");
+            assert_ne!(t[0], std::thread::current().id(), "SHQueryRecycleBinW must not run on the UI thread");
+            assert_eq!(TRASHED.lock().unwrap()[0].1, t[0], "the check and the trash call share the worker");
+            close_all();
+        }
 
         /// The client left (`gone`) or the server is closing: the open dialog goes away by itself and says why.
         fn withdrawn_closes_the_dialog(flag: fn(&ReplyTx) -> &Arc<AtomicBool>) {

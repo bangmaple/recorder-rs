@@ -137,7 +137,7 @@ pub(super) fn trash_in_background(
     ui: &App,
     name: String,
     path: PathBuf,
-    trash: fn(&std::path::Path) -> Result<(), String>,
+    trash: impl FnOnce(&std::path::Path) -> Result<(), String> + Send + 'static,
     done: impl FnOnce(Result<(), String>) + Send + 'static,
 ) {
     VIDEOS.with(|v| v.borrow_mut().deleting.insert(path.clone()));

@@ -517,7 +517,16 @@ async fn main() -> std::process::ExitCode {
         }
     };
     let pipe = override_or("RECORDER_MCP_PIPE", pipe).to_string_lossy().into_owned();
-    let token_file = override_or("RECORDER_MCP_TOKEN_FILE", wire::token_path());
+    let token_file = match wire::token_path() {
+        Ok(p) => override_or("RECORDER_MCP_TOKEN_FILE", p),
+        Err(e) => match override_or("RECORDER_MCP_TOKEN_FILE", PathBuf::new()) {
+            p if !p.as_os_str().is_empty() => p,
+            _ => {
+                eprintln!("recorder-mcp: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        },
+    };
     let settings = override_or("RECORDER_MCP_SETTINGS", Settings::default_path());
     let server = RecorderMcp::new(Settings::peek(&settings).output_dir, pipe, token_file).with_settings(settings);
     let (stdin, stdout) = rmcp::transport::stdio();
