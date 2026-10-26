@@ -35,7 +35,7 @@ Switching it off closes the pipe, cancels a running agent job and refuses all ag
 cargo build --release --features mcp
 ```
 
-This produces `recorder-mcp.exe` next to the app (`target\release\`). The app and `recorder-mcp.exe` must be the same build; after updating one, update the other. A normal build without `--features mcp` is unchanged and contains no agent code.
+This produces `recorder-mcp.exe` next to the app (`target\release\`). The app and `recorder-mcp.exe` must be the same build; after updating one, update the other. Only `recorder-mcp.exe` needs `--features mcp`. The app itself always contains the agent access code (it does nothing while the setting is off), which made the release exe about 1.4 MB larger than before the MCP work. A default build still has no `tokio`, `rmcp` or `schemars` in its dependency tree.
 
 ## Register with Claude Code
 
@@ -93,11 +93,14 @@ Also exposed as resources: `recorder://recordings` (50 newest) and `recorder://s
 - Dialog appears in front of the app. **Allow is a mouse click only.** It is ignored for the first 500 ms after the dialog appears.
 - **Deny**, Enter, Space and Escape all deny. Tab and other keys cannot approve. No answer for 60 s = denied (`No answer from the user within 60 s`).
 - `start_recording` and `delete_recording` always ask.
-- `stop_recording`: no dialog. Refused (`Only recordings started by an agent can be stopped`) for your own recordings unless you enabled that setting.
+- `stop_recording`: no dialog. Refused (`Only recordings started by an agent can be stopped`) for your own recordings unless you enabled that setting. With nothing recording it answers `Not recording` and does nothing.
 - `export_video`, `transcribe_to_srt`: no dialog, because they only add a new file. Refused while recording, starting/stopping, exporting, or while another agent job runs. The editor's own Export is refused while an agent job runs.
 - `open_in_editor`: no dialog unless the editor has unsaved edits. Refused while recording, exporting or while a job runs.
 - `delete_recording` is also refused for a file being recorded, any file open in the editor, while a job runs, and on a drive without a Recycle Bin (network or removable drives): the file is never deleted permanently.
 - At most one request that changes anything per second (`Too many requests; wait a second`).
+- `Busy: recording, starting/stopping or exporting` is the answer to `start_recording` while you are recording, while the app is starting or stopping, and also while an export (yours or an agent's) is running. `max_seconds must be 1 to 14400` is the answer to an out-of-range `max_seconds`.
+- A failed start or stop answers `Recording failed; see the app`; the reason (folder, engine) is shown only in the app.
+- You can still press REC while an agent export runs; that is your own choice and is not blocked.
 
 ## Limits
 
@@ -106,14 +109,14 @@ Also exposed as resources: `recorder://recordings` (50 newest) and `recorder://s
 - A job is cancelled after 2 hours. Joined sources may total at most 4 hours.
 - `max_seconds` at most 14400 (4 h). At most 200 cuts, 20 joined files.
 - Exports are always H.264 with balanced quality; the editor's own default may differ.
-- Transcription always uses `tiny.en`.
+- Transcription always uses `tiny.en`, which is English-only: other `language` values give poor results.
 - Recycle Bin delete only works on fixed drives that have one.
 
 ## Good to know
 
-- `status` says the app is busy (`Recorder app is busy (waiting for the user)`) while a dialog is open, instead of reporting it closed. The app handles one request at a time.
+- Any call (not only `status`) can get the busy answer (`Recorder app is busy (waiting for the user)`) while a dialog is open; `status` then says busy instead of reporting the app closed. The app handles one request at a time.
 - Jobs keep running if the agent disconnects. They are cancelled when you switch agent access off or close the app; a cancelled export leaves no partial file.
-- If the agent cancels a request while your dialog is open, the dialog result is discarded and nothing happens.
+- If the agent cancels a request or disconnects while your dialog is open, the dialog closes by itself (the status line says `The agent withdrew its request`) and nothing happens.
 - A recording an agent started finishes like any other: the **after-recording** action in your settings (open editor, play, or nothing) runs. This is currently the same as your own recordings.
   TODO: planned separate setting for agent-started recordings, defaulting to doing nothing. Not implemented yet.
 - Only one app window serves agents. A second window shows that another window serves agents and does not open the pipe.
@@ -123,7 +126,7 @@ Also exposed as resources: `recorder://recordings` (50 newest) and `recorder://s
 
 - A new random token is made each time access is switched on or the app starts with it on, and when you click **Regenerate token** (asks first). Connected agents stop working until they reconnect; `recorder-mcp` re-reads the file on each call, so a normal client recovers on its next request.
 - File: `%LOCALAPPDATA%\recorder-rs\mcp.token`. The app never shows the token. Do not share the file.
-- The file is not otherwise protected by the app beyond your Windows profile permissions; the pipe ACL below is the main barrier.
+- The file has a protected access list that grants only your Windows account (nothing is inherited from the folder). It is protected from other accounts, not from malware running as you. The pipe ACL below is still the main barrier.
 
 ## Activity log
 
@@ -175,4 +178,4 @@ Needs a real Claude Code client and a real desktop.
 - [ ] Second user account on the same PC (or `runas`): cannot open the pipe (access denied).
 - [ ] Second app window: Agents page says another window serves agents.
 - [ ] Agents page: toggle default off on a fresh settings file; activity log shows the calls; Clear empties it.
-- [ ] Release app exe size unchanged compared with the commit before the MCP work.
+- [ ] Default build: `cargo tree -e normal` has no `tokio`, `rmcp` or `schemars`; the release exe is about 1.4 MB larger than at the commit before the MCP work.
