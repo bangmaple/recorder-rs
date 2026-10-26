@@ -1,3 +1,5 @@
+pub mod release;
+pub use release::{offer, parse_release, pick_assets};
 pub mod verify;
 pub use verify::{MinisignVerifier, Verifier};
 pub mod version;
