@@ -5,7 +5,7 @@ use crate::update::version::{is_newer, parse_version};
 use serde::Deserialize;
 use serde_json::Value;
 
-const MAX_JSON: usize = 1 << 20;
+pub const MAX_JSON: usize = 1 << 20;
 const MAX_NOTES: usize = 2000;
 const SUMS_ASSET: &str = "SHA256SUMS";
 const HOSTS: &[&str] = &["github.com"];

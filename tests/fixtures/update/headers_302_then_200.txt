@@ -1,0 +1,11 @@
+HTTP/2 302 
+server: github.com
+location: https://api.github.com/repositories/1/releases/latest
+x-ratelimit-remaining: 0
+x-ratelimit-reset: 1
+
+HTTP/2 200 
+server: github.com
+x-ratelimit-remaining: 57
+x-ratelimit-reset: 1761500000
+

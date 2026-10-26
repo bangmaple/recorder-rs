@@ -1,0 +1,7 @@
+HTTP/2 200 
+server: github.com
+content-type: application/json; charset=utf-8
+x-ratelimit-limit: 60
+x-ratelimit-remaining: 59
+x-ratelimit-reset: 1761500000
+

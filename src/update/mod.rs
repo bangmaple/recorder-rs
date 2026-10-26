@@ -1,7 +1,12 @@
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
 pub mod release;
 pub use release::{offer, parse_release, pick_assets};
 pub mod verify;
 pub use verify::{MinisignVerifier, Verifier};
+pub mod source;
+pub use source::{CurlDownloader, GithubSource, MockDownloader, MockSource};
 pub mod version;
 
 pub const UPDATE_REPO: &str = "";
@@ -36,6 +41,15 @@ pub struct Release {
     pub assets: Vec<Asset>,
 }
 
+pub trait ReleaseSource: Send + Sync {
+    fn latest(&self) -> Result<Release, UpdateError>;
+}
+
+/// Writes `<dest>.part` (never `dest`, which must not exist) and returns the final URL after redirects.
+pub trait Downloader: Send + Sync {
+    fn fetch(&self, url: &str, max: u64, dest: &Path, cancel: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Result<String, UpdateError>;
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum UpdateError {
     Disabled,
@@ -51,6 +65,7 @@ pub enum UpdateError {
     BadSignature,
     Busy,
     Install(String),
+    Cancelled,
 }
 
 #[cfg(test)]
