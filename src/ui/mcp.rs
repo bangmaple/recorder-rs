@@ -1155,6 +1155,27 @@ mod tests {
     }
 
     #[test]
+    fn a_consent_dialog_open_when_the_main_window_closes_is_denied_and_the_stop_is_quick() {
+        let _g = pump_lock();
+        let (h, d) = dialog_harness();
+        let p = pipe_name();
+        let mut m = h.mcp(&p);
+        m.set_enabled(&h.ui, true);
+        let tok = wire::read_token(&h.token_file()).unwrap();
+        let p1 = p.clone();
+        let call = std::thread::spawn(move || pipe::call(&p1, &tok, &start(), Duration::from_secs(10)));
+        pump_until(|| d.is_open());
+        let t = Instant::now();
+        // what main does: the close handler quits the loop, then the exit sequence stops the server
+        super::super::on_main_close(|| {});
+        m.shutdown();
+        assert!(t.elapsed() < Duration::from_secs(2), "stop took {:?}", t.elapsed());
+        let r = call.join().unwrap().unwrap();
+        assert!(r == Err(DENIED.into()) || r == Err(NOT_RUNNING.into()), "never an allow: {r:?}");
+        assert_eq!((h.counts.starts(), h.ui.get_consent_open(), d.is_open()), (0, false, false));
+    }
+
+    #[test]
     fn toggling_access_starts_and_stops_the_server_and_off_mid_consent_denies() {
         let _g = pump_lock();
         let (h, d) = dialog_harness();
