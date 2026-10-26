@@ -249,12 +249,13 @@ mod decide {
     use recorder::settings::Settings;
     use Action::*;
 
-    const BUSY: [Gui; 3] = [
-        Gui { recording: true, busy: false, exporting: false },
-        Gui { recording: false, busy: true, exporting: false },
-        Gui { recording: false, busy: false, exporting: true },
+    const BUSY: [Gui; 4] = [
+        Gui { recording: true, busy: false, exporting: false, agent_job: false },
+        Gui { recording: false, busy: true, exporting: false, agent_job: false },
+        Gui { recording: false, busy: false, exporting: true, agent_job: false },
+        Gui { recording: false, busy: false, exporting: false, agent_job: true },
     ];
-    const IDLE: Gui = Gui { recording: false, busy: false, exporting: false };
+    const IDLE: Gui = Gui { recording: false, busy: false, exporting: false, agent_job: false };
 
     fn on(auto: &[MeetingApp], never: &[MeetingApp]) -> Settings {
         Settings { meeting_detect: true, meeting_notice_seen: true, meeting_auto: auto.into(), meeting_never: never.into(), ..Settings::default() }
@@ -300,13 +301,13 @@ mod decide {
                     meeting_never: if b(3) { vec![app] } else { vec![] },
                     ..Settings::default()
                 };
-                for g in [IDLE, BUSY[0], BUSY[1], BUSY[2]] {
+                for g in [IDLE, BUSY[0], BUSY[1], BUSY[2], BUSY[3]] {
                     let a = decide_action(&s, app, Gui { exporting: g.exporting || b(4), busy: g.busy || b(5), ..g });
                     if !b(0) || !b(1) || b(3) {
                         assert_eq!(a, Ignore, "{bits:06b} {app:?}");
                     }
                     if a == Prompt || a == AutoStart {
-                        assert!(!g.recording && !g.busy && !g.exporting && !b(4) && !b(5), "acted while blocked {bits:06b} {g:?}");
+                        assert!(!g.recording && !g.busy && !g.exporting && !g.agent_job && !b(4) && !b(5), "acted while blocked {bits:06b} {g:?}");
                     }
                 }
             }

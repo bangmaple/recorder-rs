@@ -105,6 +105,7 @@ pub struct Gui {
     pub recording: bool,
     pub busy: bool,
     pub exporting: bool,
+    pub agent_job: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +122,7 @@ pub enum Action {
 pub fn decide_action(s: &crate::settings::Settings, app: MeetingApp, g: Gui) -> Action {
     if !detector_may_run(s) || s.meeting_never.contains(&app) {
         Action::Ignore
-    } else if g.recording || g.busy || g.exporting {
+    } else if g.recording || g.busy || g.exporting || g.agent_job {
         Action::Wait
     } else if s.meeting_auto.contains(&app) {
         Action::AutoStart

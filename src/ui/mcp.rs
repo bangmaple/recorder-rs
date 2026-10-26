@@ -140,6 +140,13 @@ fn install(d: Disp) {
     DISP.with(|x| *x.borrow_mut() = Some(Rc::new(d)));
 }
 
+#[cfg(test)]
+pub(super) fn set_agent_job_for_test(ctx: &Ctx, on: bool) {
+    let d = Disp::new(ctx.clone(), Box::new(DenyAll), names::list, names::info);
+    d.agent_job.store(on, SeqCst);
+    install(d);
+}
+
 /// Live state for `decide`; every field comes from the flag that really guards that action.
 fn gui_state(ui: &App, d: &Disp) -> GuiState {
     let (editor_dirty, editor_name, editor_clips) = editor::with_session(|s| {

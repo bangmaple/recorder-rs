@@ -92,7 +92,7 @@ fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
 }
 
 fn gui(ui: &App, ctx: &Ctx) -> Gui {
-    Gui { recording: ui.get_recording(), busy: ctx.is_busy() || ui.get_busy(), exporting: ui.get_exporting() }
+    Gui { recording: ui.get_recording(), busy: ctx.is_busy() || ui.get_busy(), exporting: ui.get_exporting(), agent_job: super::mcp::agent_job_running() }
 }
 
 fn close_prompt(ui: &App, st: &mut State) {
@@ -167,7 +167,7 @@ fn step(ui: &App, ctx: &Ctx, st: &mut State, seen: Option<Meeting>, now: Instant
     // the user started recording or exporting while the prompt was up: ask again once that is over
     if let Some(app) = st.prompt {
         let g = gui(ui, ctx);
-        if g.recording || g.busy || g.exporting {
+        if g.recording || g.busy || g.exporting || g.agent_job {
             close_prompt(ui, st);
             st.pending = Some(app);
         }
@@ -267,7 +267,7 @@ fn record(ui: &App, ctx: &Ctx, st: &mut State) {
     close_prompt(ui, st);
     // the gate is re-checked: an export or recording may have begun since the prompt opened (the poll is 2 s apart)
     let g = gui(ui, ctx);
-    if g.recording || g.busy || g.exporting {
+    if g.recording || g.busy || g.exporting || g.agent_job {
         st.pending = Some(app);
         return;
     }
@@ -892,6 +892,27 @@ mod tests {
         h.settle();
         assert_eq!(fake::log(), ["open Zoom"]);
         assert_eq!(h.starts().len(), 1);
+    }
+
+    #[test]
+    fn auto_start_and_record_wait_while_an_agent_job_runs() {
+        let _g = test_support::pump_lock();
+        let mut h = H::new();
+        auto(&h);
+        super::super::mcp::set_agent_job_for_test(&h.ctx, true);
+        h.polls(zoom(5), 4);
+        assert!(fake::log().is_empty() && h.starts().is_empty() && !h.open(), "auto-start ran during an agent job");
+        super::super::mcp::set_agent_job_for_test(&h.ctx, false);
+        h.poll(zoom(5));
+        h.settle();
+        assert_eq!(h.starts().len(), 1, "the meeting is still on once the job ends: start");
+        let mut h = H::new();
+        h.polls(zoom(5), 2);
+        assert!(h.open());
+        super::super::mcp::set_agent_job_for_test(&h.ctx, true);
+        h.record();
+        h.settle();
+        assert!(h.starts().is_empty(), "Record started during an agent job");
     }
 
     #[test]
