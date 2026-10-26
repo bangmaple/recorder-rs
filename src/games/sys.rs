@@ -1,5 +1,12 @@
 //! Read-only view of the machine (files, directories, registry strings, environment) behind one trait, so discovery
 //! is tested against `FakeSys` and never touches the real Steam or Epic data.
+//!
+//! Boundary rules for later tasks (art, run detection), recorded here because no code enforces them yet:
+//! - art decode must confine the canonical path to `<steam>\appcache\librarycache\` or
+//!   `%LOCALAPPDATA%\recorder-rs\art\`, and refuse reparse points and remote drives;
+//! - Play goes only through `shell_open_uri` fed by `Game::launch_uri()` plus the exact allow-list;
+//! - exactly one thread writes `library.json`;
+//! - `exe_index` refuses a drive root, a reparse point or a `%SystemRoot%` install dir.
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -15,9 +22,15 @@ pub const MAX_REG: usize = 32 * 1024;
 pub trait Sys {
     /// None when the file is missing, unreadable or larger than `max` bytes.
     fn read(&self, path: &Path, max: u64) -> Option<Vec<u8>>;
-    /// `(name, is_dir)`, at most `MAX_LIST` entries. Reparse points (junctions, symlinks) are reported as files, so
-    /// a walk never follows them.
+    /// `(name, is_dir)`, at most `MAX_LIST` entries. Symlinks and junctions are never reported as directories (std
+    /// does not treat them as dirs), and any other reparse point that looks like a directory is reported as a file
+    /// too, so a walk never follows them.
     fn list(&self, dir: &Path) -> Vec<(String, bool)>;
+    /// Like `list`, but only entries accepted by `keep` count towards `limit`, so junk files cannot push the wanted
+    /// ones out of the window. The default filters a `list` result (already capped at `MAX_LIST`).
+    fn list_matching(&self, dir: &Path, keep: &dyn Fn(&str, bool) -> bool, limit: usize) -> Vec<(String, bool)> {
+        self.list(dir).into_iter().filter(|(n, d)| keep(n, *d)).take(limit).collect()
+    }
     fn reg(&self, hive: Hive, key: &str, value: &str) -> Option<String>;
     fn env(&self, name: &str) -> Option<String>;
 }
@@ -38,17 +51,21 @@ impl Sys for RealSys {
     }
 
     fn list(&self, dir: &Path) -> Vec<(String, bool)> {
+        self.list_matching(dir, &|_, _| true, MAX_LIST)
+    }
+
+    fn list_matching(&self, dir: &Path, keep: &dyn Fn(&str, bool) -> bool, limit: usize) -> Vec<(String, bool)> {
         use std::os::windows::fs::MetadataExt;
         const REPARSE_POINT: u32 = 0x400;
         let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
         rd.flatten()
-            .take(MAX_LIST)
             .filter_map(|e| {
                 let name = e.file_name().into_string().ok()?;
                 let m = std::fs::symlink_metadata(e.path()).ok()?;
                 let is_dir = m.is_dir() && m.file_attributes() & REPARSE_POINT == 0;
-                Some((name, is_dir))
+                keep(&name, is_dir).then_some((name, is_dir))
             })
+            .take(limit)
             .collect()
     }
 
@@ -116,7 +133,11 @@ impl Sys for FakeSys {
     }
 
     fn list(&self, dir: &Path) -> Vec<(String, bool)> {
-        let prefix = format!("{}\\", key(&dir.to_string_lossy()));
+        self.list_matching(dir, &|_, _| true, MAX_LIST)
+    }
+
+    fn list_matching(&self, dir: &Path, keep: &dyn Fn(&str, bool) -> bool, limit: usize) -> Vec<(String, bool)> {
+        let prefix =format!("{}\\", key(&dir.to_string_lossy()));
         let mut out: BTreeMap<String, (String, bool)> = BTreeMap::new();
         for (k, (orig, _)) in &self.files {
             let Some(rest) = k.strip_prefix(&prefix) else { continue };
@@ -128,7 +149,7 @@ impl Sys for FakeSys {
             let e = out.entry(name.to_lowercase()).or_insert((name.to_string(), is_dir));
             e.1 |= is_dir;
         }
-        out.into_values().take(MAX_LIST).collect()
+        out.into_values().filter(|(n, d)| keep(n, *d)).take(limit).collect()
     }
 
     fn reg(&self, hive: Hive, key_: &str, value: &str) -> Option<String> {
