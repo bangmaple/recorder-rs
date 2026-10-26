@@ -79,6 +79,23 @@ export component App inherits Window {
     in property <string> ffmpeg-version;
     in property <string> app-version;
     callback browse-folder();
+    // Updates card on the General page (see GeneralPage). Rust pushes these; the callbacks carry only the user's click.
+    // `update-action`: 0 none, 1 check, 2 download, 3 install. `auto-check-updates` is announced with `settings-changed()`.
+    in property <string> update-text;
+    in property <string> update-notes;
+    in property <int> update-action;
+    in property <float> update-progress: -1;
+    in property <string> update-notes-url;
+    in property <bool> update-disabled;
+    in property <bool> update-busy;
+    in property <string> update-busy-reason: "Locked while recording or exporting";
+    in-out property <bool> auto-check-updates: true;
+    callback update-check();
+    callback update-download();
+    callback update-install();
+    callback update-cancel();
+    callback update-later();
+    callback open-notes();
     // Rust sets out-dir from a picked folder, then calls this: the General page's Enter path saves it once
     callback commit-out-dir();
     commit-out-dir => { general-page.commit-dir(); }
@@ -257,6 +274,30 @@ export component App inherits Window {
     out property <length> dir-right: general-page.dir-right;
     out property <Pt> after-record-at: general-page.after-record-at;
     out property <Pt> browse-at: general-page.browse-at;
+    // test hooks: the Updates card
+    out property <Pt> update-button-at: general-page.update-button-at;
+    out property <bool> update-button-visible: general-page.update-button-visible;
+    out property <bool> update-button-enabled: general-page.update-button-enabled;
+    out property <string> update-button-text: general-page.update-button-text;
+    out property <bool> update-button-focused: general-page.update-button-focused;
+    out property <Pt> update-cancel-at: general-page.update-cancel-at;
+    out property <Pt> update-later-at: general-page.update-later-at;
+    out property <Pt> update-notes-link-at: general-page.update-notes-link-at;
+    out property <Pt> update-check-auto-at: general-page.update-check-auto-at;
+    out property <bool> update-check-auto-enabled: general-page.update-check-auto-enabled;
+    out property <bool> update-check-auto-focused: general-page.update-check-auto-focused;
+    out property <bool> update-progress-visible: general-page.update-progress-visible;
+    out property <float> update-progress-fill: general-page.update-progress-fill;
+    out property <length> update-card-left: general-page.update-card-left;
+    out property <length> update-card-right: general-page.update-card-right;
+    out property <length> update-card-bottom: general-page.update-card-bottom;
+    out property <length> update-text-right: general-page.update-text-right;
+    out property <length> update-notes-right: general-page.update-notes-right;
+    out property <length> update-notes-height: general-page.update-notes-height;
+    out property <length> update-buttons-right: general-page.update-buttons-right;
+    out property <length> general-view-bottom: general-page.view-bottom;
+    out property <length> general-scroll-y: general-page.scroll-y;
+    out property <length> general-content-height: general-page.content-height;
     out property <Pt> engine-at: video-page.engine-at;
     out property <Pt> codec-at: video-page.codec-at;
     out property <Pt> quality-at: video-page.quality-at;
@@ -625,6 +666,21 @@ export component App inherits Window {
                     lock-text: root.lock-text;
                     changed => { root.settings-changed(); }
                     browse-folder => { root.browse-folder(); }
+                    update-text: root.update-text;
+                    update-notes: root.update-notes;
+                    update-action: root.update-action;
+                    update-progress: root.update-progress;
+                    update-notes-url: root.update-notes-url;
+                    update-disabled: root.update-disabled;
+                    update-busy: root.update-busy;
+                    update-busy-reason: root.update-busy-reason;
+                    auto-check-updates <=> root.auto-check-updates;
+                    update-check => { root.update-check(); }
+                    update-download => { root.update-download(); }
+                    update-install => { root.update-install(); }
+                    update-cancel => { root.update-cancel(); }
+                    update-later => { root.update-later(); }
+                    open-notes => { root.open-notes(); }
                 }
                 video-page := VideoPage {
                     visible: root.page == 2;

@@ -1,14 +1,27 @@
+import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "../theme/tokens.slint";
 import { Pt } from "../pt.slint";
 import { Icons } from "../icons.slint";
 import { Button, ButtonVariant } from "../components/button.slint";
 import { Input } from "../components/input.slint";
 import { Select } from "../components/select.slint";
+import { Switch } from "../components/switch.slint";
 import { SettingRow } from "../components/setting-row.slint";
 import { NotYet } from "../components/not-yet.slint";
 import { PageTitle } from "page-title.slint";
 
-// General: output folder, action after recording, hotkey. Controls write the two-way properties, then `changed()`
+// Wraps one button of the row so it takes no width (and no gap) while `shown` is false; `gap` is the space before it.
+// A hidden element in a Slint layout would still get its spacing.
+component Slot inherits HorizontalLayout {
+    in property <bool> shown: true;
+    in property <length> gap: 0px;
+    visible: root.shown;
+    padding-left: root.shown ? root.gap : 0px;
+    min-width: 0px;
+    max-width: root.shown ? 100000px : 0px;
+}
+
+// General: output folder, action after recording, hotkey, Updates. Controls write the two-way properties, then `changed()`
 // fires once per user edit (never for values pushed in from Rust).
 export component GeneralPage inherits Rectangle {
     in-out property <string> out-dir;
@@ -17,6 +30,26 @@ export component GeneralPage inherits Rectangle {
     in property <string> lock-text: "Locked while recording";
     callback changed();
     callback browse-folder();
+
+    // Updates card. Rust pushes every `update-*` value (never emitted back); the buttons only announce the user's click.
+    // `update-action`: 0 none, 1 Check for updates, 2 Download, 3 Install and restart.
+    in property <string> update-text;
+    in property <string> update-notes;
+    in property <int> update-action;
+    // -1 hidden, else 0..1 while a download runs
+    in property <float> update-progress: -1;
+    in property <string> update-notes-url;
+    in property <bool> update-disabled;
+    // Install is refused (recording, exporting or an agent job); `update-busy-reason` is its tooltip
+    in property <bool> update-busy;
+    in property <string> update-busy-reason: "Locked while recording or exporting";
+    in-out property <bool> auto-check-updates: true;
+    callback update-check();
+    callback update-download();
+    callback update-install();
+    callback update-cancel();
+    callback update-later();
+    callback open-notes();
 
     // The folder text as last saved, or as pushed in from Rust while the field was not being edited.
     // Enter and focus loss save only when the text differs from it (and never while locked).
@@ -31,6 +64,26 @@ export component GeneralPage inherits Rectangle {
     changed locked => { if (!root.locked && !dir.focused) { root.commit-dir(); } }
     changed out-dir => { if (!dir.focused) { root.committed-dir = root.out-dir; } }
 
+    // scrolls just enough to show a control that got keyboard focus (a visible one stays put; a pointer press never calls it)
+    function reveal(top: length, bottom: length) {
+        let view-top = sv.absolute-position.y;
+        let view-bottom = view-top + sv.visible-height;
+        let lowest = -max(0px, sv.content-height - sv.visible-height);
+        if (top < view-top) {
+            sv.content-y = clamp(sv.content-y + (view-top - top) + 4px, lowest, 0px);
+        } else if (bottom > view-bottom) {
+            sv.content-y = clamp(sv.content-y - (bottom - view-bottom) - 4px, lowest, 0px);
+        }
+    }
+    // The main button. Install also waits for `update-busy`; its click handler checks the same value.
+    property <bool> main-enabled: !root.locked && (root.update-action != 3 || !root.update-busy);
+    property <bool> show-main: root.update-action != 0 && !root.update-disabled;
+    property <bool> show-cancel: root.update-progress >= 0 && !root.update-disabled;
+    property <bool> show-later: root.update-action == 2 && !root.update-disabled;
+    property <bool> show-notes-link: root.update-notes-url != "" && !root.update-disabled;
+    property <bool> show-row: root.show-main || root.show-cancel || root.show-later || root.show-notes-link;
+    property <bool> show-notes: root.update-notes != "" && !root.update-disabled;
+
     // centres for the offscreen tests
     out property <length> dir-left: dir.absolute-position.x;
     out property <length> dir-right: dir.absolute-position.x + dir.width;
@@ -38,76 +91,232 @@ export component GeneralPage inherits Rectangle {
     out property <Pt> after-record-at: { x: after-record.absolute-position.x + after-record.width / 2, y: after-record.absolute-position.y + 18px };
     out property <Pt> browse-at: { x: browse.absolute-position.x + browse.width / 2, y: browse.absolute-position.y + browse.height / 2 };
 
-    // bottom of the laid-out content in window coordinates, for the minimum-size test
-    out property <length> bottom: col.absolute-position.y + col.preferred-height;
+    // test hooks: the Updates card
+    out property <Pt> update-button-at: { x: main-btn.absolute-position.x + main-btn.width / 2, y: main-btn.absolute-position.y + main-btn.height / 2 };
+    out property <bool> update-button-visible: root.show-main;
+    out property <bool> update-button-enabled: main-btn.enabled;
+    out property <string> update-button-text: main-btn.text;
+    out property <bool> update-button-focused: main-btn.has-focus;
+    out property <Pt> update-cancel-at: { x: cancel-btn.absolute-position.x + cancel-btn.width / 2, y: cancel-btn.absolute-position.y + cancel-btn.height / 2 };
+    out property <Pt> update-later-at: { x: later-btn.absolute-position.x + later-btn.width / 2, y: later-btn.absolute-position.y + later-btn.height / 2 };
+    out property <Pt> update-notes-link-at: { x: notes-btn.absolute-position.x + notes-btn.width / 2, y: notes-btn.absolute-position.y + notes-btn.height / 2 };
+    out property <Pt> update-check-auto-at: { x: auto-switch.absolute-position.x + 18px, y: auto-switch.absolute-position.y + auto-switch.height / 2 };
+    out property <bool> update-check-auto-enabled: auto-switch.enabled;
+    out property <bool> update-check-auto-focused: auto-switch.has-focus;
+    out property <bool> update-progress-visible: root.show-cancel;
+    out property <float> update-progress-fill: fill.width / max(1px, track.width);
+    out property <length> update-card-left: card.absolute-position.x;
+    out property <length> update-card-right: card.absolute-position.x + card.width;
+    out property <length> update-card-bottom: card.absolute-position.y + card.height;
+    out property <length> update-text-right: status.absolute-position.x + status.width;
+    out property <length> update-notes-right: notes.absolute-position.x + notes.width;
+    out property <length> update-notes-height: notes.height;
+    out property <length> update-buttons-right: main-btn.absolute-position.x + main-btn.width;
+    out property <length> view-bottom: sv.absolute-position.y + sv.visible-height;
+    out property <length> scroll-y: sv.content-y;
+    out property <length> content-height: sv.content-height;
 
-    col := VerticalLayout {
-        alignment: start;
-        spacing: 16px;
-        PageTitle { text: "General"; }
-        SettingRow {
-            label: "Output folder";
-            HorizontalLayout {
-                spacing: 8px;
-                dir := Input {
-                    text <=> root.out-dir;
-                    enabled: !root.locked;
-                    elide-middle: true;
-                    placeholder: "Default recordings folder";
-                    // live text feeds REC at once; settings.json is written on Enter or focus loss only
-                    accepted(t) => { root.commit-dir(); }
-                    focus-lost => { root.commit-dir(); }
-                    // hover: the lock reason, else the full path while it is shown elided; a click then focuses the field
-                    NotYet {
-                        active: root.locked || (dir.elided && !dir.focused);
-                        text: root.locked ? root.lock-text : root.out-dir;
-                        clicked => { dir.focus-from-pointer(); }
+    // bottom of the page area in window coordinates, for the minimum-size test (the content scrolls inside it)
+    out property <length> bottom: sv.absolute-position.y + sv.height;
+
+    sv := ScrollView {
+        horizontal-scrollbar-policy: always-off;
+        col := VerticalLayout {
+            alignment: start;
+            spacing: 16px;
+            // keeps the content off the scrollbar
+            padding-right: 12px;
+            PageTitle { text: "General"; }
+            SettingRow {
+                label: "Output folder";
+                HorizontalLayout {
+                    spacing: 8px;
+                    dir := Input {
+                        text <=> root.out-dir;
+                        enabled: !root.locked;
+                        elide-middle: true;
+                        placeholder: "Default recordings folder";
+                        changed focused => { if (self.focused) { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); } }
+                        // live text feeds REC at once; settings.json is written on Enter or focus loss only
+                        accepted(t) => { root.commit-dir(); }
+                        focus-lost => { root.commit-dir(); }
+                        // hover: the lock reason, else the full path while it is shown elided; a click then focuses the field
+                        NotYet {
+                            active: root.locked || (dir.elided && !dir.focused);
+                            text: root.locked ? root.lock-text : root.out-dir;
+                            clicked => { dir.focus-from-pointer(); }
+                        }
+                    }
+                    // Opens the native folder dialog (App wires it); locked while recording, with the reason on hover.
+                    browse := Button {
+                        variant: ButtonVariant.outline;
+                        icon: Icons.folder-open;
+                        text: "Browse";
+                        enabled: !root.locked;
+                        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                        clicked => { root.browse-folder(); }
+                        NotYet { active: root.locked; text: root.lock-text; }
                     }
                 }
-                // Opens the native folder dialog (App wires it); locked while recording, with the reason on hover.
-                browse := Button {
-                    variant: ButtonVariant.outline;
-                    icon: Icons.folder-open;
-                    text: "Browse";
-                    enabled: !root.locked;
-                    clicked => { root.browse-folder(); }
-                    NotYet { active: root.locked; text: root.lock-text; }
+            }
+            SettingRow {
+                label: "After recording";
+                HorizontalLayout {
+                    alignment: start;
+                    after-record := Select {
+                        items: [{ value: "editor", label: "Open in editor" }, { value: "play", label: "Play in default player" }, { value: "nothing", label: "Do nothing" }];
+                        selected-index <=> root.after-record-index;
+                        enabled: !root.locked;
+                        bounds-top: sv.absolute-position.y;
+                        bounds-bottom: sv.absolute-position.y + sv.visible-height;
+                        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                        changed(i) => { root.changed(); }
+                        NotYet { active: root.locked; text: root.lock-text; }
+                    }
                 }
             }
-        }
-        SettingRow {
-            label: "After recording";
-            HorizontalLayout {
-                alignment: start;
-                after-record := Select {
-                    items: [{ value: "editor", label: "Open in editor" }, { value: "play", label: "Play in default player" }, { value: "nothing", label: "Do nothing" }];
-                    selected-index <=> root.after-record-index;
-                    enabled: !root.locked;
-                    changed(i) => { root.changed(); }
-                    NotYet { active: root.locked; text: root.lock-text; }
+            SettingRow {
+                label: "Hotkey";
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Rectangle {
+                        width: key.preferred-width + 20px;
+                        height: 26px;
+                        background: Tokens.color-surface-1;
+                        border-width: 1px;
+                        border-color: Tokens.color-border-hairline-strong;
+                        border-radius: Tokens.radius-sm;
+                        key := Text {
+                            text: "F12";
+                            font-size: Tokens.typography-body-sm-size;
+                            font-weight: Tokens.typography-weight-medium;
+                            color: Tokens.color-foreground;
+                        }
+                    }
+                    Text { text: "starts and stops recording"; vertical-alignment: center; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
                 }
             }
-        }
-        SettingRow {
-            label: "Hotkey";
-            HorizontalLayout {
-                alignment: start;
-                spacing: 8px;
-                Rectangle {
-                    width: key.preferred-width + 20px;
-                    height: 26px;
-                    background: Tokens.color-surface-1;
-                    border-width: 1px;
-                    border-color: Tokens.color-border-hairline-strong;
-                    border-radius: Tokens.radius-sm;
-                    key := Text {
-                        text: "F12";
-                        font-size: Tokens.typography-body-sm-size;
-                        font-weight: Tokens.typography-weight-medium;
+            // Updates. Release notes are untrusted text from the network: drawn as plain text, wrapped and elided, never as markup.
+            // The body is stacked by hand (not a layout): a wrapped Text only reports its height once its width is known.
+            card := SettingRow {
+                label: "Updates";
+                // the page scrolls instead of squeezing the card
+                min-height: max(Tokens.density-control, body.height);
+                body := Rectangle {
+                    height: switch-y + 24px;
+                    property <length> notes-h: root.show-notes ? min(80px, notes.preferred-height) : 0px;
+                    property <length> notes-y: status.height + (root.show-notes ? 6px : 0px);
+                    property <length> bar-y: notes-y + notes-h + (root.show-cancel ? 8px : 0px);
+                    property <length> row-y: bar-y + (root.show-cancel ? 6px : 0px) + (root.show-row ? 8px : 0px);
+                    property <length> switch-y: row-y + (root.show-row ? Tokens.density-button-default : 0px) + (root.update-disabled ? 0px : 10px);
+                    status := Text {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: self.preferred-height;
+                        text: root.update-text;
+                        wrap: word-wrap;
+                        font-size: Tokens.typography-body-size;
                         color: Tokens.color-foreground;
                     }
+                    notes := Text {
+                        x: 0px;
+                        y: parent.notes-y;
+                        width: parent.width;
+                        height: parent.notes-h;
+                        visible: root.show-notes;
+                        text: root.update-notes;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        font-size: Tokens.typography-body-sm-size;
+                        color: Tokens.color-muted-foreground;
+                    }
+                    track := Rectangle {
+                        x: 0px;
+                        y: parent.bar-y;
+                        width: parent.width;
+                        height: 6px;
+                        visible: root.show-cancel;
+                        border-radius: 3px;
+                        background: Tokens.color-surface-2;
+                        fill := Rectangle {
+                            x: 0px;
+                            width: parent.width * clamp(root.update-progress, 0, 1);
+                            border-radius: 3px;
+                            background: Tokens.color-primary;
+                        }
+                    }
+                    btn-row := HorizontalLayout {
+                        x: 0px;
+                        y: parent.row-y;
+                        width: parent.width;
+                        height: root.show-row ? Tokens.density-button-default : 0px;
+                        alignment: start;
+                        Slot {
+                            shown: root.show-main;
+                            main-btn := Button {
+                                text: root.update-action == 1 ? "Check for updates" : root.update-action == 2 ? "Download" : root.update-action == 3 ? "Install and restart" : "";
+                                enabled: root.main-enabled;
+                                focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                                clicked => {
+                                    if (root.main-enabled) {
+                                        if (root.update-action == 1) { root.update-check(); }
+                                        else if (root.update-action == 2) { root.update-download(); }
+                                        else if (root.update-action == 3) { root.update-install(); }
+                                    }
+                                }
+                                NotYet {
+                                    active: root.locked || (root.update-action == 3 && root.update-busy);
+                                    text: root.locked ? root.lock-text : root.update-busy-reason;
+                                }
+                            }
+                        }
+                        Slot {
+                            shown: root.show-cancel;
+                            gap: root.show-main ? 8px : 0px;
+                            cancel-btn := Button {
+                                variant: ButtonVariant.outline;
+                                text: "Cancel";
+                                focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                                clicked => { root.update-cancel(); }
+                            }
+                        }
+                        Slot {
+                            shown: root.show-later;
+                            gap: root.show-main ? 8px : 0px;
+                            later-btn := Button {
+                                variant: ButtonVariant.outline;
+                                text: "Later";
+                                enabled: !root.locked;
+                                focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                                clicked => { if (!root.locked) { root.update-later(); } }
+                                NotYet { active: root.locked; text: root.lock-text; }
+                            }
+                        }
+                        Slot {
+                            shown: root.show-notes-link;
+                            gap: root.show-main || root.show-cancel || root.show-later ? 8px : 0px;
+                            notes-btn := Button {
+                                variant: ButtonVariant.ghost;
+                                text: "Release notes";
+                                focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                                clicked => { root.open-notes(); }
+                            }
+                        }
+                    }
+                    auto-switch := Switch {
+                        x: 0px;
+                        y: parent.switch-y;
+                        visible: !root.update-disabled;
+                        label: "Check automatically";
+                        checked <=> root.auto-check-updates;
+                        enabled: !root.locked;
+                        toggled(on) => { if (!root.locked) { root.changed(); } }
+                        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                        NotYet { active: root.locked; text: root.lock-text; }
+                    }
                 }
-                Text { text: "starts and stops recording"; vertical-alignment: center; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
             }
         }
     }

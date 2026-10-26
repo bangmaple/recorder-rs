@@ -49,6 +49,7 @@ fn apply_settings(ui: &App, s: &Settings) {
     ui.set_meeting_audio_only(s.meeting_app_audio_only);
     ui.set_mcp_enabled(s.mcp_enabled);
     ui.set_mcp_can_stop_user(s.mcp_can_stop_user_recordings);
+    ui.set_auto_check_updates(s.auto_check_updates);
 }
 
 pub fn read_settings(ui: &App) -> Settings {
@@ -70,7 +71,7 @@ pub fn read_settings(ui: &App) -> Settings {
         loopback_pid: None,
         mcp_enabled: ui.get_mcp_enabled(),
         mcp_can_stop_user_recordings: ui.get_mcp_can_stop_user(),
-        auto_check_updates: update_keys.auto_check_updates,
+        auto_check_updates: ui.get_auto_check_updates(),
         last_update_check: update_keys.last_update_check,
         update_backoff_until: update_keys.update_backoff_until,
         update_dismissed_version: update_keys.update_dismissed_version,
@@ -92,14 +93,13 @@ thread_local! {
     static NOTICE_SEEN: Cell<bool> = const { Cell::new(false) };
     /// What settings.json holds, as far as this process knows (UI thread).
     static SAVED: RefCell<Settings> = RefCell::new(Settings::default());
-    /// The update keys have no control of their own (the General page gets one for `auto_check_updates` later), so the live
+    /// The update keys other than `auto_check_updates` (that one is the General page switch) have no control, so the live
     /// values live here and `read_settings` carries them: an autosave never writes a stale copy over them.
     static UPDATE_KEYS: RefCell<UpdateKeys> = RefCell::new(UpdateKeys::default());
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct UpdateKeys {
-    pub auto_check_updates: bool,
     pub last_update_check: i64,
     pub update_backoff_until: i64,
     pub update_dismissed_version: String,
@@ -109,7 +109,6 @@ impl Default for UpdateKeys {
     fn default() -> Self {
         let d = Settings::default();
         UpdateKeys {
-            auto_check_updates: d.auto_check_updates,
             last_update_check: d.last_update_check,
             update_backoff_until: d.update_backoff_until,
             update_dismissed_version: d.update_dismissed_version,
@@ -186,7 +185,6 @@ fn load_from(ui: &App, path: &Path) -> Option<String> {
     NOTICE_SEEN.with(|n| n.set(loaded.meeting_notice_seen));
     UPDATE_KEYS.with(|k| {
         *k.borrow_mut() = UpdateKeys {
-            auto_check_updates: loaded.auto_check_updates,
             last_update_check: loaded.last_update_check,
             update_backoff_until: loaded.update_backoff_until,
             update_dismissed_version: loaded.update_dismissed_version.clone(),
@@ -428,6 +426,10 @@ mod tests {
         settings_changed(&ui, None, &path);
         let back = Settings::load_with_report(&path).0;
         assert_eq!((back.audio, back.auto_check_updates, back.last_update_check, back.update_backoff_until, back.update_dismissed_version.as_str()), (AudioSource::Mic, false, 1_700_000_000, 1_700_003_600, "1.2.3"));
+        // the switch is the source of truth: a user toggle is saved by the next autosave
+        ui.set_auto_check_updates(true);
+        settings_changed(&ui, None, &path);
+        assert!(Settings::load_with_report(&path).0.auto_check_updates);
         // a later update-flow change is saved by itself and survives the next unrelated autosave
         set_update_keys(|k| k.last_update_check = 1_700_000_999);
         settings_changed(&ui, None, &path);
@@ -440,6 +442,7 @@ mod tests {
         std::fs::write(&empty, r#"{"fps":30}"#).unwrap();
         load_from(&ui, &empty);
         assert_eq!(update_keys(), UpdateKeys::default());
+        assert!(ui.get_auto_check_updates(), "loading a file without the key must show the default (on)");
         for p in [path, empty] {
             let _ = std::fs::remove_dir_all(p.parent().unwrap());
         }
