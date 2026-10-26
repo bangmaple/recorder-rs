@@ -5,7 +5,7 @@ pub fn parse_version(tag: &str) -> Option<Ver> {
     let mut parts = tag.strip_prefix('v')?.split('.');
     let mut next = || {
         let p = parts.next()?;
-        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || (p.len() > 1 && p.starts_with('0')) {
             return None;
         }
         p.parse::<u64>().ok()
@@ -37,12 +37,14 @@ mod tests {
     #[test]
     fn parses_strict_tags() {
         assert_eq!(parse_version("v0.2.0"), Some((0, 2, 0)));
+        assert_eq!(parse_version("v0.0.0"), Some((0, 0, 0)));
+        assert_eq!(parse_version("v10.0.100"), Some((10, 0, 100)));
         assert_eq!(parse_version("v0.1.1"), Some((0, 1, 1)));
         assert_eq!(parse_version("v10.20.30"), Some((10, 20, 30)));
         assert_eq!(parse_version("v18446744073709551615.0.0"), Some((u64::MAX, 0, 0)));
         for bad in [
             "0.2.0", "v0.2", "v0.2.0-beta", "v0.2.0+build", "v0.2.0.1", "V0.2.0", "v+1.2.3", "v1..2",
-            "v1.2.3 ", " v1.2.3", "v1.2.3\n", "v 1.2.3", "", "v", "v01.2.3x", "v-1.2.3", "vx.y.z",
+            "v1.2.3 ", " v1.2.3", "v1.2.3\n", "v 1.2.3", "", "v", "v01.2.3x", "v01.2.3", "v1.02.3", "v1.2.03", "v00.1.2", "v1.2.00", "v-1.2.3", "vx.y.z",
             "v1.2.99999999999999999999", "v18446744073709551616.0.0", "v١.٢.٣",
         ] {
             assert_eq!(parse_version(bad), None, "{bad:?}");

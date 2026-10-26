@@ -30,13 +30,15 @@ fn hex(d: &[u8; 32]) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
+pub fn sha256_hex(bytes: &[u8]) -> Result<String, UpdateError> {
     let mut out = [0u8; 32];
     // SAFETY: the SHA256 pseudo-handle needs no open/close; slices are valid for their lengths.
-    ok(unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut out) })
-        .expect("BCryptHash(SHA256) cannot fail on valid buffers");
-    hex(&out)
+    ok(unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut out) })?;
+    Ok(hex(&out))
 }
+
+#[cfg(test)]
+thread_local! { static LIVE: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }; }
 
 struct Hasher {
     alg: BCRYPT_ALG_HANDLE,
@@ -54,7 +56,11 @@ impl Hasher {
                 None,
                 BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
             ))?;
+            #[cfg(test)]
+            LIVE.with(|c| c.set(c.get() + 1));
             ok(BCryptCreateHash(h.alg, &mut h.hash, None, None, 0))?;
+            #[cfg(test)]
+            LIVE.with(|c| c.set(c.get() + 1));
         }
         Ok(h)
     }
@@ -78,25 +84,34 @@ impl Drop for Hasher {
         unsafe {
             if !self.hash.is_invalid() {
                 let _ = BCryptDestroyHash(self.hash);
+                #[cfg(test)]
+                LIVE.with(|c| c.set(c.get() - 1));
             }
             if !self.alg.is_invalid() {
                 let _ = BCryptCloseAlgorithmProvider(self.alg, 0);
+                #[cfg(test)]
+                LIVE.with(|c| c.set(c.get() - 1));
             }
         }
     }
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, UpdateError> {
-    let io = |e: std::io::Error| UpdateError::Install(format!("read {}: {e}", path.display()));
-    let mut f = std::fs::File::open(path).map_err(io)?;
+    let f = std::fs::File::open(path)
+        .map_err(|e| UpdateError::Install(format!("read {}: {e}", path.display())))?;
+    sha256_reader(f)
+}
+
+pub fn sha256_reader<R: Read>(mut r: R) -> Result<String, UpdateError> {
     let mut h = Hasher::new()?;
     let mut buf = vec![0u8; CHUNK];
     loop {
-        let n = f.read(&mut buf).map_err(io)?;
-        if n == 0 {
-            return h.finish();
+        match r.read(&mut buf) {
+            Ok(0) => return h.finish(),
+            Ok(n) => h.update(&buf[..n])?,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(UpdateError::Install(format!("read failed: {e}"))),
         }
-        h.update(&buf[..n])?;
     }
 }
 
@@ -113,7 +128,7 @@ fn expected_hex(digest: &str) -> Result<&str, UpdateError> {
 
 pub fn verify_sha256(bytes: &[u8], digest: &str) -> Result<(), UpdateError> {
     let want = expected_hex(digest)?;
-    if hex_eq(&sha256_hex(bytes), want) { Ok(()) } else { Err(UpdateError::BadDigest) }
+    if hex_eq(&sha256_hex(bytes)?, want) { Ok(()) } else { Err(UpdateError::BadDigest) }
 }
 
 pub fn verify_sha256_file(path: &Path, digest: &str) -> Result<(), UpdateError> {
@@ -203,16 +218,16 @@ mod tests {
 
     #[test]
     fn sha256_known_answers() {
-        assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(sha256_hex(b"").unwrap(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(sha256_hex(b"abc").unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         let m = vec![b'a'; 1_000_000];
-        assert_eq!(sha256_hex(&m), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+        assert_eq!(sha256_hex(&m).unwrap(), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
     }
 
     #[test]
     fn file_hash_matches_across_chunk_boundary() {
         let p = tmp("sha-file");
-        assert_eq!(sha256_file(&p).unwrap(), sha256_hex(b""), "0-byte file");
+        assert_eq!(sha256_file(&p).unwrap(), sha256_hex(b"").unwrap(), "0-byte file");
         std::fs::write(&p, vec![b'a'; 1_000_000]).unwrap();
         assert_eq!(
             sha256_file(&p).unwrap(),
@@ -221,7 +236,7 @@ mod tests {
         for len in [CHUNK - 1, CHUNK, CHUNK + 1, 2 * CHUNK, 2 * CHUNK + 7] {
             let data: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
             std::fs::write(&p, &data).unwrap();
-            assert_eq!(sha256_file(&p).unwrap(), sha256_hex(&data), "len {len}");
+            assert_eq!(sha256_file(&p).unwrap(), sha256_hex(&data).unwrap(), "len {len}");
         }
         assert!(matches!(verify_sha256_file(&p, "sha256:00"), Err(UpdateError::Malformed(_))));
         let good = format!("sha256:{}", sha256_file(&p).unwrap());
@@ -233,13 +248,56 @@ mod tests {
     }
 
     #[test]
-    fn no_handle_leak_over_many_hashes() {
+    fn cng_handles_released_on_every_path() {
+        let live = || LIVE.with(|c| c.get());
+        assert_eq!(live(), 0);
         let p = tmp("sha-leak");
         std::fs::write(&p, b"abc").unwrap();
-        for _ in 0..2000 {
-            sha256_file(&p).unwrap();
+        sha256_file(&p).unwrap();
+        assert_eq!(live(), 0, "success path");
+        struct E;
+        impl Read for E {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }
         }
+        assert!(sha256_reader(E).is_err());
+        assert_eq!(live(), 0, "read-error path");
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn sha256_reader_retries_interrupted() {
+        struct R(u8, &'static [u8]);
+        impl Read for R {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                if self.0 < 2 {
+                    self.0 += 1;
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                let n = self.1.len().min(b.len());
+                b[..n].copy_from_slice(&self.1[..n]);
+                self.1 = &self.1[n..];
+                Ok(n)
+            }
+        }
+        assert_eq!(sha256_reader(R(0, b"abc")).unwrap(), sha256_hex(b"abc").unwrap());
+        struct E;
+        impl Read for E {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }
+        }
+        assert!(matches!(sha256_reader(E), Err(UpdateError::Install(_))));
+    }
+
+    #[test]
+    fn no_panic_paths_in_production_code() {
+        let src = include_str!("verify.rs");
+        let prod = src.split_once("#[cfg(test)]").unwrap().0;
+        for bad in ["expect(", "unwrap(", "panic!", "unreachable!", "todo!"] {
+            assert!(!prod.contains(bad), "production code contains {bad}");
+        }
     }
 
     #[test]
