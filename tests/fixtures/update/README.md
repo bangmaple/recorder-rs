@@ -17,3 +17,12 @@ minisign -S    -s test.key  -m empty.bin -t "recorder-rs 0.2.0" -x empty.bin.min
 ```
 
 Byte-exact: `.gitattributes` marks these files `-text`.
+
+Executable-shaped fixture (starts with `MZ`, so the real installer accepts it), a second throwaway key `mz.pub` (secret key deleted, not the release key), same minisign 0.12 as above:
+
+```
+minisign -G -W -p mz.pub -s mz.key -f
+printf 'MZ recorder-rs fixture exe' > mz.bin
+minisign -S -s mz.key -m mz.bin -t "recorder-rs 0.2.0" -x mz.bin.minisig
+minisign -S -s mz.key -m mz.bin -t "recorder-rs 0.1.5" -x mz.bin.old.minisig
+```
