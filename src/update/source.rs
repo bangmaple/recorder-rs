@@ -209,12 +209,14 @@ fn run(program: &Path, args: &[OsString], cancel: &AtomicBool, mut tick: impl Fn
         if cancel.load(Ordering::SeqCst) {
             return abort(&mut child, UpdateError::Cancelled);
         }
-        if let Err(e) = tick() {
-            return abort(&mut child, e);
-        }
         match child.try_wait() {
             Ok(Some(st)) => return Ok((st, text(out), text(err))),
-            Ok(None) => std::thread::sleep(POLL),
+            Ok(None) => {
+                if let Err(e) = tick() {
+                    return abort(&mut child, e);
+                }
+                std::thread::sleep(POLL);
+            }
             Err(_) => return abort(&mut child, UpdateError::Network("waiting for curl.exe failed".into())),
         }
     }
