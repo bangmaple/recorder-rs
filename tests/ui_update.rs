@@ -259,6 +259,7 @@ fn progress_bar_visible_only_when_downloading() {
     for (name, s, busy) in all_states() {
         f.show_state(&s, busy);
         assert_eq!(f.ui.get_update_progress_visible(), name == "downloading-40", "{name}");
+        assert_eq!(f.ui.get_update_track_visible(), name == "downloading-40", "{name}: the bar itself");
     }
     f.show_state(&downloading(40), None);
     assert!((f.ui.get_update_progress_fill() - 0.4).abs() < 0.01, "fill {}", f.ui.get_update_progress_fill());
@@ -377,6 +378,28 @@ fn notes_bidi_and_very_long_lines_stay_inside_the_card() {
 }
 
 #[test]
+fn locked_keyboard_cannot_reach_later_or_cancel_like_buttons() {
+    let f = Fixture::new(1);
+    f.ui.set_recording(true);
+    f.show_state(&avail("n"), None);
+    for _ in 0..30 {
+        key(&f.win, "	");
+        key(&f.win, "
+");
+        key(&f.win, " ");
+        f.shot();
+    }
+    assert_eq!(f.counts()[..5], [0; 5], "a locked card fired through the keyboard: {:?}", f.counts());
+}
+
+#[test]
+fn long_notes_wrap_instead_of_running_off_one_line() {
+    let f = Fixture::new(1);
+    f.show_state(&avail(&"word ".repeat(60)), None);
+    assert!(f.ui.get_update_notes_height() >= 30.0, "notes did not wrap: {}", f.ui.get_update_notes_height());
+}
+
+#[test]
 fn card_fits_640x480() {
     for force in [1, 2] {
         let f = Fixture::sized(force, 640, 480);
@@ -418,7 +441,8 @@ fn tab_scrolls_the_last_control_into_view_and_a_press_does_not_scroll() {
     }
     assert!(reached, "Tab never reached the switch below the fold");
     let p = f.ui.get_update_check_auto_at();
-    assert!(p.y <= f.ui.get_general_view_bottom(), "focused switch at {} is below the view {}", p.y, f.ui.get_general_view_bottom());
+    // the whole switch (20 px tall, `p` is its centre) is inside the view, not just its middle
+    assert!(p.y + 10.0 <= f.ui.get_general_view_bottom(), "focused switch at {} is below the view {}", p.y, f.ui.get_general_view_bottom());
     assert!(f.ui.get_general_scroll_y() < y0, "the page did not scroll");
     // and back up with Shift+Tab: the first control is visible again
     for _ in 0..30 {
