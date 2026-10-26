@@ -131,10 +131,19 @@ impl Game {
         self.title = display_title(&self.title);
         self.art_poster = self.art_poster.and_then(|p| safe_dir(&p.to_string_lossy()));
         self.art_hero = self.art_hero.and_then(|p| safe_dir(&p.to_string_lossy()));
-        self.exe_names.retain(|n| n.len() <= 255 && !n.contains(['\\', '/', ':']));
+        self.exe_names.retain(|n| exe_name_ok(n));
         self.exe_names.truncate(64);
         Some(self)
     }
+}
+
+/// A bare `*.exe` file name: no separators, stream colon, wildcards, `..`, control or invisible characters.
+pub(crate) fn exe_name_ok(n: &str) -> bool {
+    n.len() <= 255
+        && n.to_ascii_lowercase().ends_with(".exe")
+        && !n.contains("..")
+        && !n.ends_with(' ')
+        && !n.chars().any(|c| "\\/:<>\"|?*".contains(c) || crate::control::names::is_invisible(c))
 }
 
 /// An absolute drive path (`X:\...`), normalised to backslashes with `.` and empty parts dropped. Rejects `\\?\`,
@@ -150,7 +159,8 @@ pub fn safe_dir(raw: &str) -> Option<PathBuf> {
         if part.is_empty() || part == "." {
             continue;
         }
-        if part == ".." || part.chars().any(|c| c == ':' || "<>\"|?*".contains(c) || crate::control::names::is_invisible(c)) {
+        // Win32 strips trailing dots and spaces, so `System32 ` or `...` would name another folder than they spell
+        if part == ".." || part.ends_with(['.', ' ']) || part.chars().any(|c| c == ':' || "<>\"|?*".contains(c) || crate::control::names::is_invisible(c)) {
             return None;
         }
         out.push('\\');
@@ -199,21 +209,63 @@ pub fn norm(title: &str, ds: &Dataset) -> String {
 
 /// Steam and Epic games; a game found by both is listed once, as Steam (dedupe by lowercase install dir).
 pub fn discover(sys: &dyn Sys, ds: &Dataset) -> Vec<Game> {
+    scan(sys, ds).games
+}
+
+/// What a scan found plus what it could not read. Games of an unread part must not be wiped from the cache.
+pub struct Scan {
+    pub games: Vec<Game>,
+    pub steam_unread: bool,
+    /// Steam library roots whose `steamapps` folder could not be listed (offline drive).
+    pub steam_libs_unread: Vec<PathBuf>,
+    pub epic_unread: bool,
+}
+
+pub fn scan(sys: &dyn Sys, ds: &Dataset) -> Scan {
+    let st = steam::scan(sys, ds);
+    let ep = epic::scan(sys, ds);
     let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for g in steam::discover(sys, ds).into_iter().chain(epic::discover(sys, ds)) {
+    let mut games = Vec::new();
+    for g in st.games.into_iter().chain(ep.games) {
         if seen.insert(g.install_dir.to_string_lossy().to_lowercase()) {
-            out.push(g);
+            games.push(g);
         }
     }
-    out
+    Scan { games, steam_unread: st.unread, steam_libs_unread: st.libs_unread, epic_unread: ep.unread }
+}
+
+/// `merge` for a `Scan`: cached games of a source (or Steam library) that could not be read are kept as they were.
+pub fn merge_scan(s: Scan, cached: &Library) -> Library {
+    let under = |g: &Game, lib: &Path| {
+        let (d, l) = (g.install_dir.to_string_lossy().to_lowercase(), format!("{}\\steamapps\\common\\", lib.to_string_lossy().trim_end_matches('\\')).to_lowercase());
+        d.starts_with(&l)
+    };
+    let mut found = s.games;
+    for old in &cached.games {
+        let keep = match old.key.source {
+            Source::Steam => s.steam_unread || s.steam_libs_unread.iter().any(|l| under(old, l)),
+            Source::Epic => s.epic_unread,
+        };
+        if keep && !found.iter().any(|g| g.key == old.key) {
+            found.push(old.clone());
+        }
+    }
+    merge(found, cached)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Library {
     pub schema: u32,
     pub games: Vec<Game>,
+    #[serde(deserialize_with = "de_hidden")]
     pub hidden: BTreeSet<GameKey>,
+}
+
+/// Keys are read as plain strings and unknown ones (a newer version's sources) skipped, so they cannot make the
+/// whole file unreadable.
+fn de_hidden<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<GameKey>, D::Error> {
+    let v = Vec::<String>::deserialize(d)?;
+    Ok(v.iter().filter_map(|s| GameKey::parse(s)).collect())
 }
 
 impl Default for Library {
@@ -275,7 +327,8 @@ impl Library {
 }
 
 /// The fresh scan wins; what a scan cannot know (art paths, play time) and the hidden flags carry over for games
-/// that are still installed. Games and hidden keys of uninstalled games are dropped.
+/// that are still installed. Games of uninstalled games are dropped, but hidden keys are all kept (a game that is
+/// briefly missing, e.g. mid-update, must come back hidden), up to the same cap as on load.
 pub fn merge(found: Vec<Game>, cached: &Library) -> Library {
     let mut games: Vec<Game> = found
         .into_iter()
@@ -291,6 +344,6 @@ pub fn merge(found: Vec<Game>, cached: &Library) -> Library {
         })
         .collect();
     games.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()).then_with(|| a.key.cmp(&b.key)));
-    let hidden = cached.hidden.iter().filter(|k| games.iter().any(|g| &g.key == *k)).cloned().collect();
+    let hidden = cached.hidden.iter().take(MAX_GAMES).cloned().collect();
     Library { schema: 1, games, hidden }
 }

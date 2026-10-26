@@ -434,3 +434,119 @@ fn epic_duplicate_app_names_are_listed_once() {
     assert_eq!(g.len(), 1, "{g:?}");
     assert_eq!(g[0].install_dir, Path::new(r"D:\one"));
 }
+
+#[test]
+fn trailing_dot_or_space_components_are_rejected() {
+    for bad in [r"C:\Windows\System32 ", r"C:\Windows\System32.", r"C:\a\x.\b", r"C:\a\...\b", r"C:\a\ ", r"C:\a\x. ", r"C:\a\x ."] {
+        assert_eq!(safe_dir(bad), None, "{bad:?}");
+    }
+    assert!(safe_dir(r"C:\a\x.y\b z").is_some());
+    let lib = Path::new(ROOT);
+    for dir in [" ", "...", "x. ", "x.", "x "] {
+        assert!(steam::from_manifest(&acf("5", "N", "4", dir), lib, baseline()).is_none(), "{dir:?}");
+    }
+    assert!(epic::from_item(item("a", "n", "c", r"C:\Windows\System32 ").as_bytes(), baseline()).is_none());
+    assert!(epic::from_item(item("a", "n", "c", r"C:\Windows\System32.").as_bytes(), baseline()).is_none());
+}
+
+#[test]
+fn epic_dlc_is_not_a_tile_and_the_base_game_wins_over_an_earlier_sorting_dlc() {
+    let m = r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
+    let s = FakeSys::new()
+        .env("ProgramData", r"C:\ProgramData")
+        .file(&format!(r"{m}\0-dlc.item"), &fx("epic/dlc.item"))
+        .file(&format!(r"{m}\good.item"), &fx("epic/good.item"));
+    let all = discover(&s, baseline());
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].key.id, "Ginger");
+    assert_eq!(all[0].title, "Ginger: Beyond the Crown");
+    assert_eq!(
+        all[0].launch_uri().as_deref(),
+        Some("com.epicgames.launcher://apps/3ea1c0f6a9b24d5f8e7d6c5b4a392817%3A9f8e7d6c5b4a39281706f5e4d3c2b1a0%3AGinger?action=launch&silent=true")
+    );
+    assert!(epic::from_item(&fx("epic/dlc.item"), baseline()).is_none());
+    // empty, missing and self-referencing MainGameAppName are base games
+    for main in [serde_json::json!(""), serde_json::json!("A"), serde_json::Value::Null] {
+        let mut v: serde_json::Value = serde_json::from_str(&item("A", "n", "c", r"D:\g")).unwrap();
+        v["MainGameAppName"] = main;
+        assert!(epic::from_item(v.to_string().as_bytes(), baseline()).is_some());
+    }
+}
+
+fn padded_acf(i: u32, pad: usize) -> String {
+    format!("\"AppState\" {{ \"appid\" \"{i}\" \"name\" \"G\" \"StateFlags\" \"4\" \"installdir\" \"g{i}\" \"pad\" \"{}\" }}", "x".repeat(pad))
+}
+
+#[test]
+fn manifests_over_64_kib_and_a_total_budget_are_enforced() {
+    let base = || FakeSys::new().reg(Hive::CurrentUser, r"Software\Valve\Steam", "SteamPath", r"C:\S");
+    let s = base().file(r"C:\S\steamapps\appmanifest_5.acf", padded_acf(5, 65 * 1024).as_bytes());
+    assert!(steam::discover(&s, baseline()).is_empty(), "over 64 KiB");
+    let s = base().file(r"C:\S\steamapps\appmanifest_5.acf", padded_acf(5, 60 * 1024).as_bytes());
+    assert_eq!(steam::discover(&s, baseline()).len(), 1);
+    // 1000 manifests of ~60 KiB: the 32 MiB budget stops the scan long before the end
+    let mut s = base();
+    for i in 1..=1000u32 {
+        s = s.file(&format!(r"C:\S\steamapps\appmanifest_{i}.acf"), padded_acf(i, 60 * 1024).as_bytes());
+    }
+    let n = steam::discover(&s, baseline()).len();
+    assert!(n > 400 && n < 700, "{n}");
+    // Epic: same rules
+    let big = serde_json::json!({"AppName": "a", "CatalogNamespace": "n", "CatalogItemId": "c", "InstallLocation": r"D:\g", "Pad": "x".repeat(65 * 1024)});
+    assert!(epic::from_item(big.to_string().as_bytes(), baseline()).is_none());
+    let mut s = FakeSys::new().env("ProgramData", r"C:\ProgramData");
+    for i in 0..1000 {
+        let v = serde_json::json!({"AppName": format!("a{i}"), "CatalogNamespace": "n", "CatalogItemId": "c", "InstallLocation": format!(r"D:\g{i}"), "Pad": "x".repeat(60 * 1024)});
+        s = s.file(&format!(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests\{i}.item"), v.to_string().as_bytes());
+    }
+    let n = epic::discover(&s, baseline()).len();
+    assert!(n > 400 && n < 700, "{n}");
+}
+
+#[test]
+fn duplicate_library_spellings_are_one_library() {
+    let v = r#""libraryfolders" { "0" { "path" "D:\\Lib" } "1" { "path" "d:/lib/" } "2" { "path" "D:\\Lib\\." } "3" { "path" "E:\\Other" } }"#;
+    assert_eq!(steam::libraries(v), [Path::new(r"D:\Lib"), Path::new(r"E:\Other")]);
+}
+
+#[test]
+fn junk_files_cannot_push_manifests_out_of_the_listing() {
+    // 5000 junk names sort before the real manifest in the fake, and the filter runs before the limit
+    let mut s = FakeSys::new().reg(Hive::CurrentUser, r"Software\Valve\Steam", "SteamPath", r"C:\S");
+    for i in 0..5000 {
+        s = s.file(&format!(r"C:\S\steamapps\a-junk{i}.tmp"), b"");
+    }
+    s = s.file(r"C:\S\steamapps\appmanifest_5.acf", acf("5", "Real", "4", "g").as_bytes());
+    assert_eq!(steam::discover(&s, baseline()).len(), 1);
+    let d = std::env::temp_dir().join(format!("recorder-test-{}-junk", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    for i in 0..300 {
+        std::fs::write(d.join(format!("junk{i}.tmp")), b"").unwrap();
+    }
+    std::fs::write(d.join("appmanifest_5.acf"), b"x").unwrap();
+    let got = recorder::games::sys::RealSys.list_matching(&d, &|n, dir| !dir && n.starts_with("appmanifest_"), 1);
+    assert_eq!(got, [("appmanifest_5.acf".to_string(), false)]);
+    assert_eq!(recorder::games::sys::RealSys.list_matching(&d, &|_, _| true, 7).len(), 7);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn unreadable_roots_are_reported_by_scan() {
+    let sc = recorder::games::scan(&FakeSys::new(), baseline());
+    assert!(sc.steam_unread && sc.epic_unread && sc.games.is_empty());
+    // root known but its library list missing: Steam is unread (other libraries unknown)
+    let s = FakeSys::new().reg(Hive::CurrentUser, r"Software\Valve\Steam", "SteamPath", r"C:\S").file(r"C:\S\steamapps\appmanifest_5.acf", acf("5", "G", "4", "g").as_bytes());
+    let sc = recorder::games::scan(&s, baseline());
+    assert!(sc.steam_unread && sc.games.len() == 1);
+    let sc = recorder::games::scan(&steam_machine(), baseline());
+    assert!(!sc.steam_unread && sc.steam_libs_unread.is_empty());
+    // a library whose steamapps folder is gone is reported by root
+    let s = FakeSys::new()
+        .reg(Hive::CurrentUser, r"Software\Valve\Steam", "SteamPath", r"C:\S")
+        .file(r"C:\S\steamapps\libraryfolders.vdf", br#""libraryfolders" { "0" { "path" "C:\\S" } "1" { "path" "Z:\\Gone" } }"#)
+        .file(r"C:\S\steamapps\appmanifest_5.acf", acf("5", "G", "4", "g").as_bytes());
+    let sc = recorder::games::scan(&s, baseline());
+    assert_eq!(sc.steam_libs_unread, [Path::new(r"Z:\Gone")]);
+    assert!(!sc.steam_unread);
+}

@@ -90,7 +90,7 @@ fn library_load_revalidates_what_the_file_says() {
     let mut mismatch = epic_game("A");
     mismatch.key.id = "B".into();
     let mut exes = game("7", "Exes");
-    exes.exe_names = vec!["ok.exe".into(), r"..\evil.exe".into(), "a/b.exe".into(), "c:x.exe".into(), "z".repeat(256)];
+    exes.exe_names = vec!["ok.exe".into(), r"..\evil.exe".into(), "a/b.exe".into(), "c:x.exe".into(), "z".repeat(256), "noext".into(), "a.txt".into(), "wild*.exe".into(), "q?.exe".into(), "bidi\u{202e}.exe".into(), "a..b.exe".into(), "trail .exe ".into(), "OK2.EXE".into()];
     let mut many_exes = game("8", "Many");
     many_exes.exe_names = (0..100).map(|i| format!("e{i}.exe")).collect();
     let mut steam_with_epic = game("4", "S");
@@ -109,7 +109,7 @@ fn library_load_revalidates_what_the_file_says() {
     assert_eq!(ids, ["5", "6", "7", "8", "9"]);
     assert_eq!(got.games[4].art_hero, None);
     assert_eq!(got.games[4].art_poster, Some(PathBuf::from(r"C:\ok\p.jpg")));
-    assert_eq!(got.games[2].exe_names, ["ok.exe"]);
+    assert_eq!(got.games[2].exe_names, ["ok.exe", "OK2.EXE"]);
     assert_eq!(got.games[3].exe_names.len(), 64);
     assert_eq!(got.games[0].title, "Tx");
     assert_eq!(got.games[0].art_poster, None);
@@ -127,7 +127,7 @@ fn merge_keeps_hidden_and_drops_uninstalled() {
     assert!(!merged.is_hidden(&GameKey::parse("steam:70").unwrap()));
     assert_eq!(merged.games.iter().map(|g| g.key.id.as_str()).collect::<Vec<_>>(), ["70", "620"], "sorted by title");
     assert!(merged.games.iter().all(|g| g.key.id != "999"));
-    assert!(!merged.hidden.contains(&GameKey::parse("steam:999").unwrap()), "hidden key of uninstalled game dropped");
+    assert!(merged.hidden.contains(&GameKey::parse("steam:999").unwrap()), "hidden keys outlive a missing game (update in progress, offline drive)");
 }
 
 #[test]
@@ -218,5 +218,100 @@ fn library_load_caps_game_and_hidden_counts() {
     let l = Library::load(&p);
     assert_eq!(l.games.len(), MAX_GAMES);
     assert_eq!(l.hidden.len(), MAX_GAMES);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn unhide_survives_a_rescan_and_hide_survives_a_missing_game() {
+    let mut cached = Library::default();
+    cached.games = vec![game("70", "Half-Life"), game("620", "Portal 2")];
+    let (k70, k620) = (cached.games[0].key.clone(), cached.games[1].key.clone());
+    cached.set_hidden(&k70, true);
+    // update in progress: 70 is missing from this scan
+    let m = merge(vec![game("620", "Portal 2")], &cached);
+    assert!(m.is_hidden(&k70), "hidden flag kept although the game was not found");
+    let mut m2 = merge(vec![game("70", "Half-Life"), game("620", "Portal 2")], &m);
+    assert!(m2.is_hidden(&k70), "comes back hidden");
+    m2.set_hidden(&k70, false);
+    let m3 = merge(vec![game("70", "Half-Life"), game("620", "Portal 2")], &m2);
+    assert!(!m3.is_hidden(&k70) && !m3.is_hidden(&k620), "unhide survives the rescan");
+}
+
+#[test]
+fn hidden_keys_are_capped_on_merge() {
+    let mut cached = Library::default();
+    for i in 1..=(MAX_GAMES as u32 + 10) {
+        cached.hidden.insert(GameKey { source: Source::Steam, id: i.to_string() });
+    }
+    assert_eq!(merge(vec![], &cached).hidden.len(), MAX_GAMES);
+}
+
+fn scan_of(games: Vec<Game>) -> Scan {
+    Scan { games, steam_unread: false, steam_libs_unread: vec![], epic_unread: false }
+}
+
+#[test]
+fn unreadable_source_keeps_its_cached_games_and_art() {
+    let mut s70 = game("70", "Half-Life");
+    s70.art_poster = Some(PathBuf::from(r"C:\a\p.jpg"));
+    let mut e = epic_game("Ginger");
+    e.install_dir = PathBuf::from(r"D:\Epic\Ginger");
+    let cached = Library { schema: 1, games: vec![s70.clone(), e.clone()], hidden: BTreeSet::new() };
+    let m = merge_scan(Scan { steam_unread: true, epic_unread: true, ..scan_of(vec![]) }, &cached);
+    assert_eq!(m.games.len(), 2);
+    assert_eq!(m.games.iter().find(|g| g.key.id == "70").unwrap().art_poster, s70.art_poster);
+    assert!(merge_scan(scan_of(vec![]), &cached).games.is_empty(), "readable and empty: both go");
+    let m = merge_scan(Scan { epic_unread: true, ..scan_of(vec![]) }, &cached);
+    assert_eq!(m.games.iter().map(|g| g.key.id.as_str()).collect::<Vec<_>>(), ["Ginger"]);
+    let m = merge_scan(Scan { steam_unread: true, ..scan_of(vec![]) }, &cached);
+    assert_eq!(m.games.iter().map(|g| g.key.id.as_str()).collect::<Vec<_>>(), ["70"]);
+    let mut fresh = game("70", "Half-Life 1");
+    fresh.install_dir = PathBuf::from(r"C:\Games\Half-Life 1");
+    let m = merge_scan(Scan { steam_unread: true, ..scan_of(vec![fresh]) }, &cached);
+    assert_eq!(m.games.iter().filter(|g| g.key.id == "70").count(), 1);
+    assert_eq!(m.games.iter().find(|g| g.key.id == "70").unwrap().title, "Half-Life 1", "fresh data wins");
+}
+
+#[test]
+fn offline_steam_library_keeps_only_its_own_games() {
+    let mut on_d = game("70", "OnD");
+    on_d.install_dir = PathBuf::from(r"D:\SteamLibrary\steamapps\common\OnD");
+    let mut on_c = game("620", "OnC");
+    on_c.install_dir = PathBuf::from(r"C:\Steam\steamapps\common\OnC");
+    let cached = Library { schema: 1, games: vec![on_d, on_c], hidden: BTreeSet::new() };
+    let m = merge_scan(Scan { steam_libs_unread: vec![PathBuf::from(r"d:\steamlibrary")], ..scan_of(vec![]) }, &cached);
+    assert_eq!(m.games.iter().map(|g| g.key.id.as_str()).collect::<Vec<_>>(), ["70"]);
+    let m = merge_scan(Scan { steam_libs_unread: vec![PathBuf::from(r"D:\SteamLib")], ..scan_of(vec![]) }, &cached);
+    assert!(m.games.is_empty(), "prefix must be a whole folder");
+}
+
+#[test]
+fn hidden_keys_of_unknown_sources_do_not_poison_the_file() {
+    let d = tmp("lib-futurekey");
+    let p = d.join("library.json");
+    std::fs::write(&p, br#"{"schema":1,"games":[],"hidden":["steam:620","gog:99","epic:a/b","steam:0",""]}"#).unwrap();
+    let l = Library::load(&p);
+    assert!(!d.join("library.json.bad").exists(), "must not be moved to .bad");
+    assert_eq!(l.hidden.iter().map(|k| k.to_string()).collect::<Vec<_>>(), ["steam:620"]);
+    std::fs::write(&p, br#"{"schema":1,"games":[],"hidden":[5]}"#).unwrap();
+    let _ = Library::load(&p);
+    assert!(d.join("library.json.bad").exists(), "wrong type is still corrupt");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn write_errors_carry_no_absolute_paths() {
+    let d = tmp("lib-errtext");
+    let target = d.join("secret-name.json");
+    std::fs::create_dir_all(&target).unwrap();
+    let e = Library::default().save(&target).unwrap_err();
+    assert!(!e.contains("secret-name") && !e.contains(&*d.to_string_lossy()), "{e}");
+    let blocker = d.join("blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    let e = Library::default().save(&blocker.join("sub").join("lib.json")).unwrap_err();
+    assert!(e.starts_with("cannot create the settings folder") && !e.contains("blocker"), "{e}");
+    let bad = d.join("bad.json");
+    std::fs::write(&bad, b"x").unwrap();
+    assert!(crate::settings::back_up(&bad).unwrap().ends_with(".bad"), "name only, no path");
     let _ = std::fs::remove_dir_all(&d);
 }
