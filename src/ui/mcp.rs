@@ -14,7 +14,7 @@ use recorder::control::jobs::{self, JobKind, JobState, Jobs, MODEL_MISSING, NO_J
 use recorder::control::pipe::{self, Config, Server};
 use recorder::control::volume;
 use recorder::control::policy::{decide, is_mutating, Decision, GuiState, RateLimit, EDITOR_DIRTY};
-use recorder::control::{names, wire, RecInfo, Reply, Request, Response, Status, BAD_NAME, DENIED, NOT_RUNNING, RATE, TIMED_OUT};
+use recorder::control::{names, wire, RecInfo, Reply, Request, Response, Status, BAD_NAME, BUSY, DENIED, NOT_RUNNING, RATE, TIMED_OUT};
 use recorder::editor::flow::{Real, Steps};
 use recorder::editor::output_ui::model_present_in;
 use recorder::editor::subtitles::{model_dir, ModelChoice};
@@ -28,6 +28,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const TRASH_FAILED: &str = "Could not move the recording to the Recycle Bin";
+/// What an agent is told when a start or stop fails: the app's own message holds folder paths and engine text.
+pub const RECORD_FAILED: &str = "Recording failed; see the app";
 pub const NO_BIN: &str = "This volume has no Recycle Bin; the recording was not deleted";
 pub const ANOTHER: &str = "Another recorder window serves agents";
 pub const STILL_STOPPING: &str = "Agent access is still stopping; turn it on again in a few seconds";
@@ -266,6 +268,11 @@ fn start_job(ui: &App, d: &Disp, kind: JobKind, run: impl FnOnce(&AtomicBool, &m
         .map(|id| Response::Job { id })
 }
 
+/// The agent's view of a start/stop outcome: constant refusals pass, any other error is `RECORD_FAILED`.
+fn scrub(r: Reply) -> Reply {
+    r.map_err(|e| if e == record::NOT_RECORDING || e == BUSY { e } else { RECORD_FAILED.to_string() })
+}
+
 /// `consented`: the user answered Allow to this very request (it is the second run of `act` after the dialog).
 fn act(ui: &App, d: &Disp, req: Request, rt: ReplyTx, consented: bool) {
     let dir = || effective_dir(read_settings(ui).output_dir);
@@ -292,14 +299,14 @@ fn act(ui: &App, d: &Disp, req: Request, rt: ReplyTx, consented: bool) {
         }
         Request::StartRecording { audio, max_seconds } => {
             match record::start_from(ui, &d.ctx, Origin::Agent, audio.map(Into::into), max_seconds) {
-                Ok(()) => d.ctx.set_reply(Box::new(move |r| rt.send(r))),
-                Err(e) => rt.send(Err(e)),
+                Ok(()) => d.ctx.set_reply(Box::new(move |r| rt.send(scrub(r)))),
+                Err(e) => rt.send(scrub(Err(e))),
             }
         }
         // Not recording: `stop_from` answers NOT_RECORDING and touches nothing.
         Request::StopRecording => match record::stop_from(ui, &d.ctx) {
-            Ok(()) => d.ctx.set_reply(Box::new(move |r| rt.send(r))),
-            Err(e) => rt.send(Err(e)),
+            Ok(()) => d.ctx.set_reply(Box::new(move |r| rt.send(scrub(r)))),
+            Err(e) => rt.send(scrub(Err(e))),
         },
         // pure checks here, so a bad argument is answered at once; the disk and ffprobe work is the job's own
         Request::ExportVideo(a) => {
@@ -2032,6 +2039,34 @@ mod tests").next().unwrap();
     /// fakes for trash/engine. Folders are fresh temp dirs; nothing here touches the user's Videos or Recycle Bin.
     mod security {
         use super::*;
+
+        #[test]
+        fn a_failed_start_or_stop_tells_the_agent_no_path_and_no_engine_text() {
+            let _g = pump_lock();
+            let start_fail = "cannot create C:\\Users\\victim\\Videos\\secret-dir: access denied";
+            let stop_fail = "ffmpeg died at C:\\Users\\victim\\Videos\\secret-dir";
+            for (start_err, stop_err) in [(Some(start_fail), None), (None, Some(stop_fail))] {
+                let ui = fake::app().0;
+                let ctx = fake::failing_ctx(start_err, stop_err);
+                install(Disp::new(ctx.clone(), Box::new(Allow), names::list, names::info));
+                let h = H { ui, ctx, counts: Default::default(), dir: TempDir::new("mcp-ui"), agent_job: Default::default(), jobs: Jobs::default(), keep: Vec::new() };
+                let _timers = record::wire(&h.ui, &h.ctx);
+                let p = pipe_name();
+                let mut m = h.mcp(&p);
+                m.set_enabled(&h.ui, true);
+                let mut reply = h.call(&p, start());
+                if stop_err.is_some() {
+                    assert!(matches!(reply, Ok(Response::Started { .. })), "{reply:?}");
+                    *lock(&m.rate) = RateLimit::default();
+                    reply = h.call(&p, Request::StopRecording);
+                }
+                assert_eq!(reply, Err(RECORD_FAILED.into()));
+                let lines = h.log_lines();
+                assert!(lines.iter().all(|l| !l.contains("victim") && !l.contains("ffmpeg") && !l.contains("denied")), "{lines:?}");
+                assert!(lines.last().unwrap().ends_with(&format!("error: {RECORD_FAILED}")), "{lines:?}");
+                m.shutdown();
+            }
+        }
 
         /// Every file under `d` with its length, so a stray create/delete/overwrite anywhere shows up.
         fn snapshot(d: &Path) -> Vec<(String, u64)> {

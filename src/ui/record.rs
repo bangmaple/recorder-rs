@@ -372,11 +372,11 @@ pub(in crate::ui) mod fake {
         }
     }
 
-    struct Fake(Arc<AtomicUsize>);
+    struct Fake(Arc<AtomicUsize>, Option<&'static str>);
     impl Recorder for Fake {
         fn stop(self: Box<Self>) -> Result<(), String> {
             self.0.fetch_add(1, SeqCst);
-            Ok(())
+            self.1.map_or(Ok(()), |e| Err(e.to_string()))
         }
         fn alive(&self) -> bool {
             true
@@ -396,9 +396,18 @@ pub(in crate::ui) mod fake {
         let cc = c.clone();
         let start: StartFn = Arc::new(move |_, _| {
             cc.starts.fetch_add(1, SeqCst);
-            Ok(Box::new(Fake(cc.stops.clone())) as Rec)
+            Ok(Box::new(Fake(cc.stops.clone(), None)) as Rec)
         });
         (Ctx::with_engine(start, no_persist), c)
+    }
+
+    /// An engine that fails to start (`start_err`) or whose stop fails (`stop_err`) with the given message.
+    pub fn failing_ctx(start_err: Option<&'static str>, stop_err: Option<&'static str>) -> Ctx {
+        let start: StartFn = Arc::new(move |_, _| match start_err {
+            Some(e) => Err(e.to_string()),
+            None => Ok(Box::new(Fake(Arc::default(), stop_err)) as Rec),
+        });
+        Ctx::with_engine(start, no_persist)
     }
 
     /// Offscreen App whose recordings go to a temp folder and trigger nothing after stop.
