@@ -30,7 +30,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, WaitNamedPipeW, NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PeekNamedPipe, WaitNamedPipeW, NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION};
 
@@ -231,6 +231,18 @@ fn refuse(io: &Io, cfg: Config, text: &str) {
     let _ = reply_frame(io, &Err(text.to_string()));
 }
 
+thread_local! {
+    /// The connection the handler on this thread is serving (0 = none), for `client_gone`.
+    static PEER: Cell<usize> = const { Cell::new(0) };
+}
+
+/// True when the client of the request the calling handler is serving has closed its end of the pipe. A handler that
+/// waits for the user polls this so that it does not act for a client that is no longer there. False off the serving thread.
+pub fn client_gone() -> bool {
+    let h = PEER.get();
+    h != 0 && unsafe { PeekNamedPipe(HANDLE(h as *mut _), None, 0, None, None, None) }.is_err()
+}
+
 fn serve_conn(io: &Io, cfg: Config, token: &Mutex<String>, handler: &Handler) {
     let mut rd = BufReader::new(io);
     let mut limit = cfg.frame;
@@ -246,7 +258,9 @@ fn serve_conn(io: &Io, cfg: Config, token: &Mutex<String>, handler: &Handler) {
         if !token_eq(&env.token, &token.lock().unwrap_or_else(|e| e.into_inner())) {
             return refuse(io, cfg, "bad token");
         }
+        PEER.set(io.h.0 as usize);
         let reply = catch_unwind(AssertUnwindSafe(|| handler(env.request))).unwrap_or_else(|_| Err("internal error".into()));
+        PEER.set(0);
         io.deadline.set(Some(Instant::now() + cfg.frame));
         if reply_frame(io, &reply).is_err() {
             return;
