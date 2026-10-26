@@ -334,6 +334,7 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
         if len.is_some_and(|n| n > 0) {
             refresh_videos(&ui, Some(path.clone()));
         }
+        // Task: after-record for agent origin (today every origin, Agent and Meeting included, follows the user's setting)
         if res.is_ok() {
             let saved = stop_status(&res, &path, len);
             route_after_record(&ui, read_settings(&ui).after_record, path, saved, super::editor::open_editor_with, play_off_ui);
