@@ -26,3 +26,5 @@ printf 'MZ recorder-rs fixture exe' > mz.bin
 minisign -S -s mz.key -m mz.bin -t "recorder-rs 0.2.0" -x mz.bin.minisig
 minisign -S -s mz.key -m mz.bin -t "recorder-rs 0.1.5" -x mz.bin.old.minisig
 ```
+
+Symlink tests (`flow`, `install`) skip with a message when the host may not create symlinks. Set `REQUIRE_SYMLINK=1` to make that a failure instead (CI on a host with symlink rights).

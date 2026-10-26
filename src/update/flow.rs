@@ -3,7 +3,7 @@ use super::verify::{expected_hex, hex_eq, host_allowed, sha256_file, Verifier, D
 use super::version::{due, is_newer, parse_version};
 use super::{offer, pick_assets, Downloader, Release, ReleaseSource, UpdateError, Ver, EXE_ASSET, MAX_SIG};
 use chrono::{DateTime, Utc};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -87,12 +87,8 @@ pub fn error_text(e: &UpdateError) -> String {
             "Update failed verification and was deleted".into()
         }
         UpdateError::Busy => "Finish recording, export and agent jobs first".into(),
-        UpdateError::Install(m) if m.contains("download manually") => {
-            "Install failed: no write access to the app folder; download manually".into()
-        }
-        UpdateError::Install(m) if m.contains("restore failed") => {
-            "Install failed; rename recorder-rs.exe.old back to recorder-rs.exe".into()
-        }
+        UpdateError::NoWriteAccess(_) => "Install failed: no write access to the app folder; download manually".into(),
+        UpdateError::RestoreFailed(_) => "Install failed; rename recorder-rs.exe.old back to recorder-rs.exe".into(),
         UpdateError::Install(_) => "Install failed".into(),
         UpdateError::Cancelled => "Update cancelled".into(),
         UpdateError::NotNewer => "This version is already installed or newer".into(),
@@ -104,7 +100,7 @@ fn kind_of(e: &UpdateError) -> ErrKind {
         UpdateError::Network(_) => ErrKind::Network,
         UpdateError::RateLimited { reset_epoch } => ErrKind::RateLimited { until: *reset_epoch },
         UpdateError::BadHost(_) | UpdateError::BadSize | UpdateError::BadDigest | UpdateError::BadSignature => ErrKind::Verify,
-        UpdateError::Install(_) => ErrKind::Install,
+        UpdateError::Install(_) | UpdateError::NoWriteAccess(_) | UpdateError::RestoreFailed(_) => ErrKind::Install,
         _ => ErrKind::Other,
     }
 }
@@ -130,7 +126,7 @@ fn available(r: &Release) -> UpdateState {
 pub fn transition(s: &UpdateState, e: Event) -> Option<UpdateState> {
     use UpdateState as S;
     Some(match (s, e) {
-        (S::Idle | S::UpToDate | S::NoRelease | S::Error { .. } | S::Cancelled, Event::Check { .. }) => S::Checking,
+        (S::Idle | S::UpToDate | S::NoRelease | S::Available { .. } | S::Error { .. } | S::Cancelled, Event::Check { .. }) => S::Checking,
         (S::Checking, Event::Checked { manual, result }) => match result {
             Ok(Some(r)) => available(&r),
             Ok(None) => S::UpToDate,
@@ -158,7 +154,7 @@ pub fn transition(s: &UpdateState, e: Event) -> Option<UpdateState> {
         (S::Installing, Event::Refused(reason)) => {
             S::Error { message: error_text(&UpdateError::Busy), kind: ErrKind::Busy(reason) }
         }
-        (S::Checking | S::Downloading { .. } | S::Ready { .. }, Event::Cancel) => S::Cancelled,
+        (S::Checking | S::Available { .. } | S::Downloading { .. } | S::Ready { .. }, Event::Cancel) => S::Cancelled,
         _ => return None,
     })
 }
@@ -340,7 +336,7 @@ pub fn install(
         inst.install(&new)
     })();
     if let Err(e) = &res {
-        if !(matches!(e, UpdateError::Install(_)) && std::fs::symlink_metadata(exe).is_err()) {
+        if !(matches!(e, UpdateError::Install(_) | UpdateError::RestoreFailed(_)) && std::fs::symlink_metadata(exe).is_err()) {
             discard(exe);
         }
     }
@@ -447,7 +443,7 @@ impl Handle {
     }
 
     /// One worker at a time: a second start is `Busy`; an event illegal for the state is `Busy`, or `Disabled`.
-    fn begin(&self, e: Event) -> Result<(Arc<AtomicBool>, UpdateState), UpdateError> {
+    fn begin(&self, e: Event, exe: Option<&Path>) -> Result<Worker, UpdateError> {
         let mut g = self.lock();
         if g.state == UpdateState::Disabled {
             return Err(UpdateError::Disabled);
@@ -457,10 +453,11 @@ impl Handle {
         let prev = std::mem::replace(&mut g.state, next);
         g.working = true;
         g.cancel.store(false, Ordering::SeqCst);
-        Ok((g.cancel.clone(), prev))
+        Ok(Worker { h: self.clone(), cancel: g.cancel.clone(), prev, exe: exe.map(Path::to_path_buf), done: false })
     }
 
-    fn finish(&self, e: Event, detail: String) {
+    fn finish(&self, mut w: Worker, e: Event, detail: String) {
+        w.done = true;
         let mut g = self.lock();
         if let Some(s) = transition(&g.state, e) {
             g.state = s;
@@ -471,7 +468,8 @@ impl Handle {
 
     /// Blocking: call on a worker thread. `Err` = refused to start (nothing ran); the outcome is in the state.
     pub fn run_check(&self, src: &dyn ReleaseSource, clock: &dyn Clock, current: Ver, manual: bool) -> Result<(), UpdateError> {
-        let (cancel, _) = self.begin(Event::Check { manual })?;
+        let w = self.begin(Event::Check { manual }, None)?;
+        let cancel = w.cancel.clone();
         let now = clock.now();
         let epoch = now.timestamp().max(0) as u64;
         let backoff = self.backoff_until();
@@ -496,13 +494,14 @@ impl Handle {
         if let Ok(Some(r)) = &result {
             self.lock().release = Some(r.clone());
         }
-        self.finish(Event::Checked { manual, result }, detail);
+        self.finish(w, Event::Checked { manual, result }, detail);
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn run_download(&self, dl: &dyn Downloader, v: &dyn Verifier, exe: &Path, current: Ver, sleeper: &dyn Sleeper) -> Result<(), UpdateError> {
-        let (cancel, _) = self.begin(Event::Download)?;
+        let w = self.begin(Event::Download, Some(exe))?;
+        let cancel = w.cancel.clone();
         let release = self.lock().release.clone();
         let result = match &release {
             Some(r) => download(r, dl, v, exe, current, &cancel, sleeper, &|p| {
@@ -511,7 +510,7 @@ impl Handle {
             None => Err(UpdateError::NoRelease),
         };
         let detail = result.as_ref().err().map(|e| format!("{e:?}")).unwrap_or_default();
-        self.finish(Event::Downloaded(result), detail);
+        self.finish(w, Event::Downloaded(result), detail);
         if !matches!(self.state(), UpdateState::Ready { .. }) {
             discard(exe);
         }
@@ -519,8 +518,9 @@ impl Handle {
     }
 
     pub fn run_install(&self, busy: &dyn Fn() -> Option<&'static str>, inst: &dyn Installer, exe: &Path, current: Ver) -> Result<(), UpdateError> {
-        let (cancel, prev) = self.begin(Event::Install)?;
-        let UpdateState::Ready { ver, sha } = prev else { unreachable!("Install is only legal from Ready") };
+        let w = self.begin(Event::Install, None)?;
+        let cancel = w.cancel.clone();
+        let UpdateState::Ready { ver, sha } = w.prev.clone() else { return Err(UpdateError::Busy) };
         let reason = std::cell::Cell::new(None);
         let result = install(
             &|| {
@@ -536,10 +536,37 @@ impl Handle {
         );
         let detail = result.as_ref().err().map(|e| format!("{e:?}")).unwrap_or_default();
         match (&result, reason.get()) {
-            (Err(UpdateError::Busy), Some(r)) => self.finish(Event::Refused(r), detail),
-            _ => self.finish(Event::Installed(result), detail),
+            (Err(UpdateError::Busy), Some(r)) => self.finish(w, Event::Refused(r), detail),
+            _ => self.finish(w, Event::Installed(result), detail),
         }
         Ok(())
+    }
+}
+
+/// Held by the thread doing the work. If it is dropped without `finish` (a panic in a source, downloader,
+/// verifier or installer), the state becomes `Error`, the slot is freed and a started download is discarded.
+struct Worker {
+    h: Handle,
+    cancel: Arc<AtomicBool>,
+    prev: UpdateState,
+    exe: Option<PathBuf>,
+    done: bool,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        {
+            let mut g = self.h.lock();
+            g.state = UpdateState::Error { message: "Update failed unexpectedly".into(), kind: ErrKind::Other };
+            g.working = false;
+            g.detail = "worker panicked".into();
+        }
+        if let Some(exe) = &self.exe {
+            discard(exe);
+        }
     }
 }
 

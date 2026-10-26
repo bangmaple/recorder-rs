@@ -124,6 +124,12 @@ fn no_files(exe: &Path) {
     }
 }
 
+/// A host that may not create symlinks skips those cases; `REQUIRE_SYMLINK=1` turns the skip into a failure.
+fn skip_symlink() {
+    assert!(std::env::var_os("REQUIRE_SYMLINK").is_none_or(|v| v != "1"), "symlink not creatable and REQUIRE_SYMLINK=1");
+    eprintln!("symlink not creatable here; case skipped");
+}
+
 fn not_busy() -> Option<&'static str> {
     None
 }
@@ -370,7 +376,7 @@ fn part_that_is_a_symlink_is_not_trusted() {
     }
     let r = dl_err(&good_release(), &Link(target.clone(), files(EXE_BYTES, SIG_NEW, "")), &ver(), &exe);
     if r == UpdateError::Network("no symlink".into()) {
-        eprintln!("symlink not creatable here; case skipped");
+        skip_symlink();
     } else {
         assert_eq!(r, UpdateError::BadSize);
         assert!(target.exists());
@@ -733,7 +739,7 @@ fn symlinked_new_file_is_refused_by_the_real_installer() {
     std::fs::write(&target, EXE_BYTES).unwrap();
     std::fs::remove_file(new_path(&exe)).unwrap();
     if std::os::windows::fs::symlink_file(&target, new_path(&exe)).is_err() {
-        eprintln!("symlink not creatable here; case skipped");
+        skip_symlink();
         return;
     }
     // same content as the verified file, so the re-hash passes and only the installer can refuse it
@@ -815,20 +821,22 @@ fn rename_retries_a_transiently_locked_download() {
 #[test]
 fn install_error_text_never_reaches_the_user_copy() {
     let secret = r"C:\Users\victim\secret dir";
-    for m in [
-        format!("cannot move the running app aside: x in {secret}"),
-        format!("no write access to {secret}; download manually"),
-        format!("cannot place the new version: e; restore failed: r; rename {secret}\\a.old to {secret}\\a.exe"),
-        format!("read {secret}\\a.new: oops"),
-    ] {
-        let s = error(&UpdateError::Install(m.clone()));
+    let all = [
+        UpdateError::Install(format!("cannot move the running app aside: x in {secret}")),
+        UpdateError::Install(format!("read {secret}\\a.new: oops")),
+        UpdateError::NoWriteAccess(secret.into()),
+        UpdateError::RestoreFailed(format!("restore failed: r; rename {secret}\\a.old to {secret}\\a.exe")),
+    ];
+    for e in all {
+        let m = format!("{e:?}");
+        let s = error(&e);
         let UpdateState::Error { message, kind } = &s else { panic!() };
         assert!(!message.contains("victim") && !message.contains("secret"), "{m}");
         assert_eq!(*kind, ErrKind::Install);
         assert!(!view(&s, "0.1.0").text.contains("victim"));
     }
     assert_eq!(
-        error_text(&UpdateError::Install("no write access to C:\\x; download manually".into())),
+        error_text(&UpdateError::NoWriteAccess("C:\\x".into())),
         "Install failed: no write access to the app folder; download manually"
     );
     // the detail keeps the raw text, separately
@@ -859,7 +867,7 @@ fn failed_install_with_missing_exe_keeps_new_for_recovery() {
     impl Installer for Breaks {
         fn install(&self, _: &Path) -> Result<(), UpdateError> {
             std::fs::remove_file(&self.0).unwrap();
-            Err(UpdateError::Install("restore failed".into()))
+            Err(UpdateError::RestoreFailed("x".into()))
         }
     }
     h.run_install(&not_busy, &Breaks(exe.clone()), &exe, CUR).unwrap();
@@ -926,7 +934,7 @@ fn transition_table_is_exact() {
         ("Checking", &["checked", "cancel"]),
         ("UpToDate", &["check"]),
         ("NoRelease", &["check"]),
-        ("Available", &["download"]),
+        ("Available", &["check", "download", "cancel"]),
         ("Downloading", &["progress", "downloaded", "cancel"]),
         ("Ready", &["install", "cancel"]),
         ("Installing", &["installed", "refused"]),
@@ -1041,4 +1049,89 @@ fn state_and_handle_are_send() {
     fn is_send<T: Send + Sync>() {}
     is_send::<UpdateState>();
     is_send::<Handle>();
+}
+
+/// Runs the worker with `f` panicking inside it, on its own thread, and returns the handle.
+fn panicked(name: &str, f: impl FnOnce(&Handle, &Path) + Send + 'static) -> (Handle, PathBuf, PathBuf) {
+    let (d, exe) = env(name);
+    let h = Handle::new(true, None);
+    let (h2, e2) = (h.clone(), exe.clone());
+    assert!(std::thread::spawn(move || f(&h2, &e2)).join().is_err(), "the worker must have panicked");
+    (h, d, exe)
+}
+
+struct Boom;
+impl ReleaseSource for Boom {
+    fn latest(&self) -> Result<Release, UpdateError> {
+        panic!("boom")
+    }
+}
+impl Downloader for Boom {
+    fn fetch(&self, _: &str, _: u64, dest: &Path, _: &AtomicBool, _: &(dyn Fn(u64) + Sync)) -> Result<String, UpdateError> {
+        std::fs::write(part_path_of(dest), b"half").unwrap();
+        panic!("boom")
+    }
+}
+impl Installer for Boom {
+    fn install(&self, _: &Path) -> Result<(), UpdateError> {
+        panic!("boom")
+    }
+}
+
+fn recovered(h: &Handle) {
+    let msg = "Update failed unexpectedly";
+    assert_eq!(h.state(), UpdateState::Error { message: msg.into(), kind: ErrKind::Other });
+    assert_eq!(h.view("0.1.0").text, msg);
+    h.run_check(&MockSource(Ok(good_release())), &clock(1), CUR, true).unwrap();
+    assert!(matches!(h.state(), UpdateState::Available { .. }), "a later check runs: {:?}", h.state());
+}
+
+#[test]
+fn a_panicking_source_does_not_wedge_the_updater() {
+    let (h, d, _) = panicked("p-src", |h, _| {
+        let _ = h.run_check(&Boom, &clock(1), CUR, true);
+    });
+    recovered(&h);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_panicking_downloader_does_not_wedge_the_updater_and_leaves_no_file() {
+    let (h, d, exe) = panicked("p-dl", |h, exe| {
+        h.run_check(&MockSource(Ok(good_release())), &clock(1), CUR, true).unwrap();
+        let _ = h.run_download(&Boom, &ver(), exe, CUR, &NoSleep);
+    });
+    no_files(&exe);
+    recovered(&h);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_panicking_installer_does_not_wedge_the_updater() {
+    let (h, d, exe) = panicked("p-inst", |h, exe| {
+        run(h, &good_dl(), &ver(), exe);
+        let _ = h.run_install(&not_busy, &Boom, exe, CUR);
+    });
+    assert_eq!(std::fs::read(&exe).unwrap(), OLD);
+    recovered(&h);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_user_can_decline_and_check_again_or_cancel_from_available() {
+    let h = Handle::new(true, None);
+    h.run_check(&MockSource(Ok(good_release())), &clock(1), CUR, true).unwrap();
+    h.run_check(&MockSource(Ok(good_release())), &clock(2), CUR, true).unwrap();
+    assert!(matches!(h.state(), UpdateState::Available { .. }));
+    h.cancel(Path::new("unused.exe"));
+    assert_eq!(h.state(), UpdateState::Cancelled);
+}
+
+#[test]
+fn production_code_has_no_panicking_calls() {
+    let src = include_str!("../flow.rs");
+    let prod = &src[..src.find("#[cfg(test)]").unwrap()];
+    for needle in ["unreachable!", "unwrap(", "expect(", "panic!", "todo!", "unimplemented!"] {
+        assert!(!prod.contains(needle), "{needle} in production code of flow.rs");
+    }
 }

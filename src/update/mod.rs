@@ -70,6 +70,10 @@ pub enum UpdateError {
     BadSignature,
     Busy,
     Install(String),
+    /// The app folder is not writable; the text holds the folder path and is never shown.
+    NoWriteAccess(String),
+    /// Both renames failed and the old exe could not be put back; the text names both files and is never shown.
+    RestoreFailed(String),
     Cancelled,
     NotNewer,
 }

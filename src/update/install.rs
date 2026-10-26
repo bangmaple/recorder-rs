@@ -105,17 +105,17 @@ impl FileInstaller {
             })
             .ok_or_else(|| UpdateError::Install(format!("cannot clear old copies in {}", dir.display())))?;
         if let Err(e) = retry(&mut || rename(exe, &old), sleep) {
-            return Err(UpdateError::Install(if e.kind() == io::ErrorKind::PermissionDenied {
-                format!("no write access to {}; download manually", dir.display())
+            return Err(if e.kind() == io::ErrorKind::PermissionDenied {
+                UpdateError::NoWriteAccess(dir.display().to_string())
             } else {
-                format!("cannot move the running app aside: {e}")
-            }));
+                UpdateError::Install(format!("cannot move the running app aside: {e}"))
+            });
         }
         if let Err(e) = retry(&mut || rename(new, exe), sleep) {
-            return Err(UpdateError::Install(match retry(&mut || rename(&old, exe), sleep) {
-                Ok(()) => format!("cannot place the new version: {e}"),
-                Err(r) => format!("cannot place the new version: {e}; restore failed: {r}; rename {} to {}", old.display(), exe.display()),
-            }));
+            return Err(match retry(&mut || rename(&old, exe), sleep) {
+                Ok(()) => UpdateError::Install(format!("cannot place the new version: {e}")),
+                Err(r) => UpdateError::RestoreFailed(format!("cannot place the new version: {e}; restore failed: {r}; rename {} to {}", old.display(), exe.display())),
+            });
         }
         Ok(())
     }
@@ -237,8 +237,8 @@ mod tests {
             },
             &mut no_sleep,
         );
-        let Err(UpdateError::Install(m)) = r else { panic!("{r:?}") };
-        assert!(m.contains("restore failed") && m.contains(&old_path(&exe, 0).display().to_string()), "{m}");
+        let Err(UpdateError::RestoreFailed(m)) = r else { panic!("{r:?}") };
+        assert!(m.contains(&old_path(&exe, 0).display().to_string()), "{m}");
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -285,8 +285,8 @@ mod tests {
             &mut |_, _| Err(io::Error::from_raw_os_error(5)),
             &mut |_| sleeps += 1,
         );
-        let Err(UpdateError::Install(m)) = r else { panic!("{r:?}") };
-        assert!(m.contains("download manually") && m.contains(&d.display().to_string()), "{m}");
+        let Err(UpdateError::NoWriteAccess(m)) = r else { panic!("{r:?}") };
+        assert!(m.contains(&d.display().to_string()), "{m}");
         assert_eq!(sleeps, RETRIES);
         assert_eq!(fs::read(&exe).unwrap(), OLD);
         assert_eq!(fs::read(new_path(&exe)).unwrap(), NEW);
@@ -356,7 +356,10 @@ mod tests {
                 assert_eq!(fs::read(&exe).unwrap(), OLD);
                 fs::remove_file(&new).unwrap();
             }
-            Err(e) => eprintln!("symlink not creatable here ({e}); symlink case skipped"),
+            Err(e) => {
+                assert!(std::env::var_os("REQUIRE_SYMLINK").is_none_or(|v| v != "1"), "symlink not creatable ({e}) and REQUIRE_SYMLINK=1");
+                eprintln!("symlink not creatable here ({e}); symlink case skipped")
+            }
         }
         fs::create_dir(&new).unwrap();
         assert!(inst(&exe).install(&new).is_err());
