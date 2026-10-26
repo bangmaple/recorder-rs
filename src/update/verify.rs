@@ -141,6 +141,56 @@ pub fn host_allowed(final_url: &str, allowed: &[&str]) -> bool {
     allowed.contains(&host.to_ascii_lowercase().as_str())
 }
 
+pub fn verify_signature_reader<R: Read>(
+    mut r: R,
+    sig: &str,
+    pubkey_b64: &str,
+    expect_version: &str,
+) -> Result<(), UpdateError> {
+    let pk = minisign_verify::PublicKey::from_base64(pubkey_b64)
+        .map_err(|_| UpdateError::Malformed("update key".into()))?;
+    let sig = minisign_verify::Signature::decode(sig).map_err(|_| UpdateError::BadSignature)?;
+    // verify_stream rejects legacy (non-prehashed) signatures.
+    let mut v = pk.verify_stream(&sig).map_err(|_| UpdateError::BadSignature)?;
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => v.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(UpdateError::Install(format!("read failed: {e}"))),
+        }
+    }
+    v.finalize().map_err(|_| UpdateError::BadSignature)?;
+    if sig.trusted_comment() != format!("recorder-rs {expect_version}") {
+        return Err(UpdateError::BadSignature);
+    }
+    Ok(())
+}
+
+pub fn verify_signature(
+    bytes: &[u8],
+    sig: &str,
+    pubkey_b64: &str,
+    expect_version: &str,
+) -> Result<(), UpdateError> {
+    verify_signature_reader(bytes, sig, pubkey_b64, expect_version)
+}
+
+pub trait Verifier: Send + Sync {
+    fn verify(&self, bytes: &[u8], sig: &str, version: &str) -> Result<(), UpdateError>;
+}
+
+pub struct MinisignVerifier {
+    pub pubkey: &'static str,
+}
+
+impl Verifier for MinisignVerifier {
+    fn verify(&self, bytes: &[u8], sig: &str, version: &str) -> Result<(), UpdateError> {
+        verify_signature(bytes, sig, self.pubkey, version)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,5 +296,138 @@ mod tests {
             assert!(!host_allowed(bad, DOWNLOAD_HOSTS), "{bad:?}");
         }
         assert!(!host_allowed("https://github.com/x", API_HOSTS));
+    }
+}
+
+#[cfg(test)]
+mod sig_tests {
+    use super::*;
+    use std::io::{self, Read};
+
+    const BLOB: &[u8] = include_bytes!("../../tests/fixtures/update/blob.bin");
+    const OTHER: &[u8] = include_bytes!("../../tests/fixtures/update/other.bin");
+    const GOOD: &str = include_str!("../../tests/fixtures/update/blob.bin.minisig");
+    const WRONG_COMMENT: &str = include_str!("../../tests/fixtures/update/blob.bin.wrongcomment.minisig");
+    const LEGACY: &str = include_str!("../../tests/fixtures/update/blob.bin.legacy.minisig");
+    const OTHER_KEY_SIG: &str = include_str!("../../tests/fixtures/update/blob.bin.otherkey.minisig");
+    const OTHER_SIG: &str = include_str!("../../tests/fixtures/update/other.bin.minisig");
+    const EMPTY_SIG: &str = include_str!("../../tests/fixtures/update/empty.bin.minisig");
+    const PUB: &str = include_str!("../../tests/fixtures/update/test.pub");
+    const OTHER_PUB: &str = include_str!("../../tests/fixtures/update/other.pub");
+    const PK: &str = "RWSKlYSb9x8sTg1Pa/QGcunB8qrpNDg4EDrfulKuhz/cXkJexq+b8x6s";
+
+    fn key_line(p: &str) -> &str {
+        p.lines().nth(1).unwrap().trim()
+    }
+
+    #[test]
+    fn fixture_key_matches_const() {
+        assert_eq!(key_line(PUB), PK);
+    }
+
+    #[test]
+    fn good_signature_verifies() {
+        assert_eq!(verify_signature(BLOB, GOOD, PK, "0.2.0"), Ok(()));
+    }
+
+    #[test]
+    fn tampered_blob_rejected() {
+        let mut b = BLOB.to_vec();
+        b[0] ^= 1;
+        assert_eq!(verify_signature(&b, GOOD, PK, "0.2.0"), Err(UpdateError::BadSignature));
+    }
+
+    #[test]
+    fn wrong_trusted_comment_rejected() {
+        assert_eq!(verify_signature(BLOB, WRONG_COMMENT, PK, "0.2.0"), Err(UpdateError::BadSignature));
+        assert_eq!(verify_signature(BLOB, GOOD, PK, "0.2.1"), Err(UpdateError::BadSignature));
+        assert_eq!(verify_signature(BLOB, WRONG_COMMENT, PK, "0.1.5"), Ok(()));
+    }
+
+    #[test]
+    fn tampered_trusted_comment_rejected() {
+        let t = GOOD.replace("recorder-rs 0.2.0", "recorder-rs 0.2.1");
+        assert_ne!(t, GOOD);
+        assert_eq!(verify_signature(BLOB, &t, PK, "0.2.1"), Err(UpdateError::BadSignature));
+    }
+
+    #[test]
+    fn other_key_rejected() {
+        assert_eq!(verify_signature(BLOB, OTHER_KEY_SIG, PK, "0.2.0"), Err(UpdateError::BadSignature));
+        assert_eq!(verify_signature(BLOB, GOOD, key_line(OTHER_PUB), "0.2.0"), Err(UpdateError::BadSignature));
+        assert_eq!(verify_signature(BLOB, OTHER_KEY_SIG, key_line(OTHER_PUB), "0.2.0"), Ok(()));
+        let mut k = PK.as_bytes().to_vec();
+        k[20] = if k[20] == b'A' { b'B' } else { b'A' };
+        let k = String::from_utf8(k).unwrap();
+        assert!(matches!(
+            verify_signature(BLOB, GOOD, &k, "0.2.0"),
+            Err(UpdateError::BadSignature | UpdateError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn garbage_inputs() {
+        assert_eq!(verify_signature(BLOB, "nonsense", PK, "0.2.0"), Err(UpdateError::BadSignature));
+        assert_eq!(verify_signature(BLOB, "", PK, "0.2.0"), Err(UpdateError::BadSignature));
+        assert!(matches!(verify_signature(BLOB, GOOD, "", "0.2.0"), Err(UpdateError::Malformed(_))));
+        assert!(matches!(verify_signature(BLOB, GOOD, "RWnotakey", "0.2.0"), Err(UpdateError::Malformed(_))));
+    }
+
+    #[test]
+    fn truncated_signature_rejected() {
+        for cut in [GOOD.len() - 10, GOOD.len() / 2, 60, 1] {
+            assert_eq!(verify_signature(BLOB, &GOOD[..cut], PK, "0.2.0"), Err(UpdateError::BadSignature), "cut {cut}");
+        }
+    }
+
+    #[test]
+    fn empty_payload() {
+        assert_eq!(verify_signature(b"", EMPTY_SIG, PK, "0.2.0"), Ok(()));
+        assert_eq!(verify_signature(BLOB, EMPTY_SIG, PK, "0.2.0"), Err(UpdateError::BadSignature));
+        assert_eq!(verify_signature(b"", GOOD, PK, "0.2.0"), Err(UpdateError::BadSignature));
+    }
+
+    #[test]
+    fn signature_for_other_file_rejected() {
+        assert_eq!(verify_signature(OTHER, OTHER_SIG, PK, "0.2.0"), Ok(()));
+        assert_eq!(verify_signature(BLOB, OTHER_SIG, PK, "0.2.0"), Err(UpdateError::BadSignature));
+    }
+
+    #[test]
+    fn legacy_signature_rejected() {
+        assert_eq!(verify_signature(BLOB, LEGACY, PK, "0.2.0"), Err(UpdateError::BadSignature));
+    }
+
+    struct Trickle<'a>(&'a [u8]);
+    impl Read for Trickle<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.0.len().min(1).min(buf.len());
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+
+    struct Boom;
+    impl Read for Boom {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("boom"))
+        }
+    }
+
+    #[test]
+    fn reader_streams_in_pieces_and_reports_io_errors() {
+        assert_eq!(verify_signature_reader(Trickle(BLOB), GOOD, PK, "0.2.0"), Ok(()));
+        assert_eq!(verify_signature_reader(Trickle(&BLOB[1..]), GOOD, PK, "0.2.0"), Err(UpdateError::BadSignature));
+        assert!(matches!(verify_signature_reader(Boom, GOOD, PK, "0.2.0"), Err(UpdateError::Install(_))));
+    }
+
+    #[test]
+    fn minisign_verifier_binds_version() {
+        let v = MinisignVerifier { pubkey: PK };
+        assert_eq!(v.verify(BLOB, GOOD, "0.2.0"), Ok(()));
+        assert_eq!(v.verify(BLOB, GOOD, "0.1.5"), Err(UpdateError::BadSignature));
+        let dynv: &dyn Verifier = &v;
+        assert_eq!(dynv.verify(BLOB, "x", "0.2.0"), Err(UpdateError::BadSignature));
     }
 }

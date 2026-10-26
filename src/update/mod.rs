@@ -1,4 +1,5 @@
 pub mod verify;
+pub use verify::{MinisignVerifier, Verifier};
 pub mod version;
 
 pub const UPDATE_REPO: &str = "";
