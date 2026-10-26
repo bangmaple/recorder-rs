@@ -461,13 +461,27 @@ impl ServerHandler for RecorderMcp {
     }
 }
 
-/// stdin that reports its own end of file, so `main` can leave without waiting for rmcp to drain.
-struct EofWatch<R>(R, Arc<tokio::sync::Notify>);
+/// The longest stdin line accepted. rmcp's line codec buffers a line without any limit, so a client (or a bug) that
+/// never sends a newline would grow this process until the machine runs out of memory; real MCP messages are far smaller.
+const MAX_LINE: usize = 1 << 20;
+
+/// stdin that reports its own end of file, so `main` can leave without waiting for rmcp to drain, and that fails
+/// (which ends the server like an end of file) once a line is longer than `MAX_LINE`. The third field counts the bytes
+/// since the last newline.
+struct EofWatch<R>(R, Arc<tokio::sync::Notify>, usize);
 
 impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for EofWatch<R> {
     fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
         let before = buf.filled().len();
-        let r = std::pin::Pin::new(&mut self.0).poll_read(cx, buf);
+        let mut r = std::pin::Pin::new(&mut self.0).poll_read(cx, buf);
+        if matches!(r, std::task::Poll::Ready(Ok(()))) {
+            for b in &buf.filled()[before..] {
+                self.2 = if *b == 10 { 0 } else { self.2 + 1 };
+            }
+            if self.2 > MAX_LINE {
+                r = std::task::Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "stdin line too long")));
+            }
+        }
         if matches!(&r, std::task::Poll::Ready(Ok(())) if buf.filled().len() == before) || matches!(&r, std::task::Poll::Ready(Err(_))) {
             self.1.notify_one();
         }
@@ -508,7 +522,7 @@ async fn main() -> std::process::ExitCode {
     let server = RecorderMcp::new(Settings::peek(&settings).output_dir, pipe, token_file).with_settings(settings);
     let (stdin, stdout) = rmcp::transport::stdio();
     let eof = Arc::new(tokio::sync::Notify::new());
-    match server.serve((EofWatch(stdin, eof.clone()), stdout)).await {
+    match server.serve((EofWatch(stdin, eof.clone(), 0), stdout)).await {
         Ok(running) => {
             // rmcp waits up to 5 s for in-flight handlers after stdin closes, and dropping the runtime waits for a
             // blocking pipe call. The agent is gone, so leave at once: exiting closes the pipe handle, the app sees
