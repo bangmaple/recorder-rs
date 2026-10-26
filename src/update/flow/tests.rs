@@ -337,6 +337,79 @@ fn evil_redirect_deleted() {
 }
 
 #[test]
+fn oversize_signature_or_sums_rejected_even_from_a_downloader_that_ignores_max() {
+    let (d, exe) = env("bigsig");
+    let big = "x".repeat(crate::update::MAX_SIG as usize + 1);
+    // the cap handed to the downloader
+    let capped = MockDownloader::new(files(EXE_BYTES, &big, ""), OBJ);
+    assert_eq!(dl_err(&good_release(), &capped, &ver(), &exe), UpdateError::TooLarge);
+    // the flow's own length check (Raw ignores `max`)
+    let raw = Raw(files(EXE_BYTES, &big, ""), OBJ.into());
+    assert_eq!(dl_err(&good_release(), &raw, &ver(), &exe), UpdateError::TooLarge);
+    let raw = Raw(files(EXE_BYTES, SIG_NEW, &big), OBJ.into());
+    assert_eq!(dl_err(&release(None), &raw, &ver(), &exe), UpdateError::TooLarge);
+    no_files(&exe);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn part_that_is_a_symlink_is_not_trusted() {
+    let (d, exe) = env("partlink");
+    let target = d.join("target.bin");
+    std::fs::write(&target, EXE_BYTES).unwrap();
+    struct Link(PathBuf, HashMap<String, Vec<u8>>);
+    impl Downloader for Link {
+        fn fetch(&self, url: &str, _: u64, dest: &Path, _: &AtomicBool, _: &(dyn Fn(u64) + Sync)) -> Result<String, UpdateError> {
+            if url.ends_with(".exe") {
+                std::os::windows::fs::symlink_file(&self.0, part_path_of(dest)).map_err(|_| UpdateError::Network("no symlink".into()))?;
+            } else {
+                std::fs::write(part_path_of(dest), &self.1[url]).unwrap();
+            }
+            Ok(OBJ.into())
+        }
+    }
+    let r = dl_err(&good_release(), &Link(target.clone(), files(EXE_BYTES, SIG_NEW, "")), &ver(), &exe);
+    if r == UpdateError::Network("no symlink".into()) {
+        eprintln!("symlink not creatable here; case skipped");
+    } else {
+        assert_eq!(r, UpdateError::BadSize);
+        assert!(target.exists());
+    }
+    no_files(&exe);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn cancel_raised_during_the_final_rename_still_discards_the_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (d, exe) = env("late-cancel");
+    let h = Handle::new(true, None);
+    h.run_check(&MockSource(Ok(good_release())), &clock(1), CUR, true).unwrap();
+    struct Lock(Mutex<Option<std::fs::File>>);
+    impl Downloader for Lock {
+        fn fetch(&self, u: &str, m: u64, d: &Path, c: &AtomicBool, p: &(dyn Fn(u64) + Sync)) -> Result<String, UpdateError> {
+            let r = good_dl().fetch(u, m, d, c, p)?;
+            if u.ends_with(".exe") {
+                *self.0.lock().unwrap() = Some(std::fs::OpenOptions::new().read(true).share_mode(3).open(part_path_of(d)).unwrap());
+            }
+            Ok(r)
+        }
+    }
+    struct CancelThenUnlock<'a>(&'a Handle, &'a Lock, PathBuf);
+    impl Sleeper for CancelThenUnlock<'_> {
+        fn sleep(&self, _: Duration) {
+            self.0.cancel(&self.2);
+            self.1 .0.lock().unwrap().take();
+        }
+    }
+    let dl = Lock(Mutex::new(None));
+    h.run_download(&dl, &ver(), &exe, CUR, &CancelThenUnlock(&h, &dl, exe.clone())).unwrap();
+    assert_eq!(h.state(), UpdateState::Cancelled);
+    no_files(&exe);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
 fn rate_limit_clamps_and_blocks_immediate_retry() {
     let now = 1_800_000_000u64;
     assert_eq!(clamp_reset(0, now), now + 3600);
