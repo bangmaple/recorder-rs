@@ -144,23 +144,8 @@ impl Settings {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-        }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        // Write beside the target (name unique per process, so two instances cannot clobber each other's
-        // temp file), flush it to disk, then rename over the target: a crash mid-write leaves the old file intact.
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(format!(".{}.tmp", std::process::id()));
-        let tmp = PathBuf::from(tmp);
-        let res = write_synced(&tmp, json.as_bytes())
-            .map_err(|e| format!("cannot write {}: {e}", tmp.display()))
-            .and_then(|_| std::fs::rename(&tmp, path).map_err(|e| format!("cannot write {}: {e}", path.display())));
-        if res.is_err() {
-            let _ = std::fs::remove_file(&tmp); // no partial or orphaned temp file after a failure
-        }
-        res
+        write_atomic(path, json.as_bytes())
     }
 
     /// Saves only when `self` differs from `last` (what is on disk, as far as this process knows); on success
@@ -196,10 +181,29 @@ fn migrate(mut v: serde_json::Value) -> serde_json::Value {
     v
 }
 
+/// Creates the parent folder, writes beside the target (name unique per process, so two instances cannot clobber each
+/// other's temp file), flushes it to disk, then renames over the target: a crash mid-write leaves the old file intact.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let res = write_synced(&tmp, bytes)
+        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))
+        .and_then(|_| std::fs::rename(&tmp, path).map_err(|e| format!("cannot write {}: {e}", path.display())));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp); // no partial or orphaned temp file after a failure
+    }
+    res
+}
+
 const BACKUP_SLOTS: u32 = 5;
 
 /// Moves `path` to the first free `<path>.bad`, `.bad.1`, ...; Ok(file name of the backup).
-fn back_up(path: &Path) -> Result<String, String> {
+pub(crate) fn back_up(path: &Path) -> Result<String, String> {
     let name = |n: u32| {
         let mut s = path.as_os_str().to_owned();
         s.push(if n == 0 { ".bad".to_string() } else { format!(".bad.{n}") });
