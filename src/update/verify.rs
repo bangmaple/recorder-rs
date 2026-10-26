@@ -119,7 +119,7 @@ pub fn hex_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().all(|c| c.is_ascii_hexdigit()) && a.eq_ignore_ascii_case(b)
 }
 
-fn expected_hex(digest: &str) -> Result<&str, UpdateError> {
+pub(crate) fn expected_hex(digest: &str) -> Result<&str, UpdateError> {
     match digest.strip_prefix("sha256:") {
         Some(h) if h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()) => Ok(h),
         _ => Err(UpdateError::Malformed(format!("unsupported digest {digest:?}"))),
@@ -194,6 +194,8 @@ pub fn verify_signature(
 
 pub trait Verifier: Send + Sync {
     fn verify(&self, bytes: &[u8], sig: &str, version: &str) -> Result<(), UpdateError>;
+    /// Streams the exact file that will be installed; no second copy in memory.
+    fn verify_read(&self, r: &mut dyn Read, sig: &str, version: &str) -> Result<(), UpdateError>;
 }
 
 pub struct MinisignVerifier {
@@ -203,6 +205,9 @@ pub struct MinisignVerifier {
 impl Verifier for MinisignVerifier {
     fn verify(&self, bytes: &[u8], sig: &str, version: &str) -> Result<(), UpdateError> {
         verify_signature(bytes, sig, self.pubkey, version)
+    }
+    fn verify_read(&self, r: &mut dyn Read, sig: &str, version: &str) -> Result<(), UpdateError> {
+        verify_signature_reader(r, sig, self.pubkey, version)
     }
 }
 

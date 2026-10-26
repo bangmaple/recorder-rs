@@ -11,6 +11,7 @@ pub use source::{CurlDownloader, GithubSource};
 pub use source::{MockDownloader, MockSource};
 pub mod version;
 pub mod install;
+pub mod flow;
 pub use install::{cleanup_stale, DetachedRelauncher, FileInstaller, Installer, Relauncher};
 
 pub const UPDATE_REPO: &str = "";
@@ -70,6 +71,7 @@ pub enum UpdateError {
     Busy,
     Install(String),
     Cancelled,
+    NotNewer,
 }
 
 #[cfg(test)]
