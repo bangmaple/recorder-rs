@@ -261,6 +261,7 @@ fn api_curl_failure_and_oversize_inputs() {
     std::env::set_var("RS_FAKE_BYTES", ((1 << 20) + 1).to_string());
     assert_eq!(e.gh().latest().err(), Some(UpdateError::TooLarge), "body over 1 MiB");
     let big = format!("HTTP/2 200\r\nx-pad: {}\r\n\r\n", "a".repeat(70_000));
+    std::env::remove_var("RS_FAKE_BYTES");
     let hdr = e.dir.join("big.hdr");
     std::fs::write(&hdr, big).unwrap();
     std::env::set_var("RS_FAKE_HDR", &hdr);
