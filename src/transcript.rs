@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 /// Recordings shorter than this are not worth a transcript.
 pub const MIN_SECONDS: f64 = 2.0;
 pub const MAX_QUEUE: usize = 3;
-pub const HINT_MODEL: &str = "Transcript skipped: model not downloaded (Editor \u{25b8} Output \u{25b8} Subtitles)";
+pub const HINT_MODEL: &str = "Transcript skipped: model not downloaded (Editor > Output > Subtitles)";
 pub const FAILED: &str = "Transcript failed";
 
 /// What the app is doing right now; any of these keeps a transcript from starting.

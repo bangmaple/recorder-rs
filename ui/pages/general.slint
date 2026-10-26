@@ -4,6 +4,7 @@ import { Icons } from "../icons.slint";
 import { Button, ButtonVariant } from "../components/button.slint";
 import { Input } from "../components/input.slint";
 import { Select } from "../components/select.slint";
+import { Switch } from "../components/switch.slint";
 import { SettingRow } from "../components/setting-row.slint";
 import { NotYet } from "../components/not-yet.slint";
 import { PageTitle } from "page-title.slint";
@@ -13,6 +14,7 @@ import { PageTitle } from "page-title.slint";
 export component GeneralPage inherits Rectangle {
     in-out property <string> out-dir;
     in-out property <int> after-record-index;
+    in-out property <bool> auto-transcript;
     in property <bool> locked;
     in property <string> lock-text: "Locked while recording";
     callback changed();
@@ -36,6 +38,7 @@ export component GeneralPage inherits Rectangle {
     out property <length> dir-right: dir.absolute-position.x + dir.width;
     out property <Pt> dir-at: { x: dir.absolute-position.x + dir.width / 2, y: dir.absolute-position.y + dir.height / 2 };
     out property <Pt> after-record-at: { x: after-record.absolute-position.x + after-record.width / 2, y: after-record.absolute-position.y + 18px };
+    out property <Pt> auto-transcript-at: { x: transcript-switch.absolute-position.x + 18px, y: transcript-switch.absolute-position.y + transcript-switch.height / 2 };
     out property <Pt> browse-at: { x: browse.absolute-position.x + browse.width / 2, y: browse.absolute-position.y + browse.height / 2 };
 
     // bottom of the laid-out content in window coordinates, for the minimum-size test
@@ -86,6 +89,22 @@ export component GeneralPage inherits Rectangle {
                     changed(i) => { root.changed(); }
                     NotYet { active: root.locked; text: root.lock-text; }
                 }
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            transcript-switch := Switch {
+                label: "Create a text transcript (.srt) after each recording";
+                checked <=> root.auto-transcript;
+                enabled: !root.locked;
+                toggled(on) => { root.changed(); }
+                NotYet { active: root.locked; text: root.lock-text; }
+            }
+            Text {
+                text: "Uses the local whisper model; runs in the background at low priority. Download the model from the Editor > Output > Subtitles if missing.";
+                wrap: word-wrap;
+                font-size: Tokens.typography-body-sm-size;
+                color: Tokens.color-muted-foreground;
             }
         }
         SettingRow {

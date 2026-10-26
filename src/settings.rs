@@ -57,6 +57,8 @@ pub struct Settings {
     /// The same choice for a recording an agent started; an unknown value reads as Nothing.
     #[serde(deserialize_with = "lenient_after")]
     pub after_record_agent: AfterRecord,
+    /// Write `<recording>.srt` in the background after each recording (local whisper model, never downloaded here).
+    pub auto_transcript: bool,
     pub meeting_detect: bool,
     #[serde(deserialize_with = "lenient_apps")]
     pub meeting_auto: Vec<MeetingApp>,
@@ -93,6 +95,7 @@ impl Default for Settings {
             output_dir: std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Videos"),
             after_record: AfterRecord::Editor,
             after_record_agent: AfterRecord::Nothing,
+            auto_transcript: true,
             meeting_detect: false,
             meeting_auto: Vec::new(),
             meeting_app_audio_only: true,
@@ -257,6 +260,7 @@ mod tests {
             output_dir: PathBuf::from("D:\\Clips"),
             after_record: AfterRecord::Play,
             after_record_agent: AfterRecord::Editor,
+            auto_transcript: false,
             meeting_detect: true,
             meeting_auto: vec![MeetingApp::Zoom],
             meeting_app_audio_only: false,
@@ -304,6 +308,24 @@ mod tests {
             assert_eq!((s.after_record_agent, s.fps, msg), (want, 30, None), "{raw}");
         }
         assert!(!dir.join("settings.json.bad").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_transcript_defaults_on_for_new_and_old_files_and_round_trips() {
+        assert!(Settings::default().auto_transcript);
+        let dir = temp_dir("auto-transcript");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"fps":30}"#).unwrap();
+        let (s, msg) = Settings::load_with_report(&path);
+        assert_eq!((s.auto_transcript, s.fps, msg), (true, 30, None), "an old file gets the default");
+        std::fs::write(&path, r#"{"auto_transcript":false}"#).unwrap();
+        assert!(!Settings::load(&path).auto_transcript);
+        Settings { auto_transcript: false, ..Settings::default() }.save(&path).unwrap();
+        assert!(!Settings::load(&path).auto_transcript);
+        Settings::default().save(&path).unwrap();
+        assert!(Settings::load(&path).auto_transcript);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

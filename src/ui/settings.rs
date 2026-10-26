@@ -45,6 +45,7 @@ fn apply_settings(ui: &App, s: &Settings) {
     ui.set_out_dir(s.output_dir.to_string_lossy().as_ref().into());
     ui.set_after_record_index(index_of(&AFTER_RECORDS, &s.after_record));
     ui.set_after_record_agent_index(index_of(&AFTER_AGENT, &s.after_record_agent));
+    ui.set_auto_transcript(s.auto_transcript);
     ui.set_meeting_detect(s.meeting_detect);
     ui.set_meeting_teams_index(choice_of(s, MeetingApp::Teams));
     ui.set_meeting_zoom_index(choice_of(s, MeetingApp::Zoom));
@@ -65,6 +66,7 @@ pub fn read_settings(ui: &App) -> Settings {
         output_dir: PathBuf::from(ui.get_out_dir().as_str()),
         after_record: pick(&AFTER_RECORDS, ui.get_after_record_index()),
         after_record_agent: pick(&AFTER_AGENT, ui.get_after_record_agent_index()),
+        auto_transcript: ui.get_auto_transcript(),
         meeting_detect: ui.get_meeting_detect(),
         meeting_auto,
         meeting_app_audio_only: ui.get_meeting_audio_only(),
@@ -405,6 +407,26 @@ mod tests {
         assert_eq!(read_settings(&ui).save_if_changed(&path, &mut saved), Ok(true));
         let (back, _) = Settings::load_with_report(&path);
         assert_eq!((back.after_record_agent, back.engine), (AfterRecord::Play, Engine::Native));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_transcript_round_trips_through_the_general_switch() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        for on in [false, true, false] {
+            apply_settings(&ui, &Settings { auto_transcript: on, ..Settings::default() });
+            assert_eq!(read_settings(&ui).auto_transcript, on);
+        }
+        let dir = std::env::temp_dir().join(format!("rec-auto-transcript-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut saved = Settings::default();
+        ui.set_auto_transcript(true);
+        assert_eq!(read_settings(&ui).save_if_changed(&path, &mut saved), Ok(false), "on is the saved default");
+        ui.set_auto_transcript(false);
+        assert_eq!(read_settings(&ui).save_if_changed(&path, &mut saved), Ok(true));
+        assert!(!Settings::load(&path).auto_transcript);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

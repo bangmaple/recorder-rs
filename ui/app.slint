@@ -43,6 +43,8 @@ export component App inherits Window {
     in-out property <int> fps-index;
     in-out property <string> out-dir;
     in-out property <int> after-record-index;
+    // General page switch: write a text transcript after each recording
+    in-out property <bool> auto-transcript;
     // Meetings page. Per-app index: 0 Ask me, 1 Start automatically, 2 Never. Rust pushes them; a user's edit is
     // stored here first and announced once with `settings-changed()`. `meeting-notice-open` is set from Rust only.
     in-out property <bool> meeting-detect;
@@ -258,6 +260,7 @@ export component App inherits Window {
     out property <length> dir-left: general-page.dir-left;
     out property <length> dir-right: general-page.dir-right;
     out property <Pt> after-record-at: general-page.after-record-at;
+    out property <Pt> auto-transcript-at: general-page.auto-transcript-at;
     out property <Pt> after-agent-at: agents-page.after-agent-at;
     out property <Pt> browse-at: general-page.browse-at;
     out property <Pt> engine-at: video-page.engine-at;
@@ -625,6 +628,7 @@ export component App inherits Window {
                     visible: root.page == 1;
                     out-dir <=> root.out-dir;
                     after-record-index <=> root.after-record-index;
+                    auto-transcript <=> root.auto-transcript;
                     locked: root.settings-locked;
                     lock-text: root.lock-text;
                     changed => { root.settings-changed(); }
