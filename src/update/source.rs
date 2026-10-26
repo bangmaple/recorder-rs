@@ -73,7 +73,7 @@ pub fn parse_last_head(dump: &str) -> Option<Head> {
         }
         let Some(status) = parts.next().and_then(|s| s.parse::<u16>().ok()).filter(|s| (200..=599).contains(s)) else { continue };
         let mut h = Head { status, remaining: None, reset: None, retry_after: None };
-        for line in lines.filter(|l| l.len() <= MAX_LINE && !l.starts_with([' ', '\t'])) {
+        for line in lines.filter(|l| l.len() <= MAX_LINE) {
             let Some((name, value)) = line.split_once(':') else { continue };
             let Ok(v) = value.trim().parse::<u64>() else { continue };
             let pick = |cur: Option<u64>, f: fn(u64, u64) -> u64| Some(cur.map_or(v, |c| f(c, v)));
