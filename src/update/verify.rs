@@ -231,7 +231,7 @@ mod tests {
         assert!(host_allowed("https://api.github.com/repos/o/r/releases/latest", API_HOSTS));
         for bad in [
             "", "http://github.com/x", "github.com/x", "ftp://github.com/x", "//github.com/x",
-            "https://", "https:///x",
+            "https://", "https:///x", "http:///github.com/x", "ftp://xxgithub.com/x",
             "https://evil.example/x", "https://github.com.evil.example/x", "https://evilgithub.com/x",
             "https://github.com@evil.example/x", "https://user:pw@github.com/x", "https://@github.com/x",
             "https://evil.example/github.com", "https://evil.example?github.com",
