@@ -332,3 +332,105 @@ fn fake_sys_is_not_the_real_machine() {
     assert!(s.read(Path::new(r"C:\Windows\System32\drivers\etc\hosts"), 1 << 20).is_none());
     assert!(s.list(Path::new(r"C:\Windows")).is_empty());
 }
+
+#[test]
+fn installdir_rejects_wildcards_and_invisible_characters() {
+    let lib = Path::new(ROOT);
+    for dir in ["a*b", "a?b", "a|b", "a\"b", "a<b", "a\u{202e}b", "a\u{200b}b", "a\0b"] {
+        assert!(steam::from_manifest(&acf("5", "N", "4", dir), lib, baseline()).is_none(), "{dir:?}");
+    }
+    assert!(steam::from_manifest(&acf("5", "N", "4", "Spiel für 日本 (2)"), lib, baseline()).is_some());
+}
+
+#[test]
+fn libraries_ignore_non_numeric_keys_even_with_valid_paths() {
+    let v = "\"libraryfolders\" { \"contentstatsid\" { \"path\" \"D:\\Evil\" } \"x1\" \"E:\\Evil\" \"\" \"F:\\Evil\" \"7\" { \"path\" \"D:\\Good\" } }";
+    assert_eq!(steam::libraries(v), [Path::new(r"D:\Good")]);
+}
+
+#[test]
+fn safe_dir_normalises_dot_parts_textually() {
+    let s = |r: &str| safe_dir(r).map(|p| p.to_string_lossy().into_owned());
+    assert_eq!(s(r"c:\Games\.\X\\Y\").as_deref(), Some(r"C:\Games\X\Y"));
+    assert_eq!(s(r"C:\.").as_deref(), Some(r"C:\"));
+    assert_eq!(s("C:/./a").as_deref(), Some(r"C:\a"));
+    for bad in [r"Cx\a", r"C-\a", r"C\\a", r"CC\a"] {
+        assert_eq!(s(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn norm_prefers_the_longest_matching_suffix() {
+    let ds = dataset::Dataset { edition_suffixes: vec!["edition".into(), "deluxe edition".into()], ..Default::default() };
+    assert_eq!(norm("Game Deluxe Edition", &ds), "game");
+    let ds = dataset::Dataset { edition_suffixes: vec!["deluxe edition".into(), "edition".into()], ..Default::default() };
+    assert_eq!(norm("Game Deluxe Edition", &ds), "game");
+}
+
+struct Big;
+
+impl Sys for Big {
+    fn read(&self, path: &Path, _max: u64) -> Option<Vec<u8>> {
+        let p = path.to_string_lossy().to_string();
+        if p.to_lowercase().ends_with("libraryfolders.vdf") {
+            let mut v = String::from("\"libraryfolders\" {\n");
+            for i in 0..100 {
+                v.push_str(&format!("\"{i}\" {{ \"path\" \"D:\\L{i}\" }}\n"));
+            }
+            v.push('}');
+            return Some(v.into_bytes());
+        }
+        let name = p.rsplit('\\').next()?.to_string();
+        if let Some(id) = name.strip_prefix("appmanifest_").and_then(|r| r.strip_suffix(".acf")) {
+            return Some(acf(id, "G", "4", &format!("g{id}")).into_bytes());
+        }
+        let app = name.strip_suffix(".item")?;
+        Some(item(app, "n", "c", &format!(r"D:\g\{app}")).into_bytes())
+    }
+    fn list(&self, dir: &Path) -> Vec<(String, bool)> {
+        let d = dir.to_string_lossy().to_lowercase();
+        if d.ends_with("manifests") {
+            (0..6000).map(|i| (format!("a{i}.item"), false)).collect()
+        } else if d.starts_with(r"c:\s\steamapps") {
+            (1..=6000).map(|i| (format!("appmanifest_{i}.acf"), false)).collect()
+        } else if d.ends_with(r"\steamapps") {
+            let n: u32 = d.trim_start_matches(r"d:\l").split('\\').next().unwrap().parse().unwrap();
+            vec![(format!("appmanifest_{}.acf", n + 10_000), false)]
+        } else {
+            vec![]
+        }
+    }
+    fn reg(&self, _h: Hive, _k: &str, _v: &str) -> Option<String> {
+        Some(r"C:\S".into())
+    }
+    fn env(&self, _n: &str) -> Option<String> {
+        Some(r"C:\ProgramData".into())
+    }
+}
+
+#[test]
+fn listing_caps_stop_manifest_floods() {
+    let games = steam::discover(&Big, baseline());
+    let root = games.iter().filter(|g| g.install_dir.starts_with(r"C:\S")).count();
+    assert_eq!(root, 5000, "6000 manifests listed, 5000 read");
+    // root + 64 listed libraries is 65 entries: the cap keeps 64, so library L63 (game 10063) is dropped
+    let mut extra: Vec<u32> = games.iter().filter(|g| g.install_dir.to_string_lossy().starts_with(r"D:\L")).map(|g| g.key.id.parse().unwrap()).collect();
+    extra.sort();
+    assert_eq!(extra.len(), 63, "{extra:?}");
+    assert!(!extra.contains(&10_063));
+    assert_eq!(epic::discover(&Big, baseline()).len(), 5000);
+}
+
+#[test]
+fn epic_duplicate_app_names_are_listed_once() {
+    let m = r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
+    let s = FakeSys::new()
+        .env("ProgramData", r"C:\ProgramData")
+        .file(&format!(r"{m}\a.item"), item("Same", "n", "c", r"D:\one").as_bytes())
+        .file(&format!(r"{m}\b.item"), item("Same", "n", "c", r"D:\two").as_bytes())
+        .file(&format!(r"{m}\notes.txt"), item("Other", "n", "c", r"D:\three").as_bytes())
+        .file(&format!(r"{m}\sub\c.item"), item("Nested", "n", "c", r"D:\four").as_bytes());
+    let g = epic::discover(&s, baseline());
+    assert_eq!(g.len(), 1, "{g:?}");
+    assert_eq!(g[0].install_dir, Path::new(r"D:\one"));
+}

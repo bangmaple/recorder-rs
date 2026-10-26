@@ -99,11 +99,16 @@ fn library_load_revalidates_what_the_file_says() {
     titled.install_dir = PathBuf::from(r"C:\Games\T");
     titled.art_poster = Some(PathBuf::from(r"\\srv\a.jpg"));
     titled.art_hero = Some(PathBuf::from(r"C:\ok\h.jpg"));
-    let lib = Library { schema: 1, games: vec![bad_epic, unc, dotdot, mismatch, steam_with_epic, titled, game("6", "Fine"), exes, many_exes], hidden: BTreeSet::new() };
+    let mut bad_hero = game("9", "Hero");
+    bad_hero.art_hero = Some(PathBuf::from(r"..\h.jpg"));
+    bad_hero.art_poster = Some(PathBuf::from(r"C:\ok\p.jpg"));
+    let lib = Library { schema: 1, games: vec![bad_epic, unc, dotdot, mismatch, steam_with_epic, titled, game("6", "Fine"), exes, many_exes, bad_hero], hidden: BTreeSet::new() };
     std::fs::write(&p, serde_json::to_vec(&lib).unwrap()).unwrap();
     let got = Library::load(&p);
     let ids: Vec<&str> = got.games.iter().map(|g| g.key.id.as_str()).collect();
-    assert_eq!(ids, ["5", "6", "7", "8"]);
+    assert_eq!(ids, ["5", "6", "7", "8", "9"]);
+    assert_eq!(got.games[4].art_hero, None);
+    assert_eq!(got.games[4].art_poster, Some(PathBuf::from(r"C:\ok\p.jpg")));
     assert_eq!(got.games[2].exe_names, ["ok.exe"]);
     assert_eq!(got.games[3].exe_names.len(), 64);
     assert_eq!(got.games[0].title, "Tx");
@@ -128,19 +133,28 @@ fn merge_keeps_hidden_and_drops_uninstalled() {
 #[test]
 fn merge_keeps_art_paths_when_found_has_none() {
     let mut old = game("620", "Portal 2");
-    old.art_poster = Some(PathBuf::from(r"C:\a\p.jpg"));
-    old.art_hero = Some(PathBuf::from(r"C:\a\h.jpg"));
+    old.art_poster = Some(PathBuf::from(r"C:\p.jpg"));
+    old.art_hero = Some(PathBuf::from(r"C:\h.jpg"));
     old.last_played = 77;
-    let cached = Library { schema: 1, games: vec![old], hidden: BTreeSet::new() };
+    let mut other = game("1", "Other");
+    other.art_poster = Some(PathBuf::from(r"C:\o\p.jpg"));
+    other.art_hero = Some(PathBuf::from(r"C:\o\h.jpg"));
+    other.last_played = 5;
+    let cached = Library { schema: 1, games: vec![other, old], hidden: BTreeSet::new() };
+    let m = merge(vec![game("620", "Portal 2")], &cached);
+    assert_eq!(m.games[0].art_poster, Some(PathBuf::from(r"C:\p.jpg")));
+    assert_eq!(m.games[0].art_hero, Some(PathBuf::from(r"C:\h.jpg")));
+    assert_eq!(m.games[0].last_played, 77, "matched by key, not by position");
     let mut fresh = game("620", "Portal 2");
-    fresh.art_hero = Some(PathBuf::from(r"C:\b\h.jpg"));
+    fresh.art_poster = Some(PathBuf::from(r"C:\p.jpg"));
+    fresh.art_hero = Some(PathBuf::from(r"C:\h.jpg"));
     let m = merge(vec![fresh], &cached);
-    assert_eq!(m.games[0].art_poster, Some(PathBuf::from(r"C:\a\p.jpg")));
-    assert_eq!(m.games[0].art_hero, Some(PathBuf::from(r"C:\b\h.jpg")), "fresh art wins");
-    assert_eq!(m.games[0].last_played, 77);
+    assert_eq!(m.games[0].art_poster, Some(PathBuf::from(r"C:\p.jpg")), "fresh art wins");
+    assert_eq!(m.games[0].art_hero, Some(PathBuf::from(r"C:\h.jpg")), "fresh art wins");
     let mut played = game("620", "Portal 2");
     played.last_played = 99;
     assert_eq!(merge(vec![played], &cached).games[0].last_played, 99);
+    assert_eq!(merge(vec![game("2", "New")], &cached).games[0].art_poster, None, "no carry-over between different games");
 }
 
 #[test]
