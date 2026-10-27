@@ -636,7 +636,7 @@ export component App inherits Window {
             spacing: 12px;
             VerticalLayout {
                 width: 160px;
-                spacing: 4px;
+                spacing: 2px;
                 alignment: start;
                 NavRow { icon: Icons.house; text: "Home"; selected: root.page == 0; enabled: !root.busy; clicked => { root.page = 0; } }
                 NavRow { icon: Icons.gamepad-2; text: "Games"; selected: root.page == 8; enabled: !root.busy; clicked => { root.page = 8; } }

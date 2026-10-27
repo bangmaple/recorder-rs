@@ -9,7 +9,8 @@ export component NavRow inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked();
 
-    height: 34px;
+    // 32 px, not 34: with the Games row the sidebar is 9 rows tall and must still fit the 640x480 minimum window
+    height: 32px;
     border-radius: Tokens.radius-md;
     background: root.selected ? Tokens.color-surface-2 : (touch.has-hover && root.enabled ? Tokens.color-surface-1 : transparent);
     animate background { duration: Tokens.motion-fast; }
