@@ -52,7 +52,7 @@ fn fake_ffmpeg_receives_game_args_below_normal() {
     let text = std::fs::read_to_string(&out).expect("argv file");
     let _ = std::fs::remove_file(&out);
     let mut lines = text.lines();
-    assert_eq!(lines.next(), Some("0x4000"), "game ffmpeg runs below normal priority");
+    assert_eq!(lines.next(), Some("0x20"), "game ffmpeg keeps normal priority (see docs/features.md)");
     let argv: Vec<&str> = lines.collect();
     let joined = format!(" {} ", argv.join(" "));
     for want in ["-f lavfi -i gfxcapture=hwnd=4242:max_framerate=60,fps=60", "-fps_mode cfr", "-c:v h264_nvenc", "-preset p1", "-bf 0"] {

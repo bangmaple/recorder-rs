@@ -71,6 +71,10 @@ pub fn build_args(s: &Settings, enc: Encoder, with_audio: bool, out: &Path) -> V
     let out = out.to_string_lossy();
     let mut a = vec!["-y", "-f", "lavfi", "-i", video_in.as_str()];
     if with_audio {
+        // a game stalls the machine in bursts: a deeper audio queue keeps the pipe from backing up into the capture
+        if s.game.is_some() {
+            a.extend(["-thread_queue_size", "1024"]);
+        }
         a.extend(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"]);
     }
     a.extend(["-map", "0:v"]);
@@ -190,6 +194,14 @@ mod tests {
             ]
         ), "{a:?}");
         assert!(!a.iter().any(|x| x == "-tune" || x == "-delay" || x == "-rc-lookahead" || x.contains("ddagrab")), "{a:?}");
+    }
+
+    #[test]
+    fn game_audio_input_has_a_deep_queue_and_other_recordings_are_unchanged() {
+        let a = build_args(&game(true, None), Encoder::Nvenc, true, Path::new("out.mp4"));
+        assert!(in_order(&a, &["-thread_queue_size 1024 -f f32le -ar 48000 -ac 2 -i pipe:0"]), "{a:?}");
+        let plain = build_args(&Settings::default(), Encoder::Nvenc, true, Path::new("out.mp4"));
+        assert!(!plain.iter().any(|x| x == "-thread_queue_size"), "{plain:?}");
     }
 
     #[test]

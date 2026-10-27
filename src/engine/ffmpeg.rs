@@ -24,17 +24,8 @@ const NOT_FOUND: &str = "ffmpeg not found on PATH";
 
 fn command(program: &str) -> Command {
     let mut c = Command::new(program);
-    c.creation_flags(creation_flags(false));
+    c.creation_flags(CREATE_NO_WINDOW);
     c
-}
-
-/// A game recording runs below normal priority so the game keeps its CPU (never EcoQoS: that can throttle the encoder).
-fn creation_flags(game: bool) -> u32 {
-    if game {
-        CREATE_NO_WINDOW | crate::editor::cmd::BELOW_NORMAL_PRIORITY_CLASS
-    } else {
-        CREATE_NO_WINDOW
-    }
 }
 
 fn has_gfxcapture(help: &str) -> bool {
@@ -178,7 +169,6 @@ pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
 pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
     let with_audio = s.audio != AudioSource::None;
     let mut child = command(program)
-        .creation_flags(creation_flags(s.game.is_some()))
         .args(["-hide_banner", "-nostats"])
         .args(build_args(s, enc, with_audio, out))
         .stdin(Stdio::piped())
@@ -350,22 +340,19 @@ mod tests {
 "));
     }
 
+    /// A game recording keeps normal priority: below normal can starve the capture and mux threads when the game
+    /// saturates the CPU (dropped frames, stalled audio). The game's share is protected by the fastest encoder preset.
     #[test]
-    fn game_child_runs_below_normal() {
-        assert_eq!(creation_flags(true) & 0x4000, 0x4000);
-        assert_eq!(creation_flags(false) & 0x4000, 0);
-        assert_eq!(creation_flags(true) & CREATE_NO_WINDOW, CREATE_NO_WINDOW);
+    fn game_child_keeps_normal_priority() {
         #[link(name = "kernel32")]
         extern "system" {
             fn GetPriorityClass(process: *mut std::ffi::c_void) -> u32;
         }
-        for (game, want) in [(true, 0x4000), (false, 0x20)] {
-            let mut c = Command::new("ping").creation_flags(creation_flags(game)).args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().expect("spawn ping");
-            let got = unsafe { GetPriorityClass(c.as_raw_handle()) };
-            let _ = c.kill();
-            let _ = c.wait();
-            assert_eq!(got, want, "game={game}");
-        }
+        let mut c = command("ping").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().expect("spawn ping");
+        let got = unsafe { GetPriorityClass(c.as_raw_handle()) };
+        let _ = c.kill();
+        let _ = c.wait();
+        assert_eq!(got, 0x20, "NORMAL_PRIORITY_CLASS");
     }
 
     #[test]
