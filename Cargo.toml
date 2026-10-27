@@ -85,3 +85,8 @@ opt-level = "z"
 [[test]]
 name = "game_ffmpeg_fake"
 harness = false
+
+# acts as a fake curl.exe when re-run with RS_FAKE_CURL (needs its own main)
+[[test]]
+name = "game_curl"
+harness = false
