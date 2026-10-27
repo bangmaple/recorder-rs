@@ -43,7 +43,7 @@ fn hint_state_table() {
     assert_eq!(hint(|h| h.dismissed_until = Some(h.now)), Hint::Hidden, "snooze over, nothing to say");
     assert_eq!(hint(|h| h.last_synced = Some(h.now - STALE_SECS + 1)), Hint::Hidden);
     assert_eq!(hint(|h| h.last_synced = Some(h.now - STALE_SECS)), Hint::Stale { days: 30 });
-    assert_eq!(hint(|h| h.last_synced = Some(h.now + 5)), Hint::Stale { days: 0 }, "clock moved back");
+    assert_eq!(hint(|h| h.last_synced = Some(h.now + 5)), Hint::Hidden, "clock moved back");
     assert_eq!(hint(|h| h.last_synced = None), Hint::Stale { days: -1 });
 }
 
@@ -238,4 +238,30 @@ fn at_most_500_ids_per_sync() {
     assert_eq!(f.urls().iter().filter(|u| u.contains("GetItems")).count(), 20);
     assert_eq!(r.missing, 500);
     let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn snooze_stamp_too_far_ahead_is_expired() {
+    assert!(snoozed(Some(10 + SNOOZE_SECS), 10));
+    assert!(!snoozed(Some(11 + SNOOZE_SECS), 10));
+}
+
+#[test]
+fn failed_start_is_offline_and_saves_nothing() {
+    let r = spawn_failed();
+    assert!(r.offline && r.fetched == 0);
+    assert_eq!(db_after_sync(&r, 100), (None, Some(100 + 86_400)));
+    assert_eq!(db_after_sync(&SyncReport { rate_limited: true, ..Default::default() }, 100), (None, None));
+    assert_eq!(db_after_sync(&SyncReport::default(), 100), (Some(100), None));
+}
+
+#[test]
+fn failed_rename_keeps_old_poster() {
+    let d = dir("rename_keep");
+    std::fs::create_dir_all(d.join("steam-5-poster.jpg")).unwrap(); // a directory blocks the rename
+    std::fs::write(d.join("steam-5-poster.png"), PNG).unwrap();
+    let f = Fake::new();
+    let r = poster(&f, &legacy_poster_url(620), &d, 5, &AtomicBool::new(false));
+    assert!(r.is_err());
+    assert!(d.join("steam-5-poster.png").is_file());
 }

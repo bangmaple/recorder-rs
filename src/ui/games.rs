@@ -820,7 +820,7 @@ fn launch_sync(ui: &App, st: &mut State) {
     });
     if started.is_err() {
         st.job_pending.fetch_sub(1, Ordering::SeqCst);
-        on_sync_done(ui, sync::SyncReport::default());
+        on_sync_done(ui, sync::spawn_failed());
     }
 }
 
@@ -834,9 +834,16 @@ fn on_sync_done(ui: &App, r: sync::SyncReport) {
         st.sync_note = sync::status_text(&r);
         ui.set_games_status(st.sync_note.as_str().into());
         // an offline, throttled or paused run keeps the old date: the next visit may try again
-        if !(r.offline || r.rate_limited || r.cancelled) {
-            let now = (st.deps.unix_now)();
-            save_db(ui, st, |g| g.last_synced = Some(now));
+        let (synced, snoozed) = sync::db_after_sync(&r, (st.deps.unix_now)());
+        if synced.is_some() || snoozed.is_some() {
+            save_db(ui, st, |g| {
+                if synced.is_some() {
+                    g.last_synced = synced;
+                }
+                if snoozed.is_some() {
+                    g.dismissed_until = snoozed;
+                }
+            });
         }
         if r.fetched > 0 {
             // the new posters are picked up from the art folder

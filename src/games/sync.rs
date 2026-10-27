@@ -22,7 +22,8 @@ pub enum FirstRun {
 }
 
 fn snoozed(until: Option<i64>, now: i64) -> bool {
-    until.is_some_and(|u| now < u)
+    // a stamp further ahead than one snooze means the clock was set ahead and corrected: expired
+    until.is_some_and(|u| now < u && u - now <= SNOOZE_SECS)
 }
 
 pub fn first_run_action(choice: GameDbChoice, dismissed_until: Option<i64>, now: i64) -> FirstRun {
@@ -55,8 +56,8 @@ pub fn hint_state(h: &HintInput) -> Hint {
     }
     match h.last_synced {
         None => Hint::Stale { days: -1 },
-        Some(t) if t > h.now => Hint::Stale { days: 0 },
-        Some(t) if h.now - t >= STALE_SECS => Hint::Stale { days: (h.now - t) / 86_400 },
+        // a date in the future (clock moved back) counts as fresh: no stale hint
+        Some(t) if t <= h.now && h.now - t >= STALE_SECS => Hint::Stale { days: (h.now - t) / 86_400 },
         _ if h.missing_art > 0 => Hint::MissingArt { n: h.missing_art },
         _ => Hint::Hidden,
     }
@@ -94,6 +95,23 @@ pub fn status_text(r: &SyncReport) -> String {
     }
 }
 
+/// What a failed worker start reports: nothing was fetched, so it must look like an offline run.
+pub fn spawn_failed() -> SyncReport {
+    SyncReport { offline: true, ..SyncReport::default() }
+}
+
+/// Settings changes after a run: `(last_synced, dismissed_until)`. An offline, throttled or paused run keeps the old
+/// date; an offline run also snoozes the hint for a day so it does not come back on every page visit.
+pub fn db_after_sync(r: &SyncReport, now: i64) -> (Option<i64>, Option<i64>) {
+    if r.offline {
+        (None, Some(now + 86_400))
+    } else if r.rate_limited || r.cancelled {
+        (None, None)
+    } else {
+        (Some(now), None)
+    }
+}
+
 pub fn dialog_text(n: usize) -> String {
     let tenths = 3 * n;
     format!(
@@ -125,6 +143,8 @@ pub fn has_art(art_dir: &Path, appid: u32) -> bool {
 }
 
 /// Deletes the oldest `steam-*` files until the folder holds at most `cap` bytes.
+/// Caveat: the library may keep pointing at an evicted poster until its next rescan, and the folder may briefly exceed
+/// `ART_CAP` within one run (it is trimmed every 50 downloads and at the end).
 pub fn evict(art_dir: &Path, cap: u64) {
     let Ok(rd) = std::fs::read_dir(art_dir) else { return };
     let mut files: Vec<_> = rd
@@ -199,11 +219,13 @@ fn poster(fetch: &dyn Fetch, url: &str, art_dir: &Path, appid: u32, cancel: &Ato
             return Err(NetError::Other("not an image".into()));
         }
     };
-    let _ = std::fs::remove_file(art_dir.join(format!("steam-{appid}-poster.{}", if ext == "jpg" { "png" } else { "jpg" })));
     std::fs::rename(&tmp, art_dir.join(format!("steam-{appid}-poster.{ext}"))).map_err(|_| {
         let _ = std::fs::remove_file(&tmp);
         NetError::Other("cannot store poster".into())
-    })
+    })?;
+    // only after the new one is in place: a failed rename must not lose the old poster
+    let _ = std::fs::remove_file(art_dir.join(format!("steam-{appid}-poster.{}", if ext == "jpg" { "png" } else { "jpg" })));
+    Ok(())
 }
 
 /// Fetches posters for `appids` (first `MAX_PER_SYNC`). Offline, rate limited or cancelled ends the run at once.
@@ -235,6 +257,9 @@ pub fn sync_art(appids: &[u32], fetch: &dyn Fetch, art_dir: &Path, cancel: &Atom
                 match poster(fetch, &u, art_dir, id, cancel) {
                     Ok(()) => {
                         r.fetched += 1;
+                        if r.fetched % 50 == 0 {
+                            evict(art_dir, ART_CAP);
+                        }
                         break;
                     }
                     Err(e) => {
