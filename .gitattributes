@@ -1,1 +1,2 @@
 tests/fixtures/update/* -text
+tests/fixtures/games/** -text

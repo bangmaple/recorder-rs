@@ -14,6 +14,8 @@ pub enum Origin {
     Agent,
     /// Started from the meeting prompt (or auto-start); agents treat it like a user recording.
     Meeting,
+    /// Started from the Games page; agents treat it like a user recording.
+    Game,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -192,7 +194,7 @@ mod tests {
     fn grid() -> Vec<GuiState> {
         let mut v = vec![];
         for bits in 0..16u8 {
-            for o in [None, Some(Origin::User), Some(Origin::Agent), Some(Origin::Meeting)] {
+            for o in [None, Some(Origin::User), Some(Origin::Agent), Some(Origin::Meeting), Some(Origin::Game)] {
                 for can in [false, true] {
                     for (an, en, dirty, clips) in [
                         (None, None, false, &[][..]),
@@ -366,7 +368,7 @@ mod tests {
         use Decision::*;
         use Origin::*;
         // (recording, busy, origin, can_stop_user, expected)
-        let rows: [(bool, bool, Option<Origin>, bool, Decision); 24] = [
+        let rows: [(bool, bool, Option<Origin>, bool, Decision); 32] = [
             (false, false, None, false, Run),
             (false, false, None, true, Run),
             (false, false, Some(User), false, Run),
@@ -391,6 +393,14 @@ mod tests {
             (true, true, Some(User), true, Refuse(BUSY)),
             (true, true, Some(Agent), false, Refuse(BUSY)),
             (true, true, Some(Agent), true, Refuse(BUSY)),
+            (false, false, Some(Game), false, Run),
+            (false, false, Some(Game), true, Run),
+            (true, false, Some(Game), false, Refuse(NOT_AGENTS)),
+            (true, false, Some(Game), true, Run),
+            (false, true, Some(Game), false, Refuse(BUSY)),
+            (false, true, Some(Game), true, Refuse(BUSY)),
+            (true, true, Some(Game), false, Refuse(BUSY)),
+            (true, true, Some(Game), true, Refuse(BUSY)),
         ];
         for s in grid() {
             for (rec, busy, o, can, want) in rows {
@@ -409,6 +419,14 @@ mod tests {
     #[test]
     fn agent_stops_a_meeting_recording_only_with_can_stop_user() {
         let s = GuiState { recording: true, current_origin: Some(Origin::Meeting), ..GuiState::default() };
+        assert_eq!(decide(&Request::StopRecording, &s), Decision::Refuse(NOT_AGENTS));
+        let s = GuiState { can_stop_user: true, ..s };
+        assert_eq!(decide(&Request::StopRecording, &s), Decision::Run);
+    }
+
+    #[test]
+    fn agent_stops_a_game_recording_only_with_can_stop_user() {
+        let s = GuiState { recording: true, current_origin: Some(Origin::Game), ..GuiState::default() };
         assert_eq!(decide(&Request::StopRecording, &s), Decision::Refuse(NOT_AGENTS));
         let s = GuiState { can_stop_user: true, ..s };
         assert_eq!(decide(&Request::StopRecording, &s), Decision::Run);

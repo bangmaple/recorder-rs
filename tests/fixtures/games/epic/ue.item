@@ -1,0 +1,10 @@
+{
+	"FormatVersion": 0,
+	"bIsIncompleteInstall": false,
+	"bIsApplication": false,
+	"DisplayName": "Unreal Engine",
+	"InstallLocation": "C:\\Program Files\\Epic Games\\UE_5.4",
+	"CatalogNamespace": "ue",
+	"CatalogItemId": "5a0f7b3c9d1e4f2a8b6c0d1e2f3a4b5c",
+	"AppName": "UE_5.4"
+}

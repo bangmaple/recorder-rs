@@ -1,0 +1,42 @@
+"AppState"
+{
+	"appid"		"620"
+	"Universe"		"1"
+	"name"		"Portal 2™: Game of the Year Edition"
+	"StateFlags"		"4"
+	"installdir"		"Portal 2"
+	"LastUpdated"		"1761561021"
+	"LastPlayed"		"1761602311"
+	"SizeOnDisk"		"12482130144"
+	"StagingSize"		"0"
+	"buildid"		"15012393"
+	"LastOwner"		"76561198000000000"
+	"UpdateResult"		"0"
+	"BytesToDownload"		"0"
+	"BytesDownloaded"		"0"
+	"AutoUpdateBehavior"		"0"
+	"AllowOtherDownloadsWhileRunning"		"0"
+	"ScheduledAutoUpdate"		"0"
+	"InstalledDepots"
+	{
+		"621"
+		{
+			"manifest"		"2204251334912270831"
+			"size"		"153020213"
+		}
+		"622"
+		{
+			"manifest"		"8113392115022981544"
+			"size"		"10290811220"
+			"dlcappid"		"0"
+		}
+	}
+	"UserConfig"
+	{
+		"language"		"english"
+	}
+	"MountedConfig"
+	{
+		"language"		"english"
+	}
+}

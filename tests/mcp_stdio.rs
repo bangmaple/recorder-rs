@@ -65,7 +65,7 @@ impl Drop for Gui {
 }
 
 fn status_reply(recording: bool) -> Status {
-    Status { gui_running: true, recording, elapsed_s: 7, engine: "ffmpeg".into(), output_name: recording.then(|| "rec_x.mp4".to_string()), started_by_agent: recording }
+    Status { gui_running: true, recording, elapsed_s: 7, engine: "ffmpeg".into(), output_name: recording.then(|| "rec_x.mp4".to_string()), started_by_agent: recording, game: None, recording_game: false }
 }
 
 fn happy(r: &Request) -> Reply {
@@ -182,6 +182,7 @@ async fn tools_and_schemas_match_the_wire_contract() {
         assert!(t["stop_recording"].1.contains("only stops a recording that an agent started"), "{}", t["stop_recording"].1);
         assert!(t["get_recording_info"].1.contains("bare file name") && t["get_recording_info"].1.contains("Videos folder"));
         assert!(t["list_recordings"].1.contains("untrusted"));
+        assert!(t["status"].1.contains("untrusted"), "{}", t["status"].1);
         for n in ["start_recording", "stop_recording", "export_video", "transcribe_to_srt", "open_in_editor", "delete_recording"] {
             assert!(t[n].1.ends_with("If refused, do not retry; tell the user."), "{n}: {}", t[n].1);
         }

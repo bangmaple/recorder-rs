@@ -1,0 +1,4 @@
+{"response":{"store_items":[
+{"item_type":0,"id":620,"success":1,"appid":620,"name":"Portal 2","assets":{"asset_url_format":"steam/apps/620/${FILENAME}?t=1700000000","library_capsule":"library_600x900.jpg"}},
+{"item_type":0,"id":70,"success":15,"appid":70}
+]}}

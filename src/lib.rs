@@ -8,3 +8,4 @@ pub mod control;
 pub mod meeting;
 pub mod update;
 pub mod transcript;
+pub mod games;

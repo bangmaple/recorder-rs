@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "theme/tokens.slint";
 import { Icons } from "icons.slint";
 import { Pt } from "pt.slint";
@@ -25,8 +26,10 @@ import { CaptureBanner } from "components/capture-banner.slint";
 import { IndicatorWindow } from "indicator.slint";
 import { ConsentDialog } from "components/consent-dialog.slint";
 import { AgentsPage } from "pages/agents.slint";
+import { GamesPage, GameRow, GameTile } from "pages/games.slint";
+import { SyncDialog } from "components/sync-dialog.slint";
 
-export { Pt, VideoRow, ClipRow, TimelineSeg, Adj, IndicatorWindow }
+export { Pt, VideoRow, ClipRow, TimelineSeg, Adj, IndicatorWindow, GameRow, GameTile }
 
 export component App inherits Window {
     title: "recorder-rs";
@@ -72,7 +75,7 @@ export component App inherits Window {
     callback toggle-record();
     callback settings-changed();
 
-    // 0 Home, 1 General, 2 Video, 3 Audio, 4 Editor, 5 About, 6 Meetings, 7 Agents
+    // 0 Home, 1 General, 2 Video, 3 Audio, 4 Editor, 5 About, 6 Meetings, 7 Agents, 8 Games
     in-out property <int> page: 0;
     // 0 Get Started, 1 Videos, 2 Images, 3 Audios
     in-out property <int> home-tab: 0;
@@ -101,6 +104,54 @@ export component App inherits Window {
     // Rust sets out-dir from a picked folder, then calls this: the General page's Enter path saves it once
     callback commit-out-dir();
     commit-out-dir => { general-page.commit-dir(); }
+
+    // Games page. Rust feeds the rows (`GameRow` = one grid row of tiles), the focused game (`games-hero`) and its art;
+    // `games-focus` is the flat index of the focused tile (-1 none), moved by the user and announced with
+    // `games-focus-changed`. `games-viewport` reports the visible rows so Rust loads pictures only for those.
+    in property <[GameRow]> games-rows;
+    in property <int> games-count;
+    in property <int> games-total;
+    in property <bool> games-loading;
+    in property <GameTile> games-hero;
+    in property <image> games-hero-art;
+    in-out property <int> games-focus: -1;
+    in property <string> games-status;
+    in-out property <bool> games-show-hidden;
+    in-out property <string> games-query;
+    out property <int> games-cols: games-page.cols;
+    out property <length> games-row-height: games-page.row-height;
+    callback games-search-changed(string);
+    callback games-viewport(int, int);
+    callback games-play(string);
+    callback games-record(string);
+    callback games-hide(string, bool);
+    callback games-show-hidden-changed(bool);
+    callback games-rescan();
+    callback games-focus-changed(int);
+    // Game database freshness. `game-db-mode`: 0 not decided, 1 online art on, 2 off. Rust opens the first-entry dialog
+    // (`game-sync-open`, copy in `game-sync-title` / `game-sync-detail`) and sets `game-sync-armed` 500 ms later; the
+    // hint shows only when Rust says so.
+    in property <int> game-db-mode;
+    in property <bool> game-sync-running;
+    in property <bool> game-sync-open;
+    in property <bool> game-sync-armed;
+    in property <string> game-sync-title;
+    in property <string> game-sync-detail;
+    in property <bool> game-hint-visible;
+    in property <string> game-hint-text;
+    callback game-sync-now();
+    callback game-sync-later();
+    callback game-sync-never();
+    callback game-hint-update();
+    callback game-hint-dismiss();
+    callback game-db-update();
+    callback game-db-change();
+    // the Games page was opened (a notification, not a setting: nothing writes it back)
+    callback games-page-shown();
+    // the visible page or Home tab changed: timers that only matter while a page is shown start or stop (a notification, not a setting)
+    callback page-shown(int, int);
+    changed page => { if (root.page == 8) { root.games-page-shown(); } root.page-shown(root.page, root.home-tab); }
+    changed home-tab => { root.page-shown(root.page, root.home-tab); }
 
     // Videos page: `selected-video` is -1 for none; `sort-index` 0 date, 1 name, 2 size.
     in property <[VideoRow]> videos;
@@ -310,6 +361,39 @@ export component App inherits Window {
     out property <Pt> quality-at: video-page.quality-at;
     out property <Pt> fps-at: video-page.fps-at;
     out property <Pt> source-at: audio-page.source-at;
+    out property <Pt> games-search-at: games-page.search-at;
+    out property <Pt> games-show-hidden-at: games-page.show-hidden-at;
+    out property <Pt> games-rescan-at: games-page.rescan-at;
+    out property <Pt> games-scan-again-at: games-page.scan-again-at;
+    out property <Pt> games-hero-play-at: games-page.hero-play-at;
+    out property <Pt> games-hero-record-at: games-page.hero-record-at;
+    out property <Pt> games-hero-hide-at: games-page.hero-hide-at;
+    out property <length> games-hero-bottom: games-page.hero-bottom;
+    out property <length> games-grid-left: games-page.grid-left;
+    out property <length> games-grid-right: games-page.grid-right;
+    out property <length> games-grid-top: games-page.grid-top;
+    out property <length> games-grid-bottom: games-page.grid-bottom;
+    out property <length> games-scroll: games-page.scroll;
+    out property <bool> games-grid-focused: games-page.grid-focused;
+    out property <bool> games-search-focused: games-page.search-focused;
+    out property <length> game-hint-left: games-page.hint-left;
+    out property <length> game-hint-right: games-page.hint-right;
+    out property <length> game-hint-top: games-page.hint-top;
+    out property <length> game-hint-bottom: games-page.hint-bottom;
+    out property <Pt> game-sync-later-at: game-sync.later-at;
+    out property <Pt> game-sync-now-at: game-sync.now-at;
+    out property <Pt> game-sync-never-at: game-sync.never-at;
+    out property <int> game-sync-focused: game-sync.focused-button;
+    out property <bool> game-sync-now-enabled: game-sync.now-enabled;
+    out property <length> game-sync-card-left: game-sync.card-left;
+    out property <length> game-sync-card-right: game-sync.card-right;
+    out property <length> game-sync-card-top: game-sync.card-top;
+    out property <length> game-sync-card-bottom: game-sync.card-bottom;
+    out property <length> game-sync-detail-bottom: game-sync.detail-bottom;
+    out property <length> game-sync-detail-right: game-sync.detail-right;
+    public pure function games-tile-at(i: int) -> Pt { return games-page.tile-at(i); }
+    public pure function games-tile-label(i: int) -> string { return games-page.tile-label(i); }
+    public function games-focus-search() { games-page.focus-search(); }
     out property <length> page-bottom: root.page == 1 ? general-page.bottom : root.page == 2 ? video-page.bottom : root.page == 3 ? audio-page.bottom : root.page == 6 ? meetings-page.bottom : root.page == 7 ? agents-page.bottom : about-page.bottom;
     out property <Pt> meeting-detect-at: meetings-page.detect-at;
     out property <bool> meeting-detect-enabled: meetings-page.detect-enabled;
@@ -630,11 +714,15 @@ export component App inherits Window {
         HorizontalLayout {
             padding: 12px;
             spacing: 12px;
-            VerticalLayout {
+            // the nine rows scroll when the window is too short (640x480 is tight), so the rows keep their 34 px
+            ScrollView {
                 width: 160px;
+                horizontal-scrollbar-policy: always-off;
+                VerticalLayout {
                 spacing: 4px;
                 alignment: start;
                 NavRow { icon: Icons.house; text: "Home"; selected: root.page == 0; enabled: !root.busy; clicked => { root.page = 0; } }
+                NavRow { icon: Icons.gamepad-2; text: "Games"; selected: root.page == 8; enabled: !root.busy; clicked => { root.page = 8; } }
                 general := NavRow { icon: Icons.settings; text: "General"; selected: root.page == 1; enabled: !root.busy; clicked => { root.page = 1; } }
                 NavRow { icon: Icons.film; text: "Video"; selected: root.page == 2; enabled: !root.busy; clicked => { root.page = 2; } }
                 NavRow { icon: Icons.audio-lines; text: "Audio"; selected: root.page == 3; enabled: !root.busy; clicked => { root.page = 3; } }
@@ -642,6 +730,7 @@ export component App inherits Window {
                 editor := NavRow { icon: Icons.scissors; text: "Editor"; badge: "new"; selected: root.page == 4; enabled: !root.busy; clicked => { root.page = 4; } }
                 NavRow { icon: Icons.users; text: "Meetings"; selected: root.page == 6; enabled: !root.busy; clicked => { root.page = 6; } }
                 NavRow { icon: Icons.info; text: "About"; selected: root.page == 5; enabled: !root.busy; clicked => { root.page = 5; } }
+                }
             }
             Separator { orientation: SeparatorOrientation.vertical; }
             content := Rectangle {
@@ -717,6 +806,36 @@ export component App inherits Window {
                     meet-index <=> root.meeting-meet-index;
                     audio-only <=> root.meeting-audio-only;
                     changed => { root.settings-changed(); }
+                }
+                games-page := GamesPage {
+                    visible: root.page == 8;
+                    rows: root.games-rows;
+                    count: root.games-count;
+                    total: root.games-total;
+                    loading: root.games-loading;
+                    hero: root.games-hero;
+                    hero-art: root.games-hero-art;
+                    current <=> root.games-focus;
+                    status: root.games-status;
+                    show-hidden <=> root.games-show-hidden;
+                    query <=> root.games-query;
+                    busy: root.busy;
+                    search-changed(t) => { root.games-search-changed(t); }
+                    viewport(a, b) => { root.games-viewport(a, b); }
+                    play(k) => { root.games-play(k); }
+                    record(k) => { root.games-record(k); }
+                    hide(k, h) => { root.games-hide(k, h); }
+                    show-hidden-changed(b) => { root.games-show-hidden-changed(b); }
+                    rescan => { root.games-rescan(); }
+                    focus-changed(i) => { root.games-focus-changed(i); }
+                    hint-visible: root.game-hint-visible;
+                    hint-text: root.game-hint-text;
+                    db-mode: root.game-db-mode;
+                    sync-running: root.game-sync-running;
+                    hint-update => { root.game-hint-update(); }
+                    hint-dismiss => { root.game-hint-dismiss(); }
+                    db-update => { root.game-db-update(); }
+                    db-change => { root.game-db-change(); }
                 }
                 agents-page := AgentsPage {
                     visible: root.page == 7;
@@ -853,6 +972,19 @@ export component App inherits Window {
         confirm-text: "Replace";
         confirmed => { root.replace-edit-open = false; root.replace-edit-confirmed(); }
         cancelled => { root.replace-edit-open = false; root.replace-edit-cancelled(); }
+    }
+
+    // the Games page's first-entry question; the agent's consent below stays on top of it
+    game-sync := SyncDialog {
+        width: parent.width;
+        height: parent.height;
+        open: root.game-sync-open;
+        armed: root.game-sync-armed;
+        title: root.game-sync-title;
+        detail: root.game-sync-detail;
+        now => { root.game-sync-now(); }
+        later => { root.game-sync-later(); }
+        never => { root.game-sync-never(); }
     }
 
     // an agent's request can arrive at any time, so it covers every other dialog too

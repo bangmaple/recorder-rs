@@ -1,0 +1,124 @@
+import { Tokens } from "../theme/tokens.slint";
+import { FocusRing } from "focus-ring.slint";
+
+// One game in the grid. `idx` is the position in the filtered list (the flat grid index); `tint` (0..5) picks the
+// colour of the generated poster and `letter` is the title's first letter (Slint cannot cut strings). A game without art shows its exe icon (or the first letter) and its title inside
+// the poster; with art only the picture.
+export struct GameTile { idx: int, key: string, title: string, source: string, poster: image, has-poster: bool, icon: image, live: bool, recording: bool, hidden: bool, tint: int, letter: string }
+
+// The six generated-poster colours (same in light and dark: art is always shown on a dark base).
+export global GameTint {
+    public pure function of(i: int) -> color {
+        return i == 0 ? Tokens.color-info : i == 1 ? Tokens.color-rec : i == 2 ? Tokens.color-affirm : i == 3 ? Tokens.color-ring : i == 4 ? Tokens.color-destructive-solid : Tokens.color-primary;
+    }
+}
+
+// "<title>, <source>[, running][, recording][, hidden]": the accessible name of a tile (also read by the tests)
+export global TileLabel {
+    public pure function of(t: GameTile) -> string {
+        return t.title + ", " + t.source + (t.live ? ", running" : "") + (t.recording ? ", recording" : "") + (t.hidden ? ", hidden" : "");
+    }
+}
+
+export component PosterTile inherits Rectangle {
+    in property <GameTile> tile;
+    // the grid owns the keyboard focus and this is its current tile
+    in property <bool> current;
+    // draw the focus ring (the grid has keyboard focus, not a pointer click)
+    in property <bool> ring;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: TileLabel.of(root.tile);
+
+    property <length> pad: max(4px, root.width / 12);
+
+    art := Rectangle {
+        border-radius: Tokens.radius-lg;
+        clip: true;
+        background: Tokens.color-surface-2;
+        opacity: root.tile.hidden ? 0.45 : 1.0;
+
+        if root.tile.has-poster: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.tile.poster;
+            image-fit: cover;
+        }
+        if !root.tile.has-poster: Rectangle {
+            background: @linear-gradient(160deg, GameTint.of(root.tile.tint).with-alpha(0.9), GameTint.of(root.tile.tint).darker(1.2));
+            if root.tile.icon.width > 0: Image {
+                x: (parent.width - self.width) / 2;
+                y: parent.height * 0.18;
+                width: min(parent.width * 0.5, 64px);
+                height: self.width;
+                source: root.tile.icon;
+                image-fit: contain;
+            }
+            if root.tile.icon.width <= 0: Text {
+                x: 0;
+                y: parent.height * 0.12;
+                width: parent.width;
+                text: root.tile.letter;
+                horizontal-alignment: center;
+                font-size: min(parent.width * 0.42, 48px);
+                font-weight: Tokens.typography-weight-semibold;
+                color: Tokens.color-on-accent;
+            }
+            Text {
+                x: root.pad;
+                y: parent.height * 0.62;
+                width: parent.width - 2 * root.pad;
+                height: parent.height * 0.34;
+                text: root.tile.title;
+                wrap: word-wrap;
+                overflow: elide;
+                horizontal-alignment: center;
+                vertical-alignment: top;
+                font-size: root.width >= 100px ? Tokens.typography-body-sm-size : 11px;
+                font-weight: Tokens.typography-weight-medium;
+                color: Tokens.color-on-accent;
+            }
+        }
+        if root.tile.live: Rectangle {
+            x: 6px;
+            y: 6px;
+            width: live-label.preferred-width + 10px;
+            height: 16px;
+            border-radius: 8px;
+            background: Tokens.color-rec;
+            live-label := Text { x: 5px; y: (parent.height - self.preferred-height) / 2; text: root.tile.recording ? "REC" : "LIVE"; font-size: 10px; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-on-accent; }
+        }
+        if root.tile.hidden: Text {
+            x: 0;
+            y: parent.height - 20px;
+            width: parent.width;
+            text: "Hidden";
+            horizontal-alignment: center;
+            font-size: 11px;
+            font-weight: Tokens.typography-weight-medium;
+            color: Tokens.color-on-accent;
+        }
+    }
+
+    // current but without the grid focus: a quiet outline so the hero's game stays findable
+    if root.current && !root.ring: Rectangle {
+        border-radius: Tokens.radius-lg;
+        border-width: 2px;
+        border-color: Tokens.color-border-hairline-strong;
+        background: transparent;
+    }
+    if root.current && root.ring: FocusRing {
+        offset: 2px;
+        ring-width: 2px;
+        ring-color: Tokens.color-foreground;
+        radius: Tokens.radius-lg + 2px;
+        host-width: parent.width;
+        host-height: parent.height;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

@@ -1,0 +1,6 @@
+{ "schema": 1, "version": 20261027,
+  "steam_ignore": [228980],
+  "steam_ignore_prefix": ["Proton ", "Steam Linux Runtime", "Steamworks Common Redistributables", "SteamVR"],
+  "epic_ignore_prefix": ["UE_"],
+  "deny_exe": ["unins*.exe", "unitycrashhandler*.exe", "crashreportclient.exe", "*setup*.exe", "vc_redist*.exe", "dxsetup.exe", "dotnetfx*.exe", "easyanticheat*.exe", "beservice*.exe", "crashpad_handler.exe", "qtwebengineprocess.exe", "cefsharp*.exe"],
+  "edition_suffixes": ["game of the year edition", "goty edition", "goty", "definitive edition", "deluxe edition", "complete edition", "enhanced edition", "directors cut"] }

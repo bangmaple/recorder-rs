@@ -14,7 +14,9 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let ctx = ui::record::Ctx::default();
     let _record_timers = ui::record::wire(&ui, &ctx);
-    let _videos_timer = ui::videos::wire(&ui);
+    ui::videos::wire(&ui);
+    ui::visible::wire(&ui);
+    let _games = ui::games::wire(&ui, &ctx);
     ui::editor::wire(&ui);
 
     // a settings file that could not be read is the first thing the user must see
@@ -43,7 +45,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui::update::shutdown();
     });
     // the pipe and everything holding the recorder go before the updated app starts and serves the pipe
-    drop((mcp, _meeting_timer, _update_timer, _videos_timer, _record_timers, ctx, ui));
+    drop((mcp, _meeting_timer, _update_timer, _record_timers, ctx, ui));
     if let Some(exe) = exe {
         // last: the new process is detached and never in our kill-on-close job
         ui::update::relaunch_after_exit(&recorder::update::DetachedRelauncher, &exe, ui::record_next_start_message);

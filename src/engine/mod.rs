@@ -17,7 +17,8 @@ pub trait Recorder: Send {
 }
 
 pub fn start(s: &Settings, out: &Path) -> Result<Box<dyn Recorder>, String> {
-    let r = match s.engine {
+    // a game recording needs window capture, which only the ffmpeg engine has
+    let r = match if s.game.is_some() { Engine::Ffmpeg } else { s.engine } {
         Engine::Ffmpeg => ffmpeg::start(s, out).map(|r| Box::new(r) as Box<dyn Recorder>),
         Engine::Native => native::start_native(s, out).map(|r| Box::new(r) as Box<dyn Recorder>),
     };

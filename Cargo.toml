@@ -19,7 +19,7 @@ path = "src/bin/recorder-mcp.rs"
 required-features = ["mcp"]
 
 [dependencies]
-slint = { version = "1", features = ["raw-window-handle-06"] }
+slint = { version = "1", features = ["raw-window-handle-06", "unstable-winit-030"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = "0.4"
@@ -30,6 +30,8 @@ rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 raw-window-handle = "0.6"
 # decodes the preview PNGs from ffmpeg into pixels for Slint (same version Slint resolves)
 png = "0.18"
+# decodes local game art (JPEG/PNG only; already in the lock file through Slint)
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 wasapi = "0.26"
 # signature check for the updater, zero deps
 minisign-verify = "0.3.0"
@@ -85,4 +87,14 @@ opt-level = "z"
 
 [[test]]
 name = "update_curl"
+harness = false
+
+# acts as a fake ffmpeg when re-run with RS_FAKE_FFMPEG (needs its own main)
+[[test]]
+name = "game_ffmpeg_fake"
+harness = false
+
+# acts as a fake curl.exe when re-run with RS_FAKE_CURL (needs its own main)
+[[test]]
+name = "game_curl"
 harness = false

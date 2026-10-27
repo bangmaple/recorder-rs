@@ -28,6 +28,24 @@ fn command(program: &str) -> Command {
     c
 }
 
+fn has_gfxcapture(help: &str) -> bool {
+    help.contains("Filter gfxcapture")
+}
+
+/// Whether this ffmpeg can capture a window (`gfxcapture`, ffmpeg 8+). Only `true` is cached: a failed probe may be transient.
+pub fn gfxcapture_available() -> bool {
+    static OK: OnceLock<bool> = OnceLock::new();
+    if OK.get().is_some() {
+        return true;
+    }
+    let out = command("ffmpeg").args(["-hide_banner", "-h", "filter=gfxcapture"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let ok = out.is_ok_and(|o| has_gfxcapture(&String::from_utf8_lossy(&o.stdout)));
+    if ok {
+        let _ = OK.set(true);
+    }
+    ok
+}
+
 struct Job(HANDLE);
 // A job handle is a plain kernel handle, usable from any thread.
 unsafe impl Send for Job {}
@@ -311,6 +329,30 @@ mod tests {
     fn missing_ffmpeg_is_clear_error() {
         let r = start_with("ffmpeg-does-not-exist", Encoder::Software, &Settings::default(), Path::new("x.mp4"));
         assert!(matches!(r, Err(e) if e.contains("ffmpeg not found on PATH")));
+    }
+
+    #[test]
+    fn gfxcapture_probe_parses_help_text() {
+        assert!(has_gfxcapture("Filter gfxcapture
+  Capture graphics.
+"));
+        assert!(!has_gfxcapture("Unknown filter 'gfxcapture'.
+"));
+    }
+
+    /// A game recording keeps normal priority: below normal can starve the capture and mux threads when the game
+    /// saturates the CPU (dropped frames, stalled audio). The game's share is protected by the fastest encoder preset.
+    #[test]
+    fn game_child_keeps_normal_priority() {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetPriorityClass(process: *mut std::ffi::c_void) -> u32;
+        }
+        let mut c = command("ping").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().expect("spawn ping");
+        let got = unsafe { GetPriorityClass(c.as_raw_handle()) };
+        let _ = c.kill();
+        let _ = c.wait();
+        assert_eq!(got, 0x20, "NORMAL_PRIORITY_CLASS");
     }
 
     #[test]

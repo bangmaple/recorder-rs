@@ -6,6 +6,7 @@ mod dialogs;
 pub mod editor;
 mod errlog;
 pub mod export;
+pub mod games;
 pub mod indicator;
 pub mod mcp;
 pub mod meeting;
@@ -16,6 +17,7 @@ pub mod settings;
 pub mod update;
 mod transcript;
 pub mod videos;
+pub mod visible;
 
 use crate::App;
 use recorder::engine::CREATE_NO_WINDOW;

@@ -27,3 +27,7 @@ Ship an update signed with the old key that contains the new `UPDATE_PUBKEY` **b
 ## Recovery
 
 An update renames `recorder-rs.exe` to `recorder-rs.exe.old` and the download `recorder-rs.exe.new` to `recorder-rs.exe`. If `recorder-rs.exe` is missing after a failed update, rename `recorder-rs.exe.new` to `recorder-rs.exe` (a complete download), or else `recorder-rs.exe.old` back. The app deletes the leftovers on its next start.
+
+## Two curl wrappers (drift risk)
+
+`src/update/source.rs` (updater) and `src/games/net.rs` (game art) both run System32 `curl.exe` with the same hardening: `-q`, https only, hand-followed allow-listed redirects, size caps, timeouts, proxy/CA env scrubbed. They are separate copies with different error types. A hardening change to one must be made to the other.

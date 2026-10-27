@@ -66,6 +66,11 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient_apps")]
     pub meeting_never: Vec<MeetingApp>,
     pub meeting_notice_seen: bool,
+    /// Opt-in to look games up online (Steam art). Unknown value reads as Ask.
+    #[serde(deserialize_with = "lenient_choice")]
+    pub game_db_sync_choice: GameDbChoice,
+    pub game_db_last_synced: Option<i64>,
+    pub game_db_hint_dismissed_until: Option<i64>,
     pub mcp_enabled: bool,
     pub mcp_can_stop_user_recordings: bool,
     #[serde(deserialize_with = "lenient_true")]
@@ -82,6 +87,18 @@ pub struct Settings {
     /// Set on the per-recording clone only, never saved.
     #[serde(skip)]
     pub loopback_pid: Option<u32>,
+    /// Set on the per-recording clone only, never saved: capture one game window instead of the desktop.
+    #[serde(skip)]
+    pub game: Option<GameCapture>,
+}
+
+/// What a game recording captures. `window`: use gfxcapture by `hwnd` (else the monitor `monitor_idx` via ddagrab).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GameCapture {
+    pub hwnd: isize,
+    pub window: bool,
+    pub monitor_idx: u32,
+    pub out_size: Option<(u32, u32)>,
 }
 
 /// An app name from a newer version must not reset the whole file: keep the entries that parse.
@@ -123,6 +140,20 @@ fn unix_now() -> i64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GameDbChoice {
+    #[default]
+    Ask,
+    Yes,
+    Never,
+}
+
+fn lenient_choice<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GameDbChoice, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
+}
+
 fn lenient_after<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AfterRecord, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value(v).unwrap_or(AfterRecord::Nothing))
@@ -145,6 +176,9 @@ impl Default for Settings {
             meeting_app_audio_only: true,
             meeting_never: Vec::new(),
             meeting_notice_seen: false,
+            game_db_sync_choice: GameDbChoice::Ask,
+            game_db_last_synced: None,
+            game_db_hint_dismissed_until: None,
             mcp_enabled: false,
             mcp_can_stop_user_recordings: false,
             auto_check_updates: true,
@@ -152,6 +186,7 @@ impl Default for Settings {
             update_backoff_until: 0,
             update_dismissed_version: String::new(),
             loopback_pid: None,
+            game: None,
         }
     }
 }
@@ -192,23 +227,8 @@ impl Settings {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-        }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        // Write beside the target (name unique per process, so two instances cannot clobber each other's
-        // temp file), flush it to disk, then rename over the target: a crash mid-write leaves the old file intact.
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(format!(".{}.tmp", std::process::id()));
-        let tmp = PathBuf::from(tmp);
-        let res = write_synced(&tmp, json.as_bytes())
-            .map_err(|e| format!("cannot write {}: {e}", tmp.display()))
-            .and_then(|_| std::fs::rename(&tmp, path).map_err(|e| format!("cannot write {}: {e}", path.display())));
-        if res.is_err() {
-            let _ = std::fs::remove_file(&tmp); // no partial or orphaned temp file after a failure
-        }
-        res
+        write_atomic(path, json.as_bytes())
     }
 
     /// Saves only when `self` differs from `last` (what is on disk, as far as this process knows); on success
@@ -244,10 +264,30 @@ fn migrate(mut v: serde_json::Value) -> serde_json::Value {
     v
 }
 
+/// Error texts are fixed wording plus the io error kind: they reach the UI and must not carry absolute paths.
+/// Creates the parent folder, writes beside the target (name unique per process, so two instances cannot clobber each
+/// other's temp file), flushes it to disk, then renames over the target: a crash mid-write leaves the old file intact.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create the settings folder: {}", e.kind()))?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let res = write_synced(&tmp, bytes)
+        .map_err(|e| format!("cannot write the file: {}", e.kind()))
+        .and_then(|_| std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace the file: {}", e.kind())));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp); // no partial or orphaned temp file after a failure
+    }
+    res
+}
+
 const BACKUP_SLOTS: u32 = 5;
 
 /// Moves `path` to the first free `<path>.bad`, `.bad.1`, ...; Ok(file name of the backup).
-fn back_up(path: &Path) -> Result<String, String> {
+pub(crate) fn back_up(path: &Path) -> Result<String, String> {
     let name = |n: u32| {
         let mut s = path.as_os_str().to_owned();
         s.push(if n == 0 { ".bad".to_string() } else { format!(".bad.{n}") });
@@ -255,7 +295,7 @@ fn back_up(path: &Path) -> Result<String, String> {
     };
     let slot = (0..BACKUP_SLOTS).find(|n| !name(*n).exists()).unwrap_or(BACKUP_SLOTS - 1);
     let to = name(slot);
-    std::fs::rename(path, &to).map_err(|e| e.to_string())?;
+    std::fs::rename(path, &to).map_err(|e| e.kind().to_string())?;
     Ok(to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
 }
 
@@ -314,6 +354,9 @@ mod tests {
             meeting_app_audio_only: false,
             meeting_never: vec![MeetingApp::Meet, MeetingApp::Teams],
             meeting_notice_seen: true,
+            game_db_sync_choice: GameDbChoice::Yes,
+            game_db_last_synced: Some(1_700_000_000),
+            game_db_hint_dismissed_until: Some(1_700_600_000),
             mcp_enabled: true,
             mcp_can_stop_user_recordings: true,
             auto_check_updates: false,
@@ -321,6 +364,49 @@ mod tests {
             update_backoff_until: 1_700_003_600,
             update_dismissed_version: "1.2.3".into(),
             loopback_pid: None,
+            game: None,
+        };
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn game_db_keys_default_and_old_files_load() {
+        let d = Settings::default();
+        assert_eq!((d.game_db_sync_choice, d.game_db_last_synced, d.game_db_hint_dismissed_until), (GameDbChoice::Ask, None, None));
+        let dir = temp_dir("gamedb-keys");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"fps":30}"#).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!((s.fps, s.game_db_sync_choice, s.game_db_last_synced), (30, GameDbChoice::Ask, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn game_db_choice_lenient() {
+        let dir = temp_dir("gamedb-choice");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        for (raw, want) in [("\"yes\"", GameDbChoice::Yes), ("\"never\"", GameDbChoice::Never), ("\"bogus\"", GameDbChoice::Ask), ("7", GameDbChoice::Ask)] {
+            std::fs::write(&path, format!(r#"{{"fps":30,"game_db_sync_choice":{raw}}}"#)).unwrap();
+            let s = Settings::load(&path);
+            assert_eq!((s.game_db_sync_choice, s.fps), (want, 30), "{raw}");
+            assert!(!dir.join("settings.json.bad").exists(), "{raw}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn game_db_keys_round_trip() {
+        let dir = temp_dir("gamedb-rt");
+        let path = dir.join("settings.json");
+        let s = Settings {
+            game_db_sync_choice: GameDbChoice::Never,
+            game_db_last_synced: Some(5),
+            game_db_hint_dismissed_until: Some(9),
+            ..Settings::default()
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
@@ -515,7 +601,7 @@ mod tests {
         let path = dir.join("settings.json");
         std::fs::create_dir_all(&path).unwrap();
         let err = Settings::default().save(&path).unwrap_err();
-        assert!(err.contains("settings.json"), "{err}");
+        assert!(err.starts_with("cannot replace the file") && !err.contains("settings.json") && !err.contains(&*dir.to_string_lossy()), "{err}");
         let tmp = dir.join(format!("settings.json.{}.tmp", std::process::id()));
         assert!(!tmp.exists(), "temp file left after a failed rename");
         assert!(path.is_dir());

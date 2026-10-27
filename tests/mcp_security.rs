@@ -26,7 +26,7 @@ fn cfg() -> Config {
 }
 
 fn status() -> Reply {
-    Ok(Response::Status(Status { gui_running: true, recording: false, elapsed_s: 0, engine: "t".into(), output_name: None, started_by_agent: false }))
+    Ok(Response::Status(Status { gui_running: true, recording: false, elapsed_s: 0, engine: "t".into(), output_name: None, started_by_agent: false, game: None, recording_game: false }))
 }
 
 /// A real server whose handler counts the requests that reach it and answers `status`.

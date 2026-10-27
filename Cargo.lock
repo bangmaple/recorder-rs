@@ -3682,6 +3682,7 @@ name = "recorder-rs"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "image",
  "minisign-verify",
  "png",
  "raw-window-handle",
@@ -4216,6 +4217,7 @@ dependencies = [
  "const-field-offset",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",

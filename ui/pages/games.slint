@@ -1,0 +1,320 @@
+import { ListView } from "std-widgets.slint";
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Icons } from "../icons.slint";
+import { Button, ButtonVariant, ButtonSize } from "../components/button.slint";
+import { Input } from "../components/input.slint";
+import { Switch } from "../components/switch.slint";
+import { GameTile, PosterTile, TileLabel } from "../components/poster-tile.slint";
+import { GameHero } from "../components/game-hero.slint";
+import { HintPopover } from "../components/hint-popover.slint";
+
+export { GameTile }
+export struct GameRow { tiles: [GameTile] }
+
+// Games: header (title, search, show hidden, rescan, status), the focused game as a hero band, and "All games" as a
+// grid of 2:3 posters. The grid is a ListView of rows, so only the visible rows exist; Rust tells which rows are
+// visible (`viewport`) and feeds the pictures. The keyboard lives in ONE FocusScope with a roving `focus` index.
+export component GamesPage inherits Rectangle {
+    // explicit, so the page's size never depends on its children (the width-dependent hero text would make a binding loop)
+    min-width: 0px;
+    preferred-width: 0px;
+    max-width: 100000px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    in property <[GameRow]> rows;
+    // games shown after the search / hidden filter, and all installed games
+    in property <int> count;
+    in property <int> total;
+    in property <bool> loading;
+    in property <GameTile> hero;
+    in property <image> hero-art;
+    in-out property <int> current: -1;
+    in property <string> status;
+    // two-way with the switch (a one-way binding would break after the first click); Rust hears `show-hidden-changed`
+    in-out property <bool> show-hidden;
+    in property <bool> busy;
+    in-out property <string> query;
+    callback search-changed(string);
+    // first and last row that is on screen (derived geometry; Rust never writes it back, so no echo)
+    callback viewport(int, int);
+    callback play(string);
+    callback record(string);
+    callback hide(string, bool);
+    callback show-hidden-changed(bool);
+    callback rescan();
+    callback focus-changed(int);
+    // Game database freshness: the stale-art hint (Rust decides when), and the header's art controls
+    // (`db-mode`: 0 not decided, 1 online art on, 2 off)
+    in property <bool> hint-visible;
+    in property <string> hint-text;
+    in property <int> db-mode;
+    in property <bool> sync-running;
+    callback hint-update();
+    callback hint-dismiss();
+    callback db-update();
+    callback db-change();
+
+    property <bool> wide: root.width >= 900px;
+    property <length> tile-w: root.wide ? 120px : 80px;
+    property <length> tile-h: root.wide ? 180px : 120px;
+    property <length> gap: 12px;
+    // 4 px of room around the tiles for the focus ring
+    property <length> inset: 4px;
+    out property <length> row-height: root.tile-h + root.gap;
+    out property <int> cols: max(1, floor((list.visible-width - root.inset + root.gap) / (root.tile-w + root.gap)));
+    property <int> reveal-row: -1;
+    property <int> reveal-ticks: 0;
+
+    function report() {
+        root.viewport(max(0, floor(-list.content-y / root.row-height)), max(0, ceil((-list.content-y + list.visible-height) / root.row-height) - 1));
+    }
+    changed cols => { root.report(); }
+    function reveal() {
+        if (root.reveal-row * root.row-height < -list.content-y) {
+            list.content-y = -root.reveal-row * root.row-height;
+        } else if ((root.reveal-row + 1) * root.row-height > -list.content-y + list.visible-height) {
+            list.content-y = -((root.reveal-row + 1) * root.row-height - list.visible-height);
+        }
+    }
+    // keyboard moves only (a pointer click selects without scrolling)
+    function move(i: int) {
+        if (root.count <= 0) { return; }
+        root.current = max(0, min(i, root.count - 1));
+        root.reveal-row = floor(root.current / root.cols);
+        root.reveal-ticks = 0;
+        root.reveal();
+        root.focus-changed(root.current);
+    }
+    // the tile with the current focus index: rows hold `per` tiles each (the chunk size Rust built them with)
+    // the tile at flat index `i` ({ key: "" } when there is none)
+    public pure function tile-of(i: int) -> GameTile {
+        if (i < 0 || root.rows.length == 0) { return { key: "" }; }
+        return root.rows[floor(i / root.rows[0].tiles.length)].tiles[mod(i, root.rows[0].tiles.length)];
+    }
+    public pure function tile-label(i: int) -> string { return TileLabel.of(root.tile-of(i)); }
+    function focused-tile() -> GameTile {
+        return root.tile-of(root.current);
+    }
+    Timer {
+        interval: 50ms;
+        running: root.reveal-row >= 0;
+        triggered => {
+            root.reveal();
+            root.reveal-ticks += 1;
+            if (root.reveal-ticks >= 4) { root.reveal-row = -1; }
+        }
+    }
+
+    out property <length> hint-left: hint.absolute-position.x;
+    out property <length> hint-right: hint.absolute-position.x + hint.width;
+    out property <length> hint-top: hint.absolute-position.y;
+    out property <length> hint-bottom: hint.absolute-position.y + hint.height;
+    public function focus-search() { search.focus(); }
+    out property <Pt> search-at: { x: search.absolute-position.x + search.width / 2, y: search.absolute-position.y + search.height / 2 };
+    out property <Pt> show-hidden-at: { x: show-switch.absolute-position.x + 18px, y: show-switch.absolute-position.y + show-switch.height / 2 };
+    out property <Pt> rescan-at: { x: rescan.absolute-position.x + rescan.width / 2, y: rescan.absolute-position.y + rescan.height / 2 };
+    out property <Pt> scan-again-at: { x: scan-again.absolute-position.x + scan-again.width / 2, y: scan-again.absolute-position.y + scan-again.height / 2 };
+    out property <Pt> hero-play-at: hero-band.play-at;
+    out property <Pt> hero-record-at: hero-band.record-at;
+    out property <Pt> hero-hide-at: hero-band.hide-at;
+    out property <length> hero-bottom: hero-band.bottom;
+    // the grid frame and how far it is scrolled, for the layout and keyboard tests
+    out property <length> grid-left: list.absolute-position.x;
+    out property <length> grid-right: list.absolute-position.x + list.width;
+    out property <length> grid-top: list.absolute-position.y;
+    out property <length> grid-bottom: list.absolute-position.y + list.height;
+    out property <length> scroll: -list.content-y;
+    out property <bool> grid-focused: grid-keys.has-focus;
+    out property <bool> search-focused: search.focused;
+    public pure function tile-at(i: int) -> Pt {
+        return { x: list.absolute-position.x + root.inset + mod(i, root.cols) * (root.tile-w + root.gap) + root.tile-w / 2, y: list.absolute-position.y + root.inset + floor(i / root.cols) * root.row-height + list.content-y + root.tile-h / 2 };
+    }
+
+    VerticalLayout {
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "Games";
+                font-size: Tokens.typography-h2-size;
+                font-weight: Tokens.typography-weight-semibold;
+                color: Tokens.color-foreground;
+                vertical-alignment: center;
+            }
+            search := Input {
+                horizontal-stretch: 1;
+                min-width: 120px;
+                placeholder: "Search games";
+                text <=> root.query;
+                edited(t) => { root.search-changed(t); }
+                accepted(t) => { grid-keys.focus(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            show-switch := Switch {
+                width: 130px;
+                label: "Show hidden";
+                checked <=> root.show-hidden;
+                toggled(on) => { root.show-hidden-changed(on); }
+            }
+            rescan := Button {
+                variant: ButtonVariant.ghost;
+                size: ButtonSize.icon;
+                icon: Icons.rotate-ccw;
+                accessible-role: button;
+                accessible-label: "Scan for games again";
+                clicked => { root.rescan(); }
+            }
+            if root.db-mode == 1: Button {
+                variant: ButtonVariant.ghost;
+                size: ButtonSize.sm;
+                text: "Update art";
+                enabled: !root.sync-running;
+                clicked => { root.db-update(); }
+            }
+            if root.db-mode == 2: HorizontalLayout {
+                spacing: 4px;
+                Text { text: "Online art: off"; vertical-alignment: center; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
+                Button { variant: ButtonVariant.ghost; size: ButtonSize.sm; text: "Change"; clicked => { root.db-change(); } }
+            }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.loading && root.status == "" ? "Looking for games…" : root.status;
+                overflow: elide;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                font-size: Tokens.typography-body-sm-size;
+                color: Tokens.color-muted-foreground;
+            }
+        }
+        // the hint sits under the header's right edge, in the flow (not over the page), so it can never cover the
+        // hero's buttons; one layout with the hero, so a hidden hint adds no spacing
+        VerticalLayout {
+        spacing: 0px;
+        Rectangle {
+            height: root.hint-visible ? hint.height + 8px : 0px;
+            hint := HintPopover {
+                visible: root.hint-visible;
+                max-w: parent.width - 4px;
+                x: parent.width - self.width - 2px;
+                y: 0px;
+                text: root.hint-text;
+                update => { root.hint-update(); }
+                dismiss => { root.hint-dismiss(); }
+            }
+        }
+        Rectangle {
+            property <bool> shown: root.total > 0 && root.hero.key != "";
+            height: self.shown ? hero-band.height : 0px;
+            hero-band := GameHero {
+                visible: parent.shown;
+                width: parent.width;
+                wide: root.wide;
+                game: root.hero;
+                art: root.hero-art;
+                play-enabled: !root.busy && !root.hero.live;
+                // Record only while the game runs; while it is recorded the same button stops it
+                record-enabled: root.hero.live;
+                play => { root.play(root.hero.key); }
+                record => { root.record(root.hero.key); }
+                hide-toggle => { root.hide(root.hero.key, !root.hero.hidden); }
+            }
+        }
+        }
+        Text {
+            visible: root.count > 0 && root.wide;
+            height: self.visible ? self.preferred-height : 0px;
+            text: "All games (" + root.count + ")";
+            font-size: Tokens.typography-body-size;
+            font-weight: Tokens.typography-weight-medium;
+            color: Tokens.color-foreground;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 60px;
+            list := ListView {
+                visible: root.count > 0;
+                width: parent.width;
+                height: parent.height;
+                changed content-y => { root.report(); }
+                changed visible-height => { root.report(); }
+                for row[r] in root.rows: Rectangle {
+                    height: root.row-height;
+                    HorizontalLayout {
+                        x: root.inset;
+                        y: root.inset;
+                        height: root.tile-h;
+                        spacing: root.gap;
+                        alignment: start;
+                        for t in row.tiles: PosterTile {
+                            width: root.tile-w;
+                            height: root.tile-h;
+                            tile: t;
+                            current: t.idx == root.current;
+                            ring: grid-keys.has-focus;
+                            clicked => { root.current = t.idx; root.focus-changed(t.idx); grid-keys.focus(); }
+                        }
+                    }
+                }
+            }
+            // Arrows, Home/End, PageUp/PageDown move the focus, Enter plays, `/` jumps to the search, Esc clears it.
+            // Zero-size, so it cannot swallow pointer presses; clicking a tile or Tab gives it focus.
+            grid-keys := FocusScope {
+                width: 0px;
+                height: 0px;
+                key-pressed(event) => {
+                    if (event.text == "/") { search.focus(); return accept; }
+                    if (event.text == Key.Escape) {
+                        if (root.query != "") { root.query = ""; root.search-changed(""); return accept; }
+                        return reject;
+                    }
+                    if (root.count <= 0) { return reject; }
+                    if (event.text == Key.RightArrow) { root.move(root.current + 1); return accept; }
+                    if (event.text == Key.LeftArrow) { root.move(root.current - 1); return accept; }
+                    if (event.text == Key.DownArrow) { root.move(root.current + root.cols); return accept; }
+                    if (event.text == Key.UpArrow) { root.move(root.current - root.cols); return accept; }
+                    if (event.text == Key.Home) { root.move(0); return accept; }
+                    if (event.text == Key.End) { root.move(root.count - 1); return accept; }
+                    if (event.text == Key.PageDown) { root.move(root.current + root.cols * max(1, floor(list.visible-height / root.row-height) - 1)); return accept; }
+                    if (event.text == Key.PageUp) { root.move(root.current - root.cols * max(1, floor(list.visible-height / root.row-height) - 1)); return accept; }
+                    if (event.text == Key.Return) {
+                        if (!root.busy && root.focused-tile().key != "") { root.play(root.focused-tile().key); }
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            VerticalLayout {
+                visible: root.total == 0;
+                alignment: center;
+                spacing: 12px;
+                Text {
+                    text: root.loading ? "Looking for games…" : "No Steam or Epic games found on this PC.";
+                    horizontal-alignment: center;
+                    font-size: Tokens.typography-body-size;
+                    color: Tokens.color-muted-foreground;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    scan-again := Button {
+                        variant: ButtonVariant.outline;
+                        text: "Scan again";
+                        enabled: !root.loading;
+                        clicked => { root.rescan(); }
+                    }
+                }
+            }
+            if root.total > 0 && root.count == 0: Text {
+                text: "No games match.";
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                font-size: Tokens.typography-body-size;
+                color: Tokens.color-muted-foreground;
+            }
+        }
+    }
+
+}

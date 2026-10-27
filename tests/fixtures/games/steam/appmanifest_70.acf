@@ -1,0 +1,12 @@
+// 1030 = fully installed (4) with an update pending (2 + 1024); 1026 would not be fully installed
+"AppState"
+{
+	"appid"		"70"
+	"name"		"Half-Life"
+	"StateFlags"		"1030"
+	"installdir"		"Half-Life"
+	"LastPlayed"		"0"
+	"SizeOnDisk"		"654091221"
+	"duplicate"		"first"
+	"duplicate"		"last"
+}

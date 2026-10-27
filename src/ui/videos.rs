@@ -7,11 +7,11 @@ use recorder::settings::ensure_output_dir;
 use recorder::videos::{self, SortBy, VideoEntry};
 use recorder::videos_state::{auto_select_wanted, diff_scan, guard_delete, keep_result, probe_key, remap_dialog, resolve_delete, resolve_edit, run_off_thread, DeleteError, ProbeKey, ProbeSlot, ScanDiff};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use windows::core::{w, PCWSTR};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -305,9 +305,8 @@ fn entry_at(i: i32) -> Option<VideoEntry> {
     VIDEOS.with(|v| usize::try_from(i).ok().and_then(|i| v.borrow().entries.get(i).cloned()))
 }
 
-/// Installs the model, wires the page callbacks, scans once, and starts the 2 s rescan timer
-/// (which must live as long as the UI runs).
-pub fn wire(ui: &App) -> Timer {
+/// Installs the model, wires the page callbacks and scans once. The 2 s rescan timer is `set_running`'s (only while shown).
+pub fn wire(ui: &App) {
     install_videos_model(ui);
     {
         let weak = ui.as_weak();
@@ -408,28 +407,39 @@ pub fn wire(ui: &App) -> Timer {
     }
 
     refresh_videos(ui, None);
+}
 
-    // While Home > Videos is visible: rescan at once when it opens, then every 2 s (cheap; the model only changes if entries do).
-    let videos_timer = Timer::default();
-    {
+thread_local! {
+    /// The Videos rescan timer: runs only while Home > Videos is shown in a window that is not minimised.
+    static TICK: Timer = Timer::default();
+}
+
+/// Starts (one rescan at once, then every 2 s; cheap, the model only changes if entries do) or stops the rescan timer.
+/// Already running: nothing happens, so a repeated notification does not rescan again.
+pub fn set_running(ui: &App, on: bool) {
+    if !on {
+        TICK.with(Timer::stop);
+    } else if !timer_running() {
         let weak = ui.as_weak();
-        let last_scan = Cell::new(None::<Instant>);
-        videos_timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
-            let Some(ui) = weak.upgrade() else { return };
-            if ui.get_page() != 0 || ui.get_home_tab() != 1 {
-                last_scan.set(None);
-            } else if last_scan.get().is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
-                last_scan.set(Some(Instant::now()));
-                refresh_videos(&ui, None);
-            }
+        TICK.with(|t| {
+            t.start(TimerMode::Repeated, Duration::from_secs(2), move || {
+                if let Some(ui) = weak.upgrade() {
+                    refresh_videos(&ui, None);
+                }
+            })
         });
+        refresh_videos(ui, None);
     }
-    videos_timer
+}
+
+pub fn timer_running() -> bool {
+    TICK.with(Timer::running)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     #[test]
     fn edit_refusals_are_named() {
@@ -447,5 +457,80 @@ mod tests {
         slept.set(None);
         assert_eq!(linger_after(Err(31), |d| slept.set(Some(d))), Err(31));
         assert_eq!(slept.get(), None, "an error must not delay the worker");
+    }
+
+    use super::super::test_support::{install_platform, pump, pump_lock};
+    use super::super::visible;
+
+    fn generation() -> u64 {
+        VIDEOS.with(|v| v.borrow().generation)
+    }
+
+    /// Runs the `changed` handlers a property write queued (what the event loop does before a frame).
+    fn changes() {
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// An app on a temp output folder (the real Videos folder is never listed), page and tab as given.
+    fn videos_app(name: &str) -> (App, std::sync::MutexGuard<'static, ()>) {
+        let g = pump_lock();
+        install_platform();
+        let dir = std::env::temp_dir().join(format!("recorder-test-{}-uvideos-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ui = App::new().unwrap();
+        ui.set_out_dir(dir.to_string_lossy().as_ref().into());
+        ui.show().unwrap();
+        visible::wire(&ui);
+        changes();
+        (ui, g)
+    }
+
+    #[test]
+    fn videos_timer_runs_only_while_videos_tab_visible() {
+        let (ui, _g) = videos_app("tab");
+        assert!(!timer_running(), "Home > Get Started");
+        ui.set_home_tab(1);
+        changes();
+        assert!(timer_running(), "Home > Videos");
+        ui.set_home_tab(0);
+        changes();
+        assert!(!timer_running(), "another tab");
+        ui.set_home_tab(1);
+        changes();
+        ui.set_page(8);
+        changes();
+        assert!(!timer_running(), "another page");
+        ui.set_page(0);
+        changes();
+        assert!(timer_running());
+        visible::set_minimized(&ui, true);
+        assert!(!timer_running(), "minimised");
+        visible::set_minimized(&ui, false);
+        assert!(timer_running(), "restored");
+        ui.set_page(1);
+        changes();
+        assert!(!timer_running());
+        pump();
+    }
+
+    #[test]
+    fn videos_rescans_once_when_shown() {
+        let (ui, _g) = videos_app("once");
+        let g0 = generation();
+        ui.set_home_tab(1);
+        changes();
+        assert_eq!(generation(), g0 + 1, "showing the tab scans at once");
+        // the same state announced again (a Home tab click, a restored window) does not scan again
+        visible::on_change(&ui);
+        visible::set_minimized(&ui, false);
+        assert_eq!(generation(), g0 + 1);
+        ui.set_home_tab(0);
+        changes();
+        ui.set_home_tab(1);
+        changes();
+        assert_eq!(generation(), g0 + 2, "shown again: one more scan");
+        ui.set_home_tab(0);
+        changes();
+        pump();
     }
 }
