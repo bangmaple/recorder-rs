@@ -1160,3 +1160,15 @@ fn games_without_exe_names_cost_no_process_snapshot() {
     assert!(poll_timer_running());
     assert_eq!(fake.snapshots.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn a_rebuilt_grid_keeps_the_live_badge() {
+    let (p, _rig, fake, _clock) = run_page("rebuild");
+    p.open();
+    fake.set(&[(7, "a.exe")]);
+    tick(&p.ui);
+    p.settle();
+    assert_eq!(live_keys(&p), ["steam:1"]);
+    p.ui.invoke_games_show_hidden_changed(true);
+    assert_eq!(live_keys(&p), ["steam:1"], "new rows are built from the running set");
+}
