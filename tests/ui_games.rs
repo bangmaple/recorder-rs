@@ -342,6 +342,9 @@ fn enter_on_tile_emits_play_with_key() {
     f.shot();
     f.press(Key::Return);
     assert_eq!(f.play_log.borrow().len(), 1);
+    f.ui.set_busy(true);
+    f.click_at(f.ui.get_games_hero_play_at());
+    assert_eq!(f.play_log.borrow().len(), 1, "the hero's Play is off while busy too");
     f.ui.set_busy(false);
     f.shot();
     // the hero's Play plays the hero's game
@@ -492,4 +495,56 @@ fn slash_focuses_search_escape_clears_it_and_page_keys_jump_rows() {
     assert_eq!(f.ui.get_games_query().as_str(), "");
     f.press(Key::Escape);
     assert_eq!(searched.borrow().len(), 1, "with nothing to clear Esc is left alone");
+}
+
+#[test]
+fn the_current_tile_is_marked_and_a_resize_reports_the_viewport() {
+    let f = Fixture::sized(false, 1280, 720);
+    f.load(40);
+    let reports = Rc::new(RefCell::new(0));
+    let r = reports.clone();
+    f.ui.on_games_viewport(move |_, _| *r.borrow_mut() += 1);
+    f.ui.set_games_focus(0);
+    let with_mark = f.shot();
+    f.ui.set_games_focus(-1);
+    let without = f.shot();
+    let p = f.ui.invoke_games_tile_at(0);
+    // the outline sits on the tile's border: left edge column, a few pixels out
+    let (x, y) = (p.x as u32 - 60, p.y as u32);
+    assert!(differs(&with_mark, &without, x - 6, y - 20, x + 6, y + 20), "the current tile is outlined");
+    *reports.borrow_mut() = 0;
+    f.ui.set_games_focus(0);
+    // the page reports its rows when the grid's column count changes
+    f.win.set_size(slint::PhysicalSize::new(640, 720));
+    capture(f.ui.window(), &f.win, 640, 720);
+    assert!(*reports.borrow() > 0, "a change of the column count reports the viewport");
+}
+
+#[test]
+fn the_page_reports_visible_rows_when_it_scrolls_and_when_it_grows() {
+    let f = Fixture::sized(false, 1280, 720);
+    f.load(300);
+    let seen = Rc::new(RefCell::new(Vec::<(i32, i32)>::new()));
+    let l = seen.clone();
+    f.ui.on_games_viewport(move |a, b| l.borrow_mut().push((a, b)));
+    f.ui.invoke_games_focus_search();
+    f.shot();
+    for _ in 0..5 {
+        f.press(Key::Tab);
+    }
+    for _ in 0..10 {
+        f.press(Key::DownArrow);
+    }
+    for _ in 0..6 {
+        advance(100);
+        f.shot();
+    }
+    let (first, last) = *seen.borrow().last().expect("scrolling reports the rows");
+    assert!(first >= 5 && last >= 10 && last >= first, "rows {first}..{last} after scrolling to row 10");
+    // a taller window shows more rows: reported without any scroll
+    seen.borrow_mut().clear();
+    f.win.set_size(slint::PhysicalSize::new(1280, 1000));
+    capture(f.ui.window(), &f.win, 1280, 1000);
+    let (a, b) = *seen.borrow().last().expect("a taller grid reports");
+    assert!(b - a >= 2, "{a}..{b}");
 }
