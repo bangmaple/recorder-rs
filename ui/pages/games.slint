@@ -172,8 +172,9 @@ export component GamesPage inherits Rectangle {
                 wide: root.wide;
                 game: root.hero;
                 art: root.hero-art;
-                play-enabled: !root.busy;
-                record-enabled: false;
+                play-enabled: !root.busy && !root.hero.live;
+                // Record only while the game runs (Task 4 starts the capture)
+                record-enabled: root.hero.live;
                 play => { root.play(root.hero.key); }
                 record => { root.record(root.hero.key); }
                 hide-toggle => { root.hide(root.hero.key, !root.hero.hidden); }

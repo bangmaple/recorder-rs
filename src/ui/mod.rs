@@ -16,6 +16,7 @@ pub mod record;
 pub mod settings;
 mod transcript;
 pub mod videos;
+pub mod visible;
 
 use crate::App;
 use recorder::engine::CREATE_NO_WINDOW;

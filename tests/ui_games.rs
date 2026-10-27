@@ -548,3 +548,81 @@ fn the_page_reports_visible_rows_when_it_scrolls_and_when_it_grows() {
     let (a, b) = *seen.borrow().last().expect("a taller grid reports");
     assert!(b - a >= 2, "{a}..{b}");
 }
+
+/// Eight tiles, the hero is game `hero_i`; `live` marks tiles 2 and 3 and the hero.
+fn with_live(f: &Fixture, live: bool) {
+    let cols = f.ui.get_games_cols() as usize;
+    let tiles: Vec<GameTile> = (0..8)
+        .map(|i| {
+            let mut t = tile(i);
+            t.live = live && (i == 2 || i == 3);
+            t.recording = live && i == 3;
+            t
+        })
+        .collect();
+    let rows: Vec<GameRow> = tiles.chunks(cols).map(|c| GameRow { tiles: ModelRc::new(VecModel::from(c.to_vec())) }).collect();
+    f.ui.set_games_rows(ModelRc::new(VecModel::from(rows)));
+    f.ui.set_games_count(8);
+    f.ui.set_games_total(8);
+    let mut hero = tile(2);
+    hero.live = live;
+    f.ui.set_games_hero(hero);
+    f.ui.set_games_focus(2);
+}
+
+#[test]
+fn live_badge_renders_on_tile_and_hero() {
+    for (w, h) in [(1280u32, 720u32), (640, 480)] {
+        for light in [true, false] {
+            let scheme = if light { "light" } else { "dark" };
+            let f = Fixture::sized(light, w, h);
+            f.shot();
+            with_live(&f, false);
+            let idle = f.shot();
+            with_live(&f, true);
+            let live = save(&f, &format!("games-live-{scheme}-{w}x{h}"));
+            let (gt, gb, gl, gr) = (f.ui.get_games_grid_top() as u32, f.ui.get_games_grid_bottom() as u32, f.ui.get_games_grid_left() as u32, f.ui.get_games_grid_right() as u32);
+            assert!(differs(&live, &idle, gl, gt, gr, gb), "LIVE/REC badges not drawn on the tiles {w}x{h} {scheme}");
+            let hb = f.ui.get_games_hero_bottom() as u32;
+            assert!(differs(&live, &idle, gl, 0, gr, hb.min(gt)), "LIVE badge not drawn on the hero {w}x{h} {scheme}");
+            assert_eq!(f.ui.invoke_games_tile_label(2).as_str(), "Game 2, Steam, running");
+        }
+    }
+}
+
+#[test]
+fn play_disabled_when_live_and_record_only_then() {
+    let f = Fixture::sized(false, 1280, 720);
+    let rec_log = Rc::new(RefCell::new(Vec::new()));
+    let l = rec_log.clone();
+    f.ui.on_games_record(move |k| l.borrow_mut().push(k.to_string()));
+    f.shot();
+    with_live(&f, false);
+    f.shot();
+    f.click_at(f.ui.get_games_hero_play_at());
+    assert_eq!(*f.play_log.borrow(), ["steam:102"], "idle game: Play works");
+    f.play_log.borrow_mut().clear();
+    // Record is not offered (and not clickable) while the game is not running
+    f.click_at(f.ui.get_games_hero_record_at());
+    assert!(rec_log.borrow().is_empty());
+    with_live(&f, true);
+    f.shot();
+    f.click_at(f.ui.get_games_hero_play_at());
+    assert!(f.play_log.borrow().is_empty(), "running game: Play is disabled");
+    f.click_at(f.ui.get_games_hero_record_at());
+    assert_eq!(*rec_log.borrow(), ["steam:102"], "running game: Record is enabled");
+}
+
+#[test]
+fn no_active_animations_after_leaving_games_page() {
+    let f = Fixture::sized(false, 1280, 720);
+    f.load(12);
+    with_live(&f, true);
+    f.shot();
+    f.ui.set_page(0);
+    for _ in 0..3 {
+        advance(400);
+        f.shot();
+    }
+    assert!(!f.ui.window().has_active_animations(), "nothing keeps animating once the Games page is left");
+}

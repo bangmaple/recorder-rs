@@ -112,7 +112,10 @@ export component App inherits Window {
     callback games-focus-changed(int);
     // the Games page was opened (a notification, not a setting: nothing writes it back)
     callback games-page-shown();
-    changed page => { if (root.page == 8) { root.games-page-shown(); } }
+    // the visible page or Home tab changed: timers that only matter while a page is shown start or stop (a notification, not a setting)
+    callback page-shown(int, int);
+    changed page => { if (root.page == 8) { root.games-page-shown(); } root.page-shown(root.page, root.home-tab); }
+    changed home-tab => { root.page-shown(root.page, root.home-tab); }
 
     // Videos page: `selected-video` is -1 for none; `sort-index` 0 date, 1 name, 2 size.
     in property <[VideoRow]> videos;

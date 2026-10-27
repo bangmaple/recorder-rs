@@ -103,7 +103,7 @@ export component GameHero inherits Rectangle {
                 enabled: root.play-enabled;
                 clicked => { root.play(); }
             }
-            // hidden (no space) until recording a game exists (Task 3); the property and the callback stay
+            // hidden (no space) unless the game is running (the page passes `record-enabled`)
             record := Rectangle {
                 visible: root.record-enabled;
                 width: root.record-enabled ? record-button.width : 0px;

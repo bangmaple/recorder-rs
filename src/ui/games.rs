@@ -4,10 +4,11 @@
 //! or network touches the real machine there.
 use crate::{App, GameRow, GameTile};
 use recorder::games::art::{self, ByteLru, ConfinedSys};
+use recorder::games::run::{self, Detector, RunSources};
 use recorder::games::{self, launch, norm, steam, Game, GameKey, Library, Scan, Source};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -42,6 +43,12 @@ pub struct GamesDeps {
     /// Workers drop to background priority (always in the app; tests turn it off: an idle-priority thread can starve
     /// for seconds on a busy machine).
     pub background: bool,
+    /// The process snapshot behind the LIVE badge.
+    pub run: Arc<dyn RunSources + Send + Sync>,
+    /// Exe names of one game's install folder (run on the library worker after a scan).
+    pub exe_index: Arc<dyn Fn(&Game) -> Vec<String> + Send + Sync>,
+    /// Tests move time with it; the app uses `Instant::now`.
+    pub clock: Arc<dyn Fn() -> Instant + Send + Sync>,
 }
 
 impl GamesDeps {
@@ -55,6 +62,9 @@ impl GamesDeps {
             scan: Arc::new(|| games::scan(&games::sys::RealSys, games::dataset::baseline())),
             shell: Arc::new(real_shell),
             background: true,
+            run: Arc::new(run::WinRunSources),
+            exe_index: Arc::new(|g| run::exe_index(&games::sys::RealSys, &g.install_dir, games::dataset::baseline())),
+            clock: Arc::new(Instant::now),
         }
     }
 }
@@ -87,7 +97,8 @@ fn background_priority(on: bool) {
 
 enum Cmd {
     Load,
-    Rescan,
+    /// `force`: every game's exe list is read again (the Rescan button); otherwise a cached list is reused.
+    Rescan { force: bool },
     Hide { key: GameKey, hidden: bool, seq: u64 },
     Played { key: GameKey, at: i64 },
     Quit,
@@ -130,8 +141,8 @@ fn library_worker(rx: Receiver<Cmd>, deps: Arc<GamesDeps>, cancel: Arc<AtomicBoo
                 roots = roots_for(&deps, &steam_root);
                 land(snap(&lib, &roots, "", true, false, hide_seq));
             }
-            Cmd::Rescan if cancel.load(Ordering::SeqCst) => {}
-            Cmd::Rescan => {
+            Cmd::Rescan { .. } if cancel.load(Ordering::SeqCst) => {}
+            Cmd::Rescan { force } => {
                 // Steam may have been installed, moved or uninstalled since Load
                 steam_root = (deps.steam_root)();
                 roots = roots_for(&deps, &steam_root);
@@ -146,6 +157,20 @@ fn library_worker(rx: Receiver<Cmd>, deps: Arc<GamesDeps>, cancel: Arc<AtomicBoo
                         g.art_poster = p.or(g.art_poster.take());
                         g.art_hero = h.or(g.art_hero.take());
                     }
+                }
+                for g in scan.games.iter_mut() {
+                    if cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let cached = lib.games.iter().find(|o| o.key == g.key && o.install_dir == g.install_dir && !o.exe_names.is_empty());
+                    g.exe_names = match cached {
+                        Some(o) if !force => o.exe_names.clone(),
+                        _ => {
+                            let mut v = (deps.exe_index)(g);
+                            v.truncate(64);
+                            v
+                        }
+                    };
                 }
                 if !cancel.load(Ordering::SeqCst) {
                     lib = games::merge_scan(scan, &lib);
@@ -299,6 +324,14 @@ struct State {
     started: bool,
     hide_sent: u64,
     pub last_launch: Option<Instant>,
+    /// Games that run right now (`pids`), from the last poll; empty while nothing polls.
+    running: BTreeMap<GameKey, Vec<u32>>,
+    /// The run poll: started and stopped by `apply_poll` only.
+    poll: Timer,
+    poll_busy: Arc<AtomicBool>,
+    detector: Arc<Mutex<Detector>>,
+    /// The games that have exe names, the only ones a poll can match.
+    poll_games: Arc<Vec<Game>>,
     /// Picture jobs queued so far (tests pin that each picture is decoded once).
     jobs_sent: u64,
     debounce: Timer,
@@ -344,10 +377,14 @@ impl GamesHandle {
         let st = self.st.borrow();
         st.lib_pending.load(Ordering::SeqCst) == 0 && st.job_pending.load(Ordering::SeqCst) == 0
     }
-    /// When the user last pressed Play (Task 3's run-detection poll window starts here).
+    /// When the user last pressed Play (the run-detection poll window starts here).
     #[allow(dead_code)]
     pub fn last_launch(&self) -> Option<Instant> {
         self.st.borrow().last_launch
+    }
+    #[allow(dead_code)]
+    pub fn running(&self) -> BTreeMap<GameKey, Vec<u32>> {
+        self.st.borrow().running.clone()
     }
 }
 
@@ -391,6 +428,11 @@ pub fn wire_with(ui: &App, deps: GamesDeps) -> GamesHandle {
         started: false,
         hide_sent: 0,
         last_launch: None,
+        running: BTreeMap::new(),
+        poll: Timer::default(),
+        poll_busy: Arc::new(AtomicBool::new(false)),
+        detector: Arc::new(Mutex::new(Detector::new())),
+        poll_games: Arc::new(Vec::new()),
         jobs_sent: 0,
         debounce: Timer::default(),
         cols_timer: Timer::default(),
@@ -434,7 +476,7 @@ fn register(ui: &App) {
                     st.started = true;
                     ui.set_games_loading(true);
                     send_lib(st, Cmd::Load);
-                    send_lib(st, Cmd::Rescan);
+                    send_lib(st, Cmd::Rescan { force: false });
                 }
             });
         }
@@ -449,7 +491,7 @@ fn register(ui: &App) {
                 ui.set_games_loading(true);
                 ui.set_games_status("".into());
                 st.started = true;
-                send_lib(st, Cmd::Rescan);
+                send_lib(st, Cmd::Rescan { force: true });
             });
         }
     });
@@ -522,6 +564,7 @@ fn on_snapshot(ui: &App, snap: Snapshot) {
             st.hidden = snap.hidden;
         }
         st.roots = snap.roots;
+        st.poll_games = Arc::new(st.games.iter().filter(|g| !g.exe_names.is_empty()).cloned().collect());
         if snap.rescan {
             // files may have been replaced under the same path: everything is looked at again
             st.textures = ByteLru::new(art::TEXTURE_BUDGET);
@@ -539,6 +582,10 @@ fn on_snapshot(ui: &App, snap: Snapshot) {
         ui.set_games_status(snap.status.into());
         ui.set_games_total(st.games.len() as i32);
         rebuild(ui, st);
+        // the list just arrived or changed: look at the processes now, not at the next tick
+        if st.poll.running() {
+            spawn_poll(ui, st);
+        }
     });
 }
 
@@ -560,6 +607,7 @@ fn rebuild(ui: &App, st: &mut State) {
         for (c, flat) in chunk.into_iter().enumerate() {
             let g = refs[flat];
             let mut t = tile(flat, g, st.hidden.contains(&g.key));
+            t.live = st.running.contains_key(&g.key);
             if let Some(img) = st.textures.get(&(g.key.clone(), Kind::Poster)) {
                 t.poster = img.clone();
                 t.has_poster = true;
@@ -724,6 +772,7 @@ fn update_hero(ui: &App, st: &mut State) {
     };
     st.hero_key = Some(g.key.clone());
     let mut t = tile(i, &g, st.hidden.contains(&g.key));
+    t.live = st.running.contains_key(&g.key);
     if let Some(img) = st.textures.get(&(g.key.clone(), Kind::Poster)) {
         t.poster = img.clone();
         t.has_poster = true;
@@ -746,15 +795,18 @@ fn update_hero(ui: &App, st: &mut State) {
 }
 
 fn play(ui: &App, st: &mut State, key: &str) {
-    if ui.get_busy() || st.last_launch.is_some_and(|t| t.elapsed() < LAUNCH_GAP) {
+    let now = (st.deps.clock)();
+    if ui.get_busy() || st.last_launch.is_some_and(|t| now.saturating_duration_since(t) < LAUNCH_GAP) {
         return;
     }
-    let game = GameKey::parse(key).and_then(|k| st.games.iter().find(|g| g.key == k).cloned());
+    let game = GameKey::parse(key).filter(|k| !st.running.contains_key(k)).and_then(|k| st.games.iter().find(|g| g.key == k).cloned());
     let Some(g) = game.filter(|g| g.launch_uri().is_some()) else {
         ui.set_games_status(NO_LAUNCH.into());
         return;
     };
-    st.last_launch = Some(Instant::now());
+    st.last_launch = Some(now);
+    // the launch window keeps the poll alive even if the user leaves the page
+    apply_poll(ui, st);
     send_lib(st, Cmd::Played { key: g.key.clone(), at: unix_now() });
     let (shell, weak) = (st.deps.shell.clone(), ui.as_weak());
     st.job_pending.fetch_add(1, Ordering::SeqCst);
@@ -783,6 +835,99 @@ fn hide_game(ui: &App, st: &mut State, key: &str, hide: bool) {
     let seq = st.hide_sent;
     send_lib(st, Cmd::Hide { key: k, hidden: hide, seq });
     rebuild(ui, st);
+}
+
+// ---------------------------------------------------------------- run detection
+
+fn poll_wanted(ui: &App, st: &State) -> bool {
+    run::should_poll(ui.get_page() == PAGE, super::visible::is_minimized(), st.last_launch, (st.deps.clock)())
+}
+
+/// The page, the window or the launch window changed: start or stop the poll.
+pub fn reevaluate(ui: &App) {
+    with(ui, apply_poll);
+}
+
+fn apply_poll(ui: &App, st: &mut State) {
+    if !poll_wanted(ui, st) {
+        st.poll.stop();
+        // nobody is watching: a stale LIVE badge must not greet the user when the page opens again
+        if !st.running.is_empty() {
+            st.running.clear();
+            apply_live(ui, st);
+        }
+    } else if !st.poll.running() {
+        let w = ui.as_weak();
+        st.poll.start(TimerMode::Repeated, run::POLL, move || {
+            if let Some(ui) = w.upgrade() {
+                tick(&ui);
+            }
+        });
+        spawn_poll(ui, st);
+    }
+}
+
+/// One timer tick: stops itself when nothing is wanted any more, else takes a snapshot off the UI thread.
+fn tick(ui: &App) {
+    with(ui, |ui, st| if poll_wanted(ui, st) { spawn_poll(ui, st) } else { apply_poll(ui, st) });
+}
+
+/// The process snapshot and the matching run on a worker; a poll still running skips this tick.
+fn spawn_poll(ui: &App, st: &mut State) {
+    if st.poll_games.is_empty() || st.poll_busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let (det, src, games, busy, pending, weak, bg) = (st.detector.clone(), st.deps.run.clone(), st.poll_games.clone(), st.poll_busy.clone(), st.job_pending.clone(), ui.as_weak(), st.deps.background);
+    pending.fetch_add(1, Ordering::SeqCst);
+    let (busy2, pending2) = (busy.clone(), pending.clone());
+    let started = std::thread::Builder::new().name("game-run".into()).spawn(move || {
+        background_priority(bg);
+        let found = det.lock().map(|mut d| d.poll(&games, &*src));
+        busy.store(false, Ordering::SeqCst);
+        if let Ok(found) = found {
+            let _ = weak.upgrade_in_event_loop(move |ui| on_running(&ui, found));
+        }
+        pending.fetch_sub(1, Ordering::SeqCst);
+    });
+    if started.is_err() {
+        busy2.store(false, Ordering::SeqCst);
+        pending2.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn on_running(ui: &App, found: BTreeMap<GameKey, Vec<u32>>) {
+    with(ui, |ui, st| {
+        // a result that lands after the poll stopped is stale
+        if st.poll.running() && st.running != found {
+            st.running = found;
+            apply_live(ui, st);
+        }
+    });
+}
+
+/// Sets `live` on the tiles whose state differs from `st.running` (no rebuild: scroll and pictures stay).
+fn apply_live(ui: &App, st: &mut State) {
+    for (key, &(r, c)) in &st.pos {
+        let live = st.running.contains_key(key);
+        if let Some(mut t) = st.row_models.get(r).and_then(|m| m.row_data(c)).filter(|t| t.live != live) {
+            t.live = live;
+            st.row_models[r].set_row_data(c, t);
+        }
+    }
+    update_hero(ui, st);
+}
+
+/// Games that run now: key, title and process ids (what the agent status and a recording need).
+#[allow(dead_code)]
+pub fn running_games() -> Vec<(GameKey, String, Vec<u32>)> {
+    let Some(st) = state() else { return Vec::new() };
+    let s = st.borrow();
+    s.running.iter().filter_map(|(k, p)| s.games.iter().find(|g| &g.key == k).map(|g| (k.clone(), g.title.clone(), p.clone()))).collect()
+}
+
+#[cfg(test)]
+pub fn poll_timer_running() -> bool {
+    state().is_some_and(|s| s.borrow().poll.running())
 }
 
 #[cfg(test)]

@@ -28,6 +28,19 @@ fn scan_of(games: Vec<Game>) -> Scan {
     Scan { games, steam_unread: false, steam_libs_unread: vec![], epic_unread: false }
 }
 
+struct NoProcs;
+impl RunSources for NoProcs {
+    fn processes(&self) -> Vec<run::ProcInfo> {
+        Vec::new()
+    }
+    fn image_path(&self, _: u32) -> Option<String> {
+        None
+    }
+    fn windows(&self) -> Vec<run::GameWin> {
+        Vec::new()
+    }
+}
+
 struct Rig {
     dir: PathBuf,
     shell_calls: Arc<Mutex<Vec<String>>>,
@@ -52,6 +65,9 @@ fn deps(rig_name: &str, games: Vec<Game>) -> (GamesDeps, Rig) {
             Ok(())
         }),
         background: false,
+        run: Arc::new(NoProcs),
+        exe_index: Arc::new(|g| g.exe_names.clone()),
+        clock: Arc::new(Instant::now),
     };
     (d, rig)
 }
@@ -302,7 +318,7 @@ fn writer_races_keep_the_newest_and_leave_no_temp_files() {
     // many Hide commands from two threads through the one worker: the file always parses and ends as the last one
     let (tx, rx) = channel();
     let dir = tmp("race");
-    let d = Arc::new(GamesDeps { library_path: dir.join("library.json"), art_dir: dir.join("art"), steam_root: Arc::new(|| None), scan: Arc::new(|| scan_of(vec![game(1, "A"), game(2, "B")])), shell: Arc::new(|_| Ok(())), background: false });
+    let d = Arc::new(GamesDeps { library_path: dir.join("library.json"), art_dir: dir.join("art"), steam_root: Arc::new(|| None), scan: Arc::new(|| scan_of(vec![game(1, "A"), game(2, "B")])), shell: Arc::new(|_| Ok(())), background: false, run: Arc::new(NoProcs), exe_index: Arc::new(|g| g.exe_names.clone()), clock: Arc::new(Instant::now) });
     let (cancel, pending) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(100_000)));
     let last = Arc::new(Mutex::new(None));
     let l2 = last.clone();
@@ -311,7 +327,7 @@ fn writer_races_keep_the_newest_and_leave_no_temp_files() {
         std::thread::spawn(move || library_worker(rx, d, c, p, move |s| *l2.lock().unwrap() = Some((s.hidden, s.hide_seq))))
     };
     tx.send(Cmd::Load).unwrap();
-    tx.send(Cmd::Rescan).unwrap();
+    tx.send(Cmd::Rescan { force: false }).unwrap();
     let (k1, k2) = (GameKey::parse("steam:1").unwrap(), GameKey::parse("steam:2").unwrap());
     let senders: Vec<_> = [(k1.clone(), 0u64), (k2.clone(), 1000)]
         .into_iter()
@@ -734,10 +750,10 @@ fn a_cancelled_worker_does_not_even_scan() {
     let dir = tmp("cancel-first");
     let scans = Arc::new(AtomicUsize::new(0));
     let s2 = scans.clone();
-    let d = Arc::new(GamesDeps { library_path: dir.join("library.json"), art_dir: dir.join("art"), steam_root: Arc::new(|| None), scan: Arc::new(move || { s2.fetch_add(1, Ordering::SeqCst); scan_of(vec![game(1, "A")]) }), shell: Arc::new(|_| Ok(())), background: false });
+    let d = Arc::new(GamesDeps { library_path: dir.join("library.json"), art_dir: dir.join("art"), steam_root: Arc::new(|| None), scan: Arc::new(move || { s2.fetch_add(1, Ordering::SeqCst); scan_of(vec![game(1, "A")]) }), shell: Arc::new(|_| Ok(())), background: false, run: Arc::new(NoProcs), exe_index: Arc::new(|g| g.exe_names.clone()), clock: Arc::new(Instant::now) });
     let landed = Arc::new(AtomicUsize::new(0));
     let l2 = landed.clone();
-    tx.send(Cmd::Rescan).unwrap();
+    tx.send(Cmd::Rescan { force: false }).unwrap();
     tx.send(Cmd::Quit).unwrap();
     library_worker(rx, d, Arc::new(AtomicBool::new(true)), Arc::new(AtomicUsize::new(10)), move |_| { l2.fetch_add(1, Ordering::SeqCst); });
     assert_eq!(scans.load(Ordering::SeqCst), 0, "a cancelled rescan never reads the machine");
@@ -751,7 +767,7 @@ fn the_library_worker_really_runs_at_background_priority() {
     use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
     let (tx, rx) = channel();
     let dir = tmp("bgprio");
-    let d = Arc::new(GamesDeps { library_path: dir.join("library.json"), art_dir: dir.join("art"), steam_root: Arc::new(|| None), scan: Arc::new(|| scan_of(vec![])), shell: Arc::new(|_| Ok(())), background: true });
+    let d = Arc::new(GamesDeps { library_path: dir.join("library.json"), art_dir: dir.join("art"), steam_root: Arc::new(|| None), scan: Arc::new(|| scan_of(vec![])), shell: Arc::new(|_| Ok(())), background: true, run: Arc::new(NoProcs), exe_index: Arc::new(|g| g.exe_names.clone()), clock: Arc::new(Instant::now) });
     let seen = Arc::new(Mutex::new(None));
     let s2 = seen.clone();
     tx.send(Cmd::Load).unwrap();
@@ -945,4 +961,173 @@ fn the_icon_job_is_confined_to_the_install_folder_and_needs_a_bare_exe_name() {
     assert!(p.rows()[0][0].icon.size().width == 0);
     let _ = std::fs::remove_dir_all(&rig.dir);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------- run detection
+
+#[derive(Default)]
+struct FakeRun {
+    procs: Mutex<Vec<(u32, String)>>,
+    snapshots: AtomicUsize,
+}
+
+impl FakeRun {
+    fn set(&self, p: &[(u32, &str)]) {
+        *self.procs.lock().unwrap() = p.iter().map(|(i, e)| (*i, e.to_string())).collect();
+    }
+}
+
+impl RunSources for FakeRun {
+    fn processes(&self) -> Vec<run::ProcInfo> {
+        self.snapshots.fetch_add(1, Ordering::SeqCst);
+        self.procs.lock().unwrap().iter().map(|(pid, exe)| run::ProcInfo { pid: *pid, exe: exe.clone() }).collect()
+    }
+    fn image_path(&self, _: u32) -> Option<String> {
+        None
+    }
+    fn windows(&self) -> Vec<run::GameWin> {
+        Vec::new()
+    }
+}
+
+/// A page whose process list and clock the test controls.
+fn run_page(name: &str) -> (Page, Rig, Arc<FakeRun>, Arc<Mutex<Instant>>) {
+    let mut g = game(1, "A");
+    g.exe_names = vec!["a.exe".into()];
+    let (mut d, rig) = deps(name, vec![g, game(2, "B")]);
+    let (fake, clock) = (Arc::new(FakeRun::default()), Arc::new(Mutex::new(Instant::now() + Duration::from_secs(3600))));
+    d.run = fake.clone();
+    let c = clock.clone();
+    d.clock = Arc::new(move || *c.lock().unwrap());
+    let p = page(d);
+    super::super::visible::wire(&p.ui);
+    // the first pass records the initial values; only later writes count as changes
+    changes();
+    (p, rig, fake, clock)
+}
+
+/// Runs the `changed` handlers a property write queued (what the event loop does before a frame).
+fn changes() {
+    slint::platform::update_timers_and_animations();
+}
+
+fn live_keys(p: &Page) -> Vec<String> {
+    p.rows().concat().iter().filter(|t| t.live).map(|t| t.key.to_string()).collect()
+}
+
+#[test]
+fn timers_stop_when_page_hidden_or_minimised() {
+    let (p, _rig, _fake, clock) = run_page("hidden");
+    let visible = super::super::visible::set_minimized;
+    p.open();
+    changes();
+    p.ui.set_page(0);
+    changes();
+    assert!(!poll_timer_running(), "page left");
+    p.ui.set_page(PAGE);
+    changes();
+    assert!(poll_timer_running(), "page shown");
+    visible(&p.ui, true);
+    assert!(!poll_timer_running(), "minimised");
+    visible(&p.ui, false);
+    assert!(poll_timer_running(), "restored");
+    // a game launched a minute ago keeps the poll alive on any page, minimised or not
+    p.ui.set_page(0);
+    changes();
+    assert!(!poll_timer_running());
+    p.h.st.borrow_mut().last_launch = Some(*clock.lock().unwrap() - Duration::from_secs(60));
+    reevaluate(&p.ui);
+    assert!(poll_timer_running(), "launched 1 min ago");
+    visible(&p.ui, true);
+    assert!(poll_timer_running(), "still within the launch window while minimised");
+    visible(&p.ui, false);
+}
+
+#[test]
+fn no_poll_without_games_page_or_recent_launch() {
+    let (p, _rig, fake, clock) = run_page("window");
+    p.open();
+    p.ui.set_page(0);
+    changes();
+    p.h.st.borrow_mut().last_launch = Some(*clock.lock().unwrap());
+    reevaluate(&p.ui);
+    assert!(poll_timer_running());
+    p.settle();
+    *clock.lock().unwrap() += Duration::from_secs(11 * 60);
+    let before = fake.snapshots.load(Ordering::SeqCst);
+    tick(&p.ui);
+    p.settle();
+    assert!(!poll_timer_running(), "the launch window is over");
+    assert_eq!(fake.snapshots.load(Ordering::SeqCst), before, "an expired tick takes no snapshot");
+    assert!(p.h.running().is_empty());
+}
+
+#[test]
+fn live_flag_set_from_detector_and_play_disabled_while_running() {
+    let (p, rig, fake, _clock) = run_page("live");
+    p.open();
+    assert!(live_keys(&p).is_empty());
+    fake.set(&[(7, "A.exe"), (8, "other.exe")]);
+    tick(&p.ui);
+    p.settle();
+    assert_eq!(live_keys(&p), ["steam:1"]);
+    assert_eq!(p.h.running().get(&GameKey { source: Source::Steam, id: "1".into() }), Some(&vec![7]));
+    assert_eq!(running_games(), vec![(GameKey { source: Source::Steam, id: "1".into() }, "A".to_string(), vec![7])]);
+    assert!(p.ui.get_games_hero().live, "hero shows the focused game, which runs");
+    p.ui.invoke_games_play("steam:1".into());
+    p.settle();
+    assert!(rig.shell_calls.lock().unwrap().is_empty(), "Play is refused while the game runs");
+    // the game ends: the next tick clears the badge and Play works again
+    fake.set(&[]);
+    tick(&p.ui);
+    p.settle();
+    assert!(live_keys(&p).is_empty() && !p.ui.get_games_hero().live);
+    p.ui.invoke_games_play("steam:1".into());
+    p.settle();
+    assert_eq!(rig.shell_calls.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_hidden_page_drops_the_live_badge_and_a_busy_poll_skips_ticks() {
+    let (p, _rig, fake, _clock) = run_page("busy");
+    p.open();
+    fake.set(&[(7, "a.exe")]);
+    tick(&p.ui);
+    p.settle();
+    assert_eq!(live_keys(&p).len(), 1);
+    // a poll in flight: the next tick does not start another
+    p.h.st.borrow().poll_busy.store(true, Ordering::SeqCst);
+    let n = fake.snapshots.load(Ordering::SeqCst);
+    tick(&p.ui);
+    assert_eq!(fake.snapshots.load(Ordering::SeqCst), n);
+    p.h.st.borrow().poll_busy.store(false, Ordering::SeqCst);
+    p.ui.set_page(0);
+    changes();
+    assert!(!poll_timer_running(), "poll stopped");
+    assert!(p.h.running().is_empty(), "nothing is claimed");
+    assert!(live_keys(&p).is_empty(), "no badge");
+}
+
+#[test]
+fn exe_names_are_indexed_on_the_worker_saved_and_reused_until_a_forced_rescan() {
+    let (mut d, rig) = deps("exeidx", vec![game(1, "A"), game(2, "B")]);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = calls.clone();
+    d.exe_index = Arc::new(move |g| {
+        c.fetch_add(1, Ordering::SeqCst);
+        vec![format!("g{}.exe", g.key.id)]
+    });
+    let p = page(d);
+    p.open();
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "one index per game, on the library worker");
+    let saved = Library::load(&rig.dir.join("library.json"));
+    assert_eq!(saved.games.iter().map(|g| g.exe_names.clone()).collect::<Vec<_>>(), [vec!["g1.exe"], vec!["g2.exe"]]);
+    // a Rescan that is not forced (the first open of a later session) keeps the cached lists
+    send_lib(&p.h.st.borrow(), Cmd::Rescan { force: false });
+    p.settle();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    // the Rescan button reads every folder again
+    p.ui.invoke_games_rescan();
+    p.settle();
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
 }
