@@ -6,6 +6,7 @@ mod dialogs;
 pub mod editor;
 mod errlog;
 pub mod export;
+pub mod games;
 pub mod indicator;
 pub mod mcp;
 pub mod meeting;

@@ -1,0 +1,715 @@
+use super::super::test_support::{install_platform, pump, pump_lock};
+use super::*;
+use recorder::games::EpicIds;
+
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("recorder-test-{}-ugames-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut e = png::Encoder::new(&mut out, w, h);
+    e.set_color(png::ColorType::Rgba);
+    e.set_depth(png::BitDepth::Eight);
+    let mut wr = e.write_header().unwrap();
+    wr.write_image_data(&vec![120u8; (w * h * 4) as usize]).unwrap();
+    drop(wr);
+    out
+}
+
+fn game(id: u32, title: &str) -> Game {
+    Game { key: GameKey { source: Source::Steam, id: id.to_string() }, title: title.into(), install_dir: PathBuf::from(format!(r"C:\Games\G{id}")), exe_names: vec![], last_played: 0, epic: None, art_poster: None, art_hero: None }
+}
+
+fn scan_of(games: Vec<Game>) -> Scan {
+    Scan { games, steam_unread: false, steam_libs_unread: vec![], epic_unread: false }
+}
+
+struct Rig {
+    dir: PathBuf,
+    shell_calls: Arc<Mutex<Vec<String>>>,
+    scans: Arc<AtomicUsize>,
+}
+
+/// Deps with a temp library, a fixed scan result and a recording shell; nothing real is touched.
+fn deps(rig_name: &str, games: Vec<Game>) -> (GamesDeps, Rig) {
+    let dir = tmp(rig_name);
+    let rig = Rig { dir: dir.clone(), shell_calls: Arc::new(Mutex::new(Vec::new())), scans: Arc::new(AtomicUsize::new(0)) };
+    let (calls, scans) = (rig.shell_calls.clone(), rig.scans.clone());
+    let d = GamesDeps {
+        library_path: dir.join("library.json"),
+        art_dir: dir.join("art"),
+        steam_root: Arc::new(|| None),
+        scan: Arc::new(move || {
+            scans.fetch_add(1, Ordering::SeqCst);
+            scan_of(games.clone())
+        }),
+        shell: Arc::new(move |u| {
+            calls.lock().unwrap().push(u.to_string());
+            Ok(())
+        }),
+        background: false,
+    };
+    (d, rig)
+}
+
+struct Page {
+    ui: App,
+    h: GamesHandle,
+    _g: std::sync::MutexGuard<'static, ()>,
+}
+
+fn page(d: GamesDeps) -> Page {
+    let g = pump_lock();
+    install_platform();
+    let ui = App::new().unwrap();
+    ui.show().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1280, 720));
+    ui.set_page(PAGE);
+    let h = wire_with(&ui, d);
+    Page { ui, h, _g: g }
+}
+
+impl Page {
+    fn settle(&self) {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            pump();
+            if self.h.idle() {
+                pump();
+                if self.h.idle() {
+                    return;
+                }
+            }
+            assert!(Instant::now() < end, "workers did not finish: lib {} jobs {}", self.h.st.borrow().lib_pending.load(Ordering::SeqCst), self.h.st.borrow().job_pending.load(Ordering::SeqCst));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    fn open(&self) {
+        self.ui.invoke_games_page_shown();
+        self.settle();
+    }
+    fn rows(&self) -> Vec<Vec<GameTile>> {
+        self.ui.get_games_rows().iter().map(|r| r.tiles.iter().collect()).collect()
+    }
+    fn titles(&self) -> Vec<String> {
+        self.rows().concat().iter().map(|t| t.title.to_string()).collect()
+    }
+}
+
+#[test]
+fn workers_run_at_background_priority_in_the_app() {
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+    assert!(GamesDeps::real().background, "the app's workers drop to background priority");
+    let prio = |on: bool| {
+        std::thread::spawn(move || {
+            background_priority(on);
+            unsafe { GetThreadPriority(GetCurrentThread()) }
+        })
+        .join()
+        .unwrap()
+    };
+    assert!(prio(true) < prio(false), "background mode lowers the thread priority");
+}
+
+#[test]
+fn filter_matches_norm_contains_and_hides_hidden() {
+    let games = vec![game(620, "Portal 2™"), game(70, "Half-Life"), game(400, "Portal")];
+    let hidden: BTreeSet<GameKey> = [games[2].key.clone()].into();
+    assert_eq!(filter(&games, &hidden, "portal", false), [0]);
+    assert_eq!(filter(&games, &hidden, "portal", true), [0, 2]);
+    assert_eq!(filter(&games, &hidden, "", false), [0, 1]);
+    assert_eq!(filter(&games, &hidden, "half life", false), [1], "punctuation is not part of the match");
+    assert_eq!(filter(&games, &hidden, "  PORTAL  ", false), [0]);
+    assert!(filter(&games, &hidden, "zzz", true).is_empty());
+}
+
+#[test]
+fn rows_for_chunks_by_cols() {
+    let g: Vec<Game> = (1..=7).map(|i| game(i, "x")).collect();
+    let r: Vec<&Game> = g.iter().collect();
+    assert_eq!(rows_for(&r, 3), [vec![0, 1, 2], vec![3, 4, 5], vec![6]]);
+    assert_eq!(rows_for(&r, 7), [(0..7).collect::<Vec<_>>()]);
+    assert_eq!(rows_for(&r, 0).len(), 7, "zero columns never divides by zero");
+    assert!(rows_for(&[], 4).is_empty());
+}
+
+#[test]
+fn wanted_rows_are_near_the_viewport_only() {
+    let (req, keep) = wanted_rows(10, 14, 600);
+    assert_eq!((*req.start(), *req.end()), (9, 15));
+    assert_eq!((*keep.start(), *keep.end()), (7, 17));
+    let (req, keep) = wanted_rows(0, 3, 600);
+    assert_eq!((*req.start(), *req.end()), (0, 4));
+    assert_eq!((*keep.start(), *keep.end()), (0, 6));
+    let (req, _) = wanted_rows(598, 620, 600);
+    assert_eq!(*req.end(), 599, "clamped to the last row");
+}
+
+#[test]
+fn opening_the_page_scans_once_and_lists_games_from_the_worker() {
+    let (d, rig) = deps("open", vec![game(620, "Portal 2"), game(70, "Half-Life")]);
+    let p = page(d);
+    p.open();
+    assert_eq!(rig.scans.load(Ordering::SeqCst), 1);
+    assert_eq!(p.ui.get_games_total(), 2);
+    assert_eq!(p.ui.get_games_count(), 2);
+    assert!(!p.ui.get_games_loading());
+    assert_eq!(p.titles(), ["Half-Life", "Portal 2"], "sorted by title");
+    assert_eq!(p.ui.get_games_hero().title.as_str(), "Half-Life", "the first game is the hero");
+    // coming back to the page does not scan again
+    p.ui.invoke_games_page_shown();
+    p.settle();
+    assert_eq!(rig.scans.load(Ordering::SeqCst), 1);
+    // the cache is on disk
+    assert_eq!(Library::load(&rig.dir.join("library.json")).games.len(), 2);
+    drop(p);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn play_launches_through_injected_shell_and_records_launch_time() {
+    let (d, rig) = deps("play", vec![game(620, "Portal 2")]);
+    let p = page(d);
+    p.open();
+    assert!(p.h.last_launch().is_none());
+    p.ui.invoke_games_play("steam:620".into());
+    p.settle();
+    assert_eq!(*rig.shell_calls.lock().unwrap(), ["steam://rungameid/620"]);
+    assert!(p.h.last_launch().is_some());
+    assert!(Library::load(&rig.dir.join("library.json")).games[0].last_played > 0, "launch time is saved");
+    // busy (a recording is starting): nothing is launched
+    p.ui.set_busy(true);
+    p.ui.invoke_games_play("steam:620".into());
+    p.settle();
+    assert_eq!(rig.shell_calls.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn play_refuses_tampered_launch_ids_and_unknown_keys() {
+    let mut bad_steam = game(1, "Bad Steam");
+    bad_steam.key.id = "620 & calc".into();
+    let mut bad_epic = game(2, "Bad Epic");
+    bad_epic.key = GameKey { source: Source::Epic, id: "x&cmd".into() };
+    bad_epic.epic = Some(EpicIds { namespace: "ns".into(), catalog_item_id: "cat".into(), app_name: "x&cmd".into() });
+    let mut no_ids = game(3, "No Ids");
+    no_ids.key = GameKey { source: Source::Epic, id: "Ginger".into() };
+    let (d, rig) = deps("tamper", vec![bad_steam, bad_epic, no_ids, game(620, "Portal 2")]);
+    let p = page(d);
+    p.open();
+    for k in ["steam:620 & calc", "epic:x&cmd", "epic:Ginger", "steam:999", "file:///C:/Windows/System32/calc.exe", r"C:\Windows\System32\calc.exe", "", "steam:", "epic:../x", "steam:0620"] {
+        p.ui.invoke_games_play(k.into());
+        p.settle();
+    }
+    assert!(rig.shell_calls.lock().unwrap().is_empty(), "{:?}", rig.shell_calls.lock().unwrap());
+    assert!(p.h.last_launch().is_none(), "a refused Play does not start the run-detection window");
+    assert_eq!(p.ui.get_games_status().as_str(), NO_LAUNCH);
+    p.ui.invoke_games_play("steam:620".into());
+    p.settle();
+    assert_eq!(*rig.shell_calls.lock().unwrap(), ["steam://rungameid/620"]);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn a_failing_launcher_shows_a_fixed_text() {
+    let (mut d, rig) = deps("launchfail", vec![game(620, "Portal 2")]);
+    d.shell = Arc::new(|u| Err(format!("boom {u} C:\\Users\\secret\\file")));
+    let p = page(d);
+    p.open();
+    p.ui.invoke_games_play("steam:620".into());
+    p.settle();
+    assert_eq!(p.ui.get_games_status().as_str(), LAUNCHER_FAILED);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn hide_persists_to_library_file() {
+    let (d, rig) = deps("hide", vec![game(620, "Portal 2"), game(70, "Half-Life")]);
+    let p = page(d);
+    p.open();
+    p.ui.invoke_games_hide("steam:620".into(), true);
+    p.settle();
+    assert_eq!(p.ui.get_games_count(), 1, "hidden games leave the grid");
+    assert_eq!(p.ui.get_games_total(), 2);
+    let lib = Library::load(&rig.dir.join("library.json"));
+    assert!(lib.hidden.contains(&GameKey::parse("steam:620").unwrap()));
+    // show hidden brings it back, marked
+    p.ui.set_games_show_hidden(true);
+    p.ui.invoke_games_show_hidden_changed(true);
+    p.settle();
+    assert_eq!(p.ui.get_games_count(), 2);
+    assert!(p.rows().concat().iter().any(|t| t.key.as_str() == "steam:620" && t.hidden));
+    // unhide
+    p.ui.invoke_games_hide("steam:620".into(), false);
+    p.settle();
+    assert!(Library::load(&rig.dir.join("library.json")).hidden.is_empty());
+    // a key that is not a listed game is ignored
+    p.ui.invoke_games_hide("steam:5".into(), true);
+    p.settle();
+    assert!(Library::load(&rig.dir.join("library.json")).hidden.is_empty());
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn hide_during_a_scan_applies_to_the_scanned_state_and_unhide_survives_a_rescan() {
+    let (mut d, rig) = deps("hidescan", vec![]);
+    let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let r2 = release.clone();
+    let first = Arc::new(AtomicBool::new(true));
+    d.scan = Arc::new(move || {
+        // the second scan (the one the Hide arrives in) waits until the test lets it go
+        if !first.swap(false, Ordering::SeqCst) {
+            let (m, c) = &*r2;
+            let mut go = m.lock().unwrap();
+            while !*go {
+                go = c.wait(go).unwrap();
+            }
+        }
+        scan_of(vec![game(620, "Portal 2"), game(70, "Half-Life")])
+    });
+    let p = page(d);
+    p.open();
+    p.ui.invoke_games_rescan();
+    std::thread::sleep(Duration::from_millis(50));
+    // the scan is in flight: the Hide queues behind it
+    p.ui.invoke_games_hide("steam:620".into(), true);
+    {
+        let (m, c) = &*release;
+        *m.lock().unwrap() = true;
+        c.notify_all();
+    }
+    p.settle();
+    let lib = Library::load(&rig.dir.join("library.json"));
+    assert_eq!(lib.games.len(), 2, "the scan's games were saved");
+    assert!(lib.hidden.contains(&GameKey::parse("steam:620").unwrap()), "the Hide was applied to the newest state");
+    assert_eq!(p.ui.get_games_count(), 1);
+    // unhide, rescan: it stays visible
+    p.ui.invoke_games_hide("steam:620".into(), false);
+    p.settle();
+    p.ui.invoke_games_rescan();
+    p.settle();
+    assert!(Library::load(&rig.dir.join("library.json")).hidden.is_empty());
+    assert_eq!(p.ui.get_games_count(), 2);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn writer_races_keep_the_newest_and_leave_no_temp_files() {
+    // many Hide commands from two threads through the one worker: the file always parses and ends as the last one
+    let (tx, rx) = channel();
+    let dir = tmp("race");
+    let d = Arc::new(GamesDeps { library_path: dir.join("library.json"), art_dir: dir.join("art"), steam_root: Arc::new(|| None), scan: Arc::new(|| scan_of(vec![game(1, "A"), game(2, "B")])), shell: Arc::new(|_| Ok(())), background: false });
+    let (cancel, pending) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(100_000)));
+    let last = Arc::new(Mutex::new(None));
+    let l2 = last.clone();
+    let worker = {
+        let (d, c, p) = (d.clone(), cancel.clone(), pending.clone());
+        std::thread::spawn(move || library_worker(rx, d, c, p, move |s| *l2.lock().unwrap() = Some((s.hidden, s.hide_seq))))
+    };
+    tx.send(Cmd::Load).unwrap();
+    tx.send(Cmd::Rescan).unwrap();
+    let (k1, k2) = (GameKey::parse("steam:1").unwrap(), GameKey::parse("steam:2").unwrap());
+    let senders: Vec<_> = [(k1.clone(), 0u64), (k2.clone(), 1000)]
+        .into_iter()
+        .map(|(k, base)| {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                for i in 0..40u64 {
+                    tx.send(Cmd::Hide { key: k.clone(), hidden: i % 2 == 0, seq: base + i }).unwrap();
+                }
+            })
+        })
+        .collect();
+    for s in senders {
+        s.join().unwrap();
+    }
+    // the very last command, sent after both threads finished, decides
+    tx.send(Cmd::Hide { key: k1.clone(), hidden: true, seq: 5000 }).unwrap();
+    tx.send(Cmd::Quit).unwrap();
+    worker.join().unwrap();
+    let (hidden, seq) = last.lock().unwrap().clone().unwrap();
+    assert_eq!(seq, 5000);
+    let lib = Library::load(&dir.join("library.json"));
+    assert_eq!(lib.hidden, hidden, "the file is exactly the last state the worker reported");
+    assert!(lib.hidden.contains(&k1));
+    assert_eq!(lib.games.len(), 2);
+    let left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(left, ["library.json"], "no temp or .bad files: {left:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_offline_library_drive_keeps_cached_games_and_art() {
+    let (d, rig) = deps("offline", vec![]);
+    let mut cached = game(620, "Portal 2");
+    cached.install_dir = PathBuf::from(r"Z:\Library\steamapps\common\Portal 2");
+    cached.art_poster = Some(rig.dir.join("art").join("steam-620-poster.png"));
+    let lib = Library { schema: 1, games: vec![cached.clone()], hidden: BTreeSet::new() };
+    lib.save(&d.library_path).unwrap();
+    let mut d = d;
+    // a scan that could not read Steam at all
+    d.scan = Arc::new(|| Scan { games: vec![], steam_unread: true, steam_libs_unread: vec![], epic_unread: false });
+    let p = page(d);
+    p.open();
+    assert_eq!(p.titles(), ["Portal 2"]);
+    let saved = Library::load(&rig.dir.join("library.json"));
+    assert_eq!(saved.games.len(), 1);
+    assert_eq!(saved.games[0].art_poster, cached.art_poster);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn a_failing_save_shows_a_fixed_text_without_paths() {
+    let (mut d, rig) = deps("savefail", vec![game(620, "Portal 2")]);
+    // the library path is a directory: every save fails
+    std::fs::create_dir_all(rig.dir.join("lib-is-a-dir")).unwrap();
+    d.library_path = rig.dir.join("lib-is-a-dir");
+    let p = page(d);
+    p.open();
+    assert_eq!(p.ui.get_games_status().as_str(), SAVE_FAILED);
+    assert!(!p.ui.get_games_status().contains('\\'));
+    assert_eq!(p.titles(), ["Portal 2"], "the list still shows");
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn dropping_the_page_cancels_a_running_scan_without_saving() {
+    let (mut d, rig) = deps("cancel", vec![]);
+    let started = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let (s2, r2) = (started.clone(), release.clone());
+    d.scan = Arc::new(move || {
+        s2.store(true, Ordering::SeqCst);
+        while !r2.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        scan_of(vec![game(620, "Portal 2")])
+    });
+    let p = page(d);
+    p.ui.invoke_games_page_shown();
+    while !started.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let Page { ui, h, _g } = p;
+    drop(h);
+    release.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!rig.dir.join("library.json").exists(), "a cancelled scan saves nothing");
+    pump();
+    assert_eq!(ui.get_games_total(), 0, "and lands nothing");
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+// ---------------- pictures
+
+fn art_rig(name: &str, n: u32, file_for: impl Fn(u32) -> Option<Vec<u8>>) -> (GamesDeps, Rig) {
+    let dir = tmp(name);
+    let art_dir = dir.join("art");
+    std::fs::create_dir_all(&art_dir).unwrap();
+    let mut gs = Vec::new();
+    for i in 1..=n {
+        let mut g = game(i, &format!("Game {i:03}"));
+        if let Some(b) = file_for(i) {
+            let p = art_dir.join(format!("steam-{i}-poster.png"));
+            std::fs::write(&p, b).unwrap();
+            g.art_poster = Some(p);
+        }
+        gs.push(g);
+    }
+    let (mut d, rig) = deps(&format!("{name}-rig"), gs);
+    d.art_dir = art_dir;
+    (d, rig)
+}
+
+#[test]
+fn posters_load_only_for_rows_near_the_viewport() {
+    let small = png(60, 90);
+    let (d, rig) = art_rig("near", 120, |_| Some(small.clone()));
+    let p = page(d);
+    p.open();
+    let cols = p.ui.get_games_cols() as usize;
+    assert!(cols >= 4, "{cols}");
+    let with_poster = |p: &Page| p.rows().iter().enumerate().flat_map(|(r, row)| row.iter().map(move |t| (r, t.has_poster))).filter(|x| x.1).map(|x| x.0).collect::<BTreeSet<_>>();
+    // the initial window is rows 0..=3 (+1)
+    let rows_now = with_poster(&p);
+    assert!(!rows_now.is_empty() && rows_now.iter().all(|&r| r <= 4), "{rows_now:?}");
+    // scroll far down: those rows load, the old ones are reset to the default picture
+    p.ui.invoke_games_viewport(10, 12);
+    p.settle();
+    let rows_now = with_poster(&p);
+    assert!(rows_now.iter().all(|&r| (7..=15).contains(&r)), "only rows near 10..12 hold pictures: {rows_now:?}");
+    assert!(rows_now.contains(&10) && rows_now.contains(&12));
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn viewport_reports_are_ignored_while_the_page_is_hidden() {
+    let small = png(60, 90);
+    let (d, rig) = art_rig("hidden", 60, |_| Some(small.clone()));
+    let p = page(d);
+    p.open();
+    p.ui.set_page(0);
+    let before = p.h.st.borrow().textures.len();
+    p.ui.invoke_games_viewport(5, 6);
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(p.h.idle(), "no decode request while the page is hidden");
+    assert_eq!(p.h.st.borrow().textures.len(), before);
+    assert!(p.h.st.borrow().loaded_rows.iter().all(|&r| r <= 4));
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn late_decode_for_old_generation_is_dropped() {
+    let small = png(60, 90);
+    let (d, rig) = art_rig("late", 6, |_| Some(small.clone()));
+    let p = page(d);
+    p.open();
+    let key = GameKey::parse("steam:1").unwrap();
+    let (gen, before) = {
+        let st = p.h.st.borrow();
+        (st.gen, st.textures.len())
+    };
+    // a result of the previous page generation arrives after a rebuild
+    on_decoded(&p.ui, gen - 1, key.clone(), Kind::Hero, Some((4, 4, vec![255; 64])));
+    assert_eq!(p.h.st.borrow().textures.len(), before, "dropped");
+    assert!(p.ui.get_games_hero_art().size().width == 0);
+    on_decoded(&p.ui, gen, key.clone(), Kind::Hero, Some((4, 4, vec![255; 64])));
+    assert_eq!(p.h.st.borrow().textures.len(), before + 1, "the current generation is kept");
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn texture_cache_stays_within_the_budget_while_scrolling_a_big_library() {
+    let small = png(30, 45);
+    let (d, rig) = art_rig("budget", 170, |_| Some(small.clone()));
+    let p = page(d);
+    p.open();
+    // the whole library scrolled past, a window at a time: the cache never grows past the budget
+    let rows = p.h.st.borrow().row_models.len() as i32;
+    for first in (0..rows).step_by(4) {
+        p.ui.invoke_games_viewport(first, first + 3);
+        p.settle();
+    }
+    let st = p.h.st.borrow();
+    assert!(st.textures.bytes() <= art::TEXTURE_BUDGET);
+    assert!(st.textures.len() <= 150);
+    drop(st);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn run_job_refuses_everything_that_is_not_a_plain_image_inside_the_art_folders() {
+    let dir = tmp("jobs");
+    let art_dir = dir.join("art");
+    std::fs::create_dir_all(&art_dir).unwrap();
+    let roots = vec![art_dir.clone()];
+    let job = |path: PathBuf| Job { gen: 0, key: GameKey::parse("steam:1").unwrap(), kind: Kind::Poster, path, roots: roots.clone() };
+    let good = art_dir.join("good.png");
+    std::fs::write(&good, png(60, 90)).unwrap();
+    assert!(run_job(&job(good.clone())).is_some());
+    // outside the roots, `..`, UNC, device and relative paths, another drive
+    let outside = dir.join("outside.png");
+    std::fs::write(&outside, png(60, 90)).unwrap();
+    for p in [outside.clone(), art_dir.join("..").join("outside.png"), PathBuf::from(r"\\127.0.0.1\share\a.png"), PathBuf::from(r"\\?\UNC\127.0.0.1\share\a.png"), PathBuf::from(r"\\.\C:\x.png"), PathBuf::from("good.png"), PathBuf::from(r"Q:\a.png")] {
+        assert!(run_job(&job(p.clone())).is_none(), "{p:?}");
+    }
+    // a symlink and a junction planted in the art folder
+    let linked = std::os::windows::fs::symlink_file(&outside, art_dir.join("link.png")).is_ok();
+    assert!(linked, "symlink creation needs developer mode or admin");
+    assert!(run_job(&job(art_dir.join("link.png"))).is_none());
+    std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+    std::fs::write(dir.join("elsewhere").join("x.png"), png(60, 90)).unwrap();
+    let j = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(art_dir.join("junc")).arg(dir.join("elsewhere")).output().unwrap();
+    assert!(j.status.success());
+    assert!(run_job(&job(art_dir.join("junc").join("x.png"))).is_none());
+    let _ = std::process::Command::new("cmd").args(["/C", "rmdir"]).arg(art_dir.join("junc")).output();
+    // oversize file, decompression bomb, truncated PNG, non-image
+    let mut huge = png(8, 8);
+    huge.resize(art::MAX_IMAGE as usize + 1, 0);
+    std::fs::write(art_dir.join("huge.png"), huge).unwrap();
+    assert!(run_job(&job(art_dir.join("huge.png"))).is_none());
+    std::fs::write(art_dir.join("bomb.png"), png(5000, 5000)).unwrap();
+    assert!(run_job(&job(art_dir.join("bomb.png"))).is_none());
+    let full = png(60, 90);
+    std::fs::write(art_dir.join("trunc.png"), &full[..full.len() / 2]).unwrap();
+    assert!(run_job(&job(art_dir.join("trunc.png"))).is_none());
+    std::fs::write(art_dir.join("text.png"), b"MZ this is an exe").unwrap();
+    assert!(run_job(&job(art_dir.join("text.png"))).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tampered_library_art_paths_never_become_pictures() {
+    let dir = tmp("tamper-art");
+    let art_dir = dir.join("art");
+    std::fs::create_dir_all(&art_dir).unwrap();
+    let outside = dir.join("outside.png");
+    std::fs::write(&outside, png(60, 90)).unwrap();
+    // library.json as another local process could have written it
+    let mut lib = Library::default();
+    for (i, p) in [r"\\127.0.0.1\share\a.png".to_string(), art_dir.join("..").join("outside.png").to_string_lossy().into_owned(), outside.to_string_lossy().into_owned(), r"Q:\nope.png".to_string()].iter().enumerate() {
+        let mut g = game(i as u32 + 1, &format!("G{i}"));
+        g.art_poster = Some(PathBuf::from(p));
+        lib.games.push(g);
+    }
+    lib.save(&dir.join("library.json")).unwrap();
+    let (mut d, _rig) = deps("tamper-art-rig", vec![]);
+    d.library_path = dir.join("library.json");
+    d.art_dir = art_dir;
+    d.scan = Arc::new(|| Scan { games: vec![], steam_unread: true, steam_libs_unread: vec![], epic_unread: false });
+    let p = page(d);
+    p.open();
+    assert_eq!(p.titles().len(), 4);
+    assert!(p.rows().concat().iter().all(|t| !t.has_poster), "no tampered path produced a picture");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_game_without_art_gets_its_exe_icon() {
+    let dir = tmp("icon");
+    let install = dir.join("G1");
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::copy(r"C:\Windows\System32\notepad.exe", install.join("play.exe")).unwrap();
+    let mut g = game(1, "Icon Game");
+    g.install_dir = install;
+    g.exe_names = vec!["play.exe".into()];
+    let (d, rig) = deps("icon-rig", vec![g]);
+    let p = page(d);
+    p.open();
+    let t = &p.rows()[0][0];
+    assert!(!t.has_poster && t.icon.size().width > 0, "icon shown, generated poster kept");
+    let _ = std::fs::remove_dir_all(&rig.dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn search_is_debounced_and_the_timer_is_idle_afterwards() {
+    let (d, rig) = deps("search", vec![game(620, "Portal 2"), game(70, "Half-Life")]);
+    let p = page(d);
+    p.open();
+    p.ui.invoke_games_search_changed("port".into());
+    assert_eq!(p.ui.get_games_count(), 2, "not applied before the pause");
+    assert!(p.h.st.borrow().debounce.running());
+    std::thread::sleep(Duration::from_millis(200));
+    slint::platform::update_timers_and_animations();
+    assert_eq!(p.ui.get_games_count(), 1);
+    assert_eq!(p.titles(), ["Portal 2"]);
+    assert!(!p.h.st.borrow().debounce.running(), "single-shot: nothing left running");
+    // typing on restarts the wait
+    p.ui.invoke_games_search_changed("hal".into());
+    p.ui.invoke_games_search_changed("half".into());
+    std::thread::sleep(Duration::from_millis(200));
+    slint::platform::update_timers_and_animations();
+    assert_eq!(p.titles(), ["Half-Life"]);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn each_picture_is_decoded_once() {
+    let small = png(60, 90);
+    let (d, rig) = art_rig("once", 6, |_| Some(small.clone()));
+    let p = page(d);
+    p.open();
+    // the hero's poster and the first tile's poster are the same picture: one job per game, and nothing loops
+    assert_eq!(p.h.st.borrow().jobs_sent, 6);
+    std::thread::sleep(Duration::from_millis(100));
+    p.settle();
+    assert_eq!(p.h.st.borrow().jobs_sent, 6);
+    // the same rows again (the viewport reports on every scroll tick) hit the cache
+    p.ui.invoke_games_viewport(0, 3);
+    p.settle();
+    assert_eq!(p.h.st.borrow().jobs_sent, 6);
+    assert!(p.rows().concat().iter().all(|t| t.has_poster));
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn a_failed_picture_is_not_requested_again() {
+    let (d, rig) = art_rig("failed", 3, |i| (i != 2).then(|| png(60, 90)).or(Some(b"not an image".to_vec())));
+    let p = page(d);
+    p.open();
+    for _ in 0..3 {
+        p.ui.invoke_games_viewport(0, 3);
+        p.settle();
+    }
+    assert_eq!(p.h.st.borrow().jobs_sent, 3, "the broken file is tried once");
+    let has: Vec<bool> = p.rows().concat().iter().map(|t| t.has_poster).collect();
+    assert_eq!(has, [true, false, true], "the broken one keeps its generated poster");
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn hero_follows_focus_and_gets_hero_art() {
+    let small = png(200, 80);
+    let dir = tmp("hero");
+    let art_dir = dir.join("art");
+    std::fs::create_dir_all(&art_dir).unwrap();
+    std::fs::write(art_dir.join("hero-2.png"), &small).unwrap();
+    let mut g2 = game(2, "Beta");
+    g2.art_hero = Some(art_dir.join("hero-2.png"));
+    let (mut d, rig) = deps("hero-rig", vec![game(1, "Alpha"), g2, game(3, "Gamma")]);
+    d.art_dir = art_dir;
+    let p = page(d);
+    p.open();
+    assert_eq!(p.ui.get_games_hero().title.as_str(), "Alpha");
+    assert_eq!(p.ui.get_games_hero_art().size().width, 0, "Alpha has no hero art");
+    p.ui.invoke_games_focus_changed(1);
+    p.settle();
+    assert_eq!(p.ui.get_games_hero().title.as_str(), "Beta");
+    assert_eq!(p.ui.get_games_hero_art().size().width, HERO_W, "decoded to the band size");
+    // a game after the filter removes it: the hero follows the new first game
+    p.ui.invoke_games_hide("steam:2".into(), true);
+    p.settle();
+    assert_ne!(p.ui.get_games_hero().title.as_str(), "Beta");
+    // nothing shown: no hero
+    p.ui.invoke_games_hide("steam:1".into(), true);
+    p.ui.invoke_games_hide("steam:3".into(), true);
+    p.settle();
+    assert_eq!(p.ui.get_games_hero().key.as_str(), "");
+    assert_eq!(p.ui.get_games_focus(), -1);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rows_are_cut_again_when_the_window_changes_the_column_count() {
+    let games: Vec<Game> = (1..=40).map(|i| game(i, &format!("G{i:02}"))).collect();
+    let (d, rig) = deps("cols", games);
+    let p = page(d);
+    p.open();
+    let wide_cols = p.ui.get_games_cols() as usize;
+    assert_eq!(p.rows()[0].len(), wide_cols);
+    p.ui.window().set_size(slint::PhysicalSize::new(640, 480));
+    let narrow_cols = p.ui.get_games_cols() as usize;
+    assert!(narrow_cols < wide_cols, "{narrow_cols} {wide_cols}");
+    // the page reports its viewport after the resize: Rust notices the new column count
+    p.ui.invoke_games_viewport(0, 1);
+    p.settle();
+    assert_eq!(p.rows()[0].len(), narrow_cols);
+    assert_eq!(p.rows().concat().len(), 40);
+    // flat indices stay in order
+    assert!(p.rows().concat().iter().enumerate().all(|(i, t)| t.idx == i as i32));
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn a_snapshot_older_than_the_last_hide_does_not_undo_it() {
+    let (d, rig) = deps("stale", vec![game(620, "Portal 2"), game(70, "Half-Life")]);
+    let p = page(d);
+    p.open();
+    p.ui.invoke_games_hide("steam:620".into(), true);
+    // the worker has not seen the Hide yet: a scan result that was already on its way carries the old hidden set
+    let (games, roots) = {
+        let st = p.h.st.borrow();
+        (st.games.clone(), st.roots.clone())
+    };
+    on_snapshot(&p.ui, Snapshot { games, hidden: BTreeSet::new(), roots, status: "", scanning: false, hide_seq: 0 });
+    assert_eq!(p.ui.get_games_count(), 1, "the user's Hide stays");
+    p.settle();
+    assert_eq!(p.ui.get_games_count(), 1);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}

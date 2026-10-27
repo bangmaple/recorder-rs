@@ -1,0 +1,740 @@
+//! Games page glue. The library (cached games, discovery, Hide) lives on ONE worker thread that is also the only
+//! writer of `library.json`; poster pictures are decoded on two more workers and only the pictures of the rows near
+//! the viewport are ever requested. Everything below `GamesDeps` is reachable in tests with fakes: no scan, launch
+//! or network touches the real machine there.
+use crate::{App, GameRow, GameTile};
+use recorder::games::art::{self, ByteLru, ConfinedSys};
+use recorder::games::{self, launch, norm, steam, Game, GameKey, Library, Scan, Source};
+use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const PAGE: i32 = 8;
+const DEBOUNCE: Duration = Duration::from_millis(150);
+/// Hero art is decoded to this size (the band is about 1070 x 200 logical pixels).
+const HERO_W: u32 = 1280;
+const HERO_H: u32 = 240;
+const ICON: u32 = 64;
+/// Fixed texts: nothing from a file, an error or a path ever reaches the status line.
+const SAVE_FAILED: &str = "Could not save the game list.";
+const NO_LAUNCH: &str = "This game cannot be launched.";
+const LAUNCHER_FAILED: &str = "The launcher could not be started.";
+
+/// Everything the page needs from the machine, injectable for tests.
+pub struct GamesDeps {
+    pub library_path: PathBuf,
+    pub art_dir: PathBuf,
+    pub steam_root: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
+    pub scan: Arc<dyn Fn() -> Scan + Send + Sync>,
+    /// Opens a launch URI; only ever called with a URI that passed `launch::scheme_allowed`.
+    pub shell: Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>,
+    /// Workers drop to background priority (always in the app; tests turn it off: an idle-priority thread can starve
+    /// for seconds on a busy machine).
+    pub background: bool,
+}
+
+impl GamesDeps {
+    pub fn real() -> GamesDeps {
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();
+        GamesDeps {
+            library_path: Library::default_path(),
+            art_dir: local.join("recorder-rs").join("art"),
+            steam_root: Arc::new(|| steam::steam_root(&games::sys::RealSys)),
+            scan: Arc::new(|| games::scan(&games::sys::RealSys, games::dataset::baseline())),
+            shell: Arc::new(real_shell),
+            background: true,
+        }
+    }
+}
+
+/// `ShellExecuteW` wants COM on the calling thread and the handler may run on it after the call returns (the Videos
+/// page lingers the same way); this runs on the launch worker, never the UI thread.
+fn real_shell(uri: &str) -> Result<(), String> {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
+    let r = launch::shell_open_uri(uri);
+    if com {
+        if r.is_ok() {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        unsafe { CoUninitialize() };
+    }
+    r
+}
+
+/// Below-normal CPU, I/O and memory priority for the calling worker thread.
+fn background_priority(on: bool) {
+    if !on {
+        return;
+    }
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+}
+
+// ---------------------------------------------------------------- library worker
+
+enum Cmd {
+    Load,
+    Rescan,
+    Hide { key: GameKey, hidden: bool, seq: u64 },
+    Played { key: GameKey, at: i64 },
+    Quit,
+}
+
+/// What the library worker hands to the UI.
+struct Snapshot {
+    games: Vec<Game>,
+    hidden: BTreeSet<GameKey>,
+    roots: Vec<PathBuf>,
+    status: &'static str,
+    scanning: bool,
+    /// The last Hide command this snapshot includes.
+    hide_seq: u64,
+}
+
+fn roots_for(deps: &GamesDeps, steam: &Option<PathBuf>) -> Vec<PathBuf> {
+    steam.iter().map(|r| r.join("appcache").join("librarycache")).chain([deps.art_dir.clone()]).collect()
+}
+
+/// The only thread that touches `library.json`: commands run one after the other, so a Hide that arrives during a
+/// scan is applied to the scanned (newest) state and two saves can never collide on the temp file.
+fn library_worker(rx: Receiver<Cmd>, deps: Arc<GamesDeps>, cancel: Arc<AtomicBool>, pending: Arc<AtomicUsize>, land: impl Fn(Snapshot)) {
+    background_priority(deps.background);
+    let mut lib = Library::default();
+    let (mut steam_root, mut roots, mut hide_seq) = (None, Vec::new(), 0u64);
+    let snap = |lib: &Library, roots: &Vec<PathBuf>, status: &'static str, scanning: bool, hide_seq: u64| Snapshot { games: lib.games.clone(), hidden: lib.hidden.clone(), roots: roots.clone(), status, scanning, hide_seq };
+    for cmd in rx {
+        match cmd {
+            Cmd::Quit => {
+                pending.fetch_sub(1, Ordering::SeqCst);
+                break;
+            }
+            Cmd::Load => {
+                lib = Library::load(&deps.library_path);
+                steam_root = (deps.steam_root)();
+                roots = roots_for(&deps, &steam_root);
+                land(snap(&lib, &roots, "", true, hide_seq));
+            }
+            Cmd::Rescan if cancel.load(Ordering::SeqCst) => {}
+            Cmd::Rescan => {
+                let mut scan = (deps.scan)();
+                let sys = ConfinedSys { roots: roots.clone() };
+                if let Some(root) = &steam_root {
+                    for g in scan.games.iter_mut().filter(|g| g.key.source == Source::Steam) {
+                        if cancel.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let (p, h) = art::local_steam_art(&sys, root, &g.key.id);
+                        g.art_poster = p.or(g.art_poster.take());
+                        g.art_hero = h.or(g.art_hero.take());
+                    }
+                }
+                if !cancel.load(Ordering::SeqCst) {
+                    lib = games::merge_scan(scan, &lib);
+                    let status = if lib.save(&deps.library_path).is_ok() { "" } else { SAVE_FAILED };
+                    land(snap(&lib, &roots, status, false, hide_seq));
+                }
+            }
+            Cmd::Hide { key, hidden, seq } => {
+                lib.set_hidden(&key, hidden);
+                hide_seq = seq;
+                let status = if lib.save(&deps.library_path).is_ok() { "" } else { SAVE_FAILED };
+                land(snap(&lib, &roots, status, false, hide_seq));
+            }
+            Cmd::Played { key, at } => {
+                if let Some(g) = lib.games.iter_mut().find(|g| g.key == key) {
+                    g.last_played = at;
+                    let _ = lib.save(&deps.library_path);
+                }
+            }
+        }
+        pending.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+// ---------------------------------------------------------------- picture workers
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Kind {
+    Poster,
+    Hero,
+    Icon,
+}
+
+struct Job {
+    gen: u64,
+    key: GameKey,
+    kind: Kind,
+    path: PathBuf,
+    roots: Vec<PathBuf>,
+}
+
+/// Decodes one picture; None for anything that is not a plain image file inside the allowed folders.
+fn run_job(j: &Job) -> Option<(u32, u32, Vec<u8>)> {
+    if j.kind == Kind::Icon {
+        return art::exe_icon_rgba(&j.path, ICON);
+    }
+    let bytes = art::read_confined(&j.path, &j.roots, art::MAX_IMAGE)?;
+    let (w, h) = if j.kind == Kind::Hero { (HERO_W, HERO_H) } else { (art::TILE_W, art::TILE_H) };
+    art::decode_scaled(&bytes, w, h).ok()
+}
+
+fn spawn_decoders(rx: Receiver<Job>, background: bool, live_gen: Arc<AtomicU64>, pending: Arc<AtomicUsize>, land: impl Fn(u64, GameKey, Kind, Option<(u32, u32, Vec<u8>)>) + Send + Clone + 'static) {
+    let rx = Arc::new(Mutex::new(rx));
+    for n in 0..2 {
+        let (rx, live_gen, pending, land) = (rx.clone(), live_gen.clone(), pending.clone(), land.clone());
+        let _ = std::thread::Builder::new().name(format!("game-art-{n}")).spawn(move || {
+            background_priority(background);
+            loop {
+                let job = match rx.lock().map(|r| r.recv()) {
+                    Ok(Ok(j)) => j,
+                    _ => break,
+                };
+                // a job of an older page generation is dropped without decoding
+                let out = if job.gen == live_gen.load(Ordering::SeqCst) { run_job(&job) } else { None };
+                land(job.gen, job.key, job.kind, out);
+                pending.fetch_sub(1, Ordering::SeqCst);
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------- pure helpers
+
+/// Games whose normalised title contains the normalised query; hidden games only with `show_hidden`.
+pub fn filter(games: &[Game], hidden: &BTreeSet<GameKey>, query: &str, show_hidden: bool) -> Vec<usize> {
+    let ds = games::dataset::baseline();
+    let q = norm(query, ds);
+    games.iter().enumerate().filter(|(_, g)| (show_hidden || !hidden.contains(&g.key)) && (q.is_empty() || norm(&g.title, ds).contains(&q))).map(|(i, _)| i).collect()
+}
+
+/// Flat indices `0..n` cut into rows of `cols`.
+pub fn rows_for(games: &[&Game], cols: usize) -> Vec<Vec<usize>> {
+    (0..games.len()).collect::<Vec<_>>().chunks(cols.max(1)).map(<[usize]>::to_vec).collect()
+}
+
+/// Rows to request pictures for, and rows whose tiles keep their picture: `[first-1, last+1]` and `[first-3, last+3]`.
+fn wanted_rows(first: usize, last: usize, n_rows: usize) -> (std::ops::RangeInclusive<usize>, std::ops::RangeInclusive<usize>) {
+    let clamp = |lo: usize, hi: usize| lo.min(n_rows.saturating_sub(1))..=hi.min(n_rows.saturating_sub(1));
+    (clamp(first.saturating_sub(1), last + 1), clamp(first.saturating_sub(3), last + 3))
+}
+
+fn tint(key: &GameKey) -> i32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in key.to_string().bytes() {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    (h % 6) as i32
+}
+
+fn tile(idx: usize, g: &Game, hidden: bool) -> GameTile {
+    GameTile {
+        idx: idx as i32,
+        key: g.key.to_string().into(),
+        title: g.title.as_str().into(),
+        source: if g.key.source == Source::Steam { "Steam" } else { "Epic Games" }.into(),
+        poster: Image::default(),
+        has_poster: false,
+        icon: Image::default(),
+        live: false,
+        recording: false,
+        hidden,
+        tint: tint(&g.key),
+        letter: g.title.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect::<String>()).unwrap_or_else(|| "?".into()).into(),
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+// ---------------------------------------------------------------- UI state
+
+struct State {
+    deps: Arc<GamesDeps>,
+    lib_tx: Sender<Cmd>,
+    job_tx: Sender<Job>,
+    lib_pending: Arc<AtomicUsize>,
+    job_pending: Arc<AtomicUsize>,
+    live_gen: Arc<AtomicU64>,
+    gen: u64,
+    games: Vec<Game>,
+    hidden: BTreeSet<GameKey>,
+    roots: Vec<PathBuf>,
+    query: String,
+    show_hidden: bool,
+    /// indices into `games`, in display order
+    shown: Vec<usize>,
+    chunk: usize,
+    rows_model: Rc<VecModel<GameRow>>,
+    row_models: Vec<Rc<VecModel<GameTile>>>,
+    pos: HashMap<GameKey, (usize, usize)>,
+    loaded_rows: BTreeSet<usize>,
+    range: (usize, usize),
+    textures: ByteLru<(GameKey, Kind), Image>,
+    inflight: HashSet<(GameKey, Kind)>,
+    failed: HashSet<(GameKey, Kind)>,
+    focus: i32,
+    hero_key: Option<GameKey>,
+    started: bool,
+    hide_sent: u64,
+    pub last_launch: Option<Instant>,
+    /// Picture jobs queued so far (tests pin that each picture is decoded once).
+    jobs_sent: u64,
+    debounce: Timer,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<Rc<RefCell<State>>>> = const { RefCell::new(None) };
+}
+
+fn state() -> Option<Rc<RefCell<State>>> {
+    STATE.with(|s| s.borrow().clone())
+}
+
+/// Owns the page's workers; dropping it cancels a running scan and stops the workers.
+pub struct GamesHandle {
+    st: Rc<RefCell<State>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for GamesHandle {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        let st = self.st.borrow();
+        st.lib_pending.fetch_add(1, Ordering::SeqCst);
+        let _ = st.lib_tx.send(Cmd::Quit);
+    }
+}
+
+impl GamesHandle {
+    /// True when no library command and no picture job is in flight (tests pump until this holds).
+    #[cfg(test)]
+    fn idle(&self) -> bool {
+        let st = self.st.borrow();
+        st.lib_pending.load(Ordering::SeqCst) == 0 && st.job_pending.load(Ordering::SeqCst) == 0
+    }
+    /// When the user last pressed Play (Task 3's run-detection poll window starts here).
+    #[allow(dead_code)]
+    pub fn last_launch(&self) -> Option<Instant> {
+        self.st.borrow().last_launch
+    }
+}
+
+pub fn wire(ui: &App, _ctx: &super::record::Ctx) -> GamesHandle {
+    wire_with(ui, GamesDeps::real())
+}
+
+pub fn wire_with(ui: &App, deps: GamesDeps) -> GamesHandle {
+    let deps = Arc::new(deps);
+    let (lib_tx, lib_rx) = channel();
+    let (job_tx, job_rx) = channel();
+    let (cancel, lib_pending, job_pending, live_gen) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicU64::new(0)));
+    let rows_model = Rc::new(VecModel::<GameRow>::default());
+    ui.set_games_rows(ModelRc::from(rows_model.clone()));
+    let st = Rc::new(RefCell::new(State {
+        deps: deps.clone(),
+        lib_tx,
+        job_tx,
+        lib_pending: lib_pending.clone(),
+        job_pending: job_pending.clone(),
+        live_gen: live_gen.clone(),
+        gen: 0,
+        games: Vec::new(),
+        hidden: BTreeSet::new(),
+        roots: Vec::new(),
+        query: String::new(),
+        show_hidden: false,
+        shown: Vec::new(),
+        chunk: 1,
+        rows_model,
+        row_models: Vec::new(),
+        pos: HashMap::new(),
+        loaded_rows: BTreeSet::new(),
+        range: (0, 3),
+        textures: ByteLru::new(art::TEXTURE_BUDGET),
+        inflight: HashSet::new(),
+        failed: HashSet::new(),
+        focus: -1,
+        hero_key: None,
+        started: false,
+        hide_sent: 0,
+        last_launch: None,
+        jobs_sent: 0,
+        debounce: Timer::default(),
+    }));
+    STATE.with(|s| *s.borrow_mut() = Some(st.clone()));
+
+    let weak = ui.as_weak();
+    let d = deps.clone();
+    let (c, p) = (cancel.clone(), lib_pending.clone());
+    let _ = std::thread::Builder::new().name("game-library".into()).spawn(move || {
+        library_worker(lib_rx, d, c, p, move |snap| {
+            let _ = weak.upgrade_in_event_loop(move |ui| on_snapshot(&ui, snap));
+        })
+    });
+    let weak = ui.as_weak();
+    spawn_decoders(job_rx, deps.background, live_gen, job_pending, move |gen, key, kind, px| {
+        let _ = weak.upgrade_in_event_loop(move |ui| on_decoded(&ui, gen, key, kind, px));
+    });
+
+    register(ui);
+    GamesHandle { st, cancel }
+}
+
+/// Runs `f` with the UI and the page state; callbacks and landed results go through here.
+fn with(ui: &App, f: impl FnOnce(&App, &mut State)) {
+    if let Some(st) = state() {
+        if let Ok(mut s) = st.try_borrow_mut() {
+            f(ui, &mut s);
+        }
+    }
+}
+
+fn register(ui: &App) {
+    let w = ui.as_weak();
+    ui.on_games_page_shown(move || {
+        if let Some(ui) = w.upgrade() {
+            with(&ui, |ui, st| {
+                if st.started {
+                    refresh_requests(ui, st);
+                } else {
+                    st.started = true;
+                    ui.set_games_loading(true);
+                    send_lib(st, Cmd::Load);
+                    send_lib(st, Cmd::Rescan);
+                }
+            });
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_games_rescan(move || {
+        if let Some(ui) = w.upgrade() {
+            with(&ui, |ui, st| {
+                if ui.get_games_loading() {
+                    return;
+                }
+                ui.set_games_loading(true);
+                ui.set_games_status("".into());
+                st.started = true;
+                send_lib(st, Cmd::Rescan);
+            });
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_games_search_changed(move |q| {
+        let Some(ui) = w.upgrade() else { return };
+        let (q, w2) = (q.to_string(), w.clone());
+        // the filter runs 150 ms after the last keystroke; the timer is idle the rest of the time
+        with(&ui, move |_, st| {
+            st.debounce.start(TimerMode::SingleShot, DEBOUNCE, move || {
+                if let Some(ui) = w2.upgrade() {
+                    with(&ui, |ui, st| {
+                        st.query = q.clone();
+                        rebuild(ui, st);
+                    });
+                }
+            });
+        });
+    });
+    let w = ui.as_weak();
+    ui.on_games_show_hidden_changed(move |on| {
+        if let Some(ui) = w.upgrade() {
+            with(&ui, |ui, st| {
+                st.show_hidden = on;
+                rebuild(ui, st);
+            });
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_games_viewport(move |first, last| {
+        if let Some(ui) = w.upgrade() {
+            with(&ui, |ui, st| on_viewport(ui, st, first.max(0) as usize, last.max(0) as usize));
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_games_focus_changed(move |i| {
+        if let Some(ui) = w.upgrade() {
+            with(&ui, |ui, st| {
+                st.focus = i;
+                update_hero(ui, st);
+            });
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_games_play(move |k| {
+        if let Some(ui) = w.upgrade() {
+            with(&ui, |ui, st| play(ui, st, k.as_str()));
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_games_hide(move |k, hide| {
+        if let Some(ui) = w.upgrade() {
+            with(&ui, |ui, st| hide_game(ui, st, k.as_str(), hide));
+        }
+    });
+}
+
+fn send_lib(st: &State, c: Cmd) {
+    st.lib_pending.fetch_add(1, Ordering::SeqCst);
+    if st.lib_tx.send(c).is_err() {
+        st.lib_pending.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn on_snapshot(ui: &App, snap: Snapshot) {
+    with(ui, |ui, st| {
+        st.games = snap.games;
+        // a Hide the worker has not seen yet stays as the user left it
+        if snap.hide_seq >= st.hide_sent {
+            st.hidden = snap.hidden;
+        }
+        st.roots = snap.roots;
+        // art paths may have changed: pictures and failures are looked up again
+        st.textures = ByteLru::new(art::TEXTURE_BUDGET);
+        st.failed.clear();
+        ui.set_games_loading(snap.scanning);
+        ui.set_games_status(snap.status.into());
+        ui.set_games_total(st.games.len() as i32);
+        rebuild(ui, st);
+    });
+}
+
+/// Applies search, show-hidden and column count: new rows, new page generation, pictures for what is on screen.
+fn rebuild(ui: &App, st: &mut State) {
+    st.gen += 1;
+    st.live_gen.store(st.gen, Ordering::SeqCst);
+    st.inflight.clear();
+    st.loaded_rows.clear();
+    st.shown = filter(&st.games, &st.hidden, &st.query, st.show_hidden);
+    st.chunk = ui.get_games_cols().max(1) as usize;
+    let refs: Vec<&Game> = st.shown.iter().map(|&i| &st.games[i]).collect();
+    st.pos.clear();
+    st.row_models.clear();
+    let mut rows = Vec::new();
+    for (r, chunk) in rows_for(&refs, st.chunk).into_iter().enumerate() {
+        let mut tiles = Vec::new();
+        for (c, flat) in chunk.into_iter().enumerate() {
+            let g = refs[flat];
+            let mut t = tile(flat, g, st.hidden.contains(&g.key));
+            if let Some(img) = st.textures.get(&(g.key.clone(), Kind::Poster)) {
+                t.poster = img.clone();
+                t.has_poster = true;
+            }
+            st.pos.insert(g.key.clone(), (r, c));
+            tiles.push(t);
+        }
+        let m = Rc::new(VecModel::from(tiles));
+        rows.push(GameRow { tiles: ModelRc::from(m.clone()) });
+        st.row_models.push(m);
+    }
+    st.rows_model.set_vec(rows);
+    ui.set_games_count(st.shown.len() as i32);
+    ui.set_games_total(st.games.len() as i32);
+    st.focus = if st.shown.is_empty() { -1 } else { st.focus.clamp(0, st.shown.len() as i32 - 1) };
+    ui.set_games_focus(st.focus);
+    update_hero(ui, st);
+    refresh_requests(ui, st);
+}
+
+fn on_viewport(ui: &App, st: &mut State, first: usize, last: usize) {
+    if ui.get_page() != PAGE {
+        return;
+    }
+    // the column count changed (a resize): rows are cut again
+    if ui.get_games_cols().max(1) as usize != st.chunk {
+        rebuild(ui, st);
+    }
+    st.range = (first, last.max(first));
+    let (_, keep) = wanted_rows(first, last.max(first), st.row_models.len());
+    let far: Vec<usize> = st.loaded_rows.iter().copied().filter(|r| !keep.contains(r)).collect();
+    for r in far {
+        st.loaded_rows.remove(&r);
+        let m = &st.row_models[r];
+        for c in 0..m.row_count() {
+            if let Some(mut t) = m.row_data(c) {
+                if t.has_poster || t.icon.size().width > 0 {
+                    t.poster = Image::default();
+                    t.has_poster = false;
+                    t.icon = Image::default();
+                    m.set_row_data(c, t);
+                }
+            }
+        }
+    }
+    refresh_requests(ui, st);
+}
+
+/// Pictures for the rows near the viewport (cached ones are shown at once, the rest are queued).
+fn refresh_requests(ui: &App, st: &mut State) {
+    if ui.get_page() != PAGE || st.row_models.is_empty() {
+        return;
+    }
+    let (want, _) = wanted_rows(st.range.0, st.range.1, st.row_models.len());
+    for r in want {
+        st.loaded_rows.insert(r);
+        for c in 0..st.row_models[r].row_count() {
+            let Some(mut t) = st.row_models[r].row_data(c) else { continue };
+            let Some(key) = GameKey::parse(t.key.as_str()) else { continue };
+            let Some(g) = st.games.iter().find(|g| g.key == key).cloned() else { continue };
+            let mut changed = false;
+            if !t.has_poster {
+                if let Some(img) = st.textures.get(&(key.clone(), Kind::Poster)) {
+                    t.poster = img.clone();
+                    t.has_poster = true;
+                    changed = true;
+                } else if g.art_poster.is_some() {
+                    request(st, &g, Kind::Poster);
+                }
+            }
+            if !t.has_poster && t.icon.size().width == 0 {
+                if let Some(img) = st.textures.get(&(key.clone(), Kind::Icon)) {
+                    t.icon = img.clone();
+                    changed = true;
+                } else if g.art_poster.is_none() || st.failed.contains(&(key.clone(), Kind::Poster)) {
+                    request(st, &g, Kind::Icon);
+                }
+            }
+            if changed {
+                st.row_models[r].set_row_data(c, t);
+            }
+        }
+    }
+}
+
+fn request(st: &mut State, g: &Game, kind: Kind) {
+    let k = (g.key.clone(), kind);
+    if st.inflight.contains(&k) || st.failed.contains(&k) {
+        return;
+    }
+    let path = match kind {
+        Kind::Poster => g.art_poster.clone(),
+        Kind::Hero => g.art_hero.clone(),
+        Kind::Icon => g.exe_names.first().map(|n| g.install_dir.join(n)),
+    };
+    let Some(path) = path else { return };
+    st.inflight.insert(k);
+    st.jobs_sent += 1;
+    st.job_pending.fetch_add(1, Ordering::SeqCst);
+    if st.job_tx.send(Job { gen: st.gen, key: g.key.clone(), kind, path, roots: st.roots.clone() }).is_err() {
+        st.job_pending.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn on_decoded(ui: &App, gen: u64, key: GameKey, kind: Kind, px: Option<(u32, u32, Vec<u8>)>) {
+    with(ui, |ui, st| {
+        // a result of an older page generation is dropped
+        if gen != st.gen {
+            return;
+        }
+        st.inflight.remove(&(key.clone(), kind));
+        let Some((w, h, data)) = px else {
+            st.failed.insert((key.clone(), kind));
+            // a poster that cannot be shown falls back to the exe icon
+            if kind == Kind::Poster {
+                refresh_requests(ui, st);
+            }
+            return;
+        };
+        let img = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&data, w, h));
+        st.textures.insert((key.clone(), kind), img.clone(), data.len());
+        if kind != Kind::Hero {
+            if let Some(&(r, c)) = st.pos.get(&key) {
+                if let Some(mut t) = st.row_models[r].row_data(c) {
+                    if kind == Kind::Poster {
+                        t.poster = img.clone();
+                        t.has_poster = true;
+                    } else {
+                        t.icon = img.clone();
+                    }
+                    st.row_models[r].set_row_data(c, t);
+                }
+            }
+        }
+        if st.hero_key.as_ref() == Some(&key) {
+            update_hero(ui, st);
+        }
+    });
+}
+
+/// The hero shows the focused game: its tile, hero art when there is some, and its pictures are requested.
+fn update_hero(ui: &App, st: &mut State) {
+    let g = usize::try_from(st.focus).ok().and_then(|i| st.shown.get(i).map(|&gi| (i, st.games[gi].clone())));
+    let Some((i, g)) = g else {
+        st.hero_key = None;
+        ui.set_games_hero(GameTile::default());
+        ui.set_games_hero_art(Image::default());
+        return;
+    };
+    st.hero_key = Some(g.key.clone());
+    let mut t = tile(i, &g, st.hidden.contains(&g.key));
+    if let Some(img) = st.textures.get(&(g.key.clone(), Kind::Poster)) {
+        t.poster = img.clone();
+        t.has_poster = true;
+    }
+    if let Some(img) = st.textures.get(&(g.key.clone(), Kind::Icon)) {
+        t.icon = img.clone();
+    }
+    let has_poster = t.has_poster;
+    ui.set_games_hero(t);
+    let art = st.textures.get(&(g.key.clone(), Kind::Hero)).cloned();
+    ui.set_games_hero_art(art.clone().unwrap_or_default());
+    if ui.get_page() == PAGE {
+        if !has_poster && g.art_poster.is_some() {
+            request(st, &g, Kind::Poster);
+        }
+        if art.is_none() && g.art_hero.is_some() {
+            request(st, &g, Kind::Hero);
+        }
+    }
+}
+
+fn play(ui: &App, st: &mut State, key: &str) {
+    if ui.get_busy() {
+        return;
+    }
+    let game = GameKey::parse(key).and_then(|k| st.games.iter().find(|g| g.key == k).cloned());
+    let Some(g) = game.filter(|g| g.launch_uri().is_some()) else {
+        ui.set_games_status(NO_LAUNCH.into());
+        return;
+    };
+    st.last_launch = Some(Instant::now());
+    send_lib(st, Cmd::Played { key: g.key.clone(), at: unix_now() });
+    let (shell, weak) = (st.deps.shell.clone(), ui.as_weak());
+    st.job_pending.fetch_add(1, Ordering::SeqCst);
+    let pending = st.job_pending.clone();
+    let started = std::thread::Builder::new().name("game-launch".into()).spawn(move || {
+        let r = launch::launch(&g, &*shell);
+        if r.is_err() {
+            let _ = weak.upgrade_in_event_loop(|ui| ui.set_games_status(LAUNCHER_FAILED.into()));
+        }
+        pending.fetch_sub(1, Ordering::SeqCst);
+    });
+    if started.is_err() {
+        st.job_pending.fetch_sub(1, Ordering::SeqCst);
+        ui.set_games_status(LAUNCHER_FAILED.into());
+    }
+}
+
+fn hide_game(ui: &App, st: &mut State, key: &str, hide: bool) {
+    let Some(k) = GameKey::parse(key).filter(|k| st.games.iter().any(|g| &g.key == k)) else { return };
+    if hide {
+        st.hidden.insert(k.clone());
+    } else {
+        st.hidden.remove(&k);
+    }
+    st.hide_sent += 1;
+    let seq = st.hide_sent;
+    send_lib(st, Cmd::Hide { key: k, hidden: hide, seq });
+    rebuild(ui, st);
+}
+
+#[cfg(test)]
+#[path = "games_tests.rs"]
+mod tests;
