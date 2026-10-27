@@ -1,0 +1,120 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Icons } from "../icons.slint";
+import { Button, ButtonVariant } from "button.slint";
+import { GameTile, GameTint } from "poster-tile.slint";
+
+component HeroMeta inherits HorizontalLayout {
+    in property <GameTile> game;
+    spacing: 8px;
+    alignment: start;
+    Text {
+        text: root.game.source + (root.game.hidden ? " · hidden" : "");
+        font-size: Tokens.typography-body-sm-size;
+        color: Tokens.color-muted-foreground;
+        vertical-alignment: center;
+    }
+    if root.game.live: VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: live-label.preferred-width + 12px;
+            height: 18px;
+            border-radius: 9px;
+            background: Tokens.color-rec;
+            live-label := Text { x: 6px; y: (parent.height - self.preferred-height) / 2; text: root.game.recording ? "REC" : "LIVE"; font-size: 10px; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-on-accent; }
+        }
+    }
+}
+
+// The focused game, Netflix style: wide art with a left-to-right scrim, title, source, and the Play / Record / Hide
+// buttons. Below 900 px the art is dropped and the band shrinks to a title row and the buttons. The art fades into the
+// card colour on the left, so text and buttons keep their normal contrast in light and dark.
+export component GameHero inherits Rectangle {
+    in property <GameTile> game;
+    in property <image> art;
+    in property <bool> wide;
+    in property <bool> play-enabled;
+    in property <bool> record-enabled;
+    callback play();
+    callback record();
+    callback hide-toggle();
+    out property <Pt> play-at: { x: play.absolute-position.x + play.width / 2, y: play.absolute-position.y + play.height / 2 };
+    out property <Pt> record-at: { x: record.absolute-position.x + record.width / 2, y: record.absolute-position.y + record.height / 2 };
+    out property <Pt> hide-at: { x: hide.absolute-position.x + hide.width / 2, y: hide.absolute-position.y + hide.height / 2 };
+    out property <length> bottom: root.absolute-position.y + root.height;
+
+    // explicit, so the band's width never depends on its text (whose size follows `wide`: a binding loop otherwise)
+    min-width: 0px;
+    preferred-width: 0px;
+    max-width: 100000px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    height: root.wide ? 200px : 88px;
+    border-radius: Tokens.radius-lg;
+    clip: true;
+    background: Tokens.color-card;
+    border-width: 1px;
+    border-color: Tokens.color-border-hairline;
+
+    if root.wide && root.art.width > 0: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.art;
+        image-fit: cover;
+    }
+    // no hero art: the poster as a card on the right
+    if root.wide && root.art.width <= 0 && root.game.has-poster: Image {
+        x: parent.width - self.width - 24px;
+        y: 20px;
+        height: parent.height - 40px;
+        width: self.height * 2 / 3;
+        source: root.game.poster;
+        image-fit: cover;
+    }
+    if root.wide: Rectangle {
+        background: @linear-gradient(90deg, Tokens.color-card 0%, Tokens.color-card.with-alpha(0.88) 35%, GameTint.of(root.game.tint).with-alpha(root.art.width > 0 ? 0.0 : 0.25) 100%);
+    }
+
+    VerticalLayout {
+        padding: root.wide ? 20px : 8px;
+        spacing: root.wide ? 8px : 6px;
+        alignment: end;
+        // below 900 px the source sits on the title row to save a line
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.game.title;
+                font-size: root.wide ? 28px : Tokens.typography-h2-size;
+                font-weight: Tokens.typography-weight-semibold;
+                color: Tokens.color-foreground;
+                overflow: elide;
+            }
+            if !root.wide: HeroMeta { game: root.game; }
+        }
+        if root.wide: HeroMeta { game: root.game; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            play := Button {
+                icon: Icons.play;
+                text: "Play";
+                enabled: root.play-enabled;
+                clicked => { root.play(); }
+            }
+            record := Button {
+                variant: ButtonVariant.outline;
+                text: "Record";
+                enabled: root.record-enabled;
+                clicked => { root.record(); }
+            }
+            hide := Button {
+                variant: ButtonVariant.outline;
+                text: root.game.hidden ? "Unhide" : "Hide";
+                enabled: root.game.key != "";
+                clicked => { root.hide-toggle(); }
+            }
+        }
+    }
+}
