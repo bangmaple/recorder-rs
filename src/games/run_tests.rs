@@ -102,6 +102,8 @@ fn generic_name_requires_path_under_install_dir() {
     f.set(&[(10, "game.exe")], &[]);
     assert!(Detector::new().poll(&g, &f).is_empty(), "protected process: no proof, no match");
     let one = [game("1", r"C:\Games\A", &["game.exe"])];
+    f.set(&[(10, "game.exe")], &[(10, r"C:\Games\AB\game.exe")]);
+    assert!(Detector::new().poll(&one, &f).is_empty(), "a sibling folder with the same prefix is not inside");
     f.set(&[(10, "GAME.EXE")], &[(10, r"c:\games\a\GAME.EXE")]);
     assert_eq!(Detector::new().poll(&one, &f).len(), 1, "case-insensitive, generic name of a single game still confirmed");
 }
