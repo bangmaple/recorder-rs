@@ -334,6 +334,8 @@ struct State {
     /// The run poll: started and stopped by `apply_poll` only.
     poll: Timer,
     poll_busy: Arc<AtomicBool>,
+    /// A Record click is looking for the window on a worker.
+    record_busy: Arc<AtomicBool>,
     detector: Arc<Mutex<Detector>>,
     /// The games that have exe names, the only ones a poll can match.
     poll_games: Arc<Vec<Game>>,
@@ -438,6 +440,7 @@ pub fn wire_with(ui: &App, deps: GamesDeps, ctx: Ctx) -> GamesHandle {
         ctx,
         poll: Timer::default(),
         poll_busy: Arc::new(AtomicBool::new(false)),
+        record_busy: Arc::new(AtomicBool::new(false)),
         detector: Arc::new(Mutex::new(Detector::new())),
         poll_games: Arc::new(Vec::new()),
         jobs_sent: 0,
@@ -851,14 +854,34 @@ fn record(ui: &App, st: &mut State, key: &str) {
         return;
     }
     let (Some(pids), Some(g)) = (st.running.get(&k).cloned(), st.games.iter().find(|g| g.key == k)) else { return };
-    let Some(pid) = pids.iter().copied().min() else { return };
-    let Some(hwnd) = (st.ctx.hooks().window_finder)(&pids) else {
-        ui.set_games_status(NO_WINDOW.into());
+    if st.record_busy.swap(true, Ordering::SeqCst) {
         return;
-    };
-    let start = GameStart { key: k.to_string(), title: g.title.clone(), pid, pids, hwnd, part: 1 };
-    if let Err(e) = super::record::start_game(ui, &st.ctx, start) {
-        ui.set_games_status(e.into());
+    }
+    // the process list and the window enumeration run on a worker; the result is posted back
+    let (det, ctx, title, weak, busy, pending) = (st.detector.clone(), st.ctx.clone(), g.title.clone(), ui.as_weak(), st.record_busy.clone(), st.job_pending.clone());
+    pending.fetch_add(1, Ordering::SeqCst);
+    let (busy2, pending2) = (busy.clone(), pending.clone());
+    let started = std::thread::Builder::new().name("game-record".into()).spawn(move || {
+        let stamps = det.lock().map(|d| d.stamps(&pids)).unwrap_or_default();
+        let win = (ctx.hooks().window_finder)(&stamps);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            busy.store(false, Ordering::SeqCst);
+            match win {
+                None => ui.set_games_status(NO_WINDOW.into()),
+                Some(w) => {
+                    // the audio comes from the process that owns the chosen window
+                    let start = GameStart { key: k.to_string(), title, pid: w.pid, pids: stamps, hwnd: w.hwnd, part: 1 };
+                    if let Err(e) = super::record::start_game(&ui, &ctx, start) {
+                        ui.set_games_status(e.into());
+                    }
+                }
+            }
+        });
+        pending.fetch_sub(1, Ordering::SeqCst);
+    });
+    if started.is_err() {
+        busy2.store(false, Ordering::SeqCst);
+        pending2.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -871,10 +894,10 @@ pub fn recording_changed(ui: &App, key: Option<GameKey>) {
     });
 }
 
-/// The `game` of an agent `status`: the game being recorded, else a running one (a clean library title).
+/// The `game` of an agent `status`: the game being recorded (a clean library title), None otherwise. A game that
+/// merely runs is not reported: what the user plays is not the agent's business until it is recorded.
 pub fn status_game(ctx: &Ctx) -> Option<String> {
-    let title = ctx.game().map(|g| g.title).or_else(|| running_games().into_iter().next().map(|g| g.1))?;
-    Some(recorder::games::record::clean_title(&title))
+    ctx.game().map(|g| recorder::games::record::clean_title(&g.title))
 }
 
 fn hide_game(ui: &App, st: &mut State, key: &str, hide: bool) {

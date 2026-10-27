@@ -71,7 +71,8 @@ pub fn exclusive_fullscreen(quns: i32, fg_pid: Option<u32>, game_pids: &[u32], f
     quns == 3 && fg_pid.is_some_and(|p| game_pids.contains(&p)) && fg_rect == mon_rect
 }
 
-/// Client size of the window and the DXGI output index (adapter 0) of its monitor, 0 when none matches.
+/// Client size of the window and the DXGI output index of its monitor (searched on every adapter; ddagrab only
+/// addresses the output index, so this is exact on one adapter and unverified on several), 0 when none matches.
 pub fn window_facts(hwnd: isize) -> Option<(i32, i32, u32)> {
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
@@ -87,15 +88,18 @@ pub fn window_facts(hwnd: isize) -> Option<(i32, i32, u32)> {
         let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
         let mut idx = 0;
         if let Ok(f) = CreateDXGIFactory1::<IDXGIFactory1>() {
-            if let Ok(a) = f.EnumAdapters1(0) {
+            // the monitor may hang off any adapter (a laptop's iGPU and dGPU): the first output that is it wins
+            let mut ai = 0;
+            'adapters: while let Ok(a) = f.EnumAdapters1(ai) {
                 let mut o = 0;
                 while let Ok(out) = a.EnumOutputs(o) {
                     if out.GetDesc().is_ok_and(|d| d.Monitor == mon) {
                         idx = o;
-                        break;
+                        break 'adapters;
                     }
                     o += 1;
                 }
+                ai += 1;
             }
         }
         Some((r.right - r.left, r.bottom - r.top, idx))

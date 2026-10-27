@@ -33,7 +33,7 @@ impl RunSources for NoProcs {
     fn processes(&self) -> Vec<run::ProcInfo> {
         Vec::new()
     }
-    fn image_path(&self, _: u32) -> Option<String> {
+    fn identity(&self, _: u32) -> Option<run::Identity> {
         None
     }
     fn windows(&self) -> Vec<run::GameWin> {
@@ -985,8 +985,10 @@ impl RunSources for FakeRun {
         self.snapshots.fetch_add(1, Ordering::SeqCst);
         self.procs.lock().unwrap().iter().map(|(pid, exe)| run::ProcInfo { pid: *pid, exe: exe.clone() }).collect()
     }
-    fn image_path(&self, _: u32) -> Option<String> {
-        None
+    /// Every process runs from game 1's install folder (`C:\Games\G1`).
+    fn identity(&self, pid: u32) -> Option<run::Identity> {
+        let exe = self.procs.lock().unwrap().iter().find(|(p, _)| *p == pid)?.1.clone();
+        Some(run::Identity { path: format!(r"C:\Games\G1\{exe}"), created: 1 })
     }
     fn windows(&self) -> Vec<run::GameWin> {
         Vec::new()
@@ -1180,7 +1182,8 @@ fn a_rebuilt_grid_keeps_the_live_badge() {
 
 /// Hooks: the game shows window 5 (`None`: no window), no fullscreen.
 fn window_hooks(win: Option<isize>, fullscreen: bool) -> super::super::record::GameHooks {
-    super::super::record::GameHooks { window_finder: Arc::new(move |_| win), fullscreen: Arc::new(move |_| fullscreen), ..super::super::record::fake::hooks() }
+    let gw = |hwnd| run::GameWin { pid: 7, hwnd, w: 800, h: 600, cloaked: false, minimized: false, tool: false, overlay: false };
+    super::super::record::GameHooks { window_finder: Arc::new(move |_| win.map(gw)), fullscreen: Arc::new(move |_| fullscreen), ..super::super::record::fake::hooks() }
 }
 
 fn live_page(name: &str) -> (Page, Rig, Arc<FakeRun>, super::super::record::fake::TempDir) {
@@ -1212,6 +1215,7 @@ fn record_button_records_the_live_game_and_becomes_stop() {
     assert_eq!((g.key.as_str(), g.pid, g.hwnd, g.title.as_str()), ("steam:1", 7, 5, "A"));
     assert_eq!(hero_state(&p), (true, true), "REC badge and Stop on the hero");
     assert_eq!(status_game(&p.ctx).as_deref(), Some("A"), "the recorded game, though no poll runs");
+    assert_eq!(p.ctx.game().map(|g| g.pids), Some(vec![(7, 1)]), "the creation time travels with the pid");
     assert_eq!(live_keys(&p), ["steam:1"]);
     assert!(p.rows().concat().iter().any(|t| t.recording));
     // no process snapshots while recording
@@ -1230,11 +1234,28 @@ fn record_button_records_the_live_game_and_becomes_stop() {
 }
 
 #[test]
+fn audio_pid_is_the_window_owner_not_the_lowest_pid() {
+    let (p, _rig, fake, _out) = live_page("audpid");
+    fake.set(&[(7, "a.exe"), (9, "a.exe")]);
+    tick(&p.ui);
+    p.settle();
+    let hooks = super::super::record::GameHooks {
+        window_finder: Arc::new(|_| Some(run::GameWin { pid: 9, hwnd: 5, w: 800, h: 600, cloaked: false, minimized: false, tool: false, overlay: false })),
+        ..window_hooks(None, false)
+    };
+    p.ctx.set_game_hooks(hooks);
+    p.ui.invoke_games_record("steam:1".into());
+    super::super::record::fake::pump_until(|| p.ui.get_recording());
+    let g = p.ctx.game().unwrap();
+    assert_eq!((g.pid, g.pids), (9, vec![(7, 1), (9, 1)]), "loopback audio follows the window's process");
+}
+
+#[test]
 fn record_needs_a_live_game_and_a_window() {
     let (p, _rig, _fake, _out) = live_page("norec");
     p.ctx.set_game_hooks(window_hooks(None, false));
     p.ui.invoke_games_record("steam:1".into());
-    assert_eq!(p.ui.get_games_status().to_string(), NO_WINDOW);
+    super::super::record::fake::pump_until(|| p.ui.get_games_status().to_string() == NO_WINDOW);
     p.ui.invoke_games_record("steam:2".into()); // not running
     p.ui.invoke_games_record("steam:999".into());
     p.ui.invoke_games_record("bogus".into());
@@ -1253,9 +1274,12 @@ fn fullscreen_warning_shows_in_status_and_recording_still_starts() {
 }
 
 #[test]
-fn status_game_is_the_recorded_or_running_title_without_invisible_characters() {
+fn status_game_is_only_the_recorded_title_without_invisible_characters() {
     let (p, _rig, _fake, _out) = live_page("title");
-    assert_eq!(status_game(&p.ctx).as_deref(), Some("A"), "running");
+    p.ctx.set_game_hooks(window_hooks(Some(5), false));
+    assert_eq!(status_game(&p.ctx), None, "a running game that is not recorded stays private");
     p.h.st.borrow_mut().games[0].title = "Evil\u{202e}gpj".into();
+    p.ui.invoke_games_record("steam:1".into());
+    super::super::record::fake::pump_until(|| p.ui.get_recording());
     assert_eq!(status_game(&p.ctx).as_deref(), Some("Evilgpj"));
 }
