@@ -11,6 +11,9 @@ pub enum ImageKind {
     Png,
 }
 
+/// Per-side cap. Steam's real hero art is 3840 wide, so the side cannot be lowered until a square MAX_DIM image fits
+/// `MAX_ALLOC`; the decode also refuses any image whose RGBA pixels (`w * h * 4`) exceed `MAX_ALLOC`, so what passes
+/// the checks always fits the decoder's allocation budget.
 pub const MAX_DIM: u32 = 4096;
 pub const TILE_W: u32 = 240;
 pub const TILE_H: u32 = 360;
@@ -19,8 +22,7 @@ pub const TEXTURE_BUDGET: usize = 52_000_000;
 pub const MAX_IMAGE: u64 = 8_388_608;
 /// Entries looked at per directory.
 const LIST_CAP: usize = 64;
-/// Decoder allocation budget (the plan says 64 MiB, which a 4096x4096 RGBA image never exceeds, so it would bind
-/// nothing behind the dimension cap).
+/// Decoder allocation budget; see `MAX_DIM`.
 const MAX_ALLOC: u64 = 32 << 20;
 
 pub fn sniff(b: &[u8]) -> Option<ImageKind> {
@@ -55,17 +57,22 @@ pub fn header_dims(bytes: &[u8]) -> Option<(u32, u32)> {
 
 const POSTER_NAMES: [&str; 2] = ["library_600x900_2x.jpg", "library_600x900.jpg"];
 const HERO_NAME: &str = "library_hero.jpg";
+/// Last resort for both the poster (cover-cropped) and the hero.
+const HEADER_NAME: &str = "header.jpg";
+/// Hashed files whose header is looked at, and how many bytes of each.
+const HASHED_CANDIDATES: usize = 8;
+pub const HEAD_BYTES: usize = 64 << 10;
 
 fn has_name(ents: &[(String, bool)], name: &str) -> Option<String> {
     ents.iter().find(|(n, d)| !d && n.eq_ignore_ascii_case(name)).map(|(n, _)| n.clone())
 }
 
 fn wanted_name(n: &str) -> bool {
-    POSTER_NAMES.iter().chain([&HERO_NAME]).any(|w| n.eq_ignore_ascii_case(w))
+    POSTER_NAMES.iter().chain([&HERO_NAME, &HEADER_NAME]).any(|w| n.eq_ignore_ascii_case(w))
 }
 
 /// Poster and hero from `<steam>\appcache\librarycache`, trying in order: named files in `<appid>\`, the same names
-/// inside `<appid>\<40 hex>\`, the legacy flat `<appid>_library_*.jpg`, then hashed files picked by aspect ratio.
+/// inside `<appid>\<40 hex>\`, the legacy flat `<appid>_library_*.jpg`, then hashed files picked by aspect ratio, then `header.jpg` for whatever is still missing.
 /// Only paths are returned; nothing is read except headers for the last step.
 pub fn local_steam_art(sys: &dyn Sys, steam_root: &Path, appid: &str) -> (Option<PathBuf>, Option<PathBuf>) {
     if !appid.bytes().all(|b| b.is_ascii_digit()) || appid.is_empty() || appid.len() > 10 {
@@ -74,8 +81,11 @@ pub fn local_steam_art(sys: &dyn Sys, steam_root: &Path, appid: &str) -> (Option
     let root = steam_root.join("appcache").join("librarycache");
     let dir = root.join(appid);
     let ents = sys.list_matching(&dir, &|n, d| if d { is_hex40(n) } else { wanted_name(n) || hashed_image(n) }, LIST_CAP);
-    let (mut poster, mut hero): (Option<PathBuf>, Option<PathBuf>) = (None, None);
-    let take = |from: &Path, e: &[(String, bool)], poster: &mut Option<PathBuf>, hero: &mut Option<PathBuf>| {
+    let (mut poster, mut hero, mut header): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
+    let take = |from: &Path, e: &[(String, bool)], poster: &mut Option<PathBuf>, hero: &mut Option<PathBuf>, header: &mut Option<PathBuf>| {
+        if header.is_none() {
+            *header = has_name(e, HEADER_NAME).map(|n| from.join(n));
+        }
         if poster.is_none() {
             *poster = POSTER_NAMES.iter().find_map(|w| has_name(e, w)).map(|n| from.join(n));
         }
@@ -83,14 +93,14 @@ pub fn local_steam_art(sys: &dyn Sys, steam_root: &Path, appid: &str) -> (Option
             *hero = has_name(e, HERO_NAME).map(|n| from.join(n));
         }
     };
-    take(&dir, &ents, &mut poster, &mut hero);
+    take(&dir, &ents, &mut poster, &mut hero, &mut header);
     for (sub, _) in ents.iter().filter(|(_, d)| *d) {
         if poster.is_some() && hero.is_some() {
             break;
         }
         let sd = dir.join(sub);
         let inner = sys.list_matching(&sd, &|n, d| !d && wanted_name(n), LIST_CAP);
-        take(&sd, &inner, &mut poster, &mut hero);
+        take(&sd, &inner, &mut poster, &mut hero, &mut header);
     }
     if poster.is_none() || hero.is_none() {
         let pre = format!("{appid}_");
@@ -98,14 +108,16 @@ pub fn local_steam_art(sys: &dyn Sys, steam_root: &Path, appid: &str) -> (Option
         let strip = |names: &[&str]| names.iter().find_map(|w| flat.iter().find(|(n, _)| n[pre.len()..].eq_ignore_ascii_case(w)).map(|(n, _)| root.join(n)));
         poster = poster.or_else(|| strip(&POSTER_NAMES));
         hero = hero.or_else(|| strip(&[HERO_NAME]));
+        header = header.or_else(|| strip(&[HEADER_NAME]));
     }
     if poster.is_none() || hero.is_none() {
-        for (n, _) in ents.iter().filter(|(n, d)| !d && hashed_image(n)) {
+        // headers only, of a few files: a hostile folder of big hashed files costs a few 64 KB reads
+        for (n, _) in ents.iter().filter(|(n, d)| !d && hashed_image(n)).take(HASHED_CANDIDATES) {
             if poster.is_some() && hero.is_some() {
                 break;
             }
             let p = dir.join(n);
-            let Some((w, h)) = sys.read(&p, MAX_IMAGE).and_then(|b| header_dims(&b)) else { continue };
+            let Some((w, h)) = sys.read_head(&p, HEAD_BYTES).and_then(|b| header_dims(&b)) else { continue };
             if poster.is_none() && u64::from(w) * 3 == u64::from(h) * 2 && h >= 600 {
                 poster = Some(p);
             } else if hero.is_none() && w >= 1280 && u64::from(w) * 10 >= u64::from(h) * 28 {
@@ -113,7 +125,7 @@ pub fn local_steam_art(sys: &dyn Sys, steam_root: &Path, appid: &str) -> (Option
             }
         }
     }
-    (poster, hero)
+    (poster.or_else(|| header.clone()), hero.or(header))
 }
 
 /// Decode a JPEG or PNG and cover-crop it to `w x h` (RGBA8). Refuses oversize input, non-images and images over
@@ -124,7 +136,7 @@ pub fn decode_scaled(bytes: &[u8], w: u32, h: u32) -> Result<(u32, u32, Vec<u8>)
         return Err("image file too large".into());
     }
     let (iw, ih) = header_dims(bytes).ok_or("not a supported image")?;
-    if iw == 0 || ih == 0 || iw > MAX_DIM || ih > MAX_DIM {
+    if iw == 0 || ih == 0 || iw > MAX_DIM || ih > MAX_DIM || u64::from(iw) * u64::from(ih) * 4 > MAX_ALLOC {
         return Err("image dimensions too large".into());
     }
     let mut r = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_| "not a supported image")?;
@@ -181,12 +193,12 @@ fn inside(path: &str, root: &str) -> bool {
     p.len() > r.len() + 1 && p.starts_with(&r) && p.as_bytes()[r.len()] == b'\\'
 }
 
-/// Reads an image file only when, resolved by the open handle at read time, it is a plain file below one of `roots`
-/// (also resolved by handle). Refuses UNC and device paths, `..`, remote drives, reparse points (symlink, junction as
-/// the file itself) and anything whose final path is elsewhere (a planted junction or symlinked folder). The file is
-/// read from the same handle that was checked, capped at `max` bytes.
-pub fn read_confined(path: &Path, roots: &[PathBuf], max: u64) -> Option<Vec<u8>> {
-    use std::io::Read;
+/// Opens a file only when, resolved by the open handle, it is a plain file below one of `roots` (also resolved by
+/// handle). Refuses UNC and device paths, `..`, remote drives, reparse points (symlink, junction as the file itself)
+/// and anything whose final path is elsewhere (a planted junction or symlinked folder). Returns the checked handle
+/// and its final path; `share` is the sharing mode it was opened with (1 = others may only read, so the file and its
+/// folders cannot be renamed or replaced while the handle lives).
+fn open_confined(path: &Path, roots: &[PathBuf], max: u64, share: u32) -> Option<(std::fs::File, PathBuf)> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT};
@@ -194,7 +206,7 @@ pub fn read_confined(path: &Path, roots: &[PathBuf], max: u64) -> Option<Vec<u8>
     if drive_remote(&lexical.to_string_lossy()) {
         return None;
     }
-    let f = std::fs::OpenOptions::new().read(true).share_mode(7).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(&lexical).ok()?;
+    let f = std::fs::OpenOptions::new().read(true).share_mode(share).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(&lexical).ok()?;
     let h = windows::Win32::Foundation::HANDLE(f.as_raw_handle());
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     unsafe { GetFileInformationByHandle(h, &mut info) }.ok()?;
@@ -208,9 +220,30 @@ pub fn read_confined(path: &Path, roots: &[PathBuf], max: u64) -> Option<Vec<u8>
     if drive_remote(&fin) || !roots.iter().filter_map(|r| canonical_dir(r)).any(|r| inside(&fin, &r)) {
         return None;
     }
+    Some((f, PathBuf::from(fin)))
+}
+
+/// Reads an image file confined like `open_confined`, from the same handle that was checked, capped at `max` bytes.
+pub fn read_confined(path: &Path, roots: &[PathBuf], max: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let (f, _) = open_confined(path, roots, max, 7)?;
     let mut buf = Vec::new();
     f.take(max.saturating_add(1)).read_to_end(&mut buf).ok()?;
     (buf.len() as u64 <= max).then_some(buf)
+}
+
+/// The first `n` bytes of a confined file of any size (enough for an image header).
+pub fn read_head_confined(path: &Path, roots: &[PathBuf], n: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let (f, _) = open_confined(path, roots, u64::MAX, 7)?;
+    let mut buf = Vec::new();
+    f.take(n as u64).read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
+/// `install_dir\name` when `name` is a bare `*.exe` file name (an absolute name would replace the folder in a join).
+pub fn exe_path(install_dir: &Path, name: &str) -> Option<PathBuf> {
+    super::exe_name_ok(name).then(|| install_dir.join(name))
 }
 
 /// `Sys` for the art lookup on the real machine: directory names come from the file system, but every file read
@@ -222,6 +255,9 @@ pub struct ConfinedSys {
 impl Sys for ConfinedSys {
     fn read(&self, path: &Path, max: u64) -> Option<Vec<u8>> {
         read_confined(path, &self.roots, max)
+    }
+    fn read_head(&self, path: &Path, n: usize) -> Option<Vec<u8>> {
+        read_head_confined(path, &self.roots, n)
     }
     fn list(&self, dir: &Path) -> Vec<(String, bool)> {
         super::sys::RealSys.list(dir)
@@ -269,6 +305,11 @@ impl<K: PartialEq, V> ByteLru<K, V> {
         self.items.push(e);
         self.items.last().map(|e| &e.1)
     }
+    /// Keeps the entries whose key `keep` accepts.
+    pub fn retain(&mut self, keep: impl Fn(&K) -> bool) {
+        self.items.retain(|e| keep(&e.0));
+        self.bytes = self.items.iter().map(|e| e.2).sum();
+    }
     pub fn bytes(&self) -> usize {
         self.bytes
     }
@@ -280,15 +321,16 @@ impl<K: PartialEq, V> ByteLru<K, V> {
     }
 }
 
-/// Icon of an exe as RGBA8, `size x size` when Windows can supply that size. The exe is only parsed for its icon
-/// resource (never run); remote drives and links are refused.
-pub fn exe_icon_rgba(exe: &Path, size: u32) -> Option<(u32, u32, Vec<u8>)> {
+/// Icon of an exe as RGBA8, `size x size` when Windows can supply that size. The exe (a plain file below `roots`,
+/// see `open_confined`) is only parsed for its icon resource, never run. It stays open without write/delete sharing
+/// while the icon is extracted from its resolved path, so it cannot be swapped between the check and the extraction.
+pub fn exe_icon_rgba(exe: &Path, roots: &[PathBuf], size: u32) -> Option<(u32, u32, Vec<u8>)> {
     use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO};
-    let p = super::safe_dir(&exe.to_string_lossy())?;
-    if drive_remote(&p.to_string_lossy()) || std::fs::symlink_metadata(&p).ok()?.file_type().is_symlink() {
+    if !exe.file_name().and_then(|n| n.to_str()).is_some_and(super::exe_name_ok) {
         return None;
     }
+    let (_held, p) = open_confined(exe, roots, u64::MAX, 1)?;
     let mut wide = [0u16; 260];
     let units: Vec<u16> = p.to_string_lossy().encode_utf16().collect();
     if units.len() >= wide.len() || size == 0 || size > 256 {

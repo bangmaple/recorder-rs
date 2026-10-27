@@ -664,7 +664,7 @@ fn hero_follows_focus_and_gets_hero_art() {
     p.ui.invoke_games_focus_changed(1);
     p.settle();
     assert_eq!(p.ui.get_games_hero().title.as_str(), "Beta");
-    assert_eq!(p.ui.get_games_hero_art().size().width, HERO_W, "decoded to the band size");
+    assert_eq!((p.ui.get_games_hero_art().size().width, p.ui.get_games_hero_art().size().height), (HERO_W, HERO_H), "decoded to the hero size; the band crops it");
     // a game after the filter removes it: the hero follows the new first game
     p.ui.invoke_games_hide("steam:2".into(), true);
     p.settle();
@@ -690,9 +690,19 @@ fn rows_are_cut_again_when_the_window_changes_the_column_count() {
     p.ui.window().set_size(slint::PhysicalSize::new(640, 480));
     let narrow_cols = p.ui.get_games_cols() as usize;
     assert!(narrow_cols < wide_cols, "{narrow_cols} {wide_cols}");
-    // the page reports its viewport after the resize: Rust notices the new column count
-    p.ui.invoke_games_viewport(0, 1);
+    // the page reports its viewport after the resize: Rust notices the new column count, and cuts the rows once the
+    // reports stop (a drag reports many times)
+    let gen = p.h.st.borrow().gen;
+    for _ in 0..5 {
+        p.ui.invoke_games_viewport(0, 1);
+    }
+    assert_eq!(p.rows()[0].len(), wide_cols, "not cut at once");
+    assert_eq!(p.h.st.borrow().gen, gen, "no page generation per report");
+    std::thread::sleep(Duration::from_millis(250));
+    slint::platform::update_timers_and_animations();
     p.settle();
+    assert_eq!(p.h.st.borrow().gen, gen + 1, "one rebuild");
+    assert!(!p.h.st.borrow().cols_timer.running(), "single-shot");
     assert_eq!(p.rows()[0].len(), narrow_cols);
     assert_eq!(p.rows().concat().len(), 40);
     // flat indices stay in order
@@ -711,7 +721,7 @@ fn a_snapshot_older_than_the_last_hide_does_not_undo_it() {
         let st = p.h.st.borrow();
         (st.games.clone(), st.roots.clone())
     };
-    on_snapshot(&p.ui, Snapshot { games, hidden: BTreeSet::new(), roots, status: "", scanning: false, hide_seq: 0 });
+    on_snapshot(&p.ui, Snapshot { games, hidden: BTreeSet::new(), roots, status: "", scanning: false, rescan: false, hide_seq: 0 });
     assert_eq!(p.ui.get_games_count(), 1, "the user's Hide stays");
     p.settle();
     assert_eq!(p.ui.get_games_count(), 1);
@@ -786,4 +796,153 @@ ope.png"), roots: vec![] }).unwrap();
     // dropping the sender ends the workers (the channel closes)
     drop(tx);
     assert!(out_rx.recv_timeout(Duration::from_millis(500)).is_err());
+}
+
+#[test]
+fn hide_keeps_decoded_textures_and_decodes_nothing_again() {
+    let small = png(60, 90);
+    let (d, rig) = art_rig("hidekeep", 6, |_| Some(small.clone()));
+    let p = page(d);
+    p.open();
+    let jobs = p.h.st.borrow().jobs_sent;
+    let textures = p.h.st.borrow().textures.len();
+    assert!(jobs >= 6 && textures >= 6);
+    p.ui.invoke_games_hide("steam:3".into(), true);
+    p.settle();
+    assert_eq!(p.ui.get_games_count(), 5);
+    assert_eq!(p.h.st.borrow().jobs_sent, jobs, "Hide decodes nothing again");
+    assert_eq!(p.h.st.borrow().textures.len(), textures, "and drops no texture");
+    assert!(p.rows().concat().iter().all(|t| t.has_poster), "the pictures are still on the tiles");
+    p.ui.invoke_games_hide("steam:3".into(), false);
+    p.settle();
+    assert_eq!(p.h.st.borrow().jobs_sent, jobs);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn a_snapshot_drops_only_the_pictures_of_games_whose_art_changed() {
+    let small = png(60, 90);
+    let (d, rig) = art_rig("snapchg", 3, |_| Some(small.clone()));
+    let p = page(d);
+    p.open();
+    let (mut games, roots) = {
+        let st = p.h.st.borrow();
+        (st.games.clone(), st.roots.clone())
+    };
+    let moved = games.iter().position(|g| g.key.id == "2").unwrap();
+    games[moved].art_poster = games[moved].art_poster.take().map(|a| a.with_file_name("other.png"));
+    on_snapshot(&p.ui, Snapshot { games, hidden: BTreeSet::new(), roots, status: "", scanning: false, rescan: false, hide_seq: 0 });
+    let mut st = p.h.st.borrow_mut();
+    let mut has = |id: &str| st.textures.get(&(GameKey::parse(&format!("steam:{id}")).unwrap(), Kind::Poster)).is_some();
+    assert!(has("1") && has("3"), "unchanged games keep their texture");
+    assert!(!has("2"), "the game whose art path changed loses it");
+    drop(st);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn a_second_click_within_two_seconds_does_not_launch_again() {
+    let (d, rig) = deps("dbl", vec![game(620, "Portal 2")]);
+    let p = page(d);
+    p.open();
+    p.ui.invoke_games_play("steam:620".into());
+    p.ui.invoke_games_play("steam:620".into());
+    p.settle();
+    assert_eq!(rig.shell_calls.lock().unwrap().len(), 1);
+    // after the gap it launches again
+    p.h.st.borrow_mut().last_launch = Instant::now().checked_sub(Duration::from_secs(3));
+    p.ui.invoke_games_play("steam:620".into());
+    p.settle();
+    assert_eq!(rig.shell_calls.lock().unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn no_art_folder_without_a_data_dir_and_steam_is_looked_up_again_on_rescan() {
+    let (d, rig) = deps("roots", vec![]);
+    let steam = Some(PathBuf::from(r"C:\Steam"));
+    let mut none = d;
+    none.art_dir = PathBuf::new();
+    assert_eq!(roots_for(&none, &steam), [PathBuf::from(r"C:\Steam\appcache\librarycache")]);
+    assert!(roots_for(&none, &None).is_empty(), "an empty art folder is no root, not the working directory");
+    none.art_dir = rig.dir.join("art");
+    assert_eq!(roots_for(&none, &None), [rig.dir.join("art")]);
+    // Rescan asks for the Steam folder again
+    let (mut d, rig2) = deps("steamagain", vec![game(1, "A")]);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c2 = calls.clone();
+    d.steam_root = Arc::new(move || {
+        c2.fetch_add(1, Ordering::SeqCst);
+        None
+    });
+    let p = page(d);
+    p.open();
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "Load and the first Rescan");
+    p.ui.invoke_games_rescan();
+    p.settle();
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+    let _ = std::fs::remove_dir_all(&rig2.dir);
+}
+
+#[test]
+fn dropping_the_page_ends_the_picture_workers() {
+    let small = png(60, 90);
+    let (d, rig) = art_rig("dropw", 3, |_| Some(small.clone()));
+    let p = page(d);
+    p.open();
+    let live = p.h.st.borrow().live_gen.clone();
+    assert!(Arc::strong_count(&live) >= 3, "state and two workers share it");
+    drop(p);
+    let end = Instant::now() + Duration::from_secs(5);
+    while Arc::strong_count(&live) > 1 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(Arc::strong_count(&live), 1, "the workers ended: the page state no longer lives in the thread-local");
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn a_decode_that_lands_after_its_row_scrolled_away_does_not_touch_the_tile() {
+    let small = png(60, 90);
+    let (d, rig) = art_rig("late", 120, |_| Some(small.clone()));
+    let p = page(d);
+    p.open();
+    p.ui.invoke_games_viewport(10, 12);
+    p.settle();
+    let (gen, loaded0) = {
+        let st = p.h.st.borrow();
+        (st.gen, st.loaded_rows.contains(&0))
+    };
+    assert!(!loaded0, "row 0 is far from the viewport now");
+    assert!(!p.rows()[0][0].has_poster);
+    on_decoded(&p.ui, gen, GameKey::parse("steam:1").unwrap(), Kind::Poster, Some((2, 2, vec![255; 16])));
+    assert!(!p.rows()[0][0].has_poster, "a row that is not loaded keeps its default picture");
+    assert!(p.h.st.borrow().textures.len() > 0);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn the_icon_job_is_confined_to_the_install_folder_and_needs_a_bare_exe_name() {
+    let dir = tmp("iconjob");
+    let (inst, out) = (dir.join("inst"), dir.join("out"));
+    std::fs::create_dir_all(&inst).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::copy(r"C:\\Windows\\System32\\notepad.exe", inst.join("g.exe")).unwrap();
+    std::fs::copy(r"C:\\Windows\\System32\\notepad.exe", out.join("x.exe")).unwrap();
+    let job = |path: PathBuf| Job { gen: 0, key: GameKey::parse("steam:1").unwrap(), kind: Kind::Icon, path, roots: vec![inst.clone()] };
+    assert!(run_job(&job(inst.join("g.exe"))).is_some());
+    assert!(run_job(&job(out.join("x.exe"))).is_none(), "outside the install folder");
+    assert!(run_job(&job(inst.join("..").join("out").join("x.exe"))).is_none());
+    // an absolute first exe name never becomes a request
+    let mut g = game(1, "Abs");
+    g.install_dir = inst.clone();
+    g.exe_names = vec![out.join("x.exe").to_string_lossy().into_owned()];
+    let (d, rig) = deps("iconjob-rig", vec![g]);
+    let p = page(d);
+    p.open();
+    assert_eq!(p.h.st.borrow().jobs_sent, 0, "no job for an absolute exe name");
+    assert!(p.rows()[0][0].icon.size().width == 0);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+    let _ = std::fs::remove_dir_all(&dir);
 }

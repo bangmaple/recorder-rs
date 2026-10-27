@@ -17,9 +17,13 @@ use std::time::{Duration, Instant};
 
 const PAGE: i32 = 8;
 const DEBOUNCE: Duration = Duration::from_millis(150);
-/// Hero art is decoded to this size (the band is about 1070 x 200 logical pixels).
+/// A window drag reports a new column count many times; the rows are cut once, this long after the last report.
+const COLS_DEBOUNCE: Duration = Duration::from_millis(100);
+/// Clicks on Play this soon after a launch are ignored (a double click must not start the game twice).
+const LAUNCH_GAP: Duration = Duration::from_secs(2);
+/// Hero art is decoded to this size (the design's 1280 x 412 hero; the band crops it to its own shape).
 const HERO_W: u32 = 1280;
-const HERO_H: u32 = 240;
+const HERO_H: u32 = 412;
 const ICON: u32 = 64;
 /// Fixed texts: nothing from a file, an error or a path ever reaches the status line.
 const SAVE_FAILED: &str = "Could not save the game list.";
@@ -29,6 +33,7 @@ const LAUNCHER_FAILED: &str = "The launcher could not be started.";
 /// Everything the page needs from the machine, injectable for tests.
 pub struct GamesDeps {
     pub library_path: PathBuf,
+    /// Empty when there is no per-user data folder.
     pub art_dir: PathBuf,
     pub steam_root: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
     pub scan: Arc<dyn Fn() -> Scan + Send + Sync>,
@@ -41,10 +46,11 @@ pub struct GamesDeps {
 
 impl GamesDeps {
     pub fn real() -> GamesDeps {
-        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();
+        // without LOCALAPPDATA there is no art folder (an empty path is no root; a relative one would be the cwd's)
+        let art_dir = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("recorder-rs").join("art")).unwrap_or_default();
         GamesDeps {
             library_path: Library::default_path(),
-            art_dir: local.join("recorder-rs").join("art"),
+            art_dir,
             steam_root: Arc::new(|| steam::steam_root(&games::sys::RealSys)),
             scan: Arc::new(|| games::scan(&games::sys::RealSys, games::dataset::baseline())),
             shell: Arc::new(real_shell),
@@ -94,12 +100,14 @@ struct Snapshot {
     roots: Vec<PathBuf>,
     status: &'static str,
     scanning: bool,
+    /// The result of a Rescan: pictures and failures are tried again.
+    rescan: bool,
     /// The last Hide command this snapshot includes.
     hide_seq: u64,
 }
 
 fn roots_for(deps: &GamesDeps, steam: &Option<PathBuf>) -> Vec<PathBuf> {
-    steam.iter().map(|r| r.join("appcache").join("librarycache")).chain([deps.art_dir.clone()]).collect()
+    steam.iter().map(|r| r.join("appcache").join("librarycache")).chain(Some(deps.art_dir.clone()).filter(|d| !d.as_os_str().is_empty())).collect()
 }
 
 /// The only thread that touches `library.json`: commands run one after the other, so a Hide that arrives during a
@@ -107,8 +115,9 @@ fn roots_for(deps: &GamesDeps, steam: &Option<PathBuf>) -> Vec<PathBuf> {
 fn library_worker(rx: Receiver<Cmd>, deps: Arc<GamesDeps>, cancel: Arc<AtomicBool>, pending: Arc<AtomicUsize>, land: impl Fn(Snapshot)) {
     background_priority(deps.background);
     let mut lib = Library::default();
-    let (mut steam_root, mut roots, mut hide_seq) = (None, Vec::new(), 0u64);
-    let snap = |lib: &Library, roots: &Vec<PathBuf>, status: &'static str, scanning: bool, hide_seq: u64| Snapshot { games: lib.games.clone(), hidden: lib.hidden.clone(), roots: roots.clone(), status, scanning, hide_seq };
+    let (mut roots, mut hide_seq) = (Vec::new(), 0u64);
+    let mut steam_root: Option<PathBuf>;
+    let snap = |lib: &Library, roots: &Vec<PathBuf>, status: &'static str, scanning: bool, rescan: bool, hide_seq: u64| Snapshot { games: lib.games.clone(), hidden: lib.hidden.clone(), roots: roots.clone(), status, scanning, rescan, hide_seq };
     for cmd in rx {
         match cmd {
             Cmd::Quit => {
@@ -119,10 +128,13 @@ fn library_worker(rx: Receiver<Cmd>, deps: Arc<GamesDeps>, cancel: Arc<AtomicBoo
                 lib = Library::load(&deps.library_path);
                 steam_root = (deps.steam_root)();
                 roots = roots_for(&deps, &steam_root);
-                land(snap(&lib, &roots, "", true, hide_seq));
+                land(snap(&lib, &roots, "", true, false, hide_seq));
             }
             Cmd::Rescan if cancel.load(Ordering::SeqCst) => {}
             Cmd::Rescan => {
+                // Steam may have been installed, moved or uninstalled since Load
+                steam_root = (deps.steam_root)();
+                roots = roots_for(&deps, &steam_root);
                 let mut scan = (deps.scan)();
                 let sys = ConfinedSys { roots: roots.clone() };
                 if let Some(root) = &steam_root {
@@ -138,14 +150,14 @@ fn library_worker(rx: Receiver<Cmd>, deps: Arc<GamesDeps>, cancel: Arc<AtomicBoo
                 if !cancel.load(Ordering::SeqCst) {
                     lib = games::merge_scan(scan, &lib);
                     let status = if lib.save(&deps.library_path).is_ok() { "" } else { SAVE_FAILED };
-                    land(snap(&lib, &roots, status, false, hide_seq));
+                    land(snap(&lib, &roots, status, false, true, hide_seq));
                 }
             }
             Cmd::Hide { key, hidden, seq } => {
                 lib.set_hidden(&key, hidden);
                 hide_seq = seq;
                 let status = if lib.save(&deps.library_path).is_ok() { "" } else { SAVE_FAILED };
-                land(snap(&lib, &roots, status, false, hide_seq));
+                land(snap(&lib, &roots, status, false, false, hide_seq));
             }
             Cmd::Played { key, at } => {
                 if let Some(g) = lib.games.iter_mut().find(|g| g.key == key) {
@@ -178,7 +190,7 @@ struct Job {
 /// Decodes one picture; None for anything that is not a plain image file inside the allowed folders.
 fn run_job(j: &Job) -> Option<(u32, u32, Vec<u8>)> {
     if j.kind == Kind::Icon {
-        return art::exe_icon_rgba(&j.path, ICON);
+        return art::exe_icon_rgba(&j.path, &j.roots, ICON);
     }
     let bytes = art::read_confined(&j.path, &j.roots, art::MAX_IMAGE)?;
     let (w, h) = if j.kind == Kind::Hero { (HERO_W, HERO_H) } else { (art::TILE_W, art::TILE_H) };
@@ -276,6 +288,8 @@ struct State {
     row_models: Vec<Rc<VecModel<GameTile>>>,
     pos: HashMap<GameKey, (usize, usize)>,
     loaded_rows: BTreeSet<usize>,
+    /// game key -> index into `games`, built by `rebuild`
+    by_key: HashMap<GameKey, usize>,
     range: (usize, usize),
     textures: ByteLru<(GameKey, Kind), Image>,
     inflight: HashSet<(GameKey, Kind)>,
@@ -288,6 +302,7 @@ struct State {
     /// Picture jobs queued so far (tests pin that each picture is decoded once).
     jobs_sent: u64,
     debounce: Timer,
+    cols_timer: Timer,
 }
 
 thread_local! {
@@ -307,9 +322,18 @@ pub struct GamesHandle {
 impl Drop for GamesHandle {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
-        let st = self.st.borrow();
-        st.lib_pending.fetch_add(1, Ordering::SeqCst);
-        let _ = st.lib_tx.send(Cmd::Quit);
+        {
+            let st = self.st.borrow();
+            st.lib_pending.fetch_add(1, Ordering::SeqCst);
+            let _ = st.lib_tx.send(Cmd::Quit);
+        }
+        // the thread-local would keep the state, and with it the job sender, alive: the picture workers never end
+        let _ = STATE.try_with(|s| {
+            let mut s = s.borrow_mut();
+            if s.as_ref().is_some_and(|x| Rc::ptr_eq(x, &self.st)) {
+                *s = None;
+            }
+        });
     }
 }
 
@@ -357,6 +381,7 @@ pub fn wire_with(ui: &App, deps: GamesDeps) -> GamesHandle {
         row_models: Vec::new(),
         pos: HashMap::new(),
         loaded_rows: BTreeSet::new(),
+        by_key: HashMap::new(),
         range: (0, 3),
         textures: ByteLru::new(art::TEXTURE_BUDGET),
         inflight: HashSet::new(),
@@ -368,6 +393,7 @@ pub fn wire_with(ui: &App, deps: GamesDeps) -> GamesHandle {
         last_launch: None,
         jobs_sent: 0,
         debounce: Timer::default(),
+        cols_timer: Timer::default(),
     }));
     STATE.with(|s| *s.borrow_mut() = Some(st.clone()));
 
@@ -490,15 +516,25 @@ fn send_lib(st: &State, c: Cmd) {
 
 fn on_snapshot(ui: &App, snap: Snapshot) {
     with(ui, |ui, st| {
-        st.games = snap.games;
+        let old = std::mem::replace(&mut st.games, snap.games);
         // a Hide the worker has not seen yet stays as the user left it
         if snap.hide_seq >= st.hide_sent {
             st.hidden = snap.hidden;
         }
         st.roots = snap.roots;
-        // art paths may have changed: pictures and failures are looked up again
-        st.textures = ByteLru::new(art::TEXTURE_BUDGET);
-        st.failed.clear();
+        if snap.rescan {
+            // files may have been replaced under the same path: everything is looked at again
+            st.textures = ByteLru::new(art::TEXTURE_BUDGET);
+            st.failed.clear();
+        } else {
+            // only a game whose art or exe changed loses its pictures (a Hide must not decode everything again)
+            let before: HashMap<&GameKey, &Game> = old.iter().map(|g| (&g.key, g)).collect();
+            let changed: HashSet<GameKey> = st.games.iter().filter(|g| before.get(&g.key).is_some_and(|o| (&o.art_poster, &o.art_hero, &o.install_dir, &o.exe_names) != (&g.art_poster, &g.art_hero, &g.install_dir, &g.exe_names))).map(|g| g.key.clone()).collect();
+            if !changed.is_empty() {
+                st.textures.retain(|k| !changed.contains(&k.0));
+                st.failed.retain(|k| !changed.contains(&k.0));
+            }
+        }
         ui.set_games_loading(snap.scanning);
         ui.set_games_status(snap.status.into());
         ui.set_games_total(st.games.len() as i32);
@@ -512,6 +548,7 @@ fn rebuild(ui: &App, st: &mut State) {
     st.live_gen.store(st.gen, Ordering::SeqCst);
     st.inflight.clear();
     st.loaded_rows.clear();
+    st.by_key = st.games.iter().enumerate().map(|(i, g)| (g.key.clone(), i)).collect();
     st.shown = filter(&st.games, &st.hidden, &st.query, st.show_hidden);
     st.chunk = ui.get_games_cols().max(1) as usize;
     let refs: Vec<&Game> = st.shown.iter().map(|&i| &st.games[i]).collect();
@@ -548,8 +585,18 @@ fn on_viewport(ui: &App, st: &mut State, first: usize, last: usize) {
         return;
     }
     // the column count changed (a resize): rows are cut again
+    // (cut once after the drag settles: each rebuild drops the in-flight pictures)
     if ui.get_games_cols().max(1) as usize != st.chunk {
-        rebuild(ui, st);
+        let w = ui.as_weak();
+        st.cols_timer.start(TimerMode::SingleShot, COLS_DEBOUNCE, move || {
+            if let Some(ui) = w.upgrade() {
+                with(&ui, |ui, st| {
+                    if ui.get_games_cols().max(1) as usize != st.chunk {
+                        rebuild(ui, st);
+                    }
+                });
+            }
+        });
     }
     st.range = (first, last.max(first));
     let (_, keep) = wanted_rows(first, last.max(first), st.row_models.len());
@@ -582,7 +629,7 @@ fn refresh_requests(ui: &App, st: &mut State) {
         for c in 0..st.row_models[r].row_count() {
             let Some(mut t) = st.row_models[r].row_data(c) else { continue };
             let Some(key) = GameKey::parse(t.key.as_str()) else { continue };
-            let Some(g) = st.games.iter().find(|g| g.key == key).cloned() else { continue };
+            let Some(g) = st.by_key.get(&key).map(|&i| st.games[i].clone()) else { continue };
             let mut changed = false;
             if !t.has_poster {
                 if let Some(img) = st.textures.get(&(key.clone(), Kind::Poster)) {
@@ -616,13 +663,15 @@ fn request(st: &mut State, g: &Game, kind: Kind) {
     let path = match kind {
         Kind::Poster => g.art_poster.clone(),
         Kind::Hero => g.art_hero.clone(),
-        Kind::Icon => g.exe_names.first().map(|n| g.install_dir.join(n)),
+        Kind::Icon => g.exe_names.first().and_then(|n| art::exe_path(&g.install_dir, n)),
     };
     let Some(path) = path else { return };
+    // an exe icon is confined to the game's own folder; pictures to the art folders
+    let roots = if kind == Kind::Icon { vec![g.install_dir.clone()] } else { st.roots.clone() };
     st.inflight.insert(k);
     st.jobs_sent += 1;
     st.job_pending.fetch_add(1, Ordering::SeqCst);
-    if st.job_tx.send(Job { gen: st.gen, key: g.key.clone(), kind, path, roots: st.roots.clone() }).is_err() {
+    if st.job_tx.send(Job { gen: st.gen, key: g.key.clone(), kind, path, roots }).is_err() {
         st.job_pending.fetch_sub(1, Ordering::SeqCst);
     }
 }
@@ -645,7 +694,8 @@ fn on_decoded(ui: &App, gen: u64, key: GameKey, kind: Kind, px: Option<(u32, u32
         let img = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&data, w, h));
         st.textures.insert((key.clone(), kind), img.clone(), data.len());
         if kind != Kind::Hero {
-            if let Some(&(r, c)) = st.pos.get(&key) {
+            // a row that scrolled away meanwhile keeps its default picture (the texture stays cached)
+            if let Some(&(r, c)) = st.pos.get(&key).filter(|(r, _)| st.loaded_rows.contains(r)) {
                 if let Some(mut t) = st.row_models[r].row_data(c) {
                     if kind == Kind::Poster {
                         t.poster = img.clone();
@@ -696,7 +746,7 @@ fn update_hero(ui: &App, st: &mut State) {
 }
 
 fn play(ui: &App, st: &mut State, key: &str) {
-    if ui.get_busy() {
+    if ui.get_busy() || st.last_launch.is_some_and(|t| t.elapsed() < LAUNCH_GAP) {
         return;
     }
     let game = GameKey::parse(key).and_then(|k| st.games.iter().find(|g| g.key == k).cloned());

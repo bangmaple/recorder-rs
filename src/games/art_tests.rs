@@ -1,5 +1,6 @@
 use super::*;
 use crate::games::sys::FakeSys;
+use crate::games::sys::Hive;
 
 fn tmp(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("recorder-test-{}-art-{name}", std::process::id()));
@@ -153,13 +154,14 @@ fn decode_refuses_dimensions_over_4096_before_allocating() {
     // a real, highly compressible 5000x5000 bomb is refused the same way
     assert_eq!(decode_scaled(&png(5000, 5000), 10, 10).unwrap_err(), "image dimensions too large");
     // at the limit, a truncated file is just an error, never a panic
-    assert!(decode_scaled(&png_header_only(4096, 4096), 10, 10).is_err());
+    assert!(decode_scaled(&png_header_only(3840, 1240), 10, 10).is_err());
 }
 
 #[test]
 fn decode_allocation_is_limited_inside_the_dimension_cap() {
-    // 4096x4096 RGBA needs 64 MiB for the pixels alone: over the decoder's allocation budget
-    assert_eq!(decode_scaled(&png(4096, 4096), 10, 10).unwrap_err(), "image could not be decoded");
+    // 4096x4096 RGBA needs 64 MiB for the pixels alone: over the allocation budget, refused before decoding
+    assert_eq!(decode_scaled(&png_header_only(4096, 4096), 10, 10).unwrap_err(), "image dimensions too large");
+    assert_eq!(decode_scaled(&png(4096, 4096), 10, 10).unwrap_err(), "image dimensions too large");
     assert!(decode_scaled(&png(2048, 2048), 10, 10).is_ok());
     assert!(decode_scaled(&png(3840, 1240), 10, 10).is_ok(), "the largest real hero art");
 }
@@ -350,13 +352,147 @@ fn exe_icon_comes_from_a_real_exe_and_refuses_bad_paths() {
     let d = tmp("icon");
     let exe = d.join("n.exe");
     std::fs::copy(r"C:\Windows\System32\notepad.exe", &exe).unwrap();
-    let (w, h, px) = exe_icon_rgba(&exe, 64).expect("icon");
+    let (w, h, px) = exe_icon_rgba(&exe, &roots(&d), 64).expect("icon");
     assert!(w > 0 && h > 0 && px.len() == (w * h * 4) as usize);
     assert!(px.chunks_exact(4).any(|p| p[3] != 0), "visible pixels");
-    assert!(exe_icon_rgba(&d.join("missing.exe"), 64).is_none());
+    assert!(exe_icon_rgba(&d.join("missing.exe"), &roots(&d), 64).is_none());
     std::fs::write(d.join("junk.exe"), b"not a pe").unwrap();
-    assert!(exe_icon_rgba(&d.join("junk.exe"), 64).is_none());
-    assert!(exe_icon_rgba(Path::new(r"\\127.0.0.1\x\a.exe"), 64).is_none());
-    assert!(exe_icon_rgba(&exe, 0).is_none());
+    assert!(exe_icon_rgba(&d.join("junk.exe"), &roots(&d), 64).is_none());
+    assert!(exe_icon_rgba(Path::new(r"\\127.0.0.1\x\a.exe"), &roots(&d), 64).is_none());
+    assert!(exe_icon_rgba(&exe, &roots(&d), 0).is_none());
+    // not an exe name, and the file is released again afterwards
+    std::fs::copy(&exe, d.join("n.dll")).unwrap();
+    assert!(exe_icon_rgba(&d.join("n.dll"), &roots(&d), 64).is_none());
+    std::fs::remove_file(&exe).expect("the icon extraction does not keep the file open");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn exe_icon_is_confined_to_the_install_folder() {
+    let d = tmp("iconconf");
+    let (inst, out) = (d.join("inst"), d.join("out"));
+    std::fs::create_dir_all(&inst).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::copy(r"C:\Windows\System32\notepad.exe", inst.join("g.exe")).unwrap();
+    std::fs::copy(r"C:\Windows\System32\notepad.exe", out.join("x.exe")).unwrap();
+    assert!(exe_icon_rgba(&inst.join("g.exe"), &roots(&inst), 64).is_some(), "the plain case works");
+    // outside, `..`, another drive
+    assert!(exe_icon_rgba(&out.join("x.exe"), &roots(&inst), 64).is_none());
+    assert!(exe_icon_rgba(&inst.join("..").join("out").join("x.exe"), &roots(&inst), 64).is_none());
+    assert!(exe_icon_rgba(Path::new(r"Q:\g\g.exe"), &roots(&inst), 64).is_none());
+    // an absolute name never joins into the install folder
+    assert_eq!(exe_path(&inst, "g.exe"), Some(inst.join("g.exe")));
+    for n in [r"C:\Windows\System32\notepad.exe", r"..\out\x.exe", "sub/x.exe", "g.dll", "x.exe:ads", ""] {
+        assert_eq!(exe_path(&inst, n), None, "{n}");
+    }
+    // a symlinked folder and a junction planted in the install folder
+    assert!(std::os::windows::fs::symlink_dir(&out, inst.join("sl")).is_ok(), "symlink creation needs developer mode or admin");
+    assert!(exe_icon_rgba(&inst.join("sl").join("x.exe"), &roots(&inst), 64).is_none(), "symlinked folder");
+    assert!(junction(&inst.join("jn"), &out));
+    assert!(exe_icon_rgba(&inst.join("jn").join("x.exe"), &roots(&inst), 64).is_none(), "junction");
+    // a symlinked exe, even to a file inside
+    let _ = std::os::windows::fs::symlink_file(inst.join("g.exe"), inst.join("l.exe"));
+    assert!(exe_icon_rgba(&inst.join("l.exe"), &roots(&inst), 64).is_none(), "link as the file");
+    let _ = std::fs::remove_dir(inst.join("sl"));
+    let _ = std::process::Command::new("cmd").args(["/C", "rmdir"]).arg(inst.join("jn")).output();
+    assert!(out.join("x.exe").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+// ---------------- header.jpg fallback and the header-dims scan
+
+#[test]
+fn header_jpg_is_the_last_fallback_for_poster_and_hero() {
+    let only = FakeSys::new().file(&lc(r"620\header.jpg"), b"x");
+    assert_eq!(art(&only, "620"), (Some(lc(r"620\header.jpg")), Some(lc(r"620\header.jpg"))));
+    // a real hero keeps its place, the poster falls back to the header
+    let s = only.file(&lc(r"620\library_hero.jpg"), b"x");
+    assert_eq!(art(&s, "620"), (Some(lc(r"620\header.jpg")), Some(lc(r"620\library_hero.jpg"))));
+    // named poster and hero beat it
+    let s = s.file(&lc(r"620\library_600x900.jpg"), b"x");
+    assert_eq!(art(&s, "620"), (Some(lc(r"620\library_600x900.jpg")), Some(lc(r"620\library_hero.jpg"))));
+    // a hashed file picked by aspect beats it too; inside a hashed folder and in the legacy flat folder it is found
+    let s = FakeSys::new().file(&lc(r"620\header.jpg"), b"x").file(&lc(&format!(r"620\{H2}.png")), &png(600, 900));
+    assert_eq!(art(&s, "620"), (Some(lc(&format!(r"620\{H2}.png"))), Some(lc(r"620\header.jpg"))));
+    let s = FakeSys::new().file(&lc(&format!(r"620\{H1}\header.jpg")), b"x");
+    assert_eq!(art(&s, "620").0, Some(lc(&format!(r"620\{H1}\header.jpg"))));
+    let s = FakeSys::new().file(&lc("620_header.jpg"), b"x");
+    assert_eq!(art(&s, "620").1, Some(lc("620_header.jpg")));
+    assert_eq!(art(&s, "62"), (None, None));
+}
+
+#[test]
+fn a_wide_header_is_cover_cropped_to_the_poster() {
+    // a 460x215 header becomes a 240x360 poster without squeezing
+    let (w, h, _) = decode_scaled(&png(460, 215), TILE_W, TILE_H).unwrap();
+    assert_eq!((w, h), (240, 360));
+}
+
+/// Remembers every header read.
+struct CountSys {
+    inner: FakeSys,
+    heads: std::cell::RefCell<Vec<usize>>,
+    full: std::cell::Cell<usize>,
+}
+
+impl Sys for CountSys {
+    fn read(&self, path: &Path, max: u64) -> Option<Vec<u8>> {
+        self.full.set(self.full.get() + 1);
+        self.inner.read(path, max)
+    }
+    fn read_head(&self, path: &Path, n: usize) -> Option<Vec<u8>> {
+        self.heads.borrow_mut().push(n);
+        self.inner.read_head(path, n)
+    }
+    fn list(&self, dir: &Path) -> Vec<(String, bool)> {
+        self.inner.list(dir)
+    }
+    fn list_matching(&self, dir: &Path, keep: &dyn Fn(&str, bool) -> bool, limit: usize) -> Vec<(String, bool)> {
+        self.inner.list_matching(dir, keep, limit)
+    }
+    fn reg(&self, hive: Hive, key: &str, value: &str) -> Option<String> {
+        Sys::reg(&self.inner, hive, key, value)
+    }
+    fn env(&self, name: &str) -> Option<String> {
+        Sys::env(&self.inner, name)
+    }
+}
+
+#[test]
+fn hashed_scan_reads_64_kib_headers_of_a_few_files_only() {
+    let mut f = FakeSys::new();
+    for i in 0..30 {
+        f = f.file(&lc(&format!(r"620\{:040x}.png", i)), &png(10, 10));
+    }
+    f = f.file(&lc(&format!(r"620\{:040x}.png", 99)), &png(600, 900));
+    let s = CountSys { inner: f, heads: Default::default(), full: Default::default() };
+    assert_eq!(local_steam_art(&s, Path::new(ROOT), "620"), (None, None), "the matching file is beyond the few that are looked at");
+    let heads = s.heads.borrow();
+    assert!(!heads.is_empty() && heads.len() <= 8, "{} header reads", heads.len());
+    assert!(heads.iter().all(|&n| n <= 64 * 1024), "{heads:?}");
+    assert_eq!(s.full.get(), 0, "no whole-file read");
+}
+
+#[test]
+fn hashed_scan_finds_a_big_file_by_its_header() {
+    let d = tmp("bighash");
+    let steam = d.join("steam");
+    let dir = steam.join("appcache").join("librarycache").join("620");
+    std::fs::create_dir_all(&dir).unwrap();
+    // 12 MB, over the 8 MB whole-file cap: only its first 64 KB are read
+    let mut big = png(600, 900);
+    big.resize(12 << 20, 0);
+    std::fs::write(dir.join(format!("{H2}.png")), big).unwrap();
+    let sys = ConfinedSys { roots: vec![steam.join("appcache").join("librarycache")] };
+    assert_eq!(local_steam_art(&sys, &steam, "620").0, Some(dir.join(format!("{H2}.png"))));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn byte_lru_retain_drops_entries_and_their_bytes() {
+    let mut c: ByteLru<u32, u8> = ByteLru::new(100);
+    c.insert(1, 0, 30);
+    c.insert(2, 0, 40);
+    c.retain(|k| *k != 1);
+    assert_eq!((c.len(), c.bytes()), (1, 40));
 }

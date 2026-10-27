@@ -22,6 +22,13 @@ pub const MAX_REG: usize = 32 * 1024;
 pub trait Sys {
     /// None when the file is missing, unreadable or larger than `max` bytes.
     fn read(&self, path: &Path, max: u64) -> Option<Vec<u8>>;
+    /// The first `n` bytes of a file of any size (an image header). The default reads the whole file.
+    fn read_head(&self, path: &Path, n: usize) -> Option<Vec<u8>> {
+        self.read(path, u64::MAX).map(|mut b| {
+            b.truncate(n);
+            b
+        })
+    }
     /// `(name, is_dir)`, at most `MAX_LIST` entries. Symlinks and junctions are never reported as directories (std
     /// does not treat them as dirs), and any other reparse point that looks like a directory is reported as a file
     /// too, so a walk never follows them.
@@ -48,6 +55,13 @@ impl Sys for RealSys {
         let mut buf = Vec::new();
         f.take(max.saturating_add(1)).read_to_end(&mut buf).ok()?;
         (buf.len() as u64 <= max).then_some(buf)
+    }
+
+    fn read_head(&self, path: &Path, n: usize) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        std::fs::File::open(path).ok()?.take(n as u64).read_to_end(&mut buf).ok()?;
+        Some(buf)
     }
 
     fn list(&self, dir: &Path) -> Vec<(String, bool)> {
