@@ -1,0 +1,108 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Button, ButtonVariant } from "button.slint";
+import { FocusRing } from "focus-ring.slint";
+
+// First-entry question on the Games page: "Sync game database & artwork now?". Same conventions as ConsentDialog: last
+// children of the Window, full size, hidden (but laid out) while closed; the card absorbs clicks; a click on the dimmed
+// backdrop and Escape mean "Not now". Focus starts on "Not now"; Left/Right/Tab move it, Enter or Space press the
+// focused button. Until Rust sets `armed` (500 ms after opening) Enter and Space do nothing and the two buttons that
+// have effects ignore clicks, so a stray key or click that was meant for the page behind cannot opt in. Rust owns `open`
+// and `armed` and resets `armed` on every open and close. This component emits `now()`, `later()` or `never()` from
+// user input only, never because a property changed.
+export component SyncDialog inherits Rectangle {
+    in property <bool> open;
+    in property <bool> armed: false;
+    // the whole copy: first line is the title, the rest the body
+    in property <string> title;
+    in property <string> detail;
+    callback now();
+    callback later();
+    callback never();
+
+    // 0 Not now, 1 Sync now, 2 Don't ask again
+    out property <int> focused-button: 0;
+    out property <Pt> later-at: { x: later-button.absolute-position.x + later-button.width / 2, y: later-button.absolute-position.y + later-button.height / 2 };
+    out property <Pt> now-at: { x: now-button.absolute-position.x + now-button.width / 2, y: now-button.absolute-position.y + now-button.height / 2 };
+    out property <Pt> never-at: { x: never-button.absolute-position.x + never-button.width / 2, y: never-button.absolute-position.y + never-button.height / 2 };
+    out property <length> card-left: card.absolute-position.x;
+    out property <length> card-right: card.absolute-position.x + card.width;
+    out property <length> card-top: card.absolute-position.y;
+    out property <length> card-bottom: card.absolute-position.y + card.height;
+    out property <length> detail-bottom: detail-text.absolute-position.y + detail-text.height;
+    out property <length> detail-right: detail-text.absolute-position.x + detail-text.width;
+    out property <bool> now-enabled: now-button.enabled;
+
+    visible: root.open;
+    changed open => { root.focused-button = 0; }
+
+    Rectangle {
+        background: Tokens.color-scrim-2;
+        TouchArea { clicked => { root.later(); } }
+    }
+    if root.open: FocusScope {
+        width: 0px;
+        height: 0px;
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.later();
+            } else if (event.text == Key.RightArrow || (event.text == Key.Tab && !event.modifiers.shift)) {
+                root.focused-button = mod(root.focused-button + 1, 3);
+            } else if (event.text == Key.LeftArrow || event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) {
+                root.focused-button = mod(root.focused-button + 2, 3);
+            } else if ((event.text == Key.Return || event.text == " ") && root.armed) {
+                if (root.focused-button == 0) { root.later(); }
+                else if (root.focused-button == 1) { root.now(); }
+                else { root.never(); }
+            }
+            // modal: no key reaches the page behind
+            return accept;
+        }
+    }
+    card := Rectangle {
+        width: min(480px, parent.width - 32px);
+        height: col.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Tokens.color-card;
+        border-width: 1px;
+        border-color: Tokens.color-border-hairline-strong;
+        border-radius: Tokens.radius-lg;
+        drop-shadow-blur: Tokens.shadow-e3-blur;
+        drop-shadow-offset-y: Tokens.shadow-e3-offset-y;
+        drop-shadow-color: Tokens.shadow-e3-color;
+
+        TouchArea { }
+        col := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            Text { text: root.title; wrap: word-wrap; font-size: Tokens.typography-title-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-card-foreground; }
+            detail-text := Text { text: root.detail; wrap: word-wrap; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
+            HorizontalLayout {
+                padding-top: 4px;
+                alignment: end;
+                spacing: 8px;
+                never-button := Button {
+                    variant: ButtonVariant.ghost;
+                    text: "Don't ask again";
+                    enabled: root.armed;
+                    clicked => { root.never(); }
+                    if root.open && root.focused-button == 2: FocusRing { host-width: parent.width; host-height: parent.height; }
+                }
+                later-button := Button {
+                    variant: ButtonVariant.outline;
+                    text: "Not now";
+                    clicked => { root.later(); }
+                    if root.open && root.focused-button == 0: FocusRing { host-width: parent.width; host-height: parent.height; }
+                }
+                now-button := Button {
+                    text: "Sync now";
+                    enabled: root.armed;
+                    clicked => { root.now(); }
+                    if root.open && root.focused-button == 1: FocusRing { host-width: parent.width; host-height: parent.height; }
+                }
+            }
+        }
+    }
+}

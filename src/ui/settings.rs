@@ -107,6 +107,14 @@ pub fn set_game_db(g: GameDb) {
     GAME_DB.with(|c| c.set(g));
 }
 
+/// Changes the game database keys and writes them to `path` (the Games page: dialog answers, hint, sync end).
+pub fn update_game_db(ui: &App, path: &Path, f: impl FnOnce(&mut GameDb)) -> Result<bool, String> {
+    let mut g = game_db();
+    f(&mut g);
+    set_game_db(g);
+    persist_to(ui, path)
+}
+
 thread_local! {
     /// The first-run notice was acknowledged (UI thread); it has no control, so it lives here instead of in the UI.
     static NOTICE_SEEN: Cell<bool> = const { Cell::new(false) };

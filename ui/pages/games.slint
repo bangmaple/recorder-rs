@@ -7,6 +7,7 @@ import { Input } from "../components/input.slint";
 import { Switch } from "../components/switch.slint";
 import { GameTile, PosterTile, TileLabel } from "../components/poster-tile.slint";
 import { GameHero } from "../components/game-hero.slint";
+import { HintPopover } from "../components/hint-popover.slint";
 
 export { GameTile }
 export struct GameRow { tiles: [GameTile] }
@@ -43,6 +44,16 @@ export component GamesPage inherits Rectangle {
     callback show-hidden-changed(bool);
     callback rescan();
     callback focus-changed(int);
+    // Game database freshness: the stale-art hint (Rust decides when), and the header's art controls
+    // (`db-mode`: 0 not decided, 1 online art on, 2 off)
+    in property <bool> hint-visible;
+    in property <string> hint-text;
+    in property <int> db-mode;
+    in property <bool> sync-running;
+    callback hint-update();
+    callback hint-dismiss();
+    callback db-update();
+    callback db-change();
 
     property <bool> wide: root.width >= 900px;
     property <length> tile-w: root.wide ? 120px : 80px;
@@ -95,6 +106,10 @@ export component GamesPage inherits Rectangle {
         }
     }
 
+    out property <length> hint-left: hint.absolute-position.x;
+    out property <length> hint-right: hint.absolute-position.x + hint.width;
+    out property <length> hint-top: hint.absolute-position.y;
+    out property <length> hint-bottom: hint.absolute-position.y + hint.height;
     public function focus-search() { search.focus(); }
     out property <Pt> search-at: { x: search.absolute-position.x + search.width / 2, y: search.absolute-position.y + search.height / 2 };
     out property <Pt> show-hidden-at: { x: show-switch.absolute-position.x + 18px, y: show-switch.absolute-position.y + show-switch.height / 2 };
@@ -152,6 +167,18 @@ export component GamesPage inherits Rectangle {
                 accessible-label: "Scan for games again";
                 clicked => { root.rescan(); }
             }
+            if root.db-mode == 1: Button {
+                variant: ButtonVariant.ghost;
+                size: ButtonSize.sm;
+                text: "Update art";
+                enabled: !root.sync-running;
+                clicked => { root.db-update(); }
+            }
+            if root.db-mode == 2: HorizontalLayout {
+                spacing: 4px;
+                Text { text: "Online art: off"; vertical-alignment: center; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
+                Button { variant: ButtonVariant.ghost; size: ButtonSize.sm; text: "Change"; clicked => { root.db-change(); } }
+            }
             Text {
                 horizontal-stretch: 1;
                 min-width: 0px;
@@ -161,6 +188,22 @@ export component GamesPage inherits Rectangle {
                 vertical-alignment: center;
                 font-size: Tokens.typography-body-sm-size;
                 color: Tokens.color-muted-foreground;
+            }
+        }
+        // the hint sits under the header's right edge, in the flow (not over the page), so it can never cover the
+        // hero's buttons; one layout with the hero, so a hidden hint adds no spacing
+        VerticalLayout {
+        spacing: 0px;
+        Rectangle {
+            height: root.hint-visible ? hint.height + 8px : 0px;
+            hint := HintPopover {
+                visible: root.hint-visible;
+                max-w: parent.width - 4px;
+                x: parent.width - self.width - 2px;
+                y: 0px;
+                text: root.hint-text;
+                update => { root.hint-update(); }
+                dismiss => { root.hint-dismiss(); }
             }
         }
         Rectangle {
@@ -179,6 +222,7 @@ export component GamesPage inherits Rectangle {
                 record => { root.record(root.hero.key); }
                 hide-toggle => { root.hide(root.hero.key, !root.hero.hidden); }
             }
+        }
         }
         Text {
             visible: root.count > 0 && root.wide;
@@ -272,4 +316,5 @@ export component GamesPage inherits Rectangle {
             }
         }
     }
+
 }

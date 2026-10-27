@@ -343,6 +343,8 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
         return Err(BUSY.into());
     }
     c.stop_requested.store(false, SeqCst);
+    // a running art sync must not compete with the recording
+    super::games::cancel_sync();
     *lock(&c.game) = game;
     ui.set_busy(true);
     let weak = ui.as_weak();

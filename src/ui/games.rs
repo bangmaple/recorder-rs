@@ -5,12 +5,15 @@
 use crate::{App, GameRow, GameTile};
 use recorder::games::art::{self, ByteLru, ConfinedSys};
 use super::record::{Ctx, GameStart};
+use recorder::games::net::{CurlFetch, Fetch};
 use recorder::games::run::{self, Detector, RunSources};
+use recorder::games::sync::{self, FirstRun, Hint, HintInput};
+use recorder::settings::GameDbChoice;
 use recorder::games::{self, launch, norm, steam, Game, GameKey, Library, Scan, Source};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -32,6 +35,11 @@ const SAVE_FAILED: &str = "Could not save the game list.";
 const NO_LAUNCH: &str = "This game cannot be launched.";
 const NO_WINDOW: &str = "Could not find the game window. Bring the game to the front and try again.";
 const LAUNCHER_FAILED: &str = "The launcher could not be started.";
+const SETTINGS_FAILED: &str = "Could not save the settings.";
+const SYNC_RUNNING: &str = "Updating game art…";
+const SYNC_WAIT: &str = "Art update waits until the game or recording ends.";
+/// Enter and Space and the buttons with effects stay dead this long after the first-entry dialog opens.
+const SYNC_ARM: Duration = Duration::from_millis(500);
 
 /// Everything the page needs from the machine, injectable for tests.
 pub struct GamesDeps {
@@ -51,6 +59,12 @@ pub struct GamesDeps {
     pub exe_index: Arc<dyn Fn(&Game) -> Vec<String> + Send + Sync>,
     /// Tests move time with it; the app uses `Instant::now`.
     pub clock: Arc<dyn Fn() -> Instant + Send + Sync>,
+    /// The only way the page reaches the network (Steam art), and only after the user chose "Sync now".
+    pub fetch: Arc<dyn Fetch + Send + Sync>,
+    /// Unix seconds (tests move time with it).
+    pub unix_now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// Where the game database keys are saved.
+    pub settings_path: PathBuf,
 }
 
 impl GamesDeps {
@@ -67,6 +81,9 @@ impl GamesDeps {
             run: Arc::new(run::WinRunSources),
             exe_index: Arc::new(|g| run::exe_index(&games::sys::RealSys, &g.install_dir, games::dataset::baseline())),
             clock: Arc::new(Instant::now),
+            fetch: Arc::new(CurlFetch::default()),
+            unix_now: Arc::new(unix_now),
+            settings_path: recorder::settings::Settings::default_path(),
         }
     }
 }
@@ -158,6 +175,17 @@ fn library_worker(rx: Receiver<Cmd>, deps: Arc<GamesDeps>, cancel: Arc<AtomicBoo
                         let (p, h) = art::local_steam_art(&sys, root, &g.key.id);
                         g.art_poster = p.or(g.art_poster.take());
                         g.art_hero = h.or(g.art_hero.take());
+                    }
+                }
+                // a poster fetched by the art sync (an empty art dir is no root: a relative path would be the cwd's)
+                if !deps.art_dir.as_os_str().is_empty() {
+                    for g in scan.games.iter_mut().filter(|g| g.key.source == Source::Steam && g.art_poster.is_none()) {
+                        if let Some(id) = g.key.id.parse::<u32>().ok().filter(|_| !cancel.load(Ordering::SeqCst)) {
+                            let p = sync::art_path(&deps.art_dir, id);
+                            if p.is_file() {
+                                g.art_poster = Some(p);
+                            }
+                        }
                     }
                 }
                 for g in scan.games.iter_mut() {
@@ -289,6 +317,12 @@ fn tile(idx: usize, g: &Game, hidden: bool) -> GameTile {
     }
 }
 
+/// Steam games that still need a poster: none found locally and none stored by an earlier sync.
+fn missing_appids(games: &[Game], art_dir: &Path) -> Vec<u32> {
+    let stored = |id: u32| !art_dir.as_os_str().is_empty() && sync::has_art(art_dir, id);
+    games.iter().filter(|g| g.key.source == Source::Steam && g.art_poster.is_none()).filter_map(|g| g.key.id.parse::<u32>().ok()).filter(|&id| !stored(id)).collect()
+}
+
 fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
@@ -343,6 +377,25 @@ struct State {
     jobs_sent: u64,
     debounce: Timer,
     cols_timer: Timer,
+    /// "Sync now" waits for the rescan that precedes the art lookup.
+    sync_waiting: bool,
+    sync_busy: Arc<AtomicBool>,
+    /// What the last art sync said; shown while the library has no status of its own.
+    sync_note: String,
+    /// The hint was shown (or answered) during this visit of the page.
+    hint_done: bool,
+    arm_timer: Timer,
+}
+
+/// The running art sync's cancel flag (a global, so `cancel_sync` needs no page state: it is called from the
+/// recording start, possibly while the page state is borrowed).
+static SYNC_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+/// A recording starts: a running art sync stops at its next request.
+pub fn cancel_sync() {
+    if let Some(c) = SYNC_CANCEL.lock().ok().and_then(|g| g.clone()) {
+        c.store(true, Ordering::SeqCst);
+    }
 }
 
 thread_local! {
@@ -446,6 +499,11 @@ pub fn wire_with(ui: &App, deps: GamesDeps, ctx: Ctx) -> GamesHandle {
         jobs_sent: 0,
         debounce: Timer::default(),
         cols_timer: Timer::default(),
+        sync_waiting: false,
+        sync_busy: Arc::new(AtomicBool::new(false)),
+        sync_note: String::new(),
+        hint_done: false,
+        arm_timer: Timer::default(),
     }));
     STATE.with(|s| *s.borrow_mut() = Some(st.clone()));
 
@@ -488,6 +546,7 @@ fn register(ui: &App) {
                     send_lib(st, Cmd::Load);
                     send_lib(st, Cmd::Rescan { force: false });
                 }
+                on_entered(ui, st);
             });
         }
     });
@@ -500,6 +559,7 @@ fn register(ui: &App) {
                 }
                 ui.set_games_loading(true);
                 ui.set_games_status("".into());
+                st.sync_note.clear();
                 st.started = true;
                 send_lib(st, Cmd::Rescan { force: true });
             });
@@ -563,6 +623,226 @@ fn register(ui: &App) {
             with(&ui, |ui, st| hide_game(ui, st, k.as_str(), hide));
         }
     });
+    let w = ui.as_weak();
+    ui.on_game_sync_now(move || {
+        if let Some(ui) = w.upgrade() {
+            with(&ui, |ui, st| {
+                close_dialog(ui, st);
+                save_db(ui, st, |g| g.choice = GameDbChoice::Yes);
+                apply_db(ui);
+                start_sync(ui, st);
+            });
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_game_sync_later(move || {
+        if let Some(ui) = w.upgrade() {
+            with(&ui, |ui, st| {
+                close_dialog(ui, st);
+                snooze(ui, st);
+            });
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_game_sync_never(move || {
+        if let Some(ui) = w.upgrade() {
+            with(&ui, |ui, st| {
+                close_dialog(ui, st);
+                ui.set_game_hint_visible(false);
+                save_db(ui, st, |g| g.choice = GameDbChoice::Never);
+                apply_db(ui);
+            });
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_game_hint_update(move || {
+        if let Some(ui) = w.upgrade() {
+            with(&ui, |ui, st| {
+                ui.set_game_hint_visible(false);
+                start_sync(ui, st);
+            });
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_game_hint_dismiss(move || {
+        if let Some(ui) = w.upgrade() {
+            with(&ui, |ui, st| {
+                ui.set_game_hint_visible(false);
+                snooze(ui, st);
+            });
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_game_db_update(move || {
+        if let Some(ui) = w.upgrade() {
+            with(&ui, |ui, st| start_sync(ui, st));
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_game_db_change(move || {
+        if let Some(ui) = w.upgrade() {
+            with(&ui, |ui, st| {
+                save_db(ui, st, |g| {
+                    g.choice = GameDbChoice::Ask;
+                    g.dismissed_until = None;
+                });
+                apply_db(ui);
+                open_dialog(ui, st);
+            });
+        }
+    });
+}
+
+// ---------------------------------------------------------------- game database freshness
+
+fn apply_db(ui: &App) {
+    ui.set_game_db_mode(match super::settings::game_db().choice {
+        GameDbChoice::Ask => 0,
+        GameDbChoice::Yes => 1,
+        GameDbChoice::Never => 2,
+    });
+}
+
+fn save_db(ui: &App, st: &State, f: impl FnOnce(&mut super::settings::GameDb)) {
+    if super::settings::update_game_db(ui, &st.deps.settings_path, f).is_err() {
+        ui.set_games_status(SETTINGS_FAILED.into());
+    }
+}
+
+fn snooze(ui: &App, st: &State) {
+    let until = (st.deps.unix_now)() + sync::SNOOZE_SECS;
+    save_db(ui, st, |g| g.dismissed_until = Some(until));
+}
+
+fn dialog_copy(st: &State) -> (String, String) {
+    let text = sync::dialog_text(missing_appids(&st.games, &st.deps.art_dir).len());
+    let (title, detail) = text.split_once('\n').unwrap_or((text.as_str(), ""));
+    (title.to_string(), detail.to_string())
+}
+
+fn open_dialog(ui: &App, st: &mut State) {
+    let (title, detail) = dialog_copy(st);
+    ui.set_game_sync_title(title.into());
+    ui.set_game_sync_detail(detail.into());
+    // reset on every open: a dialog reopened in the same turn can never start armed
+    ui.set_game_sync_armed(false);
+    ui.set_game_sync_open(true);
+    let w = ui.as_weak();
+    st.arm_timer.start(TimerMode::SingleShot, SYNC_ARM, move || {
+        if let Some(ui) = w.upgrade() {
+            if ui.get_game_sync_open() {
+                ui.set_game_sync_armed(true);
+            }
+        }
+    });
+}
+
+fn close_dialog(ui: &App, st: &mut State) {
+    st.arm_timer.stop();
+    ui.set_game_sync_open(false);
+    ui.set_game_sync_armed(false);
+}
+
+/// The page was entered: the first-entry question when it is due, else maybe the hint (once per visit).
+fn on_entered(ui: &App, st: &mut State) {
+    st.hint_done = false;
+    ui.set_game_hint_visible(false);
+    apply_db(ui);
+    let g = super::settings::game_db();
+    if sync::first_run_action(g.choice, g.dismissed_until, (st.deps.unix_now)()) == FirstRun::ShowDialog {
+        open_dialog(ui, st);
+    } else {
+        refresh_hint(ui, st);
+    }
+}
+
+/// Shows the hint when its rules say so (and it was not shown yet this visit); hides it when a game or a recording starts.
+fn refresh_hint(ui: &App, st: &mut State) {
+    let busy = ui.get_recording() || ui.get_busy() || st.recording.is_some() || st.sync_busy.load(Ordering::SeqCst) || st.sync_waiting;
+    if !st.running.is_empty() || busy {
+        ui.set_game_hint_visible(false);
+        return;
+    }
+    if st.hint_done || ui.get_page() != PAGE || ui.get_games_loading() || ui.get_game_sync_open() {
+        return;
+    }
+    let g = super::settings::game_db();
+    let h = sync::hint_state(&HintInput {
+        choice: g.choice,
+        last_synced: g.last_synced,
+        dismissed_until: g.dismissed_until,
+        missing_art: missing_appids(&st.games, &st.deps.art_dir).len(),
+        game_running: !st.running.is_empty(),
+        recording: busy,
+        window_visible: !super::visible::is_minimized(),
+        now: (st.deps.unix_now)(),
+    });
+    if h != Hint::Hidden {
+        st.hint_done = true;
+        ui.set_game_hint_text(sync::hint_text(&h).into());
+        ui.set_game_hint_visible(true);
+    }
+}
+
+/// "Sync now", the hint's button or the header's: a local rescan first, then the art lookup. Never while a game or a
+/// recording runs, never unless the user chose it.
+fn start_sync(ui: &App, st: &mut State) {
+    let empty = st.deps.art_dir.as_os_str().is_empty();
+    if super::settings::game_db().choice != GameDbChoice::Yes || empty || st.sync_waiting || st.sync_busy.load(Ordering::SeqCst) {
+        return;
+    }
+    if !st.running.is_empty() || ui.get_recording() || ui.get_busy() || st.recording.is_some() {
+        ui.set_games_status(SYNC_WAIT.into());
+        return;
+    }
+    st.sync_waiting = true;
+    st.sync_note = SYNC_RUNNING.into();
+    ui.set_game_sync_running(true);
+    ui.set_games_status(SYNC_RUNNING.into());
+    send_lib(st, Cmd::Rescan { force: false });
+}
+
+/// The rescan landed: look the missing posters up on a worker.
+fn launch_sync(ui: &App, st: &mut State) {
+    let ids = missing_appids(&st.games, &st.deps.art_dir);
+    let cancel = Arc::new(AtomicBool::new(ui.get_recording() || ui.get_busy() || st.recording.is_some() || !st.running.is_empty()));
+    if let Ok(mut g) = SYNC_CANCEL.lock() {
+        *g = Some(cancel.clone());
+    }
+    st.sync_busy.store(true, Ordering::SeqCst);
+    st.job_pending.fetch_add(1, Ordering::SeqCst);
+    let (fetch, dir, bg, weak, pending) = (st.deps.fetch.clone(), st.deps.art_dir.clone(), st.deps.background, ui.as_weak(), st.job_pending.clone());
+    let started = std::thread::Builder::new().name("game-sync".into()).spawn(move || {
+        background_priority(bg);
+        let report = sync::sync_art(&ids, &*fetch, &dir, &cancel);
+        let _ = weak.upgrade_in_event_loop(move |ui| on_sync_done(&ui, report));
+        pending.fetch_sub(1, Ordering::SeqCst);
+    });
+    if started.is_err() {
+        st.job_pending.fetch_sub(1, Ordering::SeqCst);
+        on_sync_done(ui, sync::SyncReport::default());
+    }
+}
+
+fn on_sync_done(ui: &App, r: sync::SyncReport) {
+    with(ui, |ui, st| {
+        st.sync_busy.store(false, Ordering::SeqCst);
+        if let Ok(mut g) = SYNC_CANCEL.lock() {
+            *g = None;
+        }
+        ui.set_game_sync_running(false);
+        st.sync_note = sync::status_text(&r);
+        ui.set_games_status(st.sync_note.as_str().into());
+        // an offline, throttled or paused run keeps the old date: the next visit may try again
+        if !(r.offline || r.rate_limited || r.cancelled) {
+            let now = (st.deps.unix_now)();
+            save_db(ui, st, |g| g.last_synced = Some(now));
+        }
+        if r.fetched > 0 {
+            // the new posters are picked up from the art folder
+            send_lib(st, Cmd::Rescan { force: false });
+        }
+    });
 }
 
 fn send_lib(st: &State, c: Cmd) {
@@ -595,9 +875,21 @@ fn on_snapshot(ui: &App, snap: Snapshot) {
             }
         }
         ui.set_games_loading(snap.scanning);
-        ui.set_games_status(snap.status.into());
+        ui.set_games_status(if snap.status.is_empty() { st.sync_note.as_str().into() } else { snap.status.into() });
         ui.set_games_total(st.games.len() as i32);
         rebuild(ui, st);
+        if snap.rescan && st.sync_waiting {
+            st.sync_waiting = false;
+            launch_sync(ui, st);
+        }
+        if ui.get_game_sync_open() {
+            let (title, detail) = dialog_copy(st);
+            ui.set_game_sync_title(title.into());
+            ui.set_game_sync_detail(detail.into());
+        }
+        if !snap.scanning {
+            refresh_hint(ui, st);
+        }
         // the list just arrived or changed: look at the processes now, not at the next tick
         if st.poll.running() {
             spawn_poll(ui, st);
@@ -891,6 +1183,7 @@ pub fn recording_changed(ui: &App, key: Option<GameKey>) {
         st.recording = key;
         apply_poll(ui, st);
         apply_live(ui, st);
+        refresh_hint(ui, st);
     });
 }
 
@@ -977,6 +1270,8 @@ fn on_running(ui: &App, found: BTreeMap<GameKey, Vec<u32>>) {
         if st.poll.running() && st.running != found {
             st.running = found;
             apply_live(ui, st);
+            // a game started: the hint steps aside
+            refresh_hint(ui, st);
         }
     });
 }

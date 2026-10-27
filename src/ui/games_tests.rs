@@ -67,7 +67,7 @@ fn deps(rig_name: &str, games: Vec<Game>) -> (GamesDeps, Rig) {
         background: false,
         run: Arc::new(NoProcs),
         exe_index: Arc::new(|g| g.exe_names.clone()),
-        clock: Arc::new(Instant::now),
+        clock: Arc::new(Instant::now), fetch: no_fetch(), unix_now: Arc::new(unix_now), settings_path: dir.join("settings.json"),
     };
     (d, rig)
 }
@@ -88,6 +88,7 @@ fn page(d: GamesDeps) -> Page {
     ui.window().set_size(slint::PhysicalSize::new(1280, 720));
     ui.set_page(PAGE);
     let (ctx, counts) = super::super::record::fake::ctx();
+    super::super::settings::set_game_db(super::super::settings::GameDb { choice: GameDbChoice::Never, last_synced: None, dismissed_until: None });
     let h = wire_with(&ui, d, ctx.clone());
     Page { ctx, counts, ui, h, _g: g }
 }
@@ -321,7 +322,7 @@ fn writer_races_keep_the_newest_and_leave_no_temp_files() {
     // many Hide commands from two threads through the one worker: the file always parses and ends as the last one
     let (tx, rx) = channel();
     let dir = tmp("race");
-    let d = Arc::new(GamesDeps { library_path: dir.join("library.json"), art_dir: dir.join("art"), steam_root: Arc::new(|| None), scan: Arc::new(|| scan_of(vec![game(1, "A"), game(2, "B")])), shell: Arc::new(|_| Ok(())), background: false, run: Arc::new(NoProcs), exe_index: Arc::new(|g| g.exe_names.clone()), clock: Arc::new(Instant::now) });
+    let d = Arc::new(GamesDeps { library_path: dir.join("library.json"), art_dir: dir.join("art"), steam_root: Arc::new(|| None), scan: Arc::new(|| scan_of(vec![game(1, "A"), game(2, "B")])), shell: Arc::new(|_| Ok(())), background: false, run: Arc::new(NoProcs), exe_index: Arc::new(|g| g.exe_names.clone()), clock: Arc::new(Instant::now), fetch: no_fetch(), unix_now: Arc::new(unix_now), settings_path: dir.join("settings.json") });
     let (cancel, pending) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(100_000)));
     let last = Arc::new(Mutex::new(None));
     let l2 = last.clone();
@@ -753,7 +754,7 @@ fn a_cancelled_worker_does_not_even_scan() {
     let dir = tmp("cancel-first");
     let scans = Arc::new(AtomicUsize::new(0));
     let s2 = scans.clone();
-    let d = Arc::new(GamesDeps { library_path: dir.join("library.json"), art_dir: dir.join("art"), steam_root: Arc::new(|| None), scan: Arc::new(move || { s2.fetch_add(1, Ordering::SeqCst); scan_of(vec![game(1, "A")]) }), shell: Arc::new(|_| Ok(())), background: false, run: Arc::new(NoProcs), exe_index: Arc::new(|g| g.exe_names.clone()), clock: Arc::new(Instant::now) });
+    let d = Arc::new(GamesDeps { library_path: dir.join("library.json"), art_dir: dir.join("art"), steam_root: Arc::new(|| None), scan: Arc::new(move || { s2.fetch_add(1, Ordering::SeqCst); scan_of(vec![game(1, "A")]) }), shell: Arc::new(|_| Ok(())), background: false, run: Arc::new(NoProcs), exe_index: Arc::new(|g| g.exe_names.clone()), clock: Arc::new(Instant::now), fetch: no_fetch(), unix_now: Arc::new(unix_now), settings_path: dir.join("settings.json") });
     let landed = Arc::new(AtomicUsize::new(0));
     let l2 = landed.clone();
     tx.send(Cmd::Rescan { force: false }).unwrap();
@@ -770,7 +771,7 @@ fn the_library_worker_really_runs_at_background_priority() {
     use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
     let (tx, rx) = channel();
     let dir = tmp("bgprio");
-    let d = Arc::new(GamesDeps { library_path: dir.join("library.json"), art_dir: dir.join("art"), steam_root: Arc::new(|| None), scan: Arc::new(|| scan_of(vec![])), shell: Arc::new(|_| Ok(())), background: true, run: Arc::new(NoProcs), exe_index: Arc::new(|g| g.exe_names.clone()), clock: Arc::new(Instant::now) });
+    let d = Arc::new(GamesDeps { library_path: dir.join("library.json"), art_dir: dir.join("art"), steam_root: Arc::new(|| None), scan: Arc::new(|| scan_of(vec![])), shell: Arc::new(|_| Ok(())), background: true, run: Arc::new(NoProcs), exe_index: Arc::new(|g| g.exe_names.clone()), clock: Arc::new(Instant::now), fetch: no_fetch(), unix_now: Arc::new(unix_now), settings_path: dir.join("settings.json") });
     let seen = Arc::new(Mutex::new(None));
     let s2 = seen.clone();
     tx.send(Cmd::Load).unwrap();
@@ -1282,4 +1283,291 @@ fn status_game_is_only_the_recorded_title_without_invisible_characters() {
     p.ui.invoke_games_record("steam:1".into());
     super::super::record::fake::pump_until(|| p.ui.get_recording());
     assert_eq!(status_game(&p.ctx).as_deref(), Some("Evilgpj"));
+}
+
+// ---------------------------------------------------------------- game database freshness
+
+use recorder::games::net::NetError;
+use recorder::games::sync::{SNOOZE_SECS, STALE_SECS};
+use recorder::settings::Settings;
+
+const NOW: i64 = 1_800_000_000;
+
+/// Serves a PNG for every poster and an empty store answer; counts every request. No network.
+struct Scripted {
+    calls: AtomicUsize,
+    offline: bool,
+    cancel_on_first: bool,
+}
+
+impl Scripted {
+    fn new() -> Arc<Scripted> {
+        Arc::new(Scripted { calls: AtomicUsize::new(0), offline: false, cancel_on_first: false })
+    }
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl Fetch for Scripted {
+    fn get(&self, url: &str, _hosts: &[&str], _max: u64, dest: &Path, cancel: &AtomicBool) -> Result<(), NetError> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.offline {
+            return Err(NetError::Offline);
+        }
+        if self.cancel_on_first && n == 0 {
+            // a recording starts while the first request is on its way
+            cancel_sync();
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return Err(NetError::Cancelled);
+        }
+        let body = if url.contains("GetItems") { br#"{"response":{"store_items":[]}}"#.to_vec() } else { png(4, 4) };
+        std::fs::write(dest, body).unwrap();
+        Ok(())
+    }
+}
+
+fn no_fetch() -> Arc<dyn Fetch + Send + Sync> {
+    Scripted::new()
+}
+
+/// A page whose clock is `NOW`, whose fetcher is `f`, and whose choice starts as `choice` with the given stamps.
+fn db_page(name: &str, f: Arc<Scripted>, choice: GameDbChoice, last_synced: Option<i64>, dismissed: Option<i64>) -> (Page, Rig) {
+    let (mut d, rig) = deps(name, vec![game(620, "Portal 2"), game(70, "Half-Life")]);
+    d.fetch = f;
+    d.unix_now = Arc::new(|| NOW);
+    let p = page(d);
+    super::super::settings::set_game_db(super::super::settings::GameDb { choice, last_synced, dismissed_until: dismissed });
+    (p, rig)
+}
+
+/// Runs due timers (nothing else does in the headless platform) and queued work until `done`.
+fn timers_until(mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < end, "timed out waiting");
+        slint::platform::update_timers_and_animations();
+        pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn saved(rig: &Rig) -> Settings {
+    Settings::load(&rig.dir.join("settings.json"))
+}
+
+#[test]
+fn dialog_shows_on_first_games_visit_only_when_ask_and_not_snoozed() {
+    for (choice, dismissed, want) in [
+        (GameDbChoice::Ask, None, true),
+        (GameDbChoice::Ask, Some(NOW), true),
+        (GameDbChoice::Ask, Some(NOW + 1), false),
+        (GameDbChoice::Yes, None, false),
+        (GameDbChoice::Never, None, false),
+    ] {
+        let (p, rig) = db_page("dlg", Scripted::new(), choice, Some(NOW), dismissed);
+        p.open();
+        assert_eq!(p.ui.get_game_sync_open(), want, "{choice:?} {dismissed:?}");
+        if want {
+            assert!(p.ui.get_game_sync_title().starts_with("Sync game database"));
+            assert!(p.ui.get_game_sync_detail().contains("(2 games: about 0.6 MB)"), "{}", p.ui.get_game_sync_detail());
+            assert!(!p.ui.get_game_sync_armed(), "dead for the first 500 ms");
+            timers_until(|| p.ui.get_game_sync_armed());
+        }
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+}
+
+#[test]
+fn the_dialog_is_dead_again_every_time_it_reopens() {
+    let (p, rig) = db_page("rearm", Scripted::new(), GameDbChoice::Ask, None, None);
+    p.open();
+    timers_until(|| p.ui.get_game_sync_armed());
+    p.ui.invoke_game_sync_later();
+    assert!(!p.ui.get_game_sync_open() && !p.ui.get_game_sync_armed());
+    p.ui.invoke_game_db_change();
+    assert!(p.ui.get_game_sync_open() && !p.ui.get_game_sync_armed(), "a reopened dialog starts unarmed");
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn not_now_snoozes_7_days_and_stays_ask() {
+    let f = Scripted::new();
+    let (p, rig) = db_page("later", f.clone(), GameDbChoice::Ask, None, None);
+    p.open();
+    p.ui.invoke_game_sync_later();
+    assert!(!p.ui.get_game_sync_open());
+    let s = saved(&rig);
+    assert_eq!((s.game_db_sync_choice, s.game_db_hint_dismissed_until), (GameDbChoice::Ask, Some(NOW + SNOOZE_SECS)));
+    p.ui.invoke_games_page_shown();
+    assert!(!p.ui.get_game_sync_open(), "snoozed");
+    assert_eq!(f.calls(), 0, "Not now never touches the network");
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn dont_ask_again_sets_never_and_hides_hint_forever() {
+    let f = Scripted::new();
+    let (p, rig) = db_page("never", f.clone(), GameDbChoice::Ask, None, None);
+    p.open();
+    p.ui.invoke_game_sync_never();
+    p.settle();
+    assert_eq!(saved(&rig).game_db_sync_choice, GameDbChoice::Never);
+    assert_eq!(p.ui.get_game_db_mode(), 2);
+    p.ui.invoke_games_page_shown();
+    p.settle();
+    assert!(!p.ui.get_game_sync_open() && !p.ui.get_game_hint_visible());
+    assert_eq!(f.calls(), 0);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn sync_now_sets_yes_and_starts_worker_with_fake_fetch() {
+    let f = Scripted::new();
+    let (p, rig) = db_page("now", f.clone(), GameDbChoice::Ask, None, None);
+    p.open();
+    p.ui.invoke_game_sync_now();
+    assert!(p.ui.get_game_sync_running());
+    p.settle();
+    assert!(f.calls() > 0);
+    assert!(!p.ui.get_game_sync_running());
+    let s = saved(&rig);
+    assert_eq!((s.game_db_sync_choice, s.game_db_last_synced), (GameDbChoice::Yes, Some(NOW)));
+    assert_eq!(p.ui.get_games_status().as_str(), "Updated art for 2 games");
+    assert!(rig.dir.join("art").join("steam-620-poster.png").is_file());
+    assert!(p.h.st.borrow().games.iter().all(|g| g.art_poster.is_some()), "the next rescan picks the posters up");
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn offline_message_shown_and_choice_kept() {
+    let f = Arc::new(Scripted { calls: AtomicUsize::new(0), offline: true, cancel_on_first: false });
+    let (p, rig) = db_page("offline", f.clone(), GameDbChoice::Ask, None, None);
+    p.open();
+    p.ui.invoke_game_sync_now();
+    p.settle();
+    assert_eq!(p.ui.get_games_status().as_str(), "You're offline. Using games and art found on this PC.");
+    let s = saved(&rig);
+    assert_eq!((s.game_db_sync_choice, s.game_db_last_synced), (GameDbChoice::Yes, None), "the date stays so the hint keeps asking");
+    assert_eq!(f.calls(), 1, "no retry loop");
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn never_choice_makes_no_fetch_calls() {
+    let f = Scripted::new();
+    let (p, rig) = db_page("nofetch", f.clone(), GameDbChoice::Never, None, None);
+    p.open();
+    p.ui.invoke_games_rescan();
+    p.settle();
+    p.ui.invoke_game_db_update();
+    p.ui.invoke_game_hint_update();
+    p.ui.invoke_games_page_shown();
+    p.settle();
+    assert_eq!(f.calls(), 0);
+    assert!(!p.ui.get_game_hint_visible() && !p.ui.get_game_sync_running());
+    // "Change" asks again; answering "Not now" still leaves the network alone
+    p.ui.invoke_game_db_change();
+    assert!(p.ui.get_game_sync_open());
+    p.ui.invoke_game_sync_later();
+    assert_eq!(f.calls(), 0);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn hint_shows_when_stale_and_dismiss_snoozes() {
+    let (p, rig) = db_page("hint", Scripted::new(), GameDbChoice::Yes, Some(NOW - STALE_SECS - 86_400), None);
+    p.open();
+    assert!(p.ui.get_game_hint_visible());
+    assert_eq!(p.ui.get_game_hint_text().as_str(), "Game art was last updated 31 days ago.");
+    // once per visit: a rescan in the same visit does not bring it back
+    p.ui.set_game_hint_visible(false);
+    p.ui.invoke_games_rescan();
+    p.settle();
+    assert!(!p.ui.get_game_hint_visible());
+    // a new visit shows it again, and Dismiss snoozes it
+    p.ui.invoke_games_page_shown();
+    assert!(p.ui.get_game_hint_visible());
+    p.ui.invoke_game_hint_dismiss();
+    assert!(!p.ui.get_game_hint_visible());
+    assert_eq!(saved(&rig).game_db_hint_dismissed_until, Some(NOW + SNOOZE_SECS));
+    p.ui.invoke_games_page_shown();
+    assert!(!p.ui.get_game_hint_visible());
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn hint_hidden_while_game_running_or_recording() {
+    let stale = Some(NOW - 2 * STALE_SECS);
+    let (p, rig) = db_page("hintrec", Scripted::new(), GameDbChoice::Yes, stale, None);
+    p.ui.set_recording(true);
+    p.open();
+    assert!(!p.ui.get_game_hint_visible(), "recording");
+    drop(p); // one page at a time: the page holds the UI pump lock
+    let (p2, rig2) = db_page("hintrun", Scripted::new(), GameDbChoice::Yes, stale, None);
+    p2.h.st.borrow_mut().running.insert(GameKey { source: Source::Steam, id: "620".into() }, vec![7]);
+    p2.open();
+    assert!(!p2.ui.get_game_hint_visible(), "a game runs");
+    let _ = std::fs::remove_dir_all(&rig.dir);
+    let _ = std::fs::remove_dir_all(&rig2.dir);
+}
+
+#[test]
+fn hint_update_runs_the_sync() {
+    let f = Scripted::new();
+    let (p, rig) = db_page("hintgo", f.clone(), GameDbChoice::Yes, None, None);
+    p.open();
+    assert!(p.ui.get_game_hint_visible());
+    p.ui.invoke_game_hint_update();
+    assert!(!p.ui.get_game_hint_visible());
+    p.settle();
+    assert!(f.calls() > 0);
+    assert_eq!(saved(&rig).game_db_last_synced, Some(NOW));
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn recording_start_cancels_sync() {
+    let f = Arc::new(Scripted { calls: AtomicUsize::new(0), offline: false, cancel_on_first: true });
+    let (p, rig) = db_page("cancel", f.clone(), GameDbChoice::Yes, Some(NOW), None);
+    p.open();
+    p.ui.invoke_game_db_update();
+    p.settle();
+    assert_eq!(p.ui.get_games_status().as_str(), "Art update paused while recording");
+    assert_eq!(saved(&rig).game_db_last_synced, None, "a paused run keeps the old date");
+    assert_eq!(f.calls(), 1);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn a_real_recording_start_raises_the_cancel_flag() {
+    let (p, rig) = db_page("startcancel", Scripted::new(), GameDbChoice::Yes, Some(NOW), None);
+    let out = super::super::record::fake::TempDir::new("synccancel");
+    p.ui.set_out_dir(out.0.to_string_lossy().as_ref().into());
+    let flag = Arc::new(AtomicBool::new(false));
+    *SYNC_CANCEL.lock().unwrap() = Some(flag.clone());
+    super::super::record::start_from(&p.ui, &p.ctx, super::super::record::Origin::User, None, None, None).unwrap();
+    assert!(flag.load(Ordering::SeqCst));
+    *SYNC_CANCEL.lock().unwrap() = None;
+    super::super::record::fake::pump_until(|| p.ui.get_recording());
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn a_sync_never_starts_while_a_game_runs_or_a_recording_runs() {
+    let f = Scripted::new();
+    let (p, rig) = db_page("blocked", f.clone(), GameDbChoice::Yes, None, None);
+    p.open();
+    p.ui.set_recording(true);
+    p.ui.invoke_game_db_update();
+    p.settle();
+    assert_eq!(f.calls(), 0);
+    assert_eq!(p.ui.get_games_status().as_str(), SYNC_WAIT);
+    p.ui.set_recording(false);
+    p.h.st.borrow_mut().running.insert(GameKey { source: Source::Steam, id: "620".into() }, vec![7]);
+    p.ui.invoke_game_db_update();
+    p.settle();
+    assert_eq!(f.calls(), 0);
+    let _ = std::fs::remove_dir_all(&rig.dir);
 }

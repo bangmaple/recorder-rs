@@ -650,3 +650,237 @@ fn hero_shows_rec_and_stop_while_the_game_is_recorded() {
         assert_eq!(*rec_log.borrow(), ["steam:102"], "Stop is clickable");
     }
 }
+
+// ---------------------------------------------------------------- game database freshness: dialog and hint
+
+use recorder::games::sync::{dialog_text, hint_text, Hint};
+
+#[derive(Default)]
+struct Answers {
+    now: usize,
+    later: usize,
+    never: usize,
+}
+
+fn open_dialog(f: &Fixture, armed: bool) -> Rc<RefCell<Answers>> {
+    let text = dialog_text(12);
+    let (title, detail) = text.split_once('\n').unwrap();
+    f.ui.set_game_sync_title(title.into());
+    f.ui.set_game_sync_detail(detail.into());
+    f.ui.set_game_sync_armed(armed);
+    f.ui.set_game_sync_open(true);
+    let a = Rc::new(RefCell::new(Answers::default()));
+    let l = a.clone();
+    f.ui.on_game_sync_now(move || l.borrow_mut().now += 1);
+    let l = a.clone();
+    f.ui.on_game_sync_later(move || l.borrow_mut().later += 1);
+    let l = a.clone();
+    f.ui.on_game_sync_never(move || l.borrow_mut().never += 1);
+    f.shot();
+    a
+}
+
+fn counts(a: &Rc<RefCell<Answers>>) -> (usize, usize, usize) {
+    let a = a.borrow();
+    (a.now, a.later, a.never)
+}
+
+#[test]
+fn sync_dialog_renders_light_dark_640x480_and_1280x720() {
+    for (w, h) in [(640u32, 480u32), (1280, 720)] {
+        for light in [true, false] {
+            let scheme = if light { "light" } else { "dark" };
+            let f = Fixture::sized(light, w, h);
+            f.load(7);
+            let before = f.shot();
+            open_dialog(&f, true);
+            let s = save(&f, &format!("sync-dialog-{scheme}-{w}x{h}"));
+            assert!(differs(&s, &before, 0, 0, w, h), "dialog not drawn");
+            let (l, r, t, b) = (f.ui.get_game_sync_card_left(), f.ui.get_game_sync_card_right(), f.ui.get_game_sync_card_top(), f.ui.get_game_sync_card_bottom());
+            assert!(l >= 0.0 && r <= w as f32 && t >= 0.0 && b <= h as f32, "card inside the window {l} {r} {t} {b} at {w}x{h}");
+            assert!(f.ui.get_game_sync_detail_bottom() <= b && f.ui.get_game_sync_detail_right() <= r, "all the text is inside the card");
+            for p in [f.ui.get_game_sync_later_at(), f.ui.get_game_sync_now_at(), f.ui.get_game_sync_never_at()] {
+                assert!(p.x > l && p.x < r && p.y > t && p.y < b, "button inside the card at {w}x{h}");
+            }
+            assert!(f.ui.get_game_sync_detail_bottom() < f.ui.get_game_sync_later_at().y, "text sits above the buttons");
+        }
+    }
+}
+
+#[test]
+fn sync_dialog_default_focus_is_not_now() {
+    let f = Fixture::sized(false, 1280, 720);
+    let a = open_dialog(&f, true);
+    assert_eq!(f.ui.get_game_sync_focused(), 0);
+    f.press(Key::Return);
+    assert_eq!(counts(&a), (0, 1, 0), "Enter on the default focus is Not now");
+}
+
+#[test]
+fn enter_on_not_now_does_not_sync_and_tab_walks_the_three_buttons() {
+    let f = Fixture::sized(false, 1280, 720);
+    let a = open_dialog(&f, true);
+    f.press(Key::Tab);
+    assert_eq!(f.ui.get_game_sync_focused(), 1);
+    f.press(Key::Tab);
+    assert_eq!(f.ui.get_game_sync_focused(), 2);
+    f.press(Key::Tab);
+    assert_eq!(f.ui.get_game_sync_focused(), 0, "wraps; focus never leaves the dialog");
+    f.press(Key::LeftArrow);
+    assert_eq!(f.ui.get_game_sync_focused(), 2);
+    f.press(Key::Return);
+    assert_eq!(counts(&a), (0, 0, 1), "Enter presses the focused button");
+    f.press(Key::RightArrow);
+    f.press(Key::RightArrow);
+    assert_eq!(f.ui.get_game_sync_focused(), 1);
+    key(&f.win, " ");
+    f.shot();
+    assert_eq!(counts(&a), (1, 0, 1), "Space presses the focused button too");
+}
+
+#[test]
+fn esc_and_scrim_click_mean_not_now() {
+    let f = Fixture::sized(false, 1280, 720);
+    let a = open_dialog(&f, false);
+    f.press(Key::Escape);
+    assert_eq!(counts(&a), (0, 1, 0), "Esc works even before the dialog is armed");
+    f.click_at(Pt { x: 4.0, y: 4.0 });
+    assert_eq!(counts(&a), (0, 2, 0), "the dimmed backdrop is Not now");
+    let (l, t) = (f.ui.get_game_sync_card_left(), f.ui.get_game_sync_card_top());
+    f.click_at(Pt { x: l + 3.0, y: t + 3.0 });
+    assert_eq!(counts(&a), (0, 2, 0), "the card absorbs clicks");
+}
+
+#[test]
+fn enter_within_500ms_does_nothing() {
+    let f = Fixture::sized(false, 1280, 720);
+    let a = open_dialog(&f, false);
+    f.press(Key::Return);
+    key(&f.win, " ");
+    f.shot();
+    f.press(Key::Tab);
+    f.press(Key::Return);
+    assert_eq!(counts(&a), (0, 0, 0), "keys are dead until Rust arms the dialog");
+    assert!(!f.ui.get_game_sync_now_enabled());
+    f.click_at(f.ui.get_game_sync_now_at());
+    f.click_at(f.ui.get_game_sync_never_at());
+    assert_eq!(counts(&a), (0, 0, 0), "the buttons with effects ignore clicks until armed");
+    f.click_at(f.ui.get_game_sync_later_at());
+    assert_eq!(counts(&a), (0, 1, 0), "Not now always works");
+    f.ui.set_game_sync_armed(true);
+    f.shot();
+    f.click_at(f.ui.get_game_sync_now_at());
+    assert_eq!(counts(&a), (1, 1, 0), "armed: Sync now answers a click");
+}
+
+#[test]
+fn a_closed_dialog_takes_no_keys_and_a_reopened_one_starts_on_not_now() {
+    let f = Fixture::sized(false, 1280, 720);
+    f.load(5);
+    let a = open_dialog(&f, true);
+    f.press(Key::Tab);
+    assert_eq!(f.ui.get_game_sync_focused(), 1);
+    f.ui.set_game_sync_open(false);
+    f.shot();
+    f.press(Key::Return);
+    assert_eq!(counts(&a), (0, 0, 0), "a closed dialog does not answer");
+    f.ui.set_game_sync_open(true);
+    f.shot();
+    assert_eq!(f.ui.get_game_sync_focused(), 0);
+}
+
+fn show_hint(f: &Fixture, h: Hint) {
+    f.ui.set_game_db_mode(1);
+    f.ui.set_game_hint_text(hint_text(&h).into());
+    f.ui.set_game_hint_visible(true);
+    f.shot();
+}
+
+#[test]
+fn hint_renders_light_dark_and_never_intersects_play_or_record() {
+    for (w, h) in [(640u32, 480u32), (1280, 720)] {
+        for light in [true, false] {
+            let scheme = if light { "light" } else { "dark" };
+            let f = Fixture::sized(light, w, h);
+            f.load(8);
+            with_live(&f, true);
+            let before = f.shot();
+            show_hint(&f, Hint::Stale { days: 41 });
+            let s = save(&f, &format!("hint-{scheme}-{w}x{h}"));
+            let (l, r, t, b) = (f.ui.get_game_hint_left(), f.ui.get_game_hint_right(), f.ui.get_game_hint_top(), f.ui.get_game_hint_bottom());
+            assert!(differs(&s, &before, l as u32, t as u32, r as u32, b as u32), "hint not drawn");
+            assert!(l >= 0.0 && r <= w as f32 && t >= 0.0 && b <= h as f32, "hint inside the window {l} {r} {t} {b}");
+            // the buttons are about 100 x 36 px: no part of Play, Record or Hide may sit under the hint
+            for p in [f.ui.get_games_hero_play_at(), f.ui.get_games_hero_record_at(), f.ui.get_games_hero_hide_at()] {
+                let hit = p.x + 60.0 > l && p.x - 60.0 < r && p.y + 20.0 > t && p.y - 20.0 < b;
+                assert!(!hit, "hint ({l}..{r}, {t}..{b}) covers a hero button at ({}, {}) at {w}x{h}", p.x, p.y);
+            }
+            // the longer text still fits (two lines of copy and the two buttons)
+            show_hint(&f, Hint::MissingArt { n: 120 });
+            assert!(f.ui.get_game_hint_bottom() < f.ui.get_games_hero_bottom() + 40.0 || w < 900, "hint is a small card");
+        }
+    }
+}
+
+#[test]
+fn hint_buttons_answer_clicks_and_the_card_absorbs_the_rest() {
+    let f = Fixture::sized(false, 1280, 720);
+    f.load(6);
+    let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let l = log.clone();
+    f.ui.on_game_hint_update(move || l.borrow_mut().push("update"));
+    let l = log.clone();
+    f.ui.on_game_hint_dismiss(move || l.borrow_mut().push("dismiss"));
+    show_hint(&f, Hint::Stale { days: 31 });
+    let (l, r, t, b) = (f.ui.get_game_hint_left(), f.ui.get_game_hint_right(), f.ui.get_game_hint_top(), f.ui.get_game_hint_bottom());
+    f.click_at(Pt { x: r - 30.0, y: b - 20.0 });
+    f.click_at(Pt { x: r - 265.0, y: b - 20.0 });
+    assert_eq!(*log.borrow(), ["update", "dismiss"]);
+    // a click on the card's text area does not fall through to the page behind
+    f.click_at(Pt { x: l + 20.0, y: t + 12.0 });
+    assert_eq!(log.borrow().len(), 2);
+    // hidden: no hit
+    f.ui.set_game_hint_visible(false);
+    f.shot();
+    f.click_at(Pt { x: r - 30.0, y: b - 20.0 });
+    assert_eq!(log.borrow().len(), 2);
+}
+
+#[test]
+fn hint_does_not_take_keyboard_focus() {
+    let f = Fixture::sized(false, 1280, 720);
+    f.load(6);
+    f.ui.invoke_games_focus_search();
+    f.shot();
+    assert!(f.ui.get_games_search_focused());
+    show_hint(&f, Hint::Stale { days: 31 });
+    assert!(f.ui.get_games_search_focused(), "a hint appearing must not steal the focus");
+}
+
+#[test]
+fn header_shows_the_art_controls_for_each_choice() {
+    for (w, h) in [(640u32, 480u32), (1280, 720)] {
+        for mode in [0, 1, 2] {
+            let f = Fixture::sized(true, w, h);
+            f.load(6);
+            f.ui.set_game_db_mode(mode);
+            f.ui.set_games_status("Updated art for 4 games · 1 still without art".into());
+            let s = save(&f, &format!("games-db-mode{mode}-light-{w}x{h}"));
+            assert!(s.mean_luma() > 1.0);
+        }
+    }
+    let f = Fixture::sized(true, 640, 480);
+    f.load(6);
+    f.ui.set_game_db_mode(2);
+    let changed = Rc::new(RefCell::new(0));
+    let c = changed.clone();
+    f.ui.on_game_db_change(move || *c.borrow_mut() += 1);
+    f.shot();
+    // "Change" sits at the right end of the left-aligned header controls: walk the header row to find it
+    let y = f.ui.get_games_rescan_at().y;
+    let hit = (0..640).step_by(8).find(|&x| {
+        f.click_at(Pt { x: x as f32, y });
+        *changed.borrow() > 0
+    });
+    assert!(hit.is_some(), "the Change button is clickable at 640x480");
+}

@@ -1,0 +1,36 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Button, ButtonVariant, ButtonSize } from "button.slint";
+
+// Small non-modal note under the Games header ("Game art was last updated 41 days ago."). It never takes focus by
+// itself (a hint must not steal keys from the grid or the search); Tab reaches its two buttons like any control. The
+// page places it; this component only draws the card and reports its two actions.
+export component HintPopover inherits Rectangle {
+    in property <string> text;
+    callback update();
+    callback dismiss();
+
+    width: min(360px, max(0px, root.max-w));
+    // set by the page: the room to the right edge it may use
+    in property <length> max-w: 360px;
+    height: col.preferred-height;
+    background: Tokens.color-card;
+    border-width: 1px;
+    border-color: Tokens.color-border-hairline-strong;
+    border-radius: Tokens.radius-lg;
+    drop-shadow-blur: Tokens.shadow-e3-blur;
+    drop-shadow-offset-y: Tokens.shadow-e3-offset-y;
+    drop-shadow-color: Tokens.shadow-e3-color;
+    // the card absorbs clicks so they do not fall through to the page behind
+    TouchArea { }
+    col := VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        Text { text: root.text; wrap: word-wrap; font-size: Tokens.typography-body-sm-size; color: Tokens.color-card-foreground; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button { variant: ButtonVariant.ghost; text: "Dismiss"; clicked => { root.dismiss(); } }
+            Button { text: "Update game database"; clicked => { root.update(); } }
+        }
+    }
+}

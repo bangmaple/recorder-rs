@@ -27,6 +27,7 @@ import { IndicatorWindow } from "indicator.slint";
 import { ConsentDialog } from "components/consent-dialog.slint";
 import { AgentsPage } from "pages/agents.slint";
 import { GamesPage, GameRow, GameTile } from "pages/games.slint";
+import { SyncDialog } from "components/sync-dialog.slint";
 
 export { Pt, VideoRow, ClipRow, TimelineSeg, Adj, IndicatorWindow, GameRow, GameTile }
 
@@ -110,6 +111,24 @@ export component App inherits Window {
     callback games-show-hidden-changed(bool);
     callback games-rescan();
     callback games-focus-changed(int);
+    // Game database freshness. `game-db-mode`: 0 not decided, 1 online art on, 2 off. Rust opens the first-entry dialog
+    // (`game-sync-open`, copy in `game-sync-title` / `game-sync-detail`) and sets `game-sync-armed` 500 ms later; the
+    // hint shows only when Rust says so.
+    in property <int> game-db-mode;
+    in property <bool> game-sync-running;
+    in property <bool> game-sync-open;
+    in property <bool> game-sync-armed;
+    in property <string> game-sync-title;
+    in property <string> game-sync-detail;
+    in property <bool> game-hint-visible;
+    in property <string> game-hint-text;
+    callback game-sync-now();
+    callback game-sync-later();
+    callback game-sync-never();
+    callback game-hint-update();
+    callback game-hint-dismiss();
+    callback game-db-update();
+    callback game-db-change();
     // the Games page was opened (a notification, not a setting: nothing writes it back)
     callback games-page-shown();
     // the visible page or Home tab changed: timers that only matter while a page is shown start or stop (a notification, not a setting)
@@ -315,6 +334,21 @@ export component App inherits Window {
     out property <length> games-scroll: games-page.scroll;
     out property <bool> games-grid-focused: games-page.grid-focused;
     out property <bool> games-search-focused: games-page.search-focused;
+    out property <length> game-hint-left: games-page.hint-left;
+    out property <length> game-hint-right: games-page.hint-right;
+    out property <length> game-hint-top: games-page.hint-top;
+    out property <length> game-hint-bottom: games-page.hint-bottom;
+    out property <Pt> game-sync-later-at: game-sync.later-at;
+    out property <Pt> game-sync-now-at: game-sync.now-at;
+    out property <Pt> game-sync-never-at: game-sync.never-at;
+    out property <int> game-sync-focused: game-sync.focused-button;
+    out property <bool> game-sync-now-enabled: game-sync.now-enabled;
+    out property <length> game-sync-card-left: game-sync.card-left;
+    out property <length> game-sync-card-right: game-sync.card-right;
+    out property <length> game-sync-card-top: game-sync.card-top;
+    out property <length> game-sync-card-bottom: game-sync.card-bottom;
+    out property <length> game-sync-detail-bottom: game-sync.detail-bottom;
+    out property <length> game-sync-detail-right: game-sync.detail-right;
     public pure function games-tile-at(i: int) -> Pt { return games-page.tile-at(i); }
     public pure function games-tile-label(i: int) -> string { return games-page.tile-label(i); }
     public function games-focus-search() { games-page.focus-search(); }
@@ -737,6 +771,14 @@ export component App inherits Window {
                     show-hidden-changed(b) => { root.games-show-hidden-changed(b); }
                     rescan => { root.games-rescan(); }
                     focus-changed(i) => { root.games-focus-changed(i); }
+                    hint-visible: root.game-hint-visible;
+                    hint-text: root.game-hint-text;
+                    db-mode: root.game-db-mode;
+                    sync-running: root.game-sync-running;
+                    hint-update => { root.game-hint-update(); }
+                    hint-dismiss => { root.game-hint-dismiss(); }
+                    db-update => { root.game-db-update(); }
+                    db-change => { root.game-db-change(); }
                 }
                 agents-page := AgentsPage {
                     visible: root.page == 7;
@@ -873,6 +915,19 @@ export component App inherits Window {
         confirm-text: "Replace";
         confirmed => { root.replace-edit-open = false; root.replace-edit-confirmed(); }
         cancelled => { root.replace-edit-open = false; root.replace-edit-cancelled(); }
+    }
+
+    // the Games page's first-entry question; the agent's consent below stays on top of it
+    game-sync := SyncDialog {
+        width: parent.width;
+        height: parent.height;
+        open: root.game-sync-open;
+        armed: root.game-sync-armed;
+        title: root.game-sync-title;
+        detail: root.game-sync-detail;
+        now => { root.game-sync-now(); }
+        later => { root.game-sync-later(); }
+        never => { root.game-sync-never(); }
     }
 
     // an agent's request can arrive at any time, so it covers every other dialog too
