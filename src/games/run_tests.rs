@@ -26,6 +26,9 @@ struct Fake {
     procs: RefCell<Vec<ProcInfo>>,
     paths: RefCell<HashMap<u32, String>>,
     opened: Cell<u32>,
+    /// creation time per pid (1 when not set)
+    created: RefCell<HashMap<u32, u64>>,
+    wins: RefCell<Vec<GameWin>>,
 }
 
 impl Fake {
@@ -44,12 +47,13 @@ impl RunSources for Fake {
     fn processes(&self) -> Vec<ProcInfo> {
         self.procs.borrow().clone()
     }
-    fn image_path(&self, pid: u32) -> Option<String> {
+    fn identity(&self, pid: u32) -> Option<Identity> {
         self.opened.set(self.opened.get() + 1);
-        self.paths.borrow().get(&pid).cloned()
+        let path = self.paths.borrow().get(&pid).cloned()?;
+        Some(Identity { path, created: self.created.borrow().get(&pid).copied().unwrap_or(1) })
     }
     fn windows(&self) -> Vec<GameWin> {
-        Vec::new()
+        self.wins.borrow().clone()
     }
 }
 
@@ -84,12 +88,58 @@ fn exe_index_refuses_drive_root_windows_folder_and_odd_paths() {
 }
 
 #[test]
-fn unique_name_matches_without_opening_process() {
+fn every_name_match_is_confirmed_by_path_even_a_unique_name() {
     let g = [game("1", r"C:\Games\A", &["a-win64-shipping.exe"])];
-    let f = Fake::with(&[(10, "A-Win64-Shipping.exe"), (11, "other.exe")], &[]);
+    let f = Fake::with(&[(10, "A-Win64-Shipping.exe"), (11, "other.exe")], &[(10, r"C:\Games\A\Bin\A-Win64-Shipping.exe")]);
     let r = Detector::new().poll(&g, &f);
     assert_eq!(r, BTreeMap::from([(key("1"), vec![10])]));
-    assert_eq!(f.opened.get(), 0);
+    assert_eq!(f.opened.get(), 1, "only the name match is opened");
+    f.set(&[(10, "a-win64-shipping.exe")], &[(10, r"D:\Other\a-win64-shipping.exe")]);
+    assert!(Detector::new().poll(&g, &f).is_empty(), "same name in another folder");
+    f.set(&[(10, "a-win64-shipping.exe")], &[]);
+    assert!(Detector::new().poll(&g, &f).is_empty(), "unreadable path proves nothing");
+}
+
+#[test]
+fn crash_handler_and_renamed_exe_never_mark_a_game_live() {
+    // the denylist keeps the handler out of the index, the index keeps a renamed copy out of the match
+    let s = FakeSys::new().file(r"C:\Games\A\Game.exe", b"").file(r"C:\Games\A\UnityCrashHandler64.exe", b"");
+    assert_eq!(exe_index(&s, Path::new(r"C:\Games\A"), baseline()), ["game.exe"]);
+    let g = [game("1", r"C:\Games\A", &["game.exe"])];
+    let f = Fake::with(
+        &[(10, "UnityCrashHandler64.exe"), (11, "renamed.exe"), (12, "game.exe")],
+        &[(10, r"C:\Games\A\UnityCrashHandler64.exe"), (11, r"C:\Games\A\game.exe"), (12, r"E:\Tools\game.exe")],
+    );
+    assert!(Detector::new().poll(&g, &f).is_empty(), "handler, renamed copy and a game.exe elsewhere");
+}
+
+#[test]
+fn matched_pids_keep_their_creation_time() {
+    let g = [game("1", r"C:\Games\A", &["a.exe"])];
+    let f = Fake::with(&[(10, "a.exe"), (11, "a.exe")], &[(10, r"C:\Games\A\a.exe"), (11, r"C:\Games\A\a.exe")]);
+    f.created.borrow_mut().insert(10, 555);
+    let mut d = Detector::new();
+    d.poll(&g, &f);
+    assert_eq!(d.stamps(&[10, 11, 99]), vec![(10, 555), (11, 1)], "an unmatched pid has no stamp");
+}
+
+#[test]
+fn a_reused_pid_is_not_alive_and_gives_no_window() {
+    let f = Fake::with(&[(10, "a.exe")], &[(10, r"C:\Games\A\a.exe")]);
+    f.created.borrow_mut().insert(10, 555);
+    let procs = f.processes();
+    assert!(stamp_alive(&f, &procs, (10, 555)));
+    assert!(!stamp_alive(&f, &procs, (10, 554)), "same pid, other creation time: a different process");
+    assert!(!stamp_alive(&f, &procs, (11, 555)), "not in the snapshot");
+    f.set(&[(10, "a.exe")], &[]);
+    assert!(!stamp_alive(&f, &f.processes(), (10, 555)), "cannot be opened: gone");
+    let f = Fake::with(&[(10, "a.exe")], &[(10, r"C:\Games\A\a.exe")]);
+    f.created.borrow_mut().insert(10, 999);
+    *f.wins.borrow_mut() = vec![win(10, 5, 800, 600)];
+    assert_eq!(live_window(&f, &[(10, 555)]), None, "the pid now belongs to another process");
+    assert_eq!(live_window(&f, &[(10, 999)]).map(|w| w.hwnd), Some(5));
+    assert!(!any_alive(&f, &[(10, 555)]));
+    assert!(any_alive(&f, &[(10, 555), (10, 999)]));
 }
 
 #[test]
@@ -105,7 +155,7 @@ fn generic_name_requires_path_under_install_dir() {
     f.set(&[(10, "game.exe")], &[(10, r"C:\Games\AB\game.exe")]);
     assert!(Detector::new().poll(&one, &f).is_empty(), "a sibling folder with the same prefix is not inside");
     f.set(&[(10, "GAME.EXE")], &[(10, r"c:\games\a\GAME.EXE")]);
-    assert_eq!(Detector::new().poll(&one, &f).len(), 1, "case-insensitive, generic name of a single game still confirmed");
+    assert_eq!(Detector::new().poll(&one, &f).len(), 1, "case-insensitive");
 }
 
 #[test]
@@ -135,24 +185,31 @@ fn pid_reuse_is_reconfirmed() {
 #[test]
 fn launcher_bootstrap_then_game() {
     let g = [game("1", r"C:\Games\A", &["alauncher.exe", "a-win64-shipping.exe"])];
-    let f = Fake::with(&[(5, "alauncher.exe")], &[]);
+    let f = Fake::with(&[(5, "alauncher.exe")], &[(5, r"C:\Games\A\alauncher.exe")]);
     let mut d = Detector::new();
     assert_eq!(d.poll(&g, &f), BTreeMap::from([(key("1"), vec![5])]));
-    f.set(&[(9, "a-win64-shipping.exe")], &[]);
+    f.set(&[(9, "a-win64-shipping.exe")], &[(9, r"C:\Games\A\Bin\a-win64-shipping.exe")]);
     assert_eq!(d.poll(&g, &f), BTreeMap::from([(key("1"), vec![9])]));
     f.set(&[], &[]);
     assert!(d.poll(&g, &f).is_empty());
 }
 
 fn win(pid: u32, hwnd: isize, w: i32, h: i32) -> GameWin {
-    GameWin { pid, hwnd, w, h, cloaked: false, minimized: false }
+    GameWin { pid, hwnd, w, h, cloaked: false, minimized: false, tool: false, overlay: false }
 }
 
 #[test]
 fn pick_window_largest_visible_uncloaked() {
     let w = [win(1, 30, 100, 100), win(1, 20, 800, 600), win(1, 10, 800, 600), win(2, 5, 4000, 4000), GameWin { cloaked: true, ..win(1, 7, 3000, 3000) }];
-    assert_eq!(pick_window(&w, &[1]), Some(10), "largest area, lowest handle on a tie, other pids ignored");
-    assert_eq!(pick_window(&w, &[1, 2]), Some(5));
+    assert_eq!(pick_window(&w, &[1]).map(|w| w.hwnd), Some(10), "largest area, lowest handle on a tie, other pids ignored");
+    assert_eq!(pick_window(&w, &[1, 2]).map(|w| (w.hwnd, w.pid)), Some((5, 2)));
+}
+
+#[test]
+fn pick_window_skips_tool_windows_and_layered_overlays() {
+    let w = [GameWin { tool: true, ..win(1, 1, 3000, 3000) }, GameWin { overlay: true, ..win(1, 2, 2000, 2000) }, win(1, 3, 800, 600)];
+    assert_eq!(pick_window(&w, &[1]).map(|w| w.hwnd), Some(3), "bigger, but overlay and tool window are not the game");
+    assert_eq!(pick_window(&w[..2], &[1]), None);
 }
 
 #[test]
@@ -183,8 +240,9 @@ fn real_sources_see_this_process_and_close_their_handle() {
     let me = std::process::id();
     let procs = WinRunSources.processes();
     assert!(procs.iter().any(|p| p.pid == me), "own pid in the snapshot");
-    let img = WinRunSources.image_path(me).expect("own image path");
-    assert!(img.to_lowercase().ends_with(".exe"), "{img}");
-    assert_eq!(WinRunSources.image_path(0xFFFF_FFF0), None);
+    let id = WinRunSources.identity(me).expect("own identity");
+    assert!(id.path.to_lowercase().ends_with(".exe") && id.created > 0, "{id:?}");
+    assert_eq!(WinRunSources.identity(me), Some(id), "creation time is stable");
+    assert_eq!(WinRunSources.identity(0xFFFF_FFF0), None);
     let _ = WinRunSources.windows();
 }

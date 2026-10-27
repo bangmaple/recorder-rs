@@ -1,6 +1,8 @@
 //! Running-game detection. One process snapshot per poll, matched by exe name against the exe lists indexed per
-//! game; a process is opened (`PROCESS_QUERY_LIMITED_INFORMATION` only) just to tell apart a generic or shared exe
-//! name, once per pid. Everything machine-specific sits behind `RunSources`, so tests need no real process.
+//! game; every name match is opened (`PROCESS_QUERY_LIMITED_INFORMATION` only) once per pid to prove the image sits
+//! in the game's install folder (a crash handler, a renamed copy or the same name elsewhere is no game). The same
+//! handle gives the creation time, kept with the pid so a reused pid is never taken for the game. Everything
+//! machine-specific sits behind `RunSources`, so tests need no real process.
 use super::dataset::Dataset;
 use super::sys::Sys;
 use super::{exe_name_ok, safe_dir, Game, GameKey};
@@ -12,7 +14,6 @@ use std::time::{Duration, Instant};
 pub const POLL: Duration = Duration::from_secs(2);
 /// After the user presses Play the poll keeps running this long even when the Games page is not shown.
 pub const LAUNCH_WINDOW: Duration = Duration::from_secs(600);
-pub const GENERIC_EXES: &[&str] = &["game.exe", "launcher.exe", "start.exe", "play.exe", "client.exe", "main.exe", "app.exe", "bin.exe", "run.exe", "win64.exe"];
 const MAX_DEPTH: usize = 3;
 const MAX_VISITED: usize = 2000;
 
@@ -22,6 +23,16 @@ pub struct ProcInfo {
     pub exe: String,
 }
 
+/// What one open of a process tells: its image path and creation time (FILETIME ticks).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub path: String,
+    pub created: u64,
+}
+
+/// A process id with its creation time: a pid alone can be reused by another process.
+pub type Stamp = (u32, u64);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameWin {
     pub pid: u32,
@@ -30,12 +41,17 @@ pub struct GameWin {
     pub h: i32,
     pub cloaked: bool,
     pub minimized: bool,
+    /// `WS_EX_TOOLWINDOW` (overlays, tool palettes).
+    pub tool: bool,
+    /// Layered window without a caption (an overlay drawn over the game, not the game).
+    pub overlay: bool,
 }
 
 pub trait RunSources {
     fn processes(&self) -> Vec<ProcInfo>;
-    /// Full image path of a process, None when it cannot be opened (protected process, gone).
-    fn image_path(&self, pid: u32) -> Option<String>;
+    /// Image path and creation time of a process from one limited-access open, None when it cannot be opened
+    /// (protected process, gone).
+    fn identity(&self, pid: u32) -> Option<Identity>;
     /// Visible, unowned top-level windows.
     fn windows(&self) -> Vec<GameWin>;
 }
@@ -76,8 +92,9 @@ pub fn exe_index(sys: &dyn Sys, dir: &Path, ds: &Dataset) -> Vec<String> {
 
 #[derive(Default)]
 pub struct Detector {
-    /// pid -> game it was confirmed to belong to (None: confirmed not to). Forgotten when the pid leaves the snapshot.
-    verdict: HashMap<u32, Option<GameKey>>,
+    /// pid -> game it was confirmed to belong to, with its creation time (None: confirmed not to). Forgotten when the
+    /// pid leaves the snapshot.
+    verdict: HashMap<u32, Option<(GameKey, u64)>>,
 }
 
 impl Detector {
@@ -99,16 +116,7 @@ impl Detector {
         for p in procs {
             let exe = p.exe.to_lowercase();
             let Some(cands) = by_exe.get(exe.as_str()) else { continue };
-            let key = if let [g] = cands[..] {
-                if GENERIC_EXES.contains(&exe.as_str()) {
-                    self.confirm(p.pid, cands, src)
-                } else {
-                    Some(g.key.clone())
-                }
-            } else {
-                self.confirm(p.pid, cands, src)
-            };
-            if let Some(k) = key {
+            if let Some(k) = self.confirm(p.pid, cands, src) {
                 found.entry(k).or_default().push(p.pid);
             }
         }
@@ -116,28 +124,58 @@ impl Detector {
     }
 
     /// The candidate whose install folder holds the process image (the deepest one when folders nest). A process
-    /// that cannot be opened is no match: a generic or shared name alone proves nothing.
+    /// that cannot be opened is no match: a name alone proves nothing.
     fn confirm(&mut self, pid: u32, cands: &[&Game], src: &dyn RunSources) -> Option<GameKey> {
         self.verdict
             .entry(pid)
             .or_insert_with(|| {
-                let img = src.image_path(pid)?.to_lowercase().replace('/', "\\");
+                let id = src.identity(pid)?;
+                let img = id.path.to_lowercase().replace('/', "\\");
                 cands
                     .iter()
                     .filter(|g| img.starts_with(&format!("{}\\", g.install_dir.to_string_lossy().to_lowercase().trim_end_matches('\\'))))
                     .max_by_key(|g| g.install_dir.as_os_str().len())
-                    .map(|g| g.key.clone())
+                    .map(|g| (g.key.clone(), id.created))
             })
-            .clone()
+            .as_ref()
+            .map(|(k, _)| k.clone())
+    }
+
+    /// The creation times recorded when these pids were matched (a pid never matched is left out).
+    pub fn stamps(&self, pids: &[u32]) -> Vec<Stamp> {
+        pids.iter().filter_map(|p| self.verdict.get(p)?.as_ref().map(|(_, c)| (*p, *c))).collect()
     }
 }
 
-/// The window to capture: the largest visible, uncloaked, non-minimised one of the game's pids; the lowest handle on a tie.
-pub fn pick_window(wins: &[GameWin], pids: &[u32]) -> Option<isize> {
+/// The window to capture: the largest visible, uncloaked, non-minimised, non-tool, non-overlay one of the game's pids;
+/// the lowest handle on a tie.
+pub fn pick_window(wins: &[GameWin], pids: &[u32]) -> Option<GameWin> {
     wins.iter()
-        .filter(|w| pids.contains(&w.pid) && !w.cloaked && !w.minimized && w.w > 0 && w.h > 0)
+        .filter(|w| pids.contains(&w.pid) && !w.cloaked && !w.minimized && !w.tool && !w.overlay && w.w > 0 && w.h > 0)
         .max_by(|a, b| (a.w as i64 * a.h as i64).cmp(&(b.w as i64 * b.h as i64)).then(b.hwnd.cmp(&a.hwnd)))
-        .map(|w| w.hwnd)
+        .copied()
+}
+
+/// Whether the process still runs as the same process: in the snapshot and with the creation time it was matched at.
+pub fn stamp_alive(src: &dyn RunSources, procs: &[ProcInfo], s: Stamp) -> bool {
+    procs.iter().any(|p| p.pid == s.0) && src.identity(s.0).is_some_and(|i| i.created == s.1)
+}
+
+/// Whether any of these processes still runs as itself (one snapshot). Worker thread only.
+pub fn any_alive(src: &dyn RunSources, stamps: &[Stamp]) -> bool {
+    let procs = src.processes();
+    stamps.iter().any(|s| stamp_alive(src, &procs, *s))
+}
+
+/// The window to capture among the processes that still run as themselves (one snapshot, one window enumeration).
+/// Worker thread only.
+pub fn live_window(src: &dyn RunSources, stamps: &[Stamp]) -> Option<GameWin> {
+    let procs = src.processes();
+    let pids: Vec<u32> = stamps.iter().filter(|s| stamp_alive(src, &procs, **s)).map(|s| s.0).collect();
+    if pids.is_empty() {
+        return None;
+    }
+    pick_window(&src.windows(), &pids)
 }
 
 /// Poll while the Games page is shown in a window that is not minimised, or for `LAUNCH_WINDOW` after Play; never
@@ -168,18 +206,22 @@ impl RunSources for WinRunSources {
         out
     }
 
-    fn image_path(&self, pid: u32) -> Option<String> {
+    fn identity(&self, pid: u32) -> Option<Identity> {
         use windows::core::PWSTR;
-        use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+        use windows::Win32::Foundation::{CloseHandle, FILETIME};
+        use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
         unsafe {
             let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
             let mut buf = [0u16; 1024];
             let mut n = buf.len() as u32;
             let r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n);
+            let (mut c, mut x, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+            let t = GetProcessTimes(h, &mut c, &mut x, &mut k, &mut u);
             let _ = CloseHandle(h);
             r.ok()?;
-            Some(String::from_utf16_lossy(&buf[..n as usize]))
+            t.ok()?;
+            let created = (u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime);
+            Some(Identity { path: String::from_utf16_lossy(&buf[..n as usize]), created })
         }
     }
 
@@ -200,7 +242,18 @@ impl RunSources for WinRunSources {
                 return BOOL(1);
             }
             let cl = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4).is_ok() && cloaked != 0;
-            out.push(GameWin { pid, hwnd: h.0 as isize, w: r.right - r.left, h: r.bottom - r.top, cloaked: cl, minimized: IsIconic(h).as_bool() });
+            let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            let style = GetWindowLongW(h, GWL_STYLE) as u32;
+            out.push(GameWin {
+                pid,
+                hwnd: h.0 as isize,
+                w: r.right - r.left,
+                h: r.bottom - r.top,
+                cloaked: cl,
+                minimized: IsIconic(h).as_bool(),
+                tool: ex & WS_EX_TOOLWINDOW.0 != 0,
+                overlay: ex & WS_EX_LAYERED.0 != 0 && style & WS_CAPTION.0 != WS_CAPTION.0,
+            });
             BOOL(1)
         }
         let mut out: Vec<GameWin> = Vec::new();
