@@ -1,0 +1,18 @@
+# Literals allowed in UI bindings without @tr (brand, keys, units, native language names). One per line.
+RECORDER
+RS
+recorder-rs
+F12
+ffmpeg
+native
+HEVC
+H.264
+×
+·
+…
+English
+Tiếng Việt
+Français
+简体中文
+日本語
+file:ui/gallery.slint

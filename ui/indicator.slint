@@ -1,4 +1,6 @@
 import { Tokens } from "theme/tokens.slint";
+import { Lang } from "i18n.slint";
+export { Lang }
 import { Button, ButtonVariant, ButtonSize } from "components/button.slint";
 
 // Always-visible "meeting is being recorded" strip: its own small window, no frame, on top. The app makes it
@@ -9,6 +11,7 @@ export component IndicatorWindow inherits Window {
     callback stop();
 
     title: "Recording";
+    default-font-family: Lang.font;
     always-on-top: true;
     no-frame: true;
     width: 400px;

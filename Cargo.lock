@@ -3688,6 +3688,7 @@ dependencies = [
  "raw-window-handle",
  "rfd",
  "rmcp",
+ "rspolib",
  "schemars",
  "serde",
  "serde_json",

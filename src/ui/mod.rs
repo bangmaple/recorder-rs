@@ -7,6 +7,7 @@ pub mod editor;
 mod errlog;
 pub mod export;
 pub mod games;
+pub mod i18n;
 pub mod indicator;
 pub mod mcp;
 pub mod meeting;

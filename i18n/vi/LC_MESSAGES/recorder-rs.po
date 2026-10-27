@@ -1,0 +1,23 @@
+# recorder-rs UI strings, Vietnamese.
+msgid ""
+msgstr ""
+"Project-Id-Version: recorder-rs\n"
+"Language: vi\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"X-Translation-Status: machine-drafted, reviewed-by: <none>\n"
+
+msgctxt "GeneralPage"
+msgid "Language"
+msgstr "Ngôn ngữ"
+
+msgctxt "GeneralPage"
+msgid "Use Windows language"
+msgstr "Dùng ngôn ngữ của Windows"
+
+#. unit of file sizes
+msgctxt "rs"
+msgid "MB"
+msgstr "MB"

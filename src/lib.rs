@@ -1,4 +1,5 @@
 pub mod settings;
+pub mod i18n;
 pub mod engine;
 pub mod audio;
 pub mod videos;

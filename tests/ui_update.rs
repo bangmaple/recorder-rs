@@ -67,7 +67,16 @@ impl Fixture {
         self.ui.set_update_busy(busy.is_some());
         self.ui.set_update_busy_reason(m.tooltip.as_str().into());
         self.shot();
+        // the card sits below the Language row and can start below the fold: wheel the page to its end
+        self.wheel(-2000.0);
         m
+    }
+    fn wheel(&self, dy: f32) {
+        let p = slint::LogicalPosition::new(self.size.0 as f32 * 0.6, self.size.1 as f32 * 0.6);
+        self.win.dispatch_event(slint::platform::WindowEvent::PointerMoved { position: p });
+        self.win.dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: p, delta_x: 0.0, delta_y: dy });
+        self.win.dispatch_event(slint::platform::WindowEvent::PointerExited);
+        self.shot();
     }
     fn click(&self, at: impl Fn(&App) -> Pt) {
         self.shot();
@@ -302,6 +311,8 @@ fn auto_check_toggle_emits_once_and_locks() {
         }
         f.shot();
         assert_eq!((f.counts()[6], f.ui.get_auto_check_updates()), before, "recording {recording} busy {busy}");
+        // Tab can focus the Language row (never locked), which scrolls the page up: bring the card back
+        f.wheel(-2000.0);
         let p = f.ui.get_update_check_auto_at();
         hover(&f.win, p.x, p.y);
         f.shot();
@@ -425,6 +436,7 @@ fn tab_scrolls_the_last_control_into_view_and_a_press_does_not_scroll() {
     // 640x480 with long notes: the switch starts below the fold of the scrolling page
     let f = Fixture::sized(1, 640, 480);
     f.show_state(&avail(LONG_NOTES), None);
+    f.wheel(2000.0); // back to the top
     assert!(f.ui.get_update_check_auto_at().y > f.ui.get_general_view_bottom(), "the switch is not below the fold, the test proves nothing");
     let y0 = f.ui.get_general_scroll_y();
     f.click(|ui| ui.get_browse_at());

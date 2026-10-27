@@ -4,13 +4,15 @@ use super::{dialogs, set_status};
 use crate::App;
 use slint::ComponentHandle;
 use recorder::meeting::{should_show_notice, MeetingApp};
-use recorder::settings::{AfterRecord, AudioSource, Codec, Engine, GameDbChoice, Quality, Settings};
+use recorder::settings::{AfterRecord, AudioSource, Codec, Engine, GameDbChoice, LanguagePref, Quality, Settings};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
 const ENGINES: [Engine; 2] = [Engine::Ffmpeg, Engine::Native];
 const AUDIOS: [AudioSource; 4] = [AudioSource::None, AudioSource::System, AudioSource::Mic, AudioSource::Both];
 const CODECS: [Codec; 2] = [Codec::Hevc, Codec::H264];
+const LANGUAGES: [LanguagePref; 6] =
+    [LanguagePref::System, LanguagePref::En, LanguagePref::Vi, LanguagePref::Fr, LanguagePref::ZhCn, LanguagePref::Ja];
 const AFTER_RECORDS: [AfterRecord; 3] = [AfterRecord::Editor, AfterRecord::Play, AfterRecord::Nothing];
 /// Agents page order: Do nothing, Open in editor, Play in default player.
 const AFTER_AGENT: [AfterRecord; 3] = [AfterRecord::Nothing, AfterRecord::Editor, AfterRecord::Play];
@@ -44,6 +46,7 @@ fn apply_settings(ui: &App, s: &Settings) {
     ui.set_fps_index(if s.fps == 30 { 0 } else { 1 });
     ui.set_out_dir(s.output_dir.to_string_lossy().as_ref().into());
     ui.set_after_record_index(index_of(&AFTER_RECORDS, &s.after_record));
+    ui.set_language_index(index_of(&LANGUAGES, &s.language));
     ui.set_after_record_agent_index(index_of(&AFTER_AGENT, &s.after_record_agent));
     ui.set_auto_transcript(s.auto_transcript);
     ui.set_meeting_detect(s.meeting_detect);
@@ -67,6 +70,7 @@ pub fn read_settings(ui: &App) -> Settings {
         fps: if ui.get_fps_index() == 0 { 30 } else { 60 },
         output_dir: PathBuf::from(ui.get_out_dir().as_str()),
         after_record: pick(&AFTER_RECORDS, ui.get_after_record_index()),
+        language: pick(&LANGUAGES, ui.get_language_index()),
         after_record_agent: pick(&AFTER_AGENT, ui.get_after_record_agent_index()),
         auto_transcript: ui.get_auto_transcript(),
         meeting_detect: ui.get_meeting_detect(),
@@ -122,6 +126,7 @@ pub fn update_game_db(ui: &App, path: &Path, f: impl FnOnce(&mut GameDb)) -> Res
 }
 
 thread_local! {
+    static DISPLAY: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
     /// The first-run notice was acknowledged (UI thread); it has no control, so it lives here instead of in the UI.
     static NOTICE_SEEN: Cell<bool> = const { Cell::new(false) };
     /// game database sync keys (UI thread); no control, set by the Games page.
@@ -193,6 +198,10 @@ fn notice_ok(ui: &App, path: &Path) {
 }
 
 fn settings_changed(ui: &App, display: Option<(u32, u32)>, path: &Path) {
+    let l = language_of(ui);
+    if l != recorder::i18n::lang() {
+        super::i18n::apply(ui, l); // also refreshes the summary
+    }
     refresh_summary(ui, display);
     if let Err(e) = persist_to(ui, path) {
         set_status(ui, e);
@@ -201,7 +210,18 @@ fn settings_changed(ui: &App, display: Option<(u32, u32)>, path: &Path) {
 }
 
 fn refresh_summary(ui: &App, size: Option<(u32, u32)>) {
+    DISPLAY.with(|d| d.set(size));
     ui.set_summary(summary_text(&read_settings(ui), size).into());
+}
+
+/// The summary with the display size `wire` was given (for `ui::i18n::relocalize`).
+pub fn refresh_summary_now(ui: &App) {
+    refresh_summary(ui, DISPLAY.with(Cell::get));
+}
+
+/// The language the controls select, resolved against the Windows display language.
+pub fn language_of(ui: &App) -> recorder::i18n::Lang {
+    recorder::i18n::resolve(pick(&LANGUAGES, ui.get_language_index()), &recorder::i18n::os_ui_languages())
 }
 
 /// Blank folder field -> default folder; otherwise `create_dir_all("")` and `join` would target the working directory.

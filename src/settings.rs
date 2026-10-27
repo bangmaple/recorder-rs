@@ -84,6 +84,9 @@ pub struct Settings {
     /// The release version the user answered Later to; `load` empties anything that is not a short version string.
     #[serde(deserialize_with = "lenient_version")]
     pub update_dismissed_version: String,
+    /// UI language; `system` follows the Windows display language. Unknown values read as `system`.
+    #[serde(deserialize_with = "lenient_language")]
+    pub language: LanguagePref,
     /// Set on the per-recording clone only, never saved.
     #[serde(skip)]
     pub loopback_pid: Option<u32>,
@@ -149,6 +152,29 @@ pub enum GameDbChoice {
     Never,
 }
 
+/// The UI language setting (`settings.json` key `language`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LanguagePref {
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "en")]
+    En,
+    #[serde(rename = "vi")]
+    Vi,
+    #[serde(rename = "fr")]
+    Fr,
+    #[serde(rename = "zh-CN")]
+    ZhCn,
+    #[serde(rename = "ja")]
+    Ja,
+}
+
+fn lenient_language<'de, D: serde::Deserializer<'de>>(d: D) -> Result<LanguagePref, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
+}
+
 fn lenient_choice<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GameDbChoice, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value(v).unwrap_or_default())
@@ -185,6 +211,7 @@ impl Default for Settings {
             last_update_check: 0,
             update_backoff_until: 0,
             update_dismissed_version: String::new(),
+            language: LanguagePref::System,
             loopback_pid: None,
             game: None,
         }
@@ -336,6 +363,24 @@ mod tests {
     }
 
     #[test]
+    fn language_round_trip() {
+        for (l, j) in [(LanguagePref::System, "system"), (LanguagePref::En, "en"), (LanguagePref::Vi, "vi"), (LanguagePref::Fr, "fr"), (LanguagePref::ZhCn, "zh-CN"), (LanguagePref::Ja, "ja")] {
+            let s = Settings { language: l, ..Settings::default() };
+            let text = serde_json::to_string(&s).unwrap();
+            assert!(text.contains(&format!("\"language\":\"{j}\"")), "{text}");
+            assert_eq!(serde_json::from_str::<Settings>(&text).unwrap().language, l);
+        }
+    }
+
+    #[test]
+    fn unknown_language_reads_system() {
+        for j in [r#"{"language":"de"}"#, r#"{"language":5}"#, r#"{"language":null}"#, "{}"] {
+            assert_eq!(serde_json::from_str::<Settings>(j).unwrap().language, LanguagePref::System, "{j}");
+        }
+        assert_eq!(serde_json::from_str::<Settings>(r#"{"language":"de","fps":30}"#).unwrap().fps, 30);
+    }
+
+    #[test]
     fn settings_round_trip() {
         let dir = temp_dir("roundtrip");
         let path = dir.join("nested").join("settings.json");
@@ -363,6 +408,7 @@ mod tests {
             last_update_check: 1_700_000_000,
             update_backoff_until: 1_700_003_600,
             update_dismissed_version: "1.2.3".into(),
+            language: LanguagePref::Fr,
             loopback_pid: None,
             game: None,
         };

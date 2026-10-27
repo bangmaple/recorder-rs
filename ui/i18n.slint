@@ -1,0 +1,5 @@
+// Per-window language state that Rust sets (each window instance has its own globals).
+export global Lang {
+    // Window.default-font-family: "" keeps the system font; CJK languages pick their own so Han shapes match.
+    in property <string> font;
+}

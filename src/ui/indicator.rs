@@ -26,6 +26,8 @@ pub trait Surface {
     fn set(&self, text: &str, elapsed: &str);
     /// Where the strip is on screen (physical pixels), if known.
     fn rect(&self) -> Option<Rect>;
+    /// The language font (`Lang.font`); fakes ignore it.
+    fn set_font(&self, _font: &str) {}
 }
 
 pub type Stop = Box<dyn Fn()>;
@@ -59,6 +61,7 @@ pub fn close_policy() -> CloseRequestResponse {
 /// The Slint side of the strip, not yet shown.
 fn build(app: MeetingApp, on_stop: Stop) -> Result<IndicatorWindow, String> {
     let w = IndicatorWindow::new().map_err(|e| format!("recording indicator: {e}"))?;
+    w.global::<crate::Lang>().set_font(recorder::i18n::font_for(recorder::i18n::lang()).into());
     let (t, e) = indicator_text(0, app);
     w.set_text(t.into());
     w.set_elapsed(e.into());
@@ -67,6 +70,11 @@ fn build(app: MeetingApp, on_stop: Stop) -> Result<IndicatorWindow, String> {
     let x = (unsafe { GetSystemMetrics(SM_CXSCREEN) } - w.window().size().width as i32) / 2;
     w.window().set_position(slint::PhysicalPosition::new(x.max(0), 8));
     Ok(w)
+}
+
+/// Re-applies the language font to the strip if it is open (language switched while recording).
+pub fn set_font(font: &str) {
+    SHOWN.with(|c| if let Some((_, s)) = &*c.borrow() { s.set_font(font) });
 }
 
 pub fn hide() {
@@ -101,6 +109,9 @@ pub fn use_opener(o: Open) {
 struct Real(IndicatorWindow);
 
 impl Surface for Real {
+    fn set_font(&self, font: &str) {
+        self.0.global::<crate::Lang>().set_font(font.into());
+    }
     fn set(&self, text: &str, elapsed: &str) {
         self.0.set_text(text.into());
         self.0.set_elapsed(elapsed.into());

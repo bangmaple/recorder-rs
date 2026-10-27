@@ -1,0 +1,23 @@
+# recorder-rs UI strings, French.
+msgid ""
+msgstr ""
+"Project-Id-Version: recorder-rs\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+"X-Translation-Status: machine-drafted, reviewed-by: <none>\n"
+
+msgctxt "GeneralPage"
+msgid "Language"
+msgstr "Langue"
+
+msgctxt "GeneralPage"
+msgid "Use Windows language"
+msgstr "Utiliser la langue de Windows"
+
+#. unit of file sizes
+msgctxt "rs"
+msgid "MB"
+msgstr "Mo"

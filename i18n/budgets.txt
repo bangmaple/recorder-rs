@@ -1,0 +1,1 @@
+# msgid<TAB>max cells (a CJK character counts as 2). Filled in T16.

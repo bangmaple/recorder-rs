@@ -1,0 +1,3 @@
+# The slint! macro in tests bundles the same translations as build.rs.
+[env]
+SLINT_BUNDLE_TRANSLATIONS = { value = "i18n", relative = true }

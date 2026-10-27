@@ -1,5 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "theme/tokens.slint";
+import { Lang } from "i18n.slint";
+export { Lang }
 import { Icons } from "icons.slint";
 import { Pt } from "pt.slint";
 import { Button, ButtonVariant, ButtonSize } from "components/button.slint";
@@ -33,6 +35,7 @@ export { Pt, VideoRow, ClipRow, TimelineSeg, Adj, IndicatorWindow, GameRow, Game
 
 export component App inherits Window {
     title: "recorder-rs";
+    default-font-family: Lang.font;
     preferred-width: 720px;
     preferred-height: 520px;
     min-width: 640px;
@@ -46,6 +49,8 @@ export component App inherits Window {
     in-out property <int> fps-index;
     in-out property <string> out-dir;
     in-out property <int> after-record-index;
+    // 0 system, 1 en, 2 vi, 3 fr, 4 zh-CN, 5 ja; never locked (no recording impact)
+    in-out property <int> language-index;
     // General page switch: write a text transcript after each recording
     in-out property <bool> auto-transcript;
     // Meetings page. Per-app index: 0 Ask me, 1 Start automatically, 2 Never. Rust pushes them; a user's edit is
@@ -324,6 +329,8 @@ export component App inherits Window {
     out property <length> content-bottom: content.absolute-position.y + content.height;
     out property <length> grid-bottom: home.grid-bottom;
     out property <length> caption-bottom: home.caption-bottom;
+    out property <Pt> language-at: general-page.language-at;
+    out property <string> language-label: general-page.language-label;
     out property <Pt> dir-at: general-page.dir-at;
     out property <length> dir-left: general-page.dir-left;
     out property <length> dir-right: general-page.dir-right;
@@ -759,6 +766,7 @@ export component App inherits Window {
                     visible: root.page == 1;
                     out-dir <=> root.out-dir;
                     after-record-index <=> root.after-record-index;
+                    language-index <=> root.language-index;
                     auto-transcript <=> root.auto-transcript;
                     locked: root.settings-locked;
                     lock-text: root.lock-text;

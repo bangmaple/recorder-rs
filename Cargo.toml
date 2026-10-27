@@ -43,6 +43,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Media",
     "Win32_Media_MediaFoundation",
@@ -72,11 +73,15 @@ schemars = { version = "1", optional = true }
 
 [build-dependencies]
 slint-build = "1"
+# reads the .po files into the Rust catalog; already in the lock file through the Slint compiler
+rspolib = "=0.1.2"
 
 # test-only: offscreen software renderer harness (tests/common/ui.rs); the app build is unaffected.
 [dev-dependencies]
 slint = { version = "1", features = ["software-renderer-systemfonts"] }
 # tests/mcp_stdio.rs drives the server with an rmcp client; the bin itself carries no client code.
+# tests/i18n.rs reads the .po files
+rspolib = "=0.1.2"
 rmcp = { version = "~3.6", features = ["client", "server", "macros", "transport-io"] }
 
 [profile.release]

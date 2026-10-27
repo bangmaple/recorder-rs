@@ -1,0 +1,23 @@
+# recorder-rs UI strings, Chinese (Simplified).
+msgid ""
+msgstr ""
+"Project-Id-Version: recorder-rs\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"X-Translation-Status: machine-drafted, reviewed-by: <none>\n"
+
+msgctxt "GeneralPage"
+msgid "Language"
+msgstr "语言"
+
+msgctxt "GeneralPage"
+msgid "Use Windows language"
+msgstr "使用 Windows 语言"
+
+#. unit of file sizes
+msgctxt "rs"
+msgid "MB"
+msgstr "MB"
