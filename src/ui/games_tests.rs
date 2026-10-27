@@ -459,6 +459,7 @@ fn viewport_reports_are_ignored_while_the_page_is_hidden() {
     assert!(p.h.idle(), "no decode request while the page is hidden");
     assert_eq!(p.h.st.borrow().textures.len(), before);
     assert!(p.h.st.borrow().loaded_rows.iter().all(|&r| r <= 4));
+    assert_eq!(p.h.st.borrow().range, (0, 3), "a report while hidden changes nothing");
     let _ = std::fs::remove_dir_all(&rig.dir);
 }
 
@@ -594,6 +595,9 @@ fn search_is_debounced_and_the_timer_is_idle_afterwards() {
     p.ui.invoke_games_search_changed("port".into());
     assert_eq!(p.ui.get_games_count(), 2, "not applied before the pause");
     assert!(p.h.st.borrow().debounce.running());
+    std::thread::sleep(Duration::from_millis(60));
+    slint::platform::update_timers_and_animations();
+    assert_eq!(p.ui.get_games_count(), 2, "still waiting 60 ms after the last key");
     std::thread::sleep(Duration::from_millis(200));
     slint::platform::update_timers_and_animations();
     assert_eq!(p.ui.get_games_count(), 1);
@@ -711,5 +715,56 @@ fn a_snapshot_older_than_the_last_hide_does_not_undo_it() {
     assert_eq!(p.ui.get_games_count(), 1, "the user's Hide stays");
     p.settle();
     assert_eq!(p.ui.get_games_count(), 1);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+#[test]
+fn a_cancelled_worker_does_not_even_scan() {
+    let (tx, rx) = channel();
+    let dir = tmp("cancel-first");
+    let scans = Arc::new(AtomicUsize::new(0));
+    let s2 = scans.clone();
+    let d = Arc::new(GamesDeps { library_path: dir.join("library.json"), art_dir: dir.join("art"), steam_root: Arc::new(|| None), scan: Arc::new(move || { s2.fetch_add(1, Ordering::SeqCst); scan_of(vec![game(1, "A")]) }), shell: Arc::new(|_| Ok(())), background: false });
+    let landed = Arc::new(AtomicUsize::new(0));
+    let l2 = landed.clone();
+    tx.send(Cmd::Rescan).unwrap();
+    tx.send(Cmd::Quit).unwrap();
+    library_worker(rx, d, Arc::new(AtomicBool::new(true)), Arc::new(AtomicUsize::new(10)), move |_| { l2.fetch_add(1, Ordering::SeqCst); });
+    assert_eq!(scans.load(Ordering::SeqCst), 0, "a cancelled rescan never reads the machine");
+    assert_eq!(landed.load(Ordering::SeqCst), 0);
+    assert!(!dir.join("library.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_library_worker_really_runs_at_background_priority() {
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+    let (tx, rx) = channel();
+    let dir = tmp("bgprio");
+    let d = Arc::new(GamesDeps { library_path: dir.join("library.json"), art_dir: dir.join("art"), steam_root: Arc::new(|| None), scan: Arc::new(|| scan_of(vec![])), shell: Arc::new(|_| Ok(())), background: true });
+    let seen = Arc::new(Mutex::new(None));
+    let s2 = seen.clone();
+    tx.send(Cmd::Load).unwrap();
+    tx.send(Cmd::Quit).unwrap();
+    let w = std::thread::spawn(move || library_worker(rx, d, Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(10)), move |_| *s2.lock().unwrap() = Some(unsafe { GetThreadPriority(GetCurrentThread()) })));
+    w.join().unwrap();
+    let normal = std::thread::spawn(|| unsafe { GetThreadPriority(GetCurrentThread()) }).join().unwrap();
+    assert!(seen.lock().unwrap().unwrap() < normal, "scan and save run below normal priority");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_picture_that_failed_is_tried_again_after_a_rescan() {
+    let (d, rig) = art_rig("retry", 2, |i| Some(if i == 1 { b"broken".to_vec() } else { png(60, 90) }));
+    let art_file = d.art_dir.join("steam-1-poster.png");
+    let p = page(d);
+    p.open();
+    assert_eq!(p.h.st.borrow().jobs_sent, 2);
+    assert!(!p.rows()[0][0].has_poster);
+    // the file is replaced by a good one; a rescan clears the failure memory
+    std::fs::write(&art_file, png(60, 90)).unwrap();
+    p.ui.invoke_games_rescan();
+    p.settle();
+    assert!(p.rows().concat().iter().all(|t| t.has_poster), "retried and shown");
     let _ = std::fs::remove_dir_all(&rig.dir);
 }
