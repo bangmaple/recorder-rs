@@ -28,6 +28,8 @@ rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 raw-window-handle = "0.6"
 # decodes the preview PNGs from ffmpeg into pixels for Slint (same version Slint resolves)
 png = "0.18"
+# decodes local game art (JPEG/PNG only; already in the lock file through Slint)
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 wasapi = "0.26"
 windows-core = "0.62"
 windows = { version = "0.62", features = [

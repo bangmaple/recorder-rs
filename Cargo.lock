@@ -3676,6 +3676,7 @@ name = "recorder-rs"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "image",
  "png",
  "raw-window-handle",
  "rfd",

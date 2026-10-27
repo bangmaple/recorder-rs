@@ -1,7 +1,9 @@
 //! Game library: discovery of installed Steam and Epic games from their local manifests. Every manifest is
 //! untrusted input (any local process can write it): ids are validated before they become keys or launch URIs.
+pub mod art;
 pub mod dataset;
 pub mod epic;
+pub mod launch;
 pub mod steam;
 pub mod sys;
 pub mod vdf;
