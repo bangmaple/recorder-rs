@@ -258,10 +258,10 @@ fn failed_start_is_offline_and_saves_nothing() {
 #[test]
 fn failed_rename_keeps_old_poster() {
     let d = dir("rename_keep");
-    std::fs::create_dir_all(d.join("steam-5-poster.jpg")).unwrap(); // a directory blocks the rename
-    std::fs::write(d.join("steam-5-poster.png"), PNG).unwrap();
+    std::fs::create_dir_all(d.join("steam-70-poster.png")).unwrap(); // a directory blocks the rename
+    std::fs::write(d.join("steam-70-poster.jpg"), JPEG).unwrap();
     let f = Fake::new();
-    let r = poster(&f, &legacy_poster_url(620), &d, 5, &AtomicBool::new(false));
+    let r = poster(&f, &legacy_poster_url(70), &d, 70, &AtomicBool::new(false));
     assert!(r.is_err());
-    assert!(d.join("steam-5-poster.png").is_file());
+    assert!(d.join("steam-70-poster.jpg").is_file());
 }
