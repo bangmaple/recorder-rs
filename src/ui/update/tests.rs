@@ -231,17 +231,21 @@ fn startup_auto_check_only_when_due() {
 #[test]
 fn auto_check_waits_out_a_saved_backoff_and_a_busy_app() {
     let _g = pump_lock();
-    install_platform();
     let t = setup(Act::Give(release((0, 2, 0))), true, false, 0, inline);
-    set_update_keys(|k| k.update_backoff_until = now() + 600);
     t.ui.set_auto_check_updates(true);
-    let _ = wire(&t.ui, deps_with(&t.src, &t.dl, &t.inst, &t.exe, true), inline, Utc::now());
-    set_update_keys(|k| k.update_backoff_until = 0);
-    t.ui.set_recording(true);
-    let _ = wire(&t.ui, deps_with(&t.src, &t.dl, &t.inst, &t.exe, true), inline, Utc::now());
-    t.ui.set_recording(false);
-    let _ = wire(&t.ui, deps_with(&t.src, &t.dl, &t.inst, &t.exe, true), inline, Utc::now());
-    assert_eq!(t.src.calls.load(SeqCst), 1, "only the third start, neither backing off nor busy, checks");
+    let start = |backoff: i64, recording: bool| {
+        set_update_keys(|k| {
+            k.last_update_check = 0;
+            k.update_backoff_until = backoff;
+        });
+        t.ui.set_recording(recording);
+        let before = t.src.calls.load(SeqCst);
+        let _ = wire(&t.ui, deps_with(&t.src, &t.dl, &t.inst, &t.exe, true), inline, Utc::now());
+        t.src.calls.load(SeqCst) - before
+    };
+    assert_eq!(start(now() + 600, false), 0, "backing off");
+    assert_eq!(start(0, true), 0, "recording");
+    assert_eq!(start(0, false), 1, "neither");
 }
 
 #[test]
