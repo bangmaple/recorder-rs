@@ -23,6 +23,13 @@ fn main() -> Result<(), slint::PlatformError> {
     // after the startup status: an agent-access failure (off by default) replaces it
     let mcp = ui::mcp::wire(&ui, &ctx);
     let _meeting_timer = ui::meeting::wire(&ui, &ctx);
+    // after settings load (the update keys) and the recording/export wiring the busy gate reads
+    let _update_timer = ui::update::wire(&ui, ui::update::real_deps(), ui::update::spawn_thread, chrono::Utc::now());
+    let exe = std::env::current_exe().ok();
+    if let Some(exe) = exe.clone() {
+        // `.old` of the last update survives until this version has run for a while
+        ui::update::schedule_cleanup(exe, |d, f| slint::Timer::single_shot(d, f));
+    }
 
     ui.window().on_close_requested(|| ui::on_main_close(|| drop(slint::quit_event_loop())));
     ui.run()?;
@@ -33,6 +40,13 @@ fn main() -> Result<(), slint::PlatformError> {
     ui::export::shutdown_around(|| {
         mcp.borrow_mut().shutdown();
         ctx.shutdown();
+        ui::update::shutdown();
     });
+    // the pipe and everything holding the recorder go before the updated app starts and serves the pipe
+    drop((mcp, _meeting_timer, _update_timer, _videos_timer, _record_timers, ctx, ui));
+    if let Some(exe) = exe {
+        // last: the new process is detached and never in our kill-on-close job
+        ui::update::relaunch_after_exit(&recorder::update::DetachedRelauncher, &exe, ui::record_next_start_message);
+    }
     Ok(())
 }

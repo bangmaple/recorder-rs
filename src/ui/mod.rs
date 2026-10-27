@@ -29,7 +29,7 @@ pub fn on_main_close(quit: impl FnOnce()) -> slint::CloseRequestResponse {
     slint::CloseRequestResponse::HideWindow
 }
 
-pub use errlog::{record_exit_failure, startup_status, take_exit_failure};
+pub use errlog::{record_exit_failure, record_next_start_message, startup_status, take_exit_failure};
 
 thread_local! {
     /// Bumped by every status change (UI thread), so a late async result can tell its request is stale.

@@ -37,9 +37,13 @@ fn record_in(dir: &Path, log_name: &str, marker_name: &str, msg: &str) -> bool {
 
 /// Logs a failed exit-save and leaves the marker for the next start: in `primary`, or in `fallback` when `primary` is not writable.
 fn record_exit_save_failure_in(primary: &Path, fallback: &Path, err: &str) {
-    let msg = format!("Could not save settings at exit: {err}");
-    if !record_in(primary, ERRORS_LOG, EXIT_SAVE_MARKER, &msg) {
-        record_in(fallback, FALLBACK_LOG, FALLBACK_MARKER, &msg);
+    record_message_in(primary, fallback, &format!("Could not save settings at exit: {err}"));
+}
+
+/// Any message for the next start (shown once, like a failed exit-save).
+fn record_message_in(primary: &Path, fallback: &Path, msg: &str) {
+    if !record_in(primary, ERRORS_LOG, EXIT_SAVE_MARKER, msg) {
+        record_in(fallback, FALLBACK_LOG, FALLBACK_MARKER, msg);
     }
 }
 
@@ -76,6 +80,11 @@ pub fn record_exit_failure(err: &str) {
     record_exit_save_failure_in(&app_dir(), &std::env::temp_dir(), err);
 }
 
+/// The updated app could not be started: the next manual start says so.
+pub fn record_next_start_message(msg: &str) {
+    record_message_in(&app_dir(), &std::env::temp_dir(), msg);
+}
+
 pub fn take_exit_failure() -> Option<String> {
     let last_save = std::fs::metadata(Settings::default_path()).and_then(|m| m.modified()).ok();
     take_exit_save_failure_in(&app_dir(), &std::env::temp_dir(), last_save)
@@ -102,6 +111,15 @@ mod tests {
         let blocker = temp(name);
         fs::write(&blocker, "a file, not a dir").expect("blocker");
         blocker.join("sub")
+    }
+
+    #[test]
+    fn a_restart_failure_is_shown_once_at_the_next_start() {
+        let (p, f) = (temp("restart-p"), temp("restart-f"));
+        record_message_in(&p, &f, "Updated; restart failed, start the app manually");
+        assert_eq!(take_exit_save_failure_in(&p, &f, None).as_deref(), Some("Updated; restart failed, start the app manually"));
+        assert_eq!(take_exit_save_failure_in(&p, &f, None), None);
+        let _ = (fs::remove_dir_all(p), fs::remove_dir_all(f));
     }
 
     #[test]

@@ -412,6 +412,16 @@ impl Handle {
         self.lock().backoff_until
     }
 
+    /// Restores a rate-limit backoff saved by an earlier run.
+    pub fn set_backoff_until(&self, until: u64) {
+        self.lock().backoff_until = until;
+    }
+
+    /// A worker holds the slot (a cancelled one too, until it returns).
+    pub fn is_working(&self) -> bool {
+        self.lock().working
+    }
+
     /// Auto-check gate: enabled, idle, 24 h since the last check and not backing off.
     pub fn auto_check_due(&self, now: DateTime<Utc>) -> bool {
         let g = self.lock();
