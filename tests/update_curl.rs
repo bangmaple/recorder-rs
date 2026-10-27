@@ -213,12 +213,16 @@ fn cancel_kills_the_child_and_deletes_the_part_file() {
             std::thread::sleep(Duration::from_millis(10));
         }
         flag.store(true, Ordering::SeqCst);
+        Instant::now()
     });
-    let started = Instant::now();
     let r = e.dl().fetch(EXE_URL, MAX_EXE, &e.dest, &cancel, &|_| {});
-    t.join().unwrap();
+    let cancelled_at = t.join().unwrap();
     assert_eq!(r, Err(UpdateError::Cancelled));
-    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    assert!(cancelled_at.elapsed() < Duration::from_secs(2), "{:?}", cancelled_at.elapsed());
+    let gone = Instant::now();
+    while e.part().exists() && gone.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(!e.part().exists(), "own part file deleted");
     assert!(e.beat() > 0);
     let b = e.beat();

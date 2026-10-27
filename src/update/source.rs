@@ -408,7 +408,13 @@ impl Downloader for CurlDownloader {
         })();
         let _ = std::fs::remove_file(&hdr);
         if result.is_err() {
-            let _ = std::fs::remove_file(&part);
+            // a just-killed curl can still hold the file for a moment on Windows
+            for _ in 0..5 {
+                if std::fs::remove_file(&part).is_ok() || !part.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
         result
     }
