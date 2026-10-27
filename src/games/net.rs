@@ -264,6 +264,8 @@ mod tests {
             ("https://evil.com/a", false),
             ("https://shared.akamai.steamstatic.com.evil.com/a", false),
             ("https://evil.com/shared.akamai.steamstatic.com", false),
+            ("https://evilshared.akamai.steamstatic.com/a", false),
+            ("https://x.shared.akamai.steamstatic.com/a", false),
             ("https://u@shared.akamai.steamstatic.com/a", false),
             ("https://shared.akamai.steamstatic.com:8443/a", false),
             ("https://shared.akamai.steamstatic.com:/a", false),
