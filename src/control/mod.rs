@@ -86,7 +86,7 @@ pub struct Status {
     /// Bare file name of the running recording in the Videos folder (never a path).
     pub output_name: Option<String>,
     pub started_by_agent: bool,
-    /// Title (from the local library) of the game being recorded or running, else None.
+    /// Title (from the local library, untrusted text) of the game being recorded, else None.
     pub game: Option<String>,
     pub recording_game: bool,
 }

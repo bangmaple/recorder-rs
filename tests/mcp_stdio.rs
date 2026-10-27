@@ -182,6 +182,7 @@ async fn tools_and_schemas_match_the_wire_contract() {
         assert!(t["stop_recording"].1.contains("only stops a recording that an agent started"), "{}", t["stop_recording"].1);
         assert!(t["get_recording_info"].1.contains("bare file name") && t["get_recording_info"].1.contains("Videos folder"));
         assert!(t["list_recordings"].1.contains("untrusted"));
+        assert!(t["status"].1.contains("untrusted"), "{}", t["status"].1);
         for n in ["start_recording", "stop_recording", "export_video", "transcribe_to_srt", "open_in_editor", "delete_recording"] {
             assert!(t[n].1.ends_with("If refused, do not retry; tell the user."), "{n}: {}", t[n].1);
         }
