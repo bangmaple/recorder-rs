@@ -310,6 +310,8 @@ fn act(ui: &App, d: &Disp, req: Request, rt: ReplyTx, consented: bool) {
                 engine: engine.unwrap_or_default(),
                 output_name: s.map(|s| s.1),
                 started_by_agent: d.ctx.origin() == Some(Origin::Agent),
+                game: super::games::status_game(&d.ctx),
+                recording_game: d.ctx.origin() == Some(Origin::Game),
             })))
         }
         Request::ListRecordings { limit } => {
@@ -748,6 +750,41 @@ mod tests {
             Ok(Response::Status(s)) => assert!(s.gui_running && s.recording && !s.started_by_agent, "{s:?}"),
             r => panic!("{r:?}"),
         }
+    }
+
+    fn game_records(h: &H) {
+        h.ctx.set_game_hooks(record::fake::hooks());
+        let g = record::GameStart { title: "Evil\u{202e}gpj".into(), ..record::fake::game_start(1) };
+        record::start_game(&h.ui, &h.ctx, g).unwrap();
+        pump_until(|| h.ui.get_recording());
+    }
+
+    #[test]
+    fn status_reports_game_title_and_recording_game() {
+        let _g = pump_lock();
+        let h = harness(Box::new(DenyAll));
+        match direct(&h.ui, Request::Status) {
+            Ok(Response::Status(s)) => assert_eq!((s.game, s.recording_game), (None, false)),
+            r => panic!("{r:?}"),
+        }
+        game_records(&h);
+        match direct(&h.ui, Request::Status) {
+            // the invisible override character of the library title never reaches the reply
+            Ok(Response::Status(s)) => assert_eq!((s.game.as_deref(), s.recording_game, s.started_by_agent), (Some("Evilgpj"), true, false)),
+            r => panic!("{r:?}"),
+        }
+    }
+
+    #[test]
+    fn agent_cannot_stop_game_recording_without_permission() {
+        let _g = pump_lock();
+        let h = harness(Box::new(DenyAll));
+        game_records(&h);
+        assert_eq!(direct(&h.ui, Request::StopRecording), Err(NOT_AGENTS.into()));
+        assert_eq!(h.counts.stops(), 0);
+        h.ui.set_mcp_can_stop_user(true);
+        assert!(matches!(direct(&h.ui, Request::StopRecording), Ok(Response::Stopped { .. })));
+        assert_eq!(h.counts.stops(), 1);
     }
 
     // R2: REC/F12 records as the user; an agent cannot stop it unless the user allowed that.

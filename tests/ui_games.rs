@@ -626,3 +626,27 @@ fn no_active_animations_after_leaving_games_page() {
     }
     assert!(!f.ui.window().has_active_animations(), "nothing keeps animating once the Games page is left");
 }
+
+#[test]
+fn hero_shows_rec_and_stop_while_the_game_is_recorded() {
+    for light in [true, false] {
+        let scheme = if light { "light" } else { "dark" };
+        let f = Fixture::sized(light, 1280, 720);
+        let rec_log = Rc::new(RefCell::new(Vec::new()));
+        let l = rec_log.clone();
+        f.ui.on_games_record(move |k| l.borrow_mut().push(k.to_string()));
+        f.shot();
+        with_live(&f, true);
+        let live = f.shot();
+        let mut hero = f.ui.get_games_hero();
+        hero.recording = true;
+        f.ui.set_games_hero(hero);
+        let rec = save(&f, &format!("games-recording-{scheme}-1280x720"));
+        let (gl, gr, gt) = (f.ui.get_games_grid_left() as u32, f.ui.get_games_grid_right() as u32, f.ui.get_games_grid_top() as u32);
+        assert!(differs(&rec, &live, gl, 0, gr, (f.ui.get_games_hero_bottom() as u32).min(gt)), "REC badge / Stop label not drawn on the hero {scheme}");
+        assert_eq!(f.ui.invoke_games_tile_label(2).as_str(), "Game 2, Steam, running");
+        // the same button is Stop and still sends the key
+        f.click_at(f.ui.get_games_hero_record_at());
+        assert_eq!(*rec_log.borrow(), ["steam:102"], "Stop is clickable");
+    }
+}

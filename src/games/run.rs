@@ -140,11 +140,12 @@ pub fn pick_window(wins: &[GameWin], pids: &[u32]) -> Option<isize> {
         .map(|w| w.hwnd)
 }
 
-/// Poll while the Games page is shown in a window that is not minimised, or for `LAUNCH_WINDOW` after Play.
-pub fn should_poll(page_visible: bool, minimized: bool, last_launch: Option<Instant>, now: Instant) -> bool {
+/// Poll while the Games page is shown in a window that is not minimised, or for `LAUNCH_WINDOW` after Play; never
+/// while a game is being recorded (the recording itself notices when the game goes: no extra load on the game).
+pub fn should_poll(page_visible: bool, minimized: bool, last_launch: Option<Instant>, now: Instant, recording: bool) -> bool {
     // a clock that went backwards counts as a fresh launch
     let recent = last_launch.is_some_and(|t| now.checked_duration_since(t).is_none_or(|d| d < LAUNCH_WINDOW));
-    (page_visible && !minimized) || recent
+    !recording && ((page_visible && !minimized) || recent)
 }
 
 pub struct WinRunSources;

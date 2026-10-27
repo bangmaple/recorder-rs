@@ -73,6 +73,8 @@ fn deps(rig_name: &str, games: Vec<Game>) -> (GamesDeps, Rig) {
 }
 
 struct Page {
+    ctx: Ctx,
+    counts: super::super::record::fake::Counts,
     ui: App,
     h: GamesHandle,
     _g: std::sync::MutexGuard<'static, ()>,
@@ -85,8 +87,9 @@ fn page(d: GamesDeps) -> Page {
     ui.show().unwrap();
     ui.window().set_size(slint::PhysicalSize::new(1280, 720));
     ui.set_page(PAGE);
-    let h = wire_with(&ui, d);
-    Page { ui, h, _g: g }
+    let (ctx, counts) = super::super::record::fake::ctx();
+    let h = wire_with(&ui, d, ctx.clone());
+    Page { ctx, counts, ui, h, _g: g }
 }
 
 impl Page {
@@ -410,7 +413,7 @@ fn dropping_the_page_cancels_a_running_scan_without_saving() {
     while !started.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(2));
     }
-    let Page { ui, h, _g } = p;
+    let Page { ui, h, _g, .. } = p;
     drop(h);
     release.store(true, Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(300));
@@ -1171,4 +1174,87 @@ fn a_rebuilt_grid_keeps_the_live_badge() {
     assert_eq!(live_keys(&p), ["steam:1"]);
     p.ui.invoke_games_show_hidden_changed(true);
     assert_eq!(live_keys(&p), ["steam:1"], "new rows are built from the running set");
+}
+
+// ---------------------------------------------------------------- recording a game
+
+/// Hooks: the game shows window 5 (`None`: no window), no fullscreen.
+fn window_hooks(win: Option<isize>, fullscreen: bool) -> super::super::record::GameHooks {
+    super::super::record::GameHooks { window_finder: Arc::new(move |_| win), fullscreen: Arc::new(move |_| fullscreen), ..super::super::record::fake::hooks() }
+}
+
+fn live_page(name: &str) -> (Page, Rig, Arc<FakeRun>, super::super::record::fake::TempDir) {
+    let (p, rig, fake, _clock) = run_page(name);
+    let out = super::super::record::fake::TempDir::new("gamerec");
+    p.ui.set_out_dir(out.0.to_string_lossy().as_ref().into());
+    p.ui.set_after_record_index(2);
+    p.open();
+    fake.set(&[(7, "a.exe")]);
+    tick(&p.ui);
+    p.settle();
+    (p, rig, fake, out)
+}
+
+fn hero_state(p: &Page) -> (bool, bool) {
+    let h = p.ui.get_games_hero();
+    (h.live, h.recording)
+}
+
+#[test]
+fn record_button_records_the_live_game_and_becomes_stop() {
+    let (p, _rig, fake, _out) = live_page("rec");
+    p.ctx.set_game_hooks(window_hooks(Some(5), false));
+    assert_eq!(hero_state(&p), (true, false));
+    p.ui.invoke_games_record("steam:1".into());
+    super::super::record::fake::pump_until(|| p.ui.get_recording());
+    assert_eq!(p.ctx.origin(), Some(super::super::record::Origin::Game));
+    let g = p.ctx.game().unwrap();
+    assert_eq!((g.key.as_str(), g.pid, g.hwnd, g.title.as_str()), ("steam:1", 7, 5, "A"));
+    assert_eq!(hero_state(&p), (true, true), "REC badge and Stop on the hero");
+    assert_eq!(live_keys(&p), ["steam:1"]);
+    assert!(p.rows().concat().iter().any(|t| t.recording));
+    // no process snapshots while recording
+    assert!(!poll_timer_running());
+    let n = fake.snapshots.load(Ordering::SeqCst);
+    tick(&p.ui);
+    p.settle();
+    assert_eq!(fake.snapshots.load(Ordering::SeqCst), n, "a recording is watched through the capture, not by polling");
+    // the same button stops it, and the poll resumes
+    p.ui.invoke_games_record("steam:1".into());
+    super::super::record::fake::pump_until(|| !p.ui.get_recording() && !p.ui.get_busy());
+    assert_eq!((p.counts.starts(), p.counts.stops()), (1, 1));
+    assert!(poll_timer_running(), "the page is shown again without a recording");
+    p.settle();
+    assert_eq!(hero_state(&p), (true, false));
+}
+
+#[test]
+fn record_needs_a_live_game_and_a_window() {
+    let (p, _rig, _fake, _out) = live_page("norec");
+    p.ctx.set_game_hooks(window_hooks(None, false));
+    p.ui.invoke_games_record("steam:1".into());
+    assert_eq!(p.ui.get_games_status().to_string(), NO_WINDOW);
+    p.ui.invoke_games_record("steam:2".into()); // not running
+    p.ui.invoke_games_record("steam:999".into());
+    p.ui.invoke_games_record("bogus".into());
+    assert_eq!(p.counts.starts(), 0);
+    assert!(!p.ui.get_recording() && !p.ui.get_busy());
+}
+
+#[test]
+fn fullscreen_warning_shows_in_status_and_recording_still_starts() {
+    let (p, _rig, _fake, _out) = live_page("fs");
+    p.ctx.set_game_hooks(window_hooks(Some(5), true));
+    p.ui.invoke_games_record("steam:1".into());
+    super::super::record::fake::pump_until(|| p.ui.get_recording());
+    assert!(p.ui.get_status().to_string().contains(recorder::games::record::FULLSCREEN_WARNING), "{}", p.ui.get_status());
+    assert_eq!(p.counts.starts(), 1);
+}
+
+#[test]
+fn status_game_is_the_recorded_or_running_title_without_invisible_characters() {
+    let (p, _rig, _fake, _out) = live_page("title");
+    assert_eq!(status_game(&p.ctx).as_deref(), Some("A"), "running");
+    p.h.st.borrow_mut().games[0].title = "Evil\u{202e}gpj".into();
+    assert_eq!(status_game(&p.ctx).as_deref(), Some("Evilgpj"));
 }

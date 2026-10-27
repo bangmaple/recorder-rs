@@ -110,7 +110,7 @@ export component GameHero inherits Rectangle {
                 height: record-button.height;
                 record-button := Button {
                     variant: ButtonVariant.outline;
-                    text: "Record";
+                    text: root.game.recording ? "Stop" : "Record";
                     enabled: root.record-enabled;
                     clicked => { root.record(); }
                 }

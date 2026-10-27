@@ -166,13 +166,16 @@ fn pick_window_none_when_all_minimised_or_cloaked() {
 fn should_poll_table() {
     let now = Instant::now() + Duration::from_secs(3600);
     let ago = |s: u64| Some(now - Duration::from_secs(s));
-    assert!(should_poll(true, false, None, now));
-    assert!(!should_poll(false, false, None, now));
-    assert!(!should_poll(true, true, None, now), "minimised window, no launch");
-    assert!(should_poll(true, true, ago(60), now), "minimised but a launch is recent");
-    assert!(should_poll(false, false, ago(540), now), "9 min");
-    assert!(!should_poll(false, false, ago(660), now), "11 min");
-    assert!(should_poll(false, false, Some(now + Duration::from_secs(5)), now), "clock went backwards");
+    assert!(should_poll(true, false, None, now, false));
+    assert!(!should_poll(false, false, None, now, false));
+    assert!(!should_poll(true, true, None, now, false), "minimised window, no launch");
+    assert!(should_poll(true, true, ago(60), now, false), "minimised but a launch is recent");
+    assert!(should_poll(false, false, ago(540), now, false), "9 min");
+    assert!(!should_poll(false, false, ago(660), now, false), "11 min");
+    assert!(should_poll(false, false, Some(now + Duration::from_secs(5)), now, false), "clock went backwards");
+    // a recording stops the poll whatever else wants it
+    assert!(!should_poll(true, false, None, now, true), "recording, page shown");
+    assert!(!should_poll(false, false, ago(60), now, true), "recording, recent launch");
 }
 
 #[test]

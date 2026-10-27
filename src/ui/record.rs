@@ -8,7 +8,10 @@ use crate::App;
 pub use recorder::control::policy::Origin;
 use recorder::control::{Reply, Response, BUSY};
 use recorder::engine::{self, Recorder};
-use recorder::settings::{ensure_output_dir, file_name, AfterRecord, AudioSource, Settings};
+use recorder::games::record::{cap_size, game_file_name, on_capture_ended, Ended, FULLSCREEN_WARNING};
+use recorder::games::run::{pick_window, RunSources, WinRunSources};
+use recorder::games::GameKey;
+use recorder::settings::{ensure_output_dir, file_name, AfterRecord, AudioSource, Codec, Engine as EngineKind, GameCapture, Settings};
 use slint::{ComponentHandle, Timer, TimerMode, Weak};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -31,6 +34,45 @@ pub type ReplyFn = Box<dyn FnOnce(Reply) + Send>;
 pub type Landed = Box<dyn FnOnce(&App, &Ctx) + Send>;
 
 pub const NOT_RECORDING: &str = "Not recording";
+const CONTINUING: &str = "Game window changed — continuing in a new file";
+/// A game recording continues into at most this many files (a window that dies at once cannot loop forever).
+const MAX_PARTS: u32 = 20;
+
+/// The game being recorded (one file per `part`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GameStart {
+    pub key: String,
+    pub title: String,
+    /// Process whose tree supplies the audio.
+    pub pid: u32,
+    pub pids: Vec<u32>,
+    pub hwnd: isize,
+    pub part: u32,
+}
+
+/// Everything a game start and a capture end ask of the machine; tests replace it.
+#[derive(Clone)]
+pub struct GameHooks {
+    /// The window to capture for these game pids.
+    pub window_finder: Arc<dyn Fn(&[u32]) -> Option<isize> + Send + Sync>,
+    /// Whether any of these pids still runs.
+    pub alive: Arc<dyn Fn(&[u32]) -> bool + Send + Sync>,
+    pub fullscreen: Arc<dyn Fn(&[u32]) -> bool + Send + Sync>,
+    pub window_facts: Arc<dyn Fn(isize) -> Option<(i32, i32, u32)> + Send + Sync>,
+    pub gfxcapture: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl Default for GameHooks {
+    fn default() -> Self {
+        GameHooks {
+            window_finder: Arc::new(|pids| pick_window(&WinRunSources.windows(), pids)),
+            alive: Arc::new(|pids| WinRunSources.processes().iter().any(|p| pids.contains(&p.pid))),
+            fullscreen: Arc::new(recorder::games::record::fullscreen_now),
+            window_facts: Arc::new(recorder::games::record::window_facts),
+            gfxcapture: Arc::new(engine::ffmpeg::gfxcapture_available),
+        }
+    }
+}
 
 /// `busy` gates the UI (cleared on the UI thread); `working` marks a live worker so shutdown can wait for it.
 #[derive(Clone)]
@@ -48,6 +90,9 @@ pub struct Ctx {
     /// an older value is stale and dropped.
     epoch: Arc<AtomicU64>,
     on_landed: Arc<Mutex<Option<Landed>>>,
+    /// The game recording in flight (or running), kept across the files of one session.
+    game: Arc<Mutex<Option<GameStart>>>,
+    hooks: Arc<Mutex<GameHooks>>,
     start: StartFn,
     persist: fn(&App) -> Result<bool, String>,
 }
@@ -70,6 +115,8 @@ impl Ctx {
             stop_requested: Default::default(),
             epoch: Default::default(),
             on_landed: Default::default(),
+            game: Default::default(),
+            hooks: Default::default(),
             start,
             persist,
         }
@@ -81,6 +128,19 @@ impl Ctx {
             self.stop_requested.store(v, SeqCst);
             v
         })
+    }
+
+    pub fn game(&self) -> Option<GameStart> {
+        lock(&self.game).clone()
+    }
+
+    pub fn hooks(&self) -> GameHooks {
+        lock(&self.hooks).clone()
+    }
+
+    #[cfg(test)]
+    pub fn set_game_hooks(&self, h: GameHooks) {
+        *lock(&self.hooks) = h;
     }
 
     pub fn origin(&self) -> Option<Origin> {
@@ -191,6 +251,55 @@ pub fn start_from(
     if origin == Origin::Meeting && !indicator::is_shown() {
         return Err("A meeting recording needs its indicator".into());
     }
+    start_with(
+        ui,
+        c,
+        origin,
+        max_seconds,
+        None,
+        Box::new(move |s| {
+            if let Some(a) = audio {
+                s.audio = a;
+            }
+            s.loopback_pid = loopback_pid;
+            (s.output_dir.join(file_name(SystemTime::now())), None)
+        }),
+    )
+}
+
+/// Record the game window (UI thread). The settings, the capture probe and the file name are made on the start worker.
+pub fn start_game(ui: &App, c: &Ctx, g: GameStart) -> Result<(), String> {
+    let h = c.hooks();
+    let g2 = g.clone();
+    start_with(
+        ui,
+        c,
+        Origin::Game,
+        None,
+        Some(g),
+        Box::new(move |s| {
+            let (w, ht, monitor_idx) = (h.window_facts)(g2.hwnd).unwrap_or((0, 0, 0));
+            s.audio = AudioSource::Both;
+            s.loopback_pid = Some(g2.pid);
+            s.codec = Codec::H264;
+            s.engine = EngineKind::Ffmpeg;
+            s.game = Some(GameCapture { hwnd: g2.hwnd, window: (h.gfxcapture)(), monitor_idx, out_size: cap_size(w.max(0) as u32, ht.max(0) as u32) });
+            let mut notes = Vec::new();
+            if g2.part > 1 {
+                notes.push(CONTINUING);
+            }
+            if (h.fullscreen)(&g2.pids) {
+                notes.push(FULLSCREEN_WARNING);
+            }
+            (s.output_dir.join(game_file_name(&g2.title, SystemTime::now(), g2.part)), (!notes.is_empty()).then(|| notes.join(" · ")))
+        }),
+    )
+}
+
+/// Makes the settings of one recording and returns its path and a note for the status line.
+type Prepare = Box<dyn FnOnce(&mut Settings) -> (PathBuf, Option<String>) + Send>;
+
+fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game: Option<GameStart>, prepare: Prepare) -> Result<(), String> {
     if c.busy.swap(true, SeqCst) {
         return Err(BUSY.into());
     }
@@ -199,6 +308,7 @@ pub fn start_from(
         return Err(BUSY.into());
     }
     c.stop_requested.store(false, SeqCst);
+    *lock(&c.game) = game;
     ui.set_busy(true);
     let weak = ui.as_weak();
     let c = c.clone();
@@ -209,17 +319,21 @@ pub fn start_from(
     }
     let mut s = read_settings(ui);
     s.output_dir = effective_dir(s.output_dir);
-    if let Some(a) = audio {
-        s.audio = a;
-    }
-    s.loopback_pid = loopback_pid;
-    let path = s.output_dir.join(file_name(SystemTime::now()));
     std::thread::spawn(move || {
-        let res = ensure_output_dir(&s.output_dir).and_then(|_| (c.start)(&s, &path)).map(|r| {
-            let info = r.info();
-            *lock(&c.rec) = Some(r);
-            (path, info)
-        });
+        let res = ensure_output_dir(&s.output_dir)
+            .and_then(|_| {
+                let (path, note) = prepare(&mut s);
+                (c.start)(&s, &path).map(|r| (r, path, note))
+            })
+            .map(|(r, path, note)| {
+                let mut info = r.info();
+                if let Some(n) = note {
+                    info.push_str(" · ");
+                    info.push_str(&n);
+                }
+                *lock(&c.rec) = Some(r);
+                (path, info)
+            });
         c.working.store(false, SeqCst);
         finish_start(weak, c, res, origin, max_seconds);
     });
@@ -236,6 +350,11 @@ pub fn stop_when_ready(ui: &App, c: &Ctx) {
 
 /// Spawns the stop worker; `Err(NOT_RECORDING)` (nothing touched) when no capture runs.
 pub fn stop_from(ui: &App, c: &Ctx) -> Result<(), String> {
+    stop_inner(ui, c, false)
+}
+
+/// `capture_ended`: the capture died by itself (not a user stop), so a game recording may continue in a new file.
+fn stop_inner(ui: &App, c: &Ctx, capture_ended: bool) -> Result<(), String> {
     if c.busy.swap(true, SeqCst) {
         return Err(BUSY.into());
     }
@@ -251,7 +370,7 @@ pub fn stop_from(ui: &App, c: &Ctx) -> Result<(), String> {
     std::thread::spawn(move || {
         let res = rec.stop();
         c.working.store(false, SeqCst);
-        finish_stop(weak, c, res);
+        finish_stop(weak, c, res, capture_ended);
     });
     Ok(())
 }
@@ -277,12 +396,15 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>,
                 set_status(&ui, format!("Recording {} · {info}", path.display()));
                 ui.set_encoder_line(info.into());
                 c.answer(Ok(Response::Started { name }));
+                sync_games(&ui, &c);
                 if c.stop_requested.swap(false, SeqCst) {
                     let _ = stop_from(&ui, &c);
                 }
             }
             Err(e) => {
                 c.stop_requested.store(false, SeqCst);
+                lock(&c.game).take();
+                sync_games(&ui, &c);
                 lock(&c.on_landed).take();
                 if origin == Origin::Meeting {
                     indicator::hide();
@@ -304,7 +426,25 @@ fn stop_status(res: &Result<(), String>, path: &std::path::Path, file_len: Optio
     }
 }
 
-fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
+/// The Games page shows REC on the game being recorded and polls no processes meanwhile.
+fn sync_games(ui: &App, c: &Ctx) {
+    super::games::recording_changed(ui, c.game().and_then(|g| GameKey::parse(&g.key)));
+}
+
+/// The game file to continue into after its capture ended by itself, None when the recording is over: the game is
+/// gone, has no window, or this was already the last allowed part.
+fn next_game_part(c: &Ctx) -> Option<GameStart> {
+    let g = c.game().filter(|g| g.part < MAX_PARTS)?;
+    let h = c.hooks();
+    let alive = (h.alive)(&g.pids);
+    let window = if alive { (h.window_finder)(&g.pids) } else { None };
+    match on_capture_ended(alive, window) {
+        Ended::Continue(hwnd) => Some(GameStart { hwnd, part: g.part + 1, ..g }),
+        Ended::Finish => None,
+    }
+}
+
+fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, capture_ended: bool) {
     let _ = weak.upgrade_in_event_loop(move |ui| {
         indicator::hide();
         ui.set_capture_warning_open(false);
@@ -316,8 +456,13 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
         set_active(None);
         let origin = c.origin();
         c.clear_origin();
+        let next = if capture_ended && origin == Some(Origin::Game) { next_game_part(&c) } else { None };
+        if next.is_none() {
+            lock(&c.game).take();
+        }
         let session = lock(&c.session).take();
         let Some((_, path)) = session else {
+            sync_games(&ui, &c);
             match res {
                 Err(e) => {
                     set_status(&ui, e.clone());
@@ -338,11 +483,24 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
         if res.is_ok() && len.is_some_and(|n| n > 0) && read_settings(&ui).auto_transcript {
             super::transcript::enqueue(path.clone());
         }
-        if res.is_ok() {
+        // only the last file of a game session opens the editor or plays
+        if opens_after_record(res.is_ok(), next.is_some()) {
             let saved = stop_status(&res, &path, len);
             route_after_record(&ui, after_action(origin, &read_settings(&ui)), path, saved, super::editor::open_editor_with, play_off_ui);
         }
+        if let Some(g) = next {
+            if let Err(e) = start_game(&ui, &c, g) {
+                lock(&c.game).take();
+                set_status(&ui, e);
+            }
+        }
+        sync_games(&ui, &c);
     });
+}
+
+/// A game session that goes on in a new file saves the finished one without opening or playing it.
+fn opens_after_record(saved_ok: bool, continuing: bool) -> bool {
+    saved_ok && !continuing
 }
 
 fn play_off_ui(ui: &App, path: PathBuf, saved: String) {
@@ -380,7 +538,8 @@ pub(super) fn tick(ui: &App, c: &Ctx) {
     super::transcript::poll(ui);
     // Capture died by itself (ffmpeg exited, native worker ended): take the normal stop path so the reason is shown.
     if lock(&c.rec).as_ref().is_some_and(|r| !r.alive()) {
-        toggle(ui, c);
+        // a game window that closed or changed may continue in a new file; any other capture just stops
+        let _ = stop_inner(ui, c, c.origin() == Some(Origin::Game));
         return;
     }
     // `max_seconds` reached: the normal stop path, as if the user pressed REC.
@@ -528,6 +687,21 @@ pub(in crate::ui) mod fake {
         (ui, ctx, c)
     }
 
+    /// Hooks with no game: no window, not running, no fullscreen; a 4K window on monitor 1 and a gfxcapture ffmpeg.
+    pub fn hooks() -> GameHooks {
+        GameHooks {
+            window_finder: Arc::new(|_| None),
+            alive: Arc::new(|_| false),
+            fullscreen: Arc::new(|_| false),
+            window_facts: Arc::new(|_| Some((3840, 2160, 1))),
+            gfxcapture: Arc::new(|| true),
+        }
+    }
+
+    pub fn game_start(part: u32) -> GameStart {
+        GameStart { key: "steam:7".into(), title: "Portal 2: Beta".into(), pid: 77, pids: vec![77, 78], hwnd: 5, part }
+    }
+
     /// Pumps posted closures until `done` (5 s cap).
     pub fn pump_until(mut done: impl FnMut() -> bool) {
         let end = Instant::now() + Duration::from_secs(5);
@@ -569,7 +743,7 @@ mod tests {
         for user in all {
             for agent in all {
                 let s = Settings { after_record: user, after_record_agent: agent, ..Settings::default() };
-                for (origin, want) in [(Some(Origin::User), user), (Some(Origin::Meeting), user), (None, user), (Some(Origin::Agent), agent)] {
+                for (origin, want) in [(Some(Origin::User), user), (Some(Origin::Meeting), user), (Some(Origin::Game), user), (None, user), (Some(Origin::Agent), agent)] {
                     assert_eq!(after_action(origin, &s), want, "{origin:?} user={user:?} agent={agent:?}");
                 }
             }
@@ -613,6 +787,176 @@ mod tests {
             let status = ui.get_status().to_string();
             assert_eq!(!status.starts_with("Saved "), opens, "{origin:?} user={user} agent={agent}: {status}");
         }
+    }
+
+    /// Records every start (settings and path, the file is written); recorders report dead when `dead` is set
+    /// (`dead_on_start`: from the start on).
+    struct GameRig {
+        ctx: Ctx,
+        log: Arc<Mutex<Vec<(Settings, PathBuf)>>>,
+        stops: Arc<std::sync::atomic::AtomicUsize>,
+        dead: Arc<AtomicBool>,
+        window: Arc<Mutex<Option<isize>>>,
+        alive: Arc<AtomicBool>,
+        dead_on_start: Arc<AtomicBool>,
+    }
+
+    struct Flag(Arc<AtomicBool>, Arc<std::sync::atomic::AtomicUsize>);
+    impl Recorder for Flag {
+        fn stop(self: Box<Self>) -> Result<(), String> {
+            self.1.fetch_add(1, SeqCst);
+            Ok(())
+        }
+        fn alive(&self) -> bool {
+            !self.0.load(SeqCst)
+        }
+        fn info(&self) -> String {
+            "fake".into()
+        }
+    }
+
+    fn game_rig() -> GameRig {
+        let log: Arc<Mutex<Vec<(Settings, PathBuf)>>> = Default::default();
+        let stops: Arc<std::sync::atomic::AtomicUsize> = Default::default();
+        let (dead, dead_on_start) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (l2, s2, d2, dos) = (log.clone(), stops.clone(), dead.clone(), dead_on_start.clone());
+        let start: StartFn = Arc::new(move |s, p| {
+            std::fs::write(p, "v").map_err(|e| e.to_string())?;
+            lock(&l2).push((s.clone(), p.to_path_buf()));
+            d2.store(dos.load(SeqCst), SeqCst);
+            Ok(Box::new(Flag(d2.clone(), s2.clone())) as Rec)
+        });
+        let ctx = Ctx::with_engine(start, |_| Ok(false));
+        let (window, alive) = (Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(true)));
+        let (w2, a2) = (window.clone(), alive.clone());
+        ctx.set_game_hooks(GameHooks { window_finder: Arc::new(move |_| *lock(&w2)), alive: Arc::new(move |_| a2.load(SeqCst)), ..fake::hooks() });
+        GameRig { ctx, log, stops, dead, window, alive, dead_on_start }
+    }
+
+    fn game_app() -> (App, fake::TempDir) {
+        let (ui, _, _) = fake::app();
+        let dir = fake::TempDir::new("game");
+        ui.set_out_dir(dir.0.to_string_lossy().as_ref().into());
+        (ui, dir)
+    }
+
+    fn idle(ui: &App) -> bool {
+        !ui.get_recording() && !ui.get_busy()
+    }
+
+    #[test]
+    fn start_game_sets_origin_game_settings_and_file_name() {
+        let _g = test_support::pump_lock();
+        let (ui, _dir) = game_app();
+        let r = game_rig();
+        start_game(&ui, &r.ctx, fake::game_start(1)).unwrap();
+        fake::pump_until(|| ui.get_recording());
+        assert_eq!(r.ctx.origin(), Some(Origin::Game));
+        assert_eq!(r.ctx.game().map(|g| g.hwnd), Some(5));
+        let log = lock(&r.log);
+        let (s, path) = &log[0];
+        assert_eq!((s.audio, s.loopback_pid, s.codec, s.engine), (AudioSource::Both, Some(77), Codec::H264, EngineKind::Ffmpeg));
+        assert_eq!(s.game, Some(GameCapture { hwnd: 5, window: true, monitor_idx: 1, out_size: Some((1920, 1080)) }));
+        let name = file_name_of(path);
+        assert!(name.starts_with("Portal 2 Beta - ") && name.ends_with(".mp4") && !name.contains('('), "{name}");
+    }
+
+    #[test]
+    fn start_game_refused_while_busy_or_recording() {
+        let _g = test_support::pump_lock();
+        let (ui, _dir) = game_app();
+        let r = game_rig();
+        start_game(&ui, &r.ctx, fake::game_start(1)).unwrap();
+        assert_eq!(start_game(&ui, &r.ctx, fake::game_start(1)), Err(BUSY.into()), "starting");
+        fake::pump_until(|| ui.get_recording());
+        assert_eq!(start_game(&ui, &r.ctx, fake::game_start(1)), Err(BUSY.into()), "recording");
+        assert_eq!(lock(&r.log).len(), 1);
+    }
+
+    #[test]
+    fn capture_end_continues_into_next_part() {
+        let _g = test_support::pump_lock();
+        let (ui, _dir) = game_app();
+        let r = game_rig();
+        *lock(&r.window) = Some(9);
+        start_game(&ui, &r.ctx, fake::game_start(1)).unwrap();
+        fake::pump_until(|| ui.get_recording());
+        r.dead.store(true, SeqCst);
+        tick(&ui, &r.ctx);
+        fake::pump_until(|| lock(&r.log).len() == 2 && ui.get_recording() && !ui.get_busy());
+        assert_eq!((r.stops.load(SeqCst), r.ctx.origin()), (1, Some(Origin::Game)));
+        let g = r.ctx.game().unwrap();
+        assert_eq!((g.part, g.hwnd), (2, 9));
+        let log = lock(&r.log);
+        assert_eq!(log[1].0.game.map(|g| g.hwnd), Some(9));
+        assert!(file_name_of(&log[1].1).ends_with(" (2).mp4"), "{:?}", log[1].1);
+        assert!(ui.get_status().to_string().contains("continuing in a new file"), "{}", ui.get_status());
+    }
+
+    #[test]
+    fn capture_end_without_window_finishes_normally() {
+        let _g = test_support::pump_lock();
+        let (ui, _dir) = game_app();
+        let r = game_rig();
+        // the game still runs but shows no window, then: a window is found but the game is gone
+        for (alive, win) in [(true, None), (false, Some(9))] {
+            r.alive.store(alive, SeqCst);
+            *lock(&r.window) = win;
+            let before = lock(&r.log).len();
+            start_game(&ui, &r.ctx, fake::game_start(1)).unwrap();
+            fake::pump_until(|| ui.get_recording());
+            r.dead.store(true, SeqCst);
+            tick(&ui, &r.ctx);
+            fake::pump_until(|| idle(&ui));
+            assert_eq!(lock(&r.log).len(), before + 1, "no new file");
+            assert_eq!((r.ctx.origin(), r.ctx.game()), (None, None));
+        }
+        assert_eq!(r.stops.load(SeqCst), 2);
+    }
+
+    #[test]
+    fn continuation_stops_after_20_parts() {
+        let _g = test_support::pump_lock();
+        let (ui, _dir) = game_app();
+        let r = game_rig();
+        *lock(&r.window) = Some(9);
+        r.dead_on_start.store(true, SeqCst);
+        start_game(&ui, &r.ctx, fake::game_start(1)).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            test_support::pump();
+            if ui.get_recording() && !ui.get_busy() {
+                tick(&ui, &r.ctx);
+            }
+            if idle(&ui) && r.ctx.game().is_none() {
+                break;
+            }
+            assert!(Instant::now() < end, "never ended: {} starts", lock(&r.log).len());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(lock(&r.log).len(), 20, "part 21 must never start");
+        assert_eq!(r.stops.load(SeqCst), 20);
+    }
+
+    #[test]
+    fn user_stop_never_continues() {
+        let _g = test_support::pump_lock();
+        let (ui, _dir) = game_app();
+        let r = game_rig();
+        *lock(&r.window) = Some(9);
+        start_game(&ui, &r.ctx, fake::game_start(1)).unwrap();
+        fake::pump_until(|| ui.get_recording());
+        r.dead.store(true, SeqCst);
+        toggle(&ui, &r.ctx); // REC or F12, even when the capture happens to be dead as well
+        fake::pump_until(|| idle(&ui));
+        assert_eq!((lock(&r.log).len(), r.stops.load(SeqCst), r.ctx.game()), (1, 1, None));
+    }
+
+    #[test]
+    fn the_editor_opens_only_after_the_last_file() {
+        assert!(opens_after_record(true, false));
+        assert!(!opens_after_record(true, true), "a part that continues");
+        assert!(!opens_after_record(false, false), "a failed save");
     }
 
     #[test]

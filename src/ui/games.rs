@@ -4,6 +4,7 @@
 //! or network touches the real machine there.
 use crate::{App, GameRow, GameTile};
 use recorder::games::art::{self, ByteLru, ConfinedSys};
+use super::record::{Ctx, GameStart};
 use recorder::games::run::{self, Detector, RunSources};
 use recorder::games::{self, launch, norm, steam, Game, GameKey, Library, Scan, Source};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
@@ -29,6 +30,7 @@ const ICON: u32 = 64;
 /// Fixed texts: nothing from a file, an error or a path ever reaches the status line.
 const SAVE_FAILED: &str = "Could not save the game list.";
 const NO_LAUNCH: &str = "This game cannot be launched.";
+const NO_WINDOW: &str = "Could not find the game window. Bring the game to the front and try again.";
 const LAUNCHER_FAILED: &str = "The launcher could not be started.";
 
 /// Everything the page needs from the machine, injectable for tests.
@@ -326,6 +328,9 @@ struct State {
     pub last_launch: Option<Instant>,
     /// Games that run right now (`pids`), from the last poll; empty while nothing polls.
     running: BTreeMap<GameKey, Vec<u32>>,
+    /// The game being recorded (set by the recording, never by a poll).
+    recording: Option<GameKey>,
+    ctx: Ctx,
     /// The run poll: started and stopped by `apply_poll` only.
     poll: Timer,
     poll_busy: Arc<AtomicBool>,
@@ -388,11 +393,11 @@ impl GamesHandle {
     }
 }
 
-pub fn wire(ui: &App, _ctx: &super::record::Ctx) -> GamesHandle {
-    wire_with(ui, GamesDeps::real())
+pub fn wire(ui: &App, ctx: &Ctx) -> GamesHandle {
+    wire_with(ui, GamesDeps::real(), ctx.clone())
 }
 
-pub fn wire_with(ui: &App, deps: GamesDeps) -> GamesHandle {
+pub fn wire_with(ui: &App, deps: GamesDeps, ctx: Ctx) -> GamesHandle {
     let deps = Arc::new(deps);
     let (lib_tx, lib_rx) = channel();
     let (job_tx, job_rx) = channel();
@@ -429,6 +434,8 @@ pub fn wire_with(ui: &App, deps: GamesDeps) -> GamesHandle {
         hide_sent: 0,
         last_launch: None,
         running: BTreeMap::new(),
+        recording: None,
+        ctx,
         poll: Timer::default(),
         poll_busy: Arc::new(AtomicBool::new(false)),
         detector: Arc::new(Mutex::new(Detector::new())),
@@ -542,6 +549,12 @@ fn register(ui: &App) {
         }
     });
     let w = ui.as_weak();
+    ui.on_games_record(move |k| {
+        if let Some(ui) = w.upgrade() {
+            with(&ui, |ui, st| record(ui, st, k.as_str()));
+        }
+    });
+    let w = ui.as_weak();
     ui.on_games_hide(move |k, hide| {
         if let Some(ui) = w.upgrade() {
             with(&ui, |ui, st| hide_game(ui, st, k.as_str(), hide));
@@ -607,7 +620,7 @@ fn rebuild(ui: &App, st: &mut State) {
         for (c, flat) in chunk.into_iter().enumerate() {
             let g = refs[flat];
             let mut t = tile(flat, g, st.hidden.contains(&g.key));
-            t.live = st.running.contains_key(&g.key);
+            mark(&st.recording, &st.running, &g.key, &mut t);
             if let Some(img) = st.textures.get(&(g.key.clone(), Kind::Poster)) {
                 t.poster = img.clone();
                 t.has_poster = true;
@@ -772,7 +785,7 @@ fn update_hero(ui: &App, st: &mut State) {
     };
     st.hero_key = Some(g.key.clone());
     let mut t = tile(i, &g, st.hidden.contains(&g.key));
-    t.live = st.running.contains_key(&g.key);
+    mark(&st.recording, &st.running, &g.key, &mut t);
     if let Some(img) = st.textures.get(&(g.key.clone(), Kind::Poster)) {
         t.poster = img.clone();
         t.has_poster = true;
@@ -824,6 +837,46 @@ fn play(ui: &App, st: &mut State, key: &str) {
     }
 }
 
+/// A game that is recorded counts as live (so the hero keeps its button, now "Stop") and shows REC.
+fn mark(recording: &Option<GameKey>, running: &BTreeMap<GameKey, Vec<u32>>, key: &GameKey, t: &mut GameTile) {
+    t.recording = recording.as_ref() == Some(key);
+    t.live = t.recording || running.contains_key(key);
+}
+
+/// The Record button: stops the recording of this game, else records its window (only while it is live).
+fn record(ui: &App, st: &mut State, key: &str) {
+    let Some(k) = GameKey::parse(key) else { return };
+    if st.recording.as_ref() == Some(&k) {
+        let _ = super::record::stop_from(ui, &st.ctx);
+        return;
+    }
+    let (Some(pids), Some(g)) = (st.running.get(&k).cloned(), st.games.iter().find(|g| g.key == k)) else { return };
+    let Some(pid) = pids.iter().copied().min() else { return };
+    let Some(hwnd) = (st.ctx.hooks().window_finder)(&pids) else {
+        ui.set_games_status(NO_WINDOW.into());
+        return;
+    };
+    let start = GameStart { key: k.to_string(), title: g.title.clone(), pid, pids, hwnd, part: 1 };
+    if let Err(e) = super::record::start_game(ui, &st.ctx, start) {
+        ui.set_games_status(e.into());
+    }
+}
+
+/// A game recording started or ended: the badge and the hero button follow, and the poll stops or resumes.
+pub fn recording_changed(ui: &App, key: Option<GameKey>) {
+    with(ui, |ui, st| {
+        st.recording = key;
+        apply_poll(ui, st);
+        apply_live(ui, st);
+    });
+}
+
+/// The `game` of an agent `status`: the game being recorded, else a running one (a clean library title).
+pub fn status_game(ctx: &Ctx) -> Option<String> {
+    let title = ctx.game().map(|g| g.title).or_else(|| running_games().into_iter().next().map(|g| g.1))?;
+    Some(recorder::games::record::clean_title(&title))
+}
+
 fn hide_game(ui: &App, st: &mut State, key: &str, hide: bool) {
     let Some(k) = GameKey::parse(key).filter(|k| st.games.iter().any(|g| &g.key == k)) else { return };
     if hide {
@@ -840,7 +893,7 @@ fn hide_game(ui: &App, st: &mut State, key: &str, hide: bool) {
 // ---------------------------------------------------------------- run detection
 
 fn poll_wanted(ui: &App, st: &State) -> bool {
-    run::should_poll(ui.get_page() == PAGE, super::visible::is_minimized(), st.last_launch, (st.deps.clock)())
+    run::should_poll(ui.get_page() == PAGE, super::visible::is_minimized(), st.last_launch, (st.deps.clock)(), st.recording.is_some())
 }
 
 /// The page, the window or the launch window changed: start or stop the poll.
@@ -908,9 +961,10 @@ fn on_running(ui: &App, found: BTreeMap<GameKey, Vec<u32>>) {
 /// Sets `live` on the tiles whose state differs from `st.running` (no rebuild: scroll and pictures stay).
 fn apply_live(ui: &App, st: &mut State) {
     for (key, &(r, c)) in &st.pos {
-        let live = st.running.contains_key(key);
-        if let Some(mut t) = st.row_models.get(r).and_then(|m| m.row_data(c)).filter(|t| t.live != live) {
-            t.live = live;
+        let mut want = GameTile::default();
+        mark(&st.recording, &st.running, key, &mut want);
+        if let Some(mut t) = st.row_models.get(r).and_then(|m| m.row_data(c)).filter(|t| (t.live, t.recording) != (want.live, want.recording)) {
+            (t.live, t.recording) = (want.live, want.recording);
             st.row_models[r].set_row_data(c, t);
         }
     }

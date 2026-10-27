@@ -75,7 +75,7 @@ File names are bare names from `list_recordings` (for example `rec_2026-01-02_10
 
 | Tool | Input | Needs your click | Notes |
 |---|---|---|---|
-| `status` | none | no | App running? Recording? Elapsed, engine, file name, started by agent. Works with the app closed (then `gui_running: false`). |
+| `status` | none | no | App running? Recording? Elapsed, engine, file name, started by agent, `game` (title of the game being recorded or running, from the local library) and `recording_game`. Agents cannot launch games. Works with the app closed (then `gui_running: false`). |
 | `list_recordings` | `limit` 1 to 200 (default 50) | no | Newest first: name, size, modified time. Works with the app closed. |
 | `get_recording_info` | `name` | no | Duration, width, height, fps, codecs, size. Works with the app closed. |
 | `start_recording` | `audio` (`system`, `mic`, `both`, `none`; default = app setting), `max_seconds` 1 to 14400 | yes (Allow) | Returns the new file name. `max_seconds` ends the recording by itself through the normal save path. |

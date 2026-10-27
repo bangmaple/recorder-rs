@@ -65,7 +65,7 @@ mod pipe {
         Config { frame: Duration::from_millis(300), idle: Duration::from_millis(300), stop_timeout: Duration::from_millis(600) }
     }
     fn status() -> Response {
-        Response::Status(Status { gui_running: true, recording: false, elapsed_s: 0, engine: "t".into(), output_name: None, started_by_agent: false })
+        Response::Status(Status { gui_running: true, recording: false, elapsed_s: 0, engine: "t".into(), output_name: None, started_by_agent: false, game: None, recording_game: false })
     }
     fn start(name: &str) -> (Server, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
