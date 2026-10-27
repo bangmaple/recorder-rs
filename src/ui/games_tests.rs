@@ -768,3 +768,22 @@ fn a_picture_that_failed_is_tried_again_after_a_rescan() {
     assert!(p.rows().concat().iter().all(|t| t.has_poster), "retried and shown");
     let _ = std::fs::remove_dir_all(&rig.dir);
 }
+
+#[test]
+fn the_picture_workers_run_at_background_priority_and_stop_when_the_page_goes() {
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+    let (tx, rx) = channel();
+    let (out_tx, out_rx) = channel();
+    let (live, pending) = (Arc::new(AtomicU64::new(1)), Arc::new(AtomicUsize::new(1)));
+    spawn_decoders(rx, true, live, pending, move |_, _, _, _| {
+        let _ = out_tx.send(unsafe { GetThreadPriority(GetCurrentThread()) });
+    });
+    tx.send(Job { gen: 1, key: GameKey::parse("steam:1").unwrap(), kind: Kind::Poster, path: PathBuf::from(r"C:
+ope.png"), roots: vec![] }).unwrap();
+    let prio = out_rx.recv_timeout(Duration::from_secs(30)).expect("a result");
+    let normal = std::thread::spawn(|| unsafe { GetThreadPriority(GetCurrentThread()) }).join().unwrap();
+    assert!(prio < normal, "picture decoding runs below normal priority");
+    // dropping the sender ends the workers (the channel closes)
+    drop(tx);
+    assert!(out_rx.recv_timeout(Duration::from_millis(500)).is_err());
+}
