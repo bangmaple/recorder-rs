@@ -103,11 +103,17 @@ export component GameHero inherits Rectangle {
                 enabled: root.play-enabled;
                 clicked => { root.play(); }
             }
-            record := Button {
-                variant: ButtonVariant.outline;
-                text: "Record";
-                enabled: root.record-enabled;
-                clicked => { root.record(); }
+            // hidden (no space) until recording a game exists (Task 3); the property and the callback stay
+            record := Rectangle {
+                visible: root.record-enabled;
+                width: root.record-enabled ? record-button.width : 0px;
+                height: record-button.height;
+                record-button := Button {
+                    variant: ButtonVariant.outline;
+                    text: "Record";
+                    enabled: root.record-enabled;
+                    clicked => { root.record(); }
+                }
             }
             hide := Button {
                 variant: ButtonVariant.outline;

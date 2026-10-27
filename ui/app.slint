@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "theme/tokens.slint";
 import { Icons } from "icons.slint";
 import { Pt } from "pt.slint";
@@ -634,9 +635,12 @@ export component App inherits Window {
         HorizontalLayout {
             padding: 12px;
             spacing: 12px;
-            VerticalLayout {
+            // the nine rows scroll when the window is too short (640x480 is tight), so the rows keep their 34 px
+            ScrollView {
                 width: 160px;
-                spacing: 2px;
+                horizontal-scrollbar-policy: always-off;
+                VerticalLayout {
+                spacing: 4px;
                 alignment: start;
                 NavRow { icon: Icons.house; text: "Home"; selected: root.page == 0; enabled: !root.busy; clicked => { root.page = 0; } }
                 NavRow { icon: Icons.gamepad-2; text: "Games"; selected: root.page == 8; enabled: !root.busy; clicked => { root.page = 8; } }
@@ -647,6 +651,7 @@ export component App inherits Window {
                 editor := NavRow { icon: Icons.scissors; text: "Editor"; badge: "new"; selected: root.page == 4; enabled: !root.busy; clicked => { root.page = 4; } }
                 NavRow { icon: Icons.users; text: "Meetings"; selected: root.page == 6; enabled: !root.busy; clicked => { root.page = 6; } }
                 NavRow { icon: Icons.info; text: "About"; selected: root.page == 5; enabled: !root.busy; clicked => { root.page = 5; } }
+                }
             }
             Separator { orientation: SeparatorOrientation.vertical; }
             content := Rectangle {
