@@ -1099,6 +1099,7 @@ fn a_hidden_page_drops_the_live_badge_and_a_busy_poll_skips_ticks() {
     p.h.st.borrow().poll_busy.store(true, Ordering::SeqCst);
     let n = fake.snapshots.load(Ordering::SeqCst);
     tick(&p.ui);
+    p.settle();
     assert_eq!(fake.snapshots.load(Ordering::SeqCst), n);
     p.h.st.borrow().poll_busy.store(false, Ordering::SeqCst);
     p.ui.set_page(0);
@@ -1130,4 +1131,32 @@ fn exe_names_are_indexed_on_the_worker_saved_and_reused_until_a_forced_rescan() 
     p.ui.invoke_games_rescan();
     p.settle();
     assert_eq!(calls.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn a_result_landing_after_the_page_was_left_is_dropped() {
+    let (p, _rig, fake, _clock) = run_page("late");
+    p.open();
+    fake.set(&[(7, "a.exe")]);
+    tick(&p.ui);
+    // the page is left while the snapshot is still on its way to the UI thread
+    p.ui.set_page(0);
+    changes();
+    p.settle();
+    assert!(p.h.running().is_empty() && live_keys(&p).is_empty());
+}
+
+#[test]
+fn games_without_exe_names_cost_no_process_snapshot() {
+    let (mut d, _rig) = deps("noexe", vec![game(1, "A")]);
+    let fake = Arc::new(FakeRun::default());
+    d.run = fake.clone();
+    let p = page(d);
+    super::super::visible::wire(&p.ui);
+    changes();
+    p.open();
+    tick(&p.ui);
+    p.settle();
+    assert!(poll_timer_running());
+    assert_eq!(fake.snapshots.load(Ordering::SeqCst), 0);
 }
