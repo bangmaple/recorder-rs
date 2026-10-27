@@ -309,6 +309,7 @@ fn pages_snapshot_light_dark() {
             f.ui.set_status("Ready — F12 to record".into());
             f.ui.set_out_dir("C:/Users/Administrator/Videos/recorder-rs".into());
             f.ui.set_after_record_index(0);
+            f.ui.set_auto_transcript(true);
             f.ui.set_audio_index(1);
             f.ui.set_codec_index(0);
             f.ui.set_quality_index(1);
@@ -327,6 +328,42 @@ fn pages_snapshot_light_dark() {
         } else {
             assert!(lumas.iter().all(|l| *l > 190.0), "light pages too dark: {lumas:?}");
         }
+    }
+}
+
+#[test]
+fn transcript_switch_emits_once_per_flip_never_on_push_and_locks_while_recording() {
+    let f = Fixture::new(1, 1);
+    let changed = counter(&f.ui);
+    f.ui.set_auto_transcript(true);
+    f.shot();
+    f.ui.set_auto_transcript(false);
+    f.shot();
+    f.ui.set_auto_transcript(true);
+    f.shot();
+    assert_eq!(changed.get(), 0, "a value pushed from Rust must not call settings-changed");
+    f.click(|ui| ui.get_auto_transcript_at());
+    assert_eq!((f.ui.get_auto_transcript(), changed.get()), (false, 1));
+    f.click(|ui| ui.get_auto_transcript_at());
+    assert_eq!((f.ui.get_auto_transcript(), changed.get()), (true, 2));
+    f.ui.set_recording(true);
+    f.click(|ui| ui.get_auto_transcript_at());
+    assert_eq!((f.ui.get_auto_transcript(), changed.get()), (true, 2), "locked while recording");
+    f.hover_at(f.ui.get_auto_transcript_at());
+    assert_eq!(f.tip(), (true, "Locked while recording".to_string()));
+}
+
+#[test]
+fn general_page_with_the_transcript_switch_renders_at_both_sizes() {
+    for (name, force) in [("light", 1), ("dark", 2)] {
+        let f = Fixture::sized(force, 1, 640, 480);
+        f.ui.set_summary("Fullscreen · 3840×2160 · 60 fps · HEVC".into());
+        f.ui.set_out_dir("C:/Users/Administrator/Videos/recorder-rs".into());
+        f.ui.set_auto_transcript(true);
+        f.ui.set_status("x ".repeat(150).into());
+        let shot = f.shot();
+        assert!(f.ui.get_page_bottom() <= f.ui.get_content_bottom(), "content bottom {} below the area bottom {}", f.ui.get_page_bottom(), f.ui.get_content_bottom());
+        shot.save_png(&format!("page-general-transcript-640x480-{name}"));
     }
 }
 

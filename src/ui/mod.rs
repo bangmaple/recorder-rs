@@ -14,6 +14,7 @@ pub mod preview;
 pub mod record;
 pub mod settings;
 pub mod update;
+mod transcript;
 pub mod videos;
 
 use crate::App;

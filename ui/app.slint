@@ -43,6 +43,8 @@ export component App inherits Window {
     in-out property <int> fps-index;
     in-out property <string> out-dir;
     in-out property <int> after-record-index;
+    // General page switch: write a text transcript after each recording
+    in-out property <bool> auto-transcript;
     // Meetings page. Per-app index: 0 Ask me, 1 Start automatically, 2 Never. Rust pushes them; a user's edit is
     // stored here first and announced once with `settings-changed()`. `meeting-notice-open` is set from Rust only.
     in-out property <bool> meeting-detect;
@@ -223,6 +225,8 @@ export component App inherits Window {
     // newest-first, already sanitised log. Never put the access token in any of these, `mcp-token-path` is its file.
     in-out property <bool> mcp-enabled;
     in-out property <bool> mcp-can-stop-user;
+    // "After an agent's recording": 0 Do nothing, 1 Open in editor, 2 Play in default player
+    in-out property <int> after-record-agent-index;
     in property <string> mcp-state;
     in property <string> mcp-token-path;
     in property <[string]> agent-activity;
@@ -273,6 +277,8 @@ export component App inherits Window {
     out property <length> dir-left: general-page.dir-left;
     out property <length> dir-right: general-page.dir-right;
     out property <Pt> after-record-at: general-page.after-record-at;
+    out property <Pt> auto-transcript-at: general-page.auto-transcript-at;
+    out property <Pt> after-agent-at: agents-page.after-agent-at;
     out property <Pt> browse-at: general-page.browse-at;
     // test hooks: the Updates card
     out property <Pt> update-button-at: general-page.update-button-at;
@@ -471,6 +477,7 @@ export component App inherits Window {
     out property <Pt> agents-clear-br: agents-page.clear-br;
     out property <bool> mcp-toggle-focused: agents-page.access-focused;
     out property <bool> mcp-stop-focused: agents-page.stop-focused;
+    out property <bool> after-agent-focused: agents-page.after-agent-focused;
     out property <bool> agents-clear-focused: agents-page.clear-focused;
     out property <bool> agents-empty-visible: agents-page.empty-visible;
     out property <string> agents-first-line: agents-page.first-line;
@@ -663,6 +670,7 @@ export component App inherits Window {
                     visible: root.page == 1;
                     out-dir <=> root.out-dir;
                     after-record-index <=> root.after-record-index;
+                    auto-transcript <=> root.auto-transcript;
                     locked: root.settings-locked;
                     lock-text: root.lock-text;
                     changed => { root.settings-changed(); }
@@ -714,11 +722,13 @@ export component App inherits Window {
                     visible: root.page == 7;
                     access <=> root.mcp-enabled;
                     can-stop-user <=> root.mcp-can-stop-user;
+                    after-agent-index <=> root.after-record-agent-index;
                     state: root.mcp-state;
                     token-path: root.mcp-token-path;
                     activity: root.agent-activity;
                     access-changed => { root.mcp-access-changed(); root.settings-changed(); }
                     stop-changed => { root.settings-changed(); }
+                    after-agent-changed => { root.settings-changed(); }
                     regenerate => { root.regenerate-token(); }
                     copy-command => { root.copy-mcp-command(); }
                     clear-activity => { root.clear-activity(); }

@@ -131,6 +131,39 @@ fn agent_access_defaults_off_and_emits_settings_changed_once() {
 }
 
 #[test]
+fn after_agent_select_emits_once_per_pick_even_while_recording_and_never_on_push() {
+    let f = Fixture::new(AGENTS);
+    let c = counts(&f.ui);
+    assert_eq!(f.ui.get_after_record_agent_index(), 0, "default is Do nothing");
+    // usable while recording or busy, like the other Agents controls
+    f.ui.set_recording(true);
+    f.ui.set_busy(true);
+    f.click(|ui| ui.get_after_agent_at());
+    f.key(Key::DownArrow);
+    f.key("
+");
+    assert_eq!((f.ui.get_after_record_agent_index(), c.settings.get()), (1, 1));
+    // Down twice from Editor wraps to Do nothing; Enter commits it
+    f.click(|ui| ui.get_after_agent_at());
+    f.key(Key::DownArrow);
+    f.key(Key::DownArrow);
+    f.key("
+");
+    assert_eq!((f.ui.get_after_record_agent_index(), c.settings.get()), (0, 2));
+    // picking the shown value again emits nothing
+    f.click(|ui| ui.get_after_agent_at());
+    f.key("
+");
+    assert_eq!((f.ui.get_after_record_agent_index(), c.settings.get()), (0, 2));
+    // Rust pushes never echo
+    f.ui.set_after_record_agent_index(2);
+    f.shot();
+    f.ui.set_after_record_agent_index(1);
+    f.shot();
+    assert_eq!((f.ui.get_after_record_agent_index(), c.settings.get(), c.access.get()), (1, 2, 0));
+}
+
+#[test]
 fn programmatic_updates_do_not_echo_anything() {
     let f = Fixture::new(AGENTS);
     let c = counts(&f.ui);
@@ -171,6 +204,8 @@ fn keyboard_toggles_and_tab_order() {
     assert!(f.ui.get_mcp_stop_focused() && !f.ui.get_mcp_toggle_focused());
     f.key(" ");
     assert_eq!((f.ui.get_mcp_can_stop_user(), c.settings.get(), c.access.get()), (true, 2, 1));
+    f.key(Key::Tab); // After an agent's recording
+    assert!(f.ui.get_after_agent_focused() && !f.ui.get_mcp_stop_focused());
     f.key(Key::Tab); // Copy
     f.key("\n");
     assert_eq!(c.copy.get(), 1);
@@ -200,8 +235,8 @@ fn tab_scrolls_the_focused_control_into_view_and_a_press_does_not() {
     f.shot();
     assert_eq!(f.ui.get_agents_scroll_y(), 0.0);
     let inside = |f: &Fixture, tl: &Pt, br: &Pt| tl.y >= f.ui.get_agents_view_top() - 0.5 && br.y <= f.ui.get_agents_view_bottom() + 0.5;
-    // Tab: switch, switch, Copy, Regenerate, Clear (the Clear button is far below the first screen)
-    for _ in 0..4 {
+    // Tab: switch, switch, After-agent select, Copy, Regenerate, Clear (the Clear button is far below the first screen)
+    for _ in 0..5 {
         f.key(Key::Tab);
     }
     assert!(f.ui.get_agents_clear_focused());
@@ -209,7 +244,7 @@ fn tab_scrolls_the_focused_control_into_view_and_a_press_does_not() {
     assert!(inside(&f, &tl, &br), "Clear not scrolled into view: {:?}..{:?} in {}..{}", lit(&tl), lit(&br), f.ui.get_agents_view_top(), f.ui.get_agents_view_bottom());
     assert!(f.ui.get_agents_scroll_y() < 0.0);
     // and back with Shift+Tab: the first switch is visible again
-    for _ in 0..4 {
+    for _ in 0..5 {
         f.key(Key::Backtab);
     }
     assert!(f.ui.get_mcp_toggle_focused());
@@ -505,6 +540,7 @@ fn agents_page_renders_light_and_dark_at_both_sizes() {
                 f.ui.set_mcp_token_path("C:/Users/Administrator/AppData/Local/recorder-rs/mcp.token".into());
                 f.ui.set_mcp_enabled(on);
                 f.ui.set_mcp_can_stop_user(on);
+                f.ui.set_after_record_agent_index(if on { 2 } else { 0 });
                 if on {
                     f.ui.set_mcp_state("Another recorder window serves agents".into());
                     f.lines(&[

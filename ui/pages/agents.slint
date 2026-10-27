@@ -4,6 +4,7 @@ import { Pt } from "../pt.slint";
 import { Icons } from "../icons.slint";
 import { Button, ButtonVariant, ButtonSize } from "../components/button.slint";
 import { Switch } from "../components/switch.slint";
+import { Select } from "../components/select.slint";
 import { PageTitle } from "page-title.slint";
 
 // Agents: who may drive the recorder from outside, and what they did. The two switches are two-way properties that
@@ -15,6 +16,8 @@ export component AgentsPage inherits Rectangle {
     in-out property <bool> access;
     // "Agents may stop my recordings" (recordings the user started)
     in-out property <bool> can-stop-user;
+    // "After an agent's recording": 0 Do nothing, 1 Open in editor, 2 Play in default player
+    in-out property <int> after-agent-index;
     // why access does not work ("Another recorder window serves agents"), empty when fine
     in property <string> state;
     in property <string> token-path;
@@ -22,6 +25,7 @@ export component AgentsPage inherits Rectangle {
     in property <[string]> activity;
     callback access-changed();
     callback stop-changed();
+    callback after-agent-changed();
     callback regenerate();
     callback copy-command();
     callback clear-activity();
@@ -48,6 +52,8 @@ export component AgentsPage inherits Rectangle {
     // test hooks (tests/ui_agents.rs); nothing in the app reads them
     out property <Pt> access-at: { x: access-switch.absolute-position.x + 18px, y: access-switch.absolute-position.y + access-switch.height / 2 };
     out property <Pt> stop-at: { x: stop-switch.absolute-position.x + 18px, y: stop-switch.absolute-position.y + stop-switch.height / 2 };
+    out property <Pt> after-agent-at: { x: after-agent.absolute-position.x + after-agent.width / 2, y: after-agent.absolute-position.y + 18px };
+    out property <bool> after-agent-focused: after-agent.has-focus;
     out property <Pt> copy-at: { x: copy-btn.absolute-position.x + copy-btn.width / 2, y: copy-btn.absolute-position.y + copy-btn.height / 2 };
     out property <Pt> regen-at: { x: regen-btn.absolute-position.x + regen-btn.width / 2, y: regen-btn.absolute-position.y + regen-btn.height / 2 };
     out property <bool> regen-enabled: regen-btn.enabled;
@@ -123,6 +129,21 @@ export component AgentsPage inherits Rectangle {
                     wrap: word-wrap;
                     font-size: Tokens.typography-body-sm-size;
                     color: Tokens.color-muted-foreground;
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Text { text: "After an agent's recording"; font-size: Tokens.typography-body-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-foreground; }
+                HorizontalLayout {
+                    alignment: start;
+                    after-agent := Select {
+                        items: [{ value: "nothing", label: "Do nothing" }, { value: "editor", label: "Open in editor" }, { value: "play", label: "Play in default player" }];
+                        selected-index <=> root.after-agent-index;
+                        bounds-top: sv.absolute-position.y;
+                        bounds-bottom: sv.absolute-position.y + sv.visible-height;
+                        changed(i) => { root.after-agent-changed(); }
+                        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                    }
                 }
             }
             VerticalLayout {

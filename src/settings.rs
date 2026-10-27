@@ -54,6 +54,11 @@ pub struct Settings {
     pub fps: u32,
     pub output_dir: PathBuf,
     pub after_record: AfterRecord,
+    /// The same choice for a recording an agent started; an unknown value reads as Nothing.
+    #[serde(deserialize_with = "lenient_after")]
+    pub after_record_agent: AfterRecord,
+    /// Write `<recording>.srt` in the background after each recording (local whisper model, never downloaded here).
+    pub auto_transcript: bool,
     pub meeting_detect: bool,
     #[serde(deserialize_with = "lenient_apps")]
     pub meeting_auto: Vec<MeetingApp>,
@@ -118,6 +123,11 @@ fn unix_now() -> i64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+fn lenient_after<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AfterRecord, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or(AfterRecord::Nothing))
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -128,6 +138,8 @@ impl Default for Settings {
             fps: 60,
             output_dir: std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Videos"),
             after_record: AfterRecord::Editor,
+            after_record_agent: AfterRecord::Nothing,
+            auto_transcript: true,
             meeting_detect: false,
             meeting_auto: Vec::new(),
             meeting_app_audio_only: true,
@@ -295,6 +307,8 @@ mod tests {
             fps: 30,
             output_dir: PathBuf::from("D:\\Clips"),
             after_record: AfterRecord::Play,
+            after_record_agent: AfterRecord::Editor,
+            auto_transcript: false,
             meeting_detect: true,
             meeting_auto: vec![MeetingApp::Zoom],
             meeting_app_audio_only: false,
@@ -328,6 +342,42 @@ mod tests {
         let (s, msg) = Settings::load_with_report(&path);
         assert_eq!((s.meeting_auto, s.meeting_never, s.fps, msg), (vec![MeetingApp::Zoom], vec![MeetingApp::Teams], 30, None));
         assert!(!dir.join("settings.json.bad").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn after_record_agent_defaults_to_nothing_round_trips_and_tolerates_junk() {
+        assert_eq!(Settings::default().after_record_agent, AfterRecord::Nothing);
+        let dir = temp_dir("after-agent");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"fps":30,"after_record":"play"}"#).unwrap();
+        let (s, msg) = Settings::load_with_report(&path);
+        assert_eq!((s.after_record_agent, s.after_record, s.fps, msg), (AfterRecord::Nothing, AfterRecord::Play, 30, None));
+        for (raw, want) in [(r#""editor""#, AfterRecord::Editor), (r#""play""#, AfterRecord::Play), (r#""bogus""#, AfterRecord::Nothing), ("7", AfterRecord::Nothing)] {
+            std::fs::write(&path, format!(r#"{{"fps":30,"after_record_agent":{raw}}}"#)).unwrap();
+            let (s, msg) = Settings::load_with_report(&path);
+            assert_eq!((s.after_record_agent, s.fps, msg), (want, 30, None), "{raw}");
+        }
+        assert!(!dir.join("settings.json.bad").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_transcript_defaults_on_for_new_and_old_files_and_round_trips() {
+        assert!(Settings::default().auto_transcript);
+        let dir = temp_dir("auto-transcript");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"fps":30}"#).unwrap();
+        let (s, msg) = Settings::load_with_report(&path);
+        assert_eq!((s.auto_transcript, s.fps, msg), (true, 30, None), "an old file gets the default");
+        std::fs::write(&path, r#"{"auto_transcript":false}"#).unwrap();
+        assert!(!Settings::load(&path).auto_transcript);
+        Settings { auto_transcript: false, ..Settings::default() }.save(&path).unwrap();
+        assert!(!Settings::load(&path).auto_transcript);
+        Settings::default().save(&path).unwrap();
+        assert!(Settings::load(&path).auto_transcript);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

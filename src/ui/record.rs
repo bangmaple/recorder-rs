@@ -318,6 +318,7 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
         ui.set_recording(false);
         ui.set_recording_name("".into());
         set_active(None);
+        let origin = c.origin();
         c.clear_origin();
         let session = lock(&c.session).take();
         let Some((_, path)) = session else {
@@ -338,10 +339,12 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>) {
         if len.is_some_and(|n| n > 0) {
             refresh_videos(&ui, Some(path.clone()));
         }
-        // Task: after-record for agent origin (today every origin, Agent and Meeting included, follows the user's setting)
+        if res.is_ok() && len.is_some_and(|n| n > 0) && read_settings(&ui).auto_transcript {
+            super::transcript::enqueue(path.clone());
+        }
         if res.is_ok() {
             let saved = stop_status(&res, &path, len);
-            route_after_record(&ui, read_settings(&ui).after_record, path, saved, super::editor::open_editor_with, play_off_ui);
+            route_after_record(&ui, after_action(origin, &read_settings(&ui)), path, saved, super::editor::open_editor_with, play_off_ui);
         }
     });
 }
@@ -350,6 +353,14 @@ fn play_off_ui(ui: &App, path: PathBuf, saved: String) {
     shell_off_ui(ui, move || {
         shell_open_worker(&path).map_err(|code| format!("{saved}; auto-play failed (ShellExecute code {code})"))
     });
+}
+
+/// Which setting rules a finished recording: an agent's own, or the user's `after_record` for REC, F12, meetings.
+fn after_action(origin: Option<Origin>, s: &Settings) -> AfterRecord {
+    match origin {
+        Some(Origin::Agent) => s.after_record_agent,
+        _ => s.after_record,
+    }
 }
 
 /// What a successfully finished recording triggers. `editor` goes through the same entry as Videos > Edit (it asks
@@ -370,6 +381,7 @@ fn route_after_record(
 }
 
 pub(super) fn tick(ui: &App, c: &Ctx) {
+    super::transcript::poll(ui);
     // Capture died by itself (ffmpeg exited, native worker ended): take the normal stop path so the reason is shown.
     if lock(&c.rec).as_ref().is_some_and(|r| !r.alive()) {
         toggle(ui, c);
@@ -552,6 +564,58 @@ mod tests {
                 |_, p, s| calls.borrow_mut().push(format!("play:{}:{s}", p.display())),
             );
             assert_eq!(calls.borrow().join(","), want, "{action:?}");
+        }
+    }
+
+    #[test]
+    fn after_action_picks_the_setting_by_origin() {
+        let all = [AfterRecord::Editor, AfterRecord::Play, AfterRecord::Nothing];
+        for user in all {
+            for agent in all {
+                let s = Settings { after_record: user, after_record_agent: agent, ..Settings::default() };
+                for (origin, want) in [(Some(Origin::User), user), (Some(Origin::Meeting), user), (None, user), (Some(Origin::Agent), agent)] {
+                    assert_eq!(after_action(origin, &s), want, "{origin:?} user={user:?} agent={agent:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_finished_recording_follows_the_setting_of_the_origin_that_started_it() {
+        struct Quiet;
+        impl Recorder for Quiet {
+            fn stop(self: Box<Self>) -> Result<(), String> {
+                Ok(())
+            }
+            fn alive(&self) -> bool {
+                true
+            }
+            fn info(&self) -> String {
+                "fake".into()
+            }
+        }
+        let _g = test_support::pump_lock();
+        // an agent's recording opens the editor (its status line leaves "Saved"), your own and a meeting's do nothing
+        for (origin, user, agent, opens) in [
+            (Origin::Agent, 2, 1, true),
+            (Origin::User, 2, 1, false),
+            (Origin::Agent, 0, 0, false),
+            (Origin::User, 0, 2, true),
+        ] {
+            let (ui, _, _) = fake::app();
+            ui.set_after_record_index(user); // 0 editor, 2 nothing
+            ui.set_after_record_agent_index(agent); // 0 nothing, 1 editor
+            let start: StartFn = Arc::new(|_, path| {
+                std::fs::write(path, "v").map_err(|e| e.to_string())?;
+                Ok(Box::new(Quiet) as Rec)
+            });
+            let ctx = Ctx::with_engine(start, |_| Ok(false));
+            start_from(&ui, &ctx, origin, None, None, None).unwrap();
+            fake::pump_until(|| ui.get_recording());
+            stop_from(&ui, &ctx).unwrap();
+            fake::pump_until(|| !ui.get_recording() && !ui.get_busy());
+            let status = ui.get_status().to_string();
+            assert_eq!(!status.starts_with("Saved "), opens, "{origin:?} user={user} agent={agent}: {status}");
         }
     }
 
