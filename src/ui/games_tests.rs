@@ -1211,6 +1211,7 @@ fn record_button_records_the_live_game_and_becomes_stop() {
     let g = p.ctx.game().unwrap();
     assert_eq!((g.key.as_str(), g.pid, g.hwnd, g.title.as_str()), ("steam:1", 7, 5, "A"));
     assert_eq!(hero_state(&p), (true, true), "REC badge and Stop on the hero");
+    assert_eq!(status_game(&p.ctx).as_deref(), Some("A"), "the recorded game, though no poll runs");
     assert_eq!(live_keys(&p), ["steam:1"]);
     assert!(p.rows().concat().iter().any(|t| t.recording));
     // no process snapshots while recording

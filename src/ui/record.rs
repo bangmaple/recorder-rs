@@ -299,7 +299,16 @@ pub fn start_game(ui: &App, c: &Ctx, g: GameStart) -> Result<(), String> {
 /// Makes the settings of one recording and returns its path and a note for the status line.
 type Prepare = Box<dyn FnOnce(&mut Settings) -> (PathBuf, Option<String>) + Send>;
 
+/// Hook point for the updater: a recording must not start while an update installs. The updater branch replaces
+/// this body with its `start_blocked()`; until it lands nothing blocks.
+fn updater_blocks_start() -> Option<&'static str> {
+    None
+}
+
 fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game: Option<GameStart>, prepare: Prepare) -> Result<(), String> {
+    if let Some(why) = updater_blocks_start() {
+        return Err(why.into());
+    }
     if c.busy.swap(true, SeqCst) {
         return Err(BUSY.into());
     }
