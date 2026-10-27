@@ -71,6 +71,18 @@ pub struct Settings {
     /// Set on the per-recording clone only, never saved.
     #[serde(skip)]
     pub loopback_pid: Option<u32>,
+    /// Set on the per-recording clone only, never saved: capture one game window instead of the desktop.
+    #[serde(skip)]
+    pub game: Option<GameCapture>,
+}
+
+/// What a game recording captures. `window`: use gfxcapture by `hwnd` (else the monitor `monitor_idx` via ddagrab).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GameCapture {
+    pub hwnd: isize,
+    pub window: bool,
+    pub monitor_idx: u32,
+    pub out_size: Option<(u32, u32)>,
 }
 
 /// An app name from a newer version must not reset the whole file: keep the entries that parse.
@@ -104,6 +116,7 @@ impl Default for Settings {
             mcp_enabled: false,
             mcp_can_stop_user_recordings: false,
             loopback_pid: None,
+            game: None,
         }
     }
 }
@@ -274,6 +287,7 @@ mod tests {
             mcp_enabled: true,
             mcp_can_stop_user_recordings: true,
             loopback_pid: None,
+            game: None,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

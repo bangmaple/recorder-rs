@@ -24,8 +24,35 @@ const NOT_FOUND: &str = "ffmpeg not found on PATH";
 
 fn command(program: &str) -> Command {
     let mut c = Command::new(program);
-    c.creation_flags(CREATE_NO_WINDOW);
+    c.creation_flags(creation_flags(false));
     c
+}
+
+/// A game recording runs below normal priority so the game keeps its CPU (never EcoQoS: that can throttle the encoder).
+fn creation_flags(game: bool) -> u32 {
+    if game {
+        CREATE_NO_WINDOW | crate::editor::cmd::BELOW_NORMAL_PRIORITY_CLASS
+    } else {
+        CREATE_NO_WINDOW
+    }
+}
+
+fn has_gfxcapture(help: &str) -> bool {
+    help.contains("Filter gfxcapture")
+}
+
+/// Whether this ffmpeg can capture a window (`gfxcapture`, ffmpeg 8+). Only `true` is cached: a failed probe may be transient.
+pub fn gfxcapture_available() -> bool {
+    static OK: OnceLock<bool> = OnceLock::new();
+    if OK.get().is_some() {
+        return true;
+    }
+    let out = command("ffmpeg").args(["-hide_banner", "-h", "filter=gfxcapture"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let ok = out.is_ok_and(|o| has_gfxcapture(&String::from_utf8_lossy(&o.stdout)));
+    if ok {
+        let _ = OK.set(true);
+    }
+    ok
 }
 
 struct Job(HANDLE);
@@ -151,6 +178,7 @@ pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
 pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
     let with_audio = s.audio != AudioSource::None;
     let mut child = command(program)
+        .creation_flags(creation_flags(s.game.is_some()))
         .args(["-hide_banner", "-nostats"])
         .args(build_args(s, enc, with_audio, out))
         .stdin(Stdio::piped())
@@ -311,6 +339,33 @@ mod tests {
     fn missing_ffmpeg_is_clear_error() {
         let r = start_with("ffmpeg-does-not-exist", Encoder::Software, &Settings::default(), Path::new("x.mp4"));
         assert!(matches!(r, Err(e) if e.contains("ffmpeg not found on PATH")));
+    }
+
+    #[test]
+    fn gfxcapture_probe_parses_help_text() {
+        assert!(has_gfxcapture("Filter gfxcapture
+  Capture graphics.
+"));
+        assert!(!has_gfxcapture("Unknown filter 'gfxcapture'.
+"));
+    }
+
+    #[test]
+    fn game_child_runs_below_normal() {
+        assert_eq!(creation_flags(true) & 0x4000, 0x4000);
+        assert_eq!(creation_flags(false) & 0x4000, 0);
+        assert_eq!(creation_flags(true) & CREATE_NO_WINDOW, CREATE_NO_WINDOW);
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetPriorityClass(process: *mut std::ffi::c_void) -> u32;
+        }
+        for (game, want) in [(true, 0x4000), (false, 0x20)] {
+            let mut c = Command::new("ping").creation_flags(creation_flags(game)).args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().expect("spawn ping");
+            let got = unsafe { GetPriorityClass(c.as_raw_handle()) };
+            let _ = c.kill();
+            let _ = c.wait();
+            assert_eq!(got, want, "game={game}");
+        }
     }
 
     #[test]

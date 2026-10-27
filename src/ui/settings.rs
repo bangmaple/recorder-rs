@@ -73,6 +73,7 @@ pub fn read_settings(ui: &App) -> Settings {
         meeting_never,
         meeting_notice_seen: NOTICE_SEEN.with(Cell::get),
         loopback_pid: None,
+        game: None,
         mcp_enabled: ui.get_mcp_enabled(),
         mcp_can_stop_user_recordings: ui.get_mcp_can_stop_user(),
     }

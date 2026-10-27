@@ -46,8 +46,28 @@ pub fn video_codec_args(codec: Codec, quality: Quality, enc: Encoder) -> Vec<Str
         .collect()
 }
 
+/// Game presets favour a low load on the game: the fastest encoder preset.
+pub fn game_codec_tail(enc: Encoder) -> &'static [&'static str] {
+    match enc {
+        Encoder::Nvenc => &["-preset", "p1"],
+        Encoder::Amf => &["-quality", "speed"],
+        Encoder::Software => &["-preset", "ultrafast"],
+    }
+}
+
+/// The lavfi video source: the desktop, or for a game one window (gfxcapture, only integers enter the string) or its monitor.
+pub fn video_input(s: &Settings) -> String {
+    let Some(g) = s.game else { return format!("ddagrab=output_idx=0:framerate={}", s.fps) };
+    let fps = s.fps.min(60);
+    if !g.window {
+        return format!("ddagrab=output_idx={}:framerate={fps}", g.monitor_idx);
+    }
+    let size = g.out_size.map(|(w, h)| format!(":width={w}:height={h}:resize_mode=scale_aspect")).unwrap_or_default();
+    format!("gfxcapture=hwnd={}:max_framerate={fps}{size},fps={fps}", g.hwnd)
+}
+
 pub fn build_args(s: &Settings, enc: Encoder, with_audio: bool, out: &Path) -> Vec<String> {
-    let video_in = format!("ddagrab=output_idx=0:framerate={}", s.fps);
+    let video_in = video_input(s);
     let out = out.to_string_lossy();
     let mut a = vec!["-y", "-f", "lavfi", "-i", video_in.as_str()];
     if with_audio {
@@ -57,12 +77,19 @@ pub fn build_args(s: &Settings, enc: Encoder, with_audio: bool, out: &Path) -> V
     if with_audio {
         a.extend(["-map", "1:a"]);
     }
+    // a window that is minimised or hidden delivers no frames: repeat the last one so video keeps the audio's length
+    if s.game.is_some_and(|g| g.window) {
+        a.extend(["-fps_mode", "cfr"]);
+    }
     // ddagrab yields D3D11 frames; the software encoder needs them in system memory.
     if enc == Encoder::Software {
         a.extend(["-vf", "hwdownload,format=bgra"]);
     }
     let codec_args = video_codec_args(s.codec, s.quality, enc);
     a.extend(codec_args.iter().map(String::as_str));
+    if s.game.is_some() {
+        a.extend(game_codec_tail(enc));
+    }
     // h264_nvenc emits B-frames by default; with an audio pipe attached that stalls the whole pipeline (4 s recording -> 0.8 s).
     a.extend(["-bf", "0"]);
     if with_audio {
@@ -76,6 +103,7 @@ pub fn build_args(s: &Settings, enc: Encoder, with_audio: bool, out: &Path) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::GameCapture;
 
     // Parts must appear in this order; each part is a contiguous run of whole tokens.
     fn in_order(args: &[String], parts: &[&str]) -> bool {
@@ -140,6 +168,60 @@ mod tests {
         let s = Settings::default();
         let a = build_args(&s, Encoder::Amf, true, Path::new("out.mp4"));
         assert!(in_order(&a, &["-c:v hevc_amf -rc cqp -qp_i 28 -qp_p 28"]), "{a:?}");
+    }
+
+    fn game(window: bool, out_size: Option<(u32, u32)>) -> Settings {
+        Settings { codec: Codec::H264, game: Some(GameCapture { hwnd: 4242, window, monitor_idx: 1, out_size }), ..Settings::default() }
+    }
+
+    #[test]
+    fn game_gfxcapture_nvenc_h264_p1() {
+        let a = build_args(&game(true, None), Encoder::Nvenc, true, Path::new("out.mp4"));
+        assert!(in_order(
+            &a,
+            &[
+                "-f lavfi -i gfxcapture=hwnd=4242:max_framerate=60,fps=60",
+                "-f f32le -ar 48000 -ac 2 -i pipe:0",
+                "-map 0:v -map 1:a",
+                "-fps_mode cfr",
+                "-c:v h264_nvenc -rc vbr -cq 25 -b:v 0",
+                "-preset p1",
+                "-bf 0",
+            ]
+        ), "{a:?}");
+        assert!(!a.iter().any(|x| x == "-tune" || x == "-delay" || x == "-rc-lookahead" || x.contains("ddagrab")), "{a:?}");
+    }
+
+    #[test]
+    fn game_gfxcapture_scaled_above_1080p() {
+        let a = build_args(&game(true, Some((1920, 1080))), Encoder::Nvenc, true, Path::new("out.mp4"));
+        assert!(in_order(&a, &["-f lavfi -i gfxcapture=hwnd=4242:max_framerate=60:width=1920:height=1080:resize_mode=scale_aspect,fps=60"]), "{a:?}");
+    }
+
+    #[test]
+    fn game_fps_capped_at_60() {
+        let s = Settings { fps: 120, ..game(true, None) };
+        assert!(video_input(&s).contains("max_framerate=60") && video_input(&s).ends_with(",fps=60"));
+    }
+
+    #[test]
+    fn game_ddagrab_fallback_uses_game_monitor() {
+        let a = build_args(&game(false, None), Encoder::Nvenc, true, Path::new("out.mp4"));
+        assert!(in_order(&a, &["-f lavfi -i ddagrab=output_idx=1:framerate=60", "-preset p1"]), "{a:?}");
+        assert!(!a.iter().any(|x| x == "-fps_mode"), "{a:?}");
+    }
+
+    #[test]
+    fn game_software_keeps_hwdownload_and_ultrafast() {
+        let a = build_args(&game(true, None), Encoder::Software, true, Path::new("out.mp4"));
+        assert!(in_order(&a, &["-fps_mode cfr", "-vf hwdownload,format=bgra", "-c:v libx264", "-preset ultrafast", "-bf 0"]), "{a:?}");
+        assert_eq!(game_codec_tail(Encoder::Amf), ["-quality", "speed"]);
+    }
+
+    #[test]
+    fn non_game_args_have_no_game_options() {
+        let a = build_args(&Settings::default(), Encoder::Nvenc, true, Path::new("out.mp4"));
+        assert!(!a.iter().any(|x| x == "-preset" || x == "-fps_mode" || x.contains("gfxcapture")), "{a:?}");
     }
 
     #[test]

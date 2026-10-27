@@ -11,7 +11,7 @@ use wasapi::{
 
 const TICK: Duration = Duration::from_millis(10);
 const EVENT_TIMEOUT_MS: u32 = 100;
-pub const FALLBACK_NOTE: &str = "meeting audio: all system sound (app-only capture unavailable)";
+pub const FALLBACK_NOTE: &str = "app audio: all system sound (app-only capture unavailable)";
 // Fixed because get_device_period is not implemented for process loopback clients.
 // wasapi waits on the activation callback with no timeout of its own.
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(5);

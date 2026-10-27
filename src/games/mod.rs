@@ -4,6 +4,7 @@ pub mod art;
 pub mod dataset;
 pub mod epic;
 pub mod launch;
+pub mod record;
 pub mod run;
 pub mod steam;
 pub mod sys;
