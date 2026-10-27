@@ -1366,7 +1366,7 @@ fn dialog_shows_on_first_games_visit_only_when_ask_and_not_snoozed() {
         (GameDbChoice::Yes, None, false),
         (GameDbChoice::Never, None, false),
     ] {
-        let (p, rig) = db_page("dlg", Scripted::new(), choice, Some(NOW), dismissed);
+        let (p, rig) = db_page("dbsync-dlg", Scripted::new(), choice, Some(NOW), dismissed);
         p.open();
         assert_eq!(p.ui.get_game_sync_open(), want, "{choice:?} {dismissed:?}");
         if want {
@@ -1381,7 +1381,7 @@ fn dialog_shows_on_first_games_visit_only_when_ask_and_not_snoozed() {
 
 #[test]
 fn the_dialog_is_dead_again_every_time_it_reopens() {
-    let (p, rig) = db_page("rearm", Scripted::new(), GameDbChoice::Ask, None, None);
+    let (p, rig) = db_page("dbsync-rearm", Scripted::new(), GameDbChoice::Ask, None, None);
     p.open();
     timers_until(|| p.ui.get_game_sync_armed());
     p.ui.invoke_game_sync_later();
@@ -1394,7 +1394,7 @@ fn the_dialog_is_dead_again_every_time_it_reopens() {
 #[test]
 fn not_now_snoozes_7_days_and_stays_ask() {
     let f = Scripted::new();
-    let (p, rig) = db_page("later", f.clone(), GameDbChoice::Ask, None, None);
+    let (p, rig) = db_page("dbsync-later", f.clone(), GameDbChoice::Ask, None, None);
     p.open();
     p.ui.invoke_game_sync_later();
     assert!(!p.ui.get_game_sync_open());
@@ -1409,7 +1409,7 @@ fn not_now_snoozes_7_days_and_stays_ask() {
 #[test]
 fn dont_ask_again_sets_never_and_hides_hint_forever() {
     let f = Scripted::new();
-    let (p, rig) = db_page("never", f.clone(), GameDbChoice::Ask, None, None);
+    let (p, rig) = db_page("dbsync-never", f.clone(), GameDbChoice::Ask, None, None);
     p.open();
     p.ui.invoke_game_sync_never();
     p.settle();
@@ -1425,7 +1425,7 @@ fn dont_ask_again_sets_never_and_hides_hint_forever() {
 #[test]
 fn sync_now_sets_yes_and_starts_worker_with_fake_fetch() {
     let f = Scripted::new();
-    let (p, rig) = db_page("now", f.clone(), GameDbChoice::Ask, None, None);
+    let (p, rig) = db_page("dbsync-now", f.clone(), GameDbChoice::Ask, None, None);
     p.open();
     p.ui.invoke_game_sync_now();
     assert!(p.ui.get_game_sync_running());
@@ -1443,7 +1443,7 @@ fn sync_now_sets_yes_and_starts_worker_with_fake_fetch() {
 #[test]
 fn offline_message_shown_and_choice_kept() {
     let f = Arc::new(Scripted { calls: AtomicUsize::new(0), offline: true, cancel_on_first: false });
-    let (p, rig) = db_page("offline", f.clone(), GameDbChoice::Ask, None, None);
+    let (p, rig) = db_page("dbsync-offline", f.clone(), GameDbChoice::Ask, None, None);
     p.open();
     p.ui.invoke_game_sync_now();
     p.settle();
@@ -1457,7 +1457,7 @@ fn offline_message_shown_and_choice_kept() {
 #[test]
 fn never_choice_makes_no_fetch_calls() {
     let f = Scripted::new();
-    let (p, rig) = db_page("nofetch", f.clone(), GameDbChoice::Never, None, None);
+    let (p, rig) = db_page("dbsync-nofetch", f.clone(), GameDbChoice::Never, None, None);
     p.open();
     p.ui.invoke_games_rescan();
     p.settle();
@@ -1477,7 +1477,7 @@ fn never_choice_makes_no_fetch_calls() {
 
 #[test]
 fn hint_shows_when_stale_and_dismiss_snoozes() {
-    let (p, rig) = db_page("hint", Scripted::new(), GameDbChoice::Yes, Some(NOW - STALE_SECS - 86_400), None);
+    let (p, rig) = db_page("dbsync-hint", Scripted::new(), GameDbChoice::Yes, Some(NOW - STALE_SECS - 86_400), None);
     p.open();
     assert!(p.ui.get_game_hint_visible());
     assert_eq!(p.ui.get_game_hint_text().as_str(), "Game art was last updated 31 days ago.");
@@ -1500,12 +1500,12 @@ fn hint_shows_when_stale_and_dismiss_snoozes() {
 #[test]
 fn hint_hidden_while_game_running_or_recording() {
     let stale = Some(NOW - 2 * STALE_SECS);
-    let (p, rig) = db_page("hintrec", Scripted::new(), GameDbChoice::Yes, stale, None);
+    let (p, rig) = db_page("dbsync-hintrec", Scripted::new(), GameDbChoice::Yes, stale, None);
     p.ui.set_recording(true);
     p.open();
     assert!(!p.ui.get_game_hint_visible(), "recording");
     drop(p); // one page at a time: the page holds the UI pump lock
-    let (p2, rig2) = db_page("hintrun", Scripted::new(), GameDbChoice::Yes, stale, None);
+    let (p2, rig2) = db_page("dbsync-hintrun", Scripted::new(), GameDbChoice::Yes, stale, None);
     p2.h.st.borrow_mut().running.insert(GameKey { source: Source::Steam, id: "620".into() }, vec![7]);
     p2.open();
     assert!(!p2.ui.get_game_hint_visible(), "a game runs");
@@ -1516,7 +1516,7 @@ fn hint_hidden_while_game_running_or_recording() {
 #[test]
 fn hint_update_runs_the_sync() {
     let f = Scripted::new();
-    let (p, rig) = db_page("hintgo", f.clone(), GameDbChoice::Yes, None, None);
+    let (p, rig) = db_page("dbsync-hintgo", f.clone(), GameDbChoice::Yes, None, None);
     p.open();
     assert!(p.ui.get_game_hint_visible());
     p.ui.invoke_game_hint_update();
@@ -1530,7 +1530,7 @@ fn hint_update_runs_the_sync() {
 #[test]
 fn recording_start_cancels_sync() {
     let f = Arc::new(Scripted { calls: AtomicUsize::new(0), offline: false, cancel_on_first: true });
-    let (p, rig) = db_page("cancel", f.clone(), GameDbChoice::Yes, Some(NOW), None);
+    let (p, rig) = db_page("dbsync-cancel", f.clone(), GameDbChoice::Yes, Some(NOW), None);
     p.open();
     p.ui.invoke_game_db_update();
     p.settle();
@@ -1542,7 +1542,7 @@ fn recording_start_cancels_sync() {
 
 #[test]
 fn a_real_recording_start_raises_the_cancel_flag() {
-    let (p, rig) = db_page("startcancel", Scripted::new(), GameDbChoice::Yes, Some(NOW), None);
+    let (p, rig) = db_page("dbsync-startcancel", Scripted::new(), GameDbChoice::Yes, Some(NOW), None);
     let out = super::super::record::fake::TempDir::new("synccancel");
     p.ui.set_out_dir(out.0.to_string_lossy().as_ref().into());
     let flag = Arc::new(AtomicBool::new(false));
@@ -1557,7 +1557,7 @@ fn a_real_recording_start_raises_the_cancel_flag() {
 #[test]
 fn a_sync_never_starts_while_a_game_runs_or_a_recording_runs() {
     let f = Scripted::new();
-    let (p, rig) = db_page("blocked", f.clone(), GameDbChoice::Yes, None, None);
+    let (p, rig) = db_page("dbsync-blocked", f.clone(), GameDbChoice::Yes, None, None);
     p.open();
     p.ui.set_recording(true);
     p.ui.invoke_game_db_update();
@@ -1574,7 +1574,7 @@ fn a_sync_never_starts_while_a_game_runs_or_a_recording_runs() {
 
 #[test]
 fn a_visible_hint_steps_aside_when_a_game_recording_starts() {
-    let (p, rig) = db_page("hintaside", Scripted::new(), GameDbChoice::Yes, None, None);
+    let (p, rig) = db_page("dbsync-hintaside", Scripted::new(), GameDbChoice::Yes, None, None);
     p.open();
     assert!(p.ui.get_game_hint_visible());
     recording_changed(&p.ui, Some(GameKey { source: Source::Steam, id: "620".into() }));
