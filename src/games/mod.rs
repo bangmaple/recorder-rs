@@ -142,7 +142,6 @@ pub(crate) fn exe_name_ok(n: &str) -> bool {
     n.len() <= 255
         && n.to_ascii_lowercase().ends_with(".exe")
         && !n.contains("..")
-        && !n.ends_with(' ')
         && !n.chars().any(|c| "\\/:<>\"|?*".contains(c) || crate::control::names::is_invisible(c))
 }
 
