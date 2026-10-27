@@ -1,0 +1,39 @@
+# Copy to .github/workflows/release.yml. Pin every action to a full commit SHA at setup time (replace <sha>).
+# Asset names must match EXE_ASSET / SIG_ASSET in src/update/mod.rs and SUMS_ASSET in src/update/flow.rs.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@<sha> # v5
+      - name: Version check
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "Cargo.toml $v != tag ${{ github.ref_name }}" }
+          "VER=$v" >> $env:GITHUB_ENV
+      - run: cargo build --release --locked
+      - name: Sign
+        shell: pwsh
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          Copy-Item target/release/recorder-rs.exe recorder-rs.exe
+          Invoke-WebRequest https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-win64.zip -OutFile ms.zip
+          # Pin the minisign zip SHA-256: compare (Get-FileHash ms.zip -Algorithm SHA256).Hash with a value you checked, and throw on a mismatch.
+          Expand-Archive ms.zip ms
+          Set-Content -Path key.txt -Value $env:MINISIGN_KEY -NoNewline
+          $env:MINISIGN_PASSWORD | ms/minisign-win64/minisign.exe -S -s key.txt -m recorder-rs.exe -t "recorder-rs $env:VER"
+          Remove-Item key.txt
+          # ASCII on purpose: Windows PowerShell 5 would otherwise write UTF-16 or ANSI and the app rejects the file.
+          (Get-FileHash recorder-rs.exe -Algorithm SHA256).Hash.ToLower() + "  recorder-rs.exe" | Set-Content SHA256SUMS -Encoding ascii
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create ${{ github.ref_name }} recorder-rs.exe recorder-rs.exe.minisig SHA256SUMS --title "${{ github.ref_name }}" --generate-notes
