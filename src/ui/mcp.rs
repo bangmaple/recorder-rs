@@ -281,6 +281,9 @@ fn finish_delete(ui: &App, path: PathBuf, rt: ReplyTx, consented: bool) {
 
 /// Starts an agent job; the Videos list is refreshed when it ends (best effort: nobody waits for the UI thread).
 fn start_job(ui: &App, d: &Disp, kind: JobKind, run: impl FnOnce(&AtomicBool, &mut dyn FnMut(f64)) -> Result<PathBuf, String> + Send + 'static) -> Reply {
+    if let Some(m) = super::update::start_blocked() {
+        return Err(m.into());
+    }
     let weak = ui.as_weak();
     d.jobs
         .start(kind, move |c, p| {
@@ -293,7 +296,7 @@ fn start_job(ui: &App, d: &Disp, kind: JobKind, run: impl FnOnce(&AtomicBool, &m
 
 /// The agent's view of a start/stop outcome: constant refusals pass, any other error is `RECORD_FAILED`.
 fn scrub(r: Reply) -> Reply {
-    r.map_err(|e| if e == record::NOT_RECORDING || e == BUSY { e } else { RECORD_FAILED.to_string() })
+    r.map_err(|e| if e == record::NOT_RECORDING || e == BUSY || e == super::update::UPDATING { e } else { RECORD_FAILED.to_string() })
 }
 
 /// `consented`: the user answered Allow to this very request (it is the second run of `act` after the dialog).
@@ -1497,6 +1500,21 @@ mod tests {
     }
     fn close_all() {
         super::super::editor::tests::close_session();
+    }
+
+    #[test]
+    fn agent_start_and_jobs_refuse_while_an_update_installs() {
+        let _g = pump_lock();
+        let (h, steps) = session_harness(Box::new(Allow));
+        put(&h.ui, "a.mp4");
+        super::super::update::set_pending_for_test(true);
+        let updating = Err(super::super::update::UPDATING.to_string());
+        assert_eq!(direct(&h.ui, start()), updating);
+        assert_eq!(direct(&h.ui, export("a.mp4")), updating);
+        super::super::update::set_pending_for_test(false);
+        assert_eq!(h.counts.starts(), 0);
+        assert!(steps.names().is_empty() && !agent_job_running());
+        close_all();
     }
 
     #[test]

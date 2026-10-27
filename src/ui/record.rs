@@ -188,6 +188,10 @@ pub fn start_from(
     max_seconds: Option<u32>,
     loopback_pid: Option<u32>,
 ) -> Result<(), String> {
+    if let Some(m) = super::update::start_blocked() {
+        set_status(ui, m);
+        return Err(m.into());
+    }
     if origin == Origin::Meeting && !indicator::is_shown() {
         return Err("A meeting recording needs its indicator".into());
     }
@@ -589,6 +593,22 @@ mod tests {
         fake::pump_until(|| !ui.get_recording() && !ui.get_busy());
         assert_eq!(f.stops(), 1);
         assert_eq!(ctx.origin(), None);
+    }
+
+    #[test]
+    fn rec_f12_and_agent_start_refuse_while_an_update_installs() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, f) = fake::app();
+        super::super::update::set_pending_for_test(true);
+        toggle(&ui, &ctx); // REC button and F12
+        assert_eq!(ui.get_status().as_str(), super::super::update::UPDATING);
+        assert_eq!(start_from(&ui, &ctx, Origin::Agent, None, None, None), Err(super::super::update::UPDATING.into()));
+        assert!(!ctx.is_busy() && !ui.get_busy() && f.starts() == 0);
+        super::super::update::set_pending_for_test(false);
+        toggle(&ui, &ctx);
+        fake::pump_until(|| ui.get_recording());
+        toggle(&ui, &ctx);
+        fake::pump_until(|| !ui.get_recording() && !ui.get_busy());
     }
 
     #[test]

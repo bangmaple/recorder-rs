@@ -91,6 +91,10 @@ pub fn start_with(ui: &App, steps: Arc<dyn Steps + Send + Sync>, spawn: Spawner,
     if ui.get_exporting() {
         return;
     }
+    if let Some(m) = super::update::start_blocked() {
+        show_failure(ui, m);
+        return;
+    }
     if ui.get_recording() {
         show_failure(ui, "Locked while recording");
         return;
@@ -613,6 +617,15 @@ mod tests {
         assert_eq!(working, Some(false), "a panic left the worker marked as running (closing would wait for nothing)");
         mail.deliver(&ui);
         assert_eq!((ui.get_exporting(), ui.get_export_result().as_str(), ui.get_export_failed()), (false, "the export stopped unexpectedly", true));
+    }
+
+    #[test]
+    fn export_refuses_while_an_update_installs() {
+        let (ui, mail) = fresh();
+        super::super::update::set_pending_for_test(true);
+        start(&ui, &mail, Arc::new(Recording::default()));
+        super::super::update::set_pending_for_test(false);
+        assert_eq!((ui.get_exporting(), run_deferred(), ui.get_export_result().as_str()), (false, 0, super::super::update::UPDATING));
     }
 
     #[test]

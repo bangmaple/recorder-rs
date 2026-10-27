@@ -712,6 +712,23 @@ mod tests {
     }
 
     #[test]
+    fn meeting_prompt_and_auto_start_refuse_while_an_update_installs() {
+        let _g = test_support::pump_lock();
+        super::super::update::set_pending_for_test(true);
+        let mut h = H::new();
+        h.polls(zoom(5), 2);
+        assert!(h.open(), "asks as usual");
+        h.record();
+        assert!(h.starts().is_empty() && !h.ctx.is_busy());
+        assert_eq!(h.ui.get_status().as_str(), super::super::update::UPDATING);
+        let mut h = H::new();
+        auto(&h);
+        h.polls(zoom(5), 2);
+        assert!(h.starts().is_empty() && !h.ctx.is_busy() && !indicator::is_shown());
+        super::super::update::set_pending_for_test(false);
+    }
+
+    #[test]
     fn auto_app_starts_without_prompt_and_shows_indicator_before_capture() {
         let _g = test_support::pump_lock();
         let mut h = H::new();
