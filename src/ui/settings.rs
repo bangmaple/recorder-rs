@@ -4,7 +4,7 @@ use super::{dialogs, set_status};
 use crate::App;
 use slint::ComponentHandle;
 use recorder::meeting::{should_show_notice, MeetingApp};
-use recorder::settings::{AfterRecord, AudioSource, Codec, Engine, Quality, Settings};
+use recorder::settings::{AfterRecord, AudioSource, Codec, Engine, GameDbChoice, Quality, Settings};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
@@ -72,6 +72,9 @@ pub fn read_settings(ui: &App) -> Settings {
         meeting_app_audio_only: ui.get_meeting_audio_only(),
         meeting_never,
         meeting_notice_seen: NOTICE_SEEN.with(Cell::get),
+        game_db_sync_choice: GAME_DB.with(Cell::get).choice,
+        game_db_last_synced: GAME_DB.with(Cell::get).last_synced,
+        game_db_hint_dismissed_until: GAME_DB.with(Cell::get).dismissed_until,
         loopback_pid: None,
         game: None,
         mcp_enabled: ui.get_mcp_enabled(),
@@ -89,9 +92,26 @@ fn summary_text(s: &Settings, size: Option<(u32, u32)>) -> String {
     format!("Fullscreen{dims} · {} fps · {codec}", s.fps)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GameDb {
+    pub choice: GameDbChoice,
+    pub last_synced: Option<i64>,
+    pub dismissed_until: Option<i64>,
+}
+
+pub fn game_db() -> GameDb {
+    GAME_DB.with(Cell::get)
+}
+
+pub fn set_game_db(g: GameDb) {
+    GAME_DB.with(|c| c.set(g));
+}
+
 thread_local! {
     /// The first-run notice was acknowledged (UI thread); it has no control, so it lives here instead of in the UI.
     static NOTICE_SEEN: Cell<bool> = const { Cell::new(false) };
+    /// game database sync keys (UI thread); no control, set by the Games page.
+    static GAME_DB: Cell<GameDb> = const { Cell::new(GameDb { choice: GameDbChoice::Ask, last_synced: None, dismissed_until: None }) };
     /// What settings.json holds, as far as this process knows (UI thread).
     static SAVED: RefCell<Settings> = RefCell::new(Settings::default());
 }
@@ -152,6 +172,7 @@ fn load_from(ui: &App, path: &Path) -> Option<String> {
     let (loaded, load_report) = Settings::load_with_report(path);
     SAVED.with(|s| *s.borrow_mut() = loaded.clone());
     NOTICE_SEEN.with(|n| n.set(loaded.meeting_notice_seen));
+    set_game_db(GameDb { choice: loaded.game_db_sync_choice, last_synced: loaded.game_db_last_synced, dismissed_until: loaded.game_db_hint_dismissed_until });
     apply_settings(ui, &loaded);
     maybe_show_notice(ui);
     load_report
@@ -306,6 +327,18 @@ mod tests {
             (read.meeting_detect, read.meeting_auto, read.meeting_never, read.meeting_app_audio_only, read.meeting_notice_seen, read.loopback_pid),
             (true, vec![MeetingApp::Zoom, MeetingApp::Meet], vec![MeetingApp::Teams], false, true, None)
         );
+    }
+
+    #[test]
+    fn read_settings_takes_game_db_keys_from_state() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        set_game_db(GameDb { choice: GameDbChoice::Yes, last_synced: Some(5), dismissed_until: Some(9) });
+        // a stale saved copy must not win over the live state
+        SAVED.with(|s| *s.borrow_mut() = Settings { game_db_sync_choice: GameDbChoice::Never, ..Settings::default() });
+        let read = read_settings(&ui);
+        assert_eq!((read.game_db_sync_choice, read.game_db_last_synced, read.game_db_hint_dismissed_until), (GameDbChoice::Yes, Some(5), Some(9)));
+        set_game_db(GameDb { choice: GameDbChoice::Ask, last_synced: None, dismissed_until: None });
     }
 
     #[test]

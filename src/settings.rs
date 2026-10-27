@@ -66,6 +66,11 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient_apps")]
     pub meeting_never: Vec<MeetingApp>,
     pub meeting_notice_seen: bool,
+    /// Opt-in to look games up online (Steam art). Unknown value reads as Ask.
+    #[serde(deserialize_with = "lenient_choice")]
+    pub game_db_sync_choice: GameDbChoice,
+    pub game_db_last_synced: Option<i64>,
+    pub game_db_hint_dismissed_until: Option<i64>,
     pub mcp_enabled: bool,
     pub mcp_can_stop_user_recordings: bool,
     /// Set on the per-recording clone only, never saved.
@@ -91,6 +96,20 @@ fn lenient_apps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<MeetingApp
     Ok(raw.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GameDbChoice {
+    #[default]
+    Ask,
+    Yes,
+    Never,
+}
+
+fn lenient_choice<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GameDbChoice, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
+}
+
 fn lenient_after<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AfterRecord, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value(v).unwrap_or(AfterRecord::Nothing))
@@ -113,6 +132,9 @@ impl Default for Settings {
             meeting_app_audio_only: true,
             meeting_never: Vec::new(),
             meeting_notice_seen: false,
+            game_db_sync_choice: GameDbChoice::Ask,
+            game_db_last_synced: None,
+            game_db_hint_dismissed_until: None,
             mcp_enabled: false,
             mcp_can_stop_user_recordings: false,
             loopback_pid: None,
@@ -284,10 +306,55 @@ mod tests {
             meeting_app_audio_only: false,
             meeting_never: vec![MeetingApp::Meet, MeetingApp::Teams],
             meeting_notice_seen: true,
+            game_db_sync_choice: GameDbChoice::Yes,
+            game_db_last_synced: Some(1_700_000_000),
+            game_db_hint_dismissed_until: Some(1_700_600_000),
             mcp_enabled: true,
             mcp_can_stop_user_recordings: true,
             loopback_pid: None,
             game: None,
+        };
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn game_db_keys_default_and_old_files_load() {
+        let d = Settings::default();
+        assert_eq!((d.game_db_sync_choice, d.game_db_last_synced, d.game_db_hint_dismissed_until), (GameDbChoice::Ask, None, None));
+        let dir = temp_dir("gamedb-keys");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"fps":30}"#).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!((s.fps, s.game_db_sync_choice, s.game_db_last_synced), (30, GameDbChoice::Ask, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn game_db_choice_lenient() {
+        let dir = temp_dir("gamedb-choice");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        for (raw, want) in [("\"yes\"", GameDbChoice::Yes), ("\"never\"", GameDbChoice::Never), ("\"bogus\"", GameDbChoice::Ask), ("7", GameDbChoice::Ask)] {
+            std::fs::write(&path, format!(r#"{{"fps":30,"game_db_sync_choice":{raw}}}"#)).unwrap();
+            let s = Settings::load(&path);
+            assert_eq!((s.game_db_sync_choice, s.fps), (want, 30), "{raw}");
+            assert!(!dir.join("settings.json.bad").exists(), "{raw}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn game_db_keys_round_trip() {
+        let dir = temp_dir("gamedb-rt");
+        let path = dir.join("settings.json");
+        let s = Settings {
+            game_db_sync_choice: GameDbChoice::Never,
+            game_db_last_synced: Some(5),
+            game_db_hint_dismissed_until: Some(9),
+            ..Settings::default()
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
