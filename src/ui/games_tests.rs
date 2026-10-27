@@ -1571,3 +1571,13 @@ fn a_sync_never_starts_while_a_game_runs_or_a_recording_runs() {
     assert_eq!(f.calls(), 0);
     let _ = std::fs::remove_dir_all(&rig.dir);
 }
+
+#[test]
+fn a_visible_hint_steps_aside_when_a_game_recording_starts() {
+    let (p, rig) = db_page("hintaside", Scripted::new(), GameDbChoice::Yes, None, None);
+    p.open();
+    assert!(p.ui.get_game_hint_visible());
+    recording_changed(&p.ui, Some(GameKey { source: Source::Steam, id: "620".into() }));
+    assert!(!p.ui.get_game_hint_visible());
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
