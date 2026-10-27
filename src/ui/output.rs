@@ -405,9 +405,10 @@ mod tests {
     fn no_download_starts_while_an_update_installs() {
         let (ui, _dir) = page_with_session("update-block");
         super::super::update::set_pending_for_test(true);
-        let rx = start(&ui, never, refuse);
+        let rx = start(&ui, never, defer);
         super::super::update::set_pending_for_test(false);
         assert!(!ui.get_sub_downloading() && download_job().is_none());
+        assert_eq!(run_deferred(), 0, "no worker was spawned");
         assert!(rx.try_recv().is_err());
         let _rx = start(&ui, fail, defer);
         assert!(ui.get_sub_downloading(), "starts again once unblocked");
