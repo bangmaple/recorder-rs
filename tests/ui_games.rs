@@ -451,3 +451,45 @@ fn tile_states_render_in_both_schemes() {
         assert_eq!(f.ui.invoke_games_tile_label(4).as_str(), "Game 4, Steam, hidden");
     }
 }
+
+#[test]
+fn slash_focuses_search_escape_clears_it_and_page_keys_jump_rows() {
+    let f = Fixture::sized(false, 1280, 720);
+    f.load(300);
+    let searched = Rc::new(RefCell::new(Vec::new()));
+    let l = searched.clone();
+    f.ui.on_games_search_changed(move |q| l.borrow_mut().push(q.to_string()));
+    f.ui.invoke_games_focus_search();
+    f.shot();
+    for _ in 0..5 {
+        f.press(Key::Tab);
+    }
+    assert!(f.ui.get_games_grid_focused());
+    let cols = f.ui.get_games_cols();
+    // PageDown skips a screenful minus one row, PageUp comes back
+    f.press(Key::PageDown);
+    let first_jump = f.ui.get_games_focus();
+    assert!(first_jump >= cols && first_jump % cols == 0, "PageDown from 0 lands on a row start: {first_jump}");
+    f.press(Key::PageUp);
+    assert_eq!(f.ui.get_games_focus(), 0);
+    // `/` goes to the search box and typing is text there
+    key(&f.win, "/");
+    f.shot();
+    assert!(f.ui.get_games_search_focused());
+    key(&f.win, "a");
+    f.shot();
+    // Escape in the grid clears a non-empty search (the text the box holds is two-way bound)
+    f.ui.set_games_query("abc".into());
+    f.ui.invoke_games_focus_search();
+    f.shot();
+    for _ in 0..5 {
+        f.press(Key::Tab);
+    }
+    assert!(f.ui.get_games_grid_focused());
+    searched.borrow_mut().clear();
+    f.press(Key::Escape);
+    assert_eq!(*searched.borrow(), [""], "Esc clears the search and announces it");
+    assert_eq!(f.ui.get_games_query().as_str(), "");
+    f.press(Key::Escape);
+    assert_eq!(searched.borrow().len(), 1, "with nothing to clear Esc is left alone");
+}

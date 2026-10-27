@@ -211,7 +211,6 @@ export component GamesPage inherits Rectangle {
                             current: t.idx == root.current;
                             ring: grid-keys.has-focus;
                             clicked => { root.current = t.idx; root.focus-changed(t.idx); grid-keys.focus(); }
-                            double-clicked => { if (!root.busy) { root.play(t.key); } }
                         }
                     }
                 }

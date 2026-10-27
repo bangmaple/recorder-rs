@@ -27,7 +27,6 @@ export component PosterTile inherits Rectangle {
     // draw the focus ring (the grid has keyboard focus, not a pointer click)
     in property <bool> ring;
     callback clicked();
-    callback double-clicked();
 
     accessible-role: button;
     accessible-label: TileLabel.of(root.tile);
@@ -121,6 +120,5 @@ export component PosterTile inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
-        double-clicked => { root.double-clicked(); }
     }
 }
