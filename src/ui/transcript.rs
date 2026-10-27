@@ -25,12 +25,18 @@ pub fn enqueue(path: PathBuf) {
 pub fn poll(ui: &App) {
     let busy = Busy {
         recording: ui.get_recording() || ui.get_busy(),
-        export: ui.get_exporting(),
+        // an installing update holds starts like an export does (no cancel: install already waits for this job)
+        export: ui.get_exporting() || super::update::start_blocked().is_some(),
         agent_job: super::mcp::agent_job_running(),
     };
     for line in T.with(|t| t.borrow_mut().poll(busy)) {
         set_status(ui, line);
     }
+}
+
+/// UI thread: a transcript job is running (the updater must not replace the exe under it).
+pub fn running() -> bool {
+    T.with(|t| t.borrow().is_running())
 }
 
 /// Closing the app: drop the queue and tell the running job to stop (no waiting).
@@ -96,10 +102,6 @@ mod tests {
 
     fn queued() -> usize {
         T.with(|t| t.borrow().queued())
-    }
-
-    fn running() -> bool {
-        T.with(|t| t.borrow().is_running())
     }
 
     fn no_persist(_: &App) -> Result<bool, String> {
@@ -190,6 +192,48 @@ mod tests {
             !running() && queued() == 0
         });
         assert_eq!(ui.get_status().as_str(), "Transcript saved a.srt");
+    }
+
+    #[test]
+    fn busy_while_auto_transcript_runs() {
+        let hold = Arc::new(AtomicBool::new(true));
+        install(&hold);
+        let (ui, _, _) = fake::app();
+        let dir = fake::TempDir::new("busy");
+        let video = dir.0.join("a.mp4");
+        std::fs::write(&video, "v").unwrap();
+        assert_eq!(super::super::update::busy_for_update(&ui), None);
+        enqueue(video);
+        poll(&ui);
+        assert!(running());
+        assert_eq!(super::super::update::busy_for_update(&ui), Some("Wait for the transcript to finish"));
+        hold.store(false, SeqCst);
+        until(|| {
+            poll(&ui);
+            !running()
+        });
+        assert_eq!(super::super::update::busy_for_update(&ui), None);
+    }
+
+    #[test]
+    fn the_queue_does_not_start_while_an_update_installs() {
+        install(&Arc::new(AtomicBool::new(false)));
+        let (ui, _, _) = fake::app();
+        let dir = fake::TempDir::new("updating");
+        let video = dir.0.join("a.mp4");
+        std::fs::write(&video, "v").unwrap();
+        enqueue(video);
+        super::super::update::set_pending_for_test(true);
+        poll(&ui);
+        let blocked = (queued(), running());
+        super::super::update::set_pending_for_test(false);
+        assert_eq!(blocked, (1, false), "started while the update installs");
+        poll(&ui);
+        assert!(running());
+        until(|| {
+            poll(&ui);
+            !running()
+        });
     }
 
     #[test]

@@ -128,6 +128,8 @@ pub fn busy_for_update(ui: &App) -> Option<&'static str> {
         Some("Wait for the agent job to finish")
     } else if ui.get_sub_downloading() {
         Some("Wait for the model download to finish")
+    } else if super::transcript::running() {
+        Some("Wait for the transcript to finish")
     } else {
         None
     }
