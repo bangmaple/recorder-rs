@@ -439,6 +439,27 @@ pub struct Mcp {
     server: Option<(Server, Arc<AtomicBool>)>,
     /// The last stop timed out and left its thread holding the pipe name: "already" then means ours, not another window.
     detached: bool,
+    /// App start: "already" is retried for `STARTUP_RETRY`, as the instance an update just closed can hold the name a
+    /// moment longer (its stop may have left the pipe thread running).
+    startup: bool,
+    sleep: fn(Duration),
+}
+
+const STARTUP_RETRY: Duration = Duration::from_secs(5);
+const RETRY_STEP: Duration = Duration::from_millis(250);
+
+/// Calls `serve` until it answers anything but "already", or `budget` has been slept away.
+fn serve_retrying<T>(mut serve: impl FnMut() -> Result<T, String>, sleep: fn(Duration), budget: Duration) -> Result<T, String> {
+    let mut waited = Duration::ZERO;
+    loop {
+        match serve() {
+            Err(e) if e.contains("already") && waited < budget => {
+                sleep(RETRY_STEP);
+                waited += RETRY_STEP;
+            }
+            r => return r,
+        }
+    }
 }
 
 /// The newest `SHOWN_LINES` log lines, newest first, on the Agents page (UI thread; the lines are already sanitised).
@@ -481,7 +502,9 @@ pub fn wire(ui: &App, ctx: &Ctx) -> Rc<RefCell<Mcp>> {
     };
     let mut m = Mcp::new(ui, pipe::pipe_name(), token_file, log, wire::new_token);
     m.token_error = token_error;
+    m.startup = true;
     m.set_enabled(ui, read_settings(ui).mcp_enabled);
+    m.startup = false;
     wire_page(ui, Rc::new(RefCell::new(m)), |ui, t| clipboard::set_text(dialogs::native_hwnd(ui), t))
 }
 
@@ -547,6 +570,8 @@ impl Mcp {
             gen: Default::default(),
             server: None,
             detached: false,
+            startup: false,
+            sleep: std::thread::sleep,
         }
     }
 
@@ -583,8 +608,12 @@ impl Mcp {
         };
         *lock(&self.token) = token.clone();
         let closing = Arc::new(AtomicBool::new(false));
-        let h = handler(self.weak.clone(), self.rate.clone(), self.log.clone(), self.gen.clone(), closing.clone());
-        match pipe::serve_with(&name, self.token.clone(), h, Config::default(), closing.clone()) {
+        let budget = if self.startup { STARTUP_RETRY } else { Duration::ZERO };
+        let serve = || {
+            let h = handler(self.weak.clone(), self.rate.clone(), self.log.clone(), self.gen.clone(), closing.clone());
+            pipe::serve_with(&name, self.token.clone(), h, Config::default(), closing.clone())
+        };
+        match serve_retrying(serve, self.sleep, budget) {
             // the token file only after the pipe is ours: a second window must not overwrite the first's token
             Ok(s) => match wire::write_token(&self.token_file, &token) {
                 Ok(()) => {
@@ -949,6 +978,48 @@ mod tests {
         assert_eq!(h.ui.get_mcp_state().as_str(), ANOTHER);
         assert!(!h.token_file().exists(), "token written although another window serves");
         other.stop().unwrap();
+        m.shutdown();
+    }
+
+    #[test]
+    fn startup_retries_already_served_for_five_seconds_only() {
+        use std::cell::Cell;
+        thread_local! { static SLEPT: Cell<Duration> = const { Cell::new(Duration::ZERO) }; }
+        fn fake_sleep(d: Duration) {
+            SLEPT.with(|s| s.set(s.get() + d));
+        }
+        let mut n = 0;
+        let r = serve_retrying(|| { n += 1; if n <= 2 { Err("pipe already served by another instance".to_string()) } else { Ok(n) } }, fake_sleep, STARTUP_RETRY);
+        assert_eq!((r, SLEPT.with(Cell::get)), (Ok(3), RETRY_STEP * 2));
+        SLEPT.with(|s| s.set(Duration::ZERO));
+        let r: Result<(), String> = serve_retrying(|| Err("pipe already served by another instance".into()), fake_sleep, STARTUP_RETRY);
+        assert!(r.unwrap_err().contains("already"));
+        assert_eq!(SLEPT.with(Cell::get), Duration::from_secs(5), "gives up after 5 s");
+        SLEPT.with(|s| s.set(Duration::ZERO));
+        let mut n = 0;
+        let r: Result<(), String> = serve_retrying(|| { n += 1; Err("access is off".into()) }, fake_sleep, STARTUP_RETRY);
+        assert_eq!((r, n, SLEPT.with(Cell::get)), (Err("access is off".into()), 1, Duration::ZERO));
+    }
+
+    // An update relaunch: the old instance still holds the pipe for a moment; the new one gets it at startup.
+    #[test]
+    fn startup_takes_the_pipe_once_the_old_instance_lets_go() {
+        thread_local! { static OLD: RefCell<Option<Server>> = const { RefCell::new(None) }; }
+        fn let_go(_: Duration) {
+            if let Some(s) = OLD.with(|o| o.borrow_mut().take()) {
+                s.stop().unwrap();
+            }
+        }
+        let _g = pump_lock();
+        let h = harness(Box::new(DenyAll));
+        let p = pipe_name();
+        OLD.with(|o| *o.borrow_mut() = Some(pipe::serve(&p, Default::default(), Arc::new(|_| Err("x".into()))).unwrap()));
+        let mut m = h.mcp(&p);
+        m.sleep = let_go;
+        m.startup = true;
+        m.set_enabled(&h.ui, true);
+        assert_eq!(h.ui.get_mcp_state().as_str(), "");
+        assert!(m.server.is_some() && h.token_file().exists());
         m.shutdown();
     }
 
