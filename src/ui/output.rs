@@ -161,6 +161,10 @@ pub fn start_download(
     if ui.get_exporting() {
         return;
     }
+    if let Some(m) = super::update::start_blocked() {
+        super::set_status(ui, m);
+        return;
+    }
     let choice = output_ui::model_from_index(ui.get_sub_model_index());
     recheck();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -394,6 +398,19 @@ mod tests {
         let _rx = start(&ui, fail, defer);
         assert!(ui.get_sub_downloading());
         assert_eq!(ui.get_sub_model_status().as_str(), "Downloading\u{2026}");
+        assert_eq!(run_deferred(), 1);
+    }
+
+    #[test]
+    fn no_download_starts_while_an_update_installs() {
+        let (ui, _dir) = page_with_session("update-block");
+        super::super::update::set_pending_for_test(true);
+        let rx = start(&ui, never, refuse);
+        super::super::update::set_pending_for_test(false);
+        assert!(!ui.get_sub_downloading() && download_job().is_none());
+        assert!(rx.try_recv().is_err());
+        let _rx = start(&ui, fail, defer);
+        assert!(ui.get_sub_downloading(), "starts again once unblocked");
         assert_eq!(run_deferred(), 1);
     }
 

@@ -39,6 +39,11 @@ pub fn running() -> bool {
     T.with(|t| t.borrow().is_running())
 }
 
+/// UI thread: a recording waits in the queue (it would start the moment the update stops blocking, or right after the swap).
+pub fn queued() -> bool {
+    T.with(|t| t.borrow().queued() > 0)
+}
+
 /// Closing the app: drop the queue and tell the running job to stop (no waiting).
 pub fn begin_close() {
     T.with(|t| t.borrow_mut().cancel_all());
@@ -192,6 +197,19 @@ mod tests {
             !running() && queued() == 0
         });
         assert_eq!(ui.get_status().as_str(), "Transcript saved a.srt");
+    }
+
+    #[test]
+    fn busy_while_an_auto_transcript_is_queued() {
+        let (ui, _, _) = fake::app();
+        let dir = fake::TempDir::new("busy-queued");
+        let video = dir.0.join("a.mp4");
+        std::fs::write(&video, "v").unwrap();
+        enqueue(video);
+        assert!(super::queued() && !running());
+        assert_eq!(super::super::update::busy_for_update(&ui), Some("Wait for the transcript to finish"));
+        begin_close();
+        assert_eq!(super::super::update::busy_for_update(&ui), None);
     }
 
     #[test]
