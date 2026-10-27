@@ -1,0 +1,4 @@
+{"response":{"store_items":[
+{"item_type":0,"id":620,"success":1,"appid":620,"name":"Portal 2","assets":{"asset_url_format":"steam/apps/620/${FILENAME}?t=1700000000","library_capsule":"library_600x900.jpg","library_capsule_2x":"library_600x900_2x.jpg","library_hero":"library_hero.jpg"}},
+{"item_type":0,"id":70,"success":1,"appid":70,"name":"Half-Life","assets":{"asset_url_format":"steam/apps/70/${FILENAME}?t=1700000001","library_capsule_2x":"library_600x900_2x.jpg"}}
+]}}

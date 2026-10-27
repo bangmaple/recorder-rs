@@ -4,9 +4,12 @@ pub mod art;
 pub mod dataset;
 pub mod epic;
 pub mod launch;
+pub mod net;
 pub mod record;
 pub mod run;
 pub mod steam;
+pub mod steam_art;
+pub mod sync;
 pub mod sys;
 pub mod vdf;
 
