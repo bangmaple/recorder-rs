@@ -105,10 +105,10 @@ fn speaker_mic_toggles_map_to_audio_index() {
 fn faded_items_do_not_click() {
     let f = Fixture::new(1);
     let (changed, toggles) = counter(&f.ui);
-    assert_eq!((f.ui.get_capture_mode(), f.ui.get_record_mode()), (0, 1));
+    assert_eq!(f.ui.get_record_mode(), 1);
     f.click(|ui| ui.get_hdmi_at());
     f.click(|ui| ui.get_game_at());
-    assert_eq!(f.ui.get_capture_mode(), 0);
+    assert_eq!(f.ui.get_record_mode(), 1);
     for tile in [0, 2, 3, 4, 5] {
         f.click(move |ui| ui.get_tile_at().row_data(tile).expect("tile"));
         assert_eq!(f.ui.get_record_mode(), 1, "faded tile {tile} changed the mode");
@@ -276,4 +276,32 @@ fn home_fits_at_minimum_size() {
         assert!(caption <= content, "{name}: caption bottom {caption} clipped by content area bottom {content}");
         shot.save_png(&format!("shell-get-started-640x480-{name}"));
     }
+}
+
+#[test]
+fn screen_segment_restores_last_screen_mode() {
+    let f = Fixture::new(1);
+    let picked = Rc::new(Cell::new(-1));
+    let p = picked.clone();
+    f.ui.on_mode_picked(move |m| p.set(m));
+    f.ui.set_last_screen_mode(0);
+    f.ui.set_record_mode(5);
+    f.click(|ui| ui.get_screen_at());
+    assert_eq!((f.ui.get_record_mode(), picked.get()), (0, 0));
+    f.ui.set_last_screen_mode(2);
+    f.ui.set_record_mode(4);
+    f.click(|ui| ui.get_screen_at());
+    assert_eq!((f.ui.get_record_mode(), picked.get()), (2, 2));
+}
+
+#[test]
+fn mode_tiles_report_mode_picked() {
+    let f = Fixture::new(1);
+    let picked = Rc::new(Cell::new(-1));
+    let p = picked.clone();
+    f.ui.on_mode_picked(move |m| p.set(m));
+    f.ui.set_record_mode(5);
+    f.ui.set_last_screen_mode(0);
+    f.click(|ui| ui.get_tile_at().row_data(1).expect("tile"));
+    assert_eq!((f.ui.get_record_mode(), picked.get(), f.ui.get_last_screen_mode()), (1, 1, 1));
 }

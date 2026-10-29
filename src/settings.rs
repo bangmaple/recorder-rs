@@ -93,6 +93,114 @@ pub struct Settings {
     /// Set on the per-recording clone only, never saved: capture one game window instead of the desktop.
     #[serde(skip)]
     pub game: Option<GameCapture>,
+    /// What REC records (`Origin::User`); agents and meetings always record Fullscreen.
+    #[serde(deserialize_with = "lenient_default")]
+    pub record_mode: RecordMode,
+    pub area: Option<AreaSel>,
+    /// Exe file name only (preselects the picker); window titles are never stored.
+    pub window_exe: Option<String>,
+    /// dshow alternative names (`@device_pnp_...`).
+    pub device_video: Option<String>,
+    pub device_audio: Option<String>,
+    pub device_format: Option<DevFmt>,
+    pub webcam: bool,
+    pub webcam_device: Option<String>,
+    #[serde(deserialize_with = "lenient_default")]
+    pub webcam_corner: Corner,
+    #[serde(deserialize_with = "lenient_default")]
+    pub webcam_size: WebcamSize,
+    #[serde(deserialize_with = "lenient_default")]
+    pub webcam_shape: WebcamShape,
+    #[serde(deserialize_with = "lenient_true")]
+    pub webcam_mirror: bool,
+    pub clicks: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    pub click_highlight: bool,
+    pub text_overlay: bool,
+    pub overlay_text: String,
+    #[serde(deserialize_with = "lenient_tl")]
+    pub overlay_corner: Corner,
+    pub overlay_clock: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    pub screenshot_copy: bool,
+    /// Set on the per-recording clone only, never saved: what this recording captures.
+    #[serde(skip)]
+    pub source: crate::engine::CaptureSource,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordMode {
+    #[default]
+    Fullscreen,
+    Area,
+    Window,
+    Device,
+    Game,
+    Audio,
+}
+
+/// A screen region: `monitor` is the GDI device name (`\\.\DISPLAYn`), the rest physical px relative to that monitor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AreaSel {
+    pub monitor: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// A dshow capture format from `-list_options`; `codec` is `mjpeg`, `rawvideo` or empty.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevFmt {
+    pub w: u32,
+    pub h: u32,
+    pub fps: u32,
+    pub codec: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Corner {
+    Tl,
+    Tr,
+    Bl,
+    #[default]
+    Br,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebcamSize {
+    S,
+    #[default]
+    M,
+    L,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebcamShape {
+    #[default]
+    Circle,
+    Rect,
+}
+
+/// An unknown or wrong-typed value falls back to the type's default instead of resetting the whole file.
+fn lenient_default<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+}
+
+fn lenient_tl<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Corner, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or(Corner::Tl))
+}
+
+const MAX_EXE_LEN: usize = 64;
+const MAX_DEVICE_LEN: usize = 512;
+const MAX_OVERLAY_CHARS: usize = 120;
+
+fn bad_device(v: &str) -> bool {
+    v.is_empty() || v.len() > MAX_DEVICE_LEN || v.chars().any(|c| c == '"' || c.is_control())
 }
 
 /// What a game recording captures. `window`: use gfxcapture by `hwnd` (else the monitor `monitor_idx` via ddagrab).
@@ -127,6 +235,24 @@ fn lenient_version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::
 }
 
 impl Settings {
+    /// The capture keys come from a file anyone can edit: drop what cannot be used as is.
+    pub fn sanitize_loaded(&mut self) {
+        if self.area.as_ref().is_some_and(|a| a.w < 160 || a.h < 120 || a.w % 2 != 0 || a.h % 2 != 0) {
+            self.area = None;
+        }
+        if self.window_exe.as_ref().is_some_and(|e| e.is_empty() || e.chars().count() > MAX_EXE_LEN || e.contains(['\\', '/', ':'])) {
+            self.window_exe = None;
+        }
+        for d in [&mut self.device_video, &mut self.device_audio, &mut self.webcam_device] {
+            if d.as_deref().is_some_and(bad_device) {
+                *d = None;
+            }
+        }
+        if let Some((i, _)) = self.overlay_text.char_indices().nth(MAX_OVERLAY_CHARS) {
+            self.overlay_text.truncate(i);
+        }
+    }
+
     /// The update keys come from a file anyone can edit: never trust them as written.
     fn clamp_update_keys(mut self, now: i64) -> Settings {
         self.last_update_check = self.last_update_check.clamp(0, now.max(0));
@@ -214,6 +340,26 @@ impl Default for Settings {
             language: LanguagePref::System,
             loopback_pid: None,
             game: None,
+            record_mode: RecordMode::Fullscreen,
+            area: None,
+            window_exe: None,
+            device_video: None,
+            device_audio: None,
+            device_format: None,
+            webcam: false,
+            webcam_device: None,
+            webcam_corner: Corner::Br,
+            webcam_size: WebcamSize::M,
+            webcam_shape: WebcamShape::Circle,
+            webcam_mirror: true,
+            clicks: false,
+            click_highlight: true,
+            text_overlay: false,
+            overlay_text: String::new(),
+            overlay_corner: Corner::Tl,
+            overlay_clock: false,
+            screenshot_copy: true,
+            source: crate::engine::CaptureSource::Fullscreen,
         }
     }
 }
@@ -235,7 +381,11 @@ impl Settings {
             .ok()
             .and_then(|_| serde_json::from_str::<serde_json::Value>(&t).ok())
             .and_then(|v| serde_json::from_value::<Settings>(migrate(v)).ok())
-            .map_or_else(Settings::default, |s| s.clamp_update_keys(unix_now()))
+            .map_or_else(Settings::default, |s| {
+                let mut s = s.clamp_update_keys(unix_now());
+                s.sanitize_loaded();
+                s
+            })
     }
 
     /// Like `load`, plus a status message when an existing file could not be used. The unreadable file is moved
@@ -248,7 +398,11 @@ impl Settings {
             Err(_) => return (Settings::default(), Some(unreadable_message(back_up(path)))),
         };
         match serde_json::from_str::<serde_json::Value>(&text).map(migrate).and_then(serde_json::from_value::<Settings>) {
-            Ok(s) => (s.clamp_update_keys(unix_now()), None),
+            Ok(s) => {
+                let mut s = s.clamp_update_keys(unix_now());
+                s.sanitize_loaded();
+                (s, None)
+            }
             Err(_) => (Settings::default(), Some(unreadable_message(back_up(path)))),
         }
     }
@@ -346,6 +500,11 @@ pub fn file_name(t: SystemTime) -> String {
         .to_string()
 }
 
+/// The output file name of a recording in `mode` (every mode writes `rec_...mp4` for now).
+pub fn file_name_for(_mode: RecordMode, t: SystemTime) -> String {
+    file_name(t)
+}
+
 pub fn ensure_output_dir(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir)
         .map_err(|e| format!("cannot create output folder {}: {e}", dir.display()))
@@ -360,6 +519,98 @@ mod tests {
         let d = std::env::temp_dir().join(format!("recorder-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    fn json(v: serde_json::Value) -> Settings {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn capture_keys_round_trip_one_by_one() {
+        use serde_json::json as j;
+        type Check = Box<dyn Fn(&Settings) -> bool>;
+        let cases: Vec<(serde_json::Value, Check)> = vec![
+            (j!({"record_mode": "audio"}), Box::new(|s| s.record_mode == RecordMode::Audio)),
+            (j!({"record_mode": "device"}), Box::new(|s| s.record_mode == RecordMode::Device)),
+            (j!({"area": {"monitor": "D2", "x": 1, "y": 2, "w": 320, "h": 240}}), Box::new(|s| s.area.as_ref().is_some_and(|a| a.w == 320 && a.x == 1))),
+            (j!({"window_exe": "a.exe"}), Box::new(|s| s.window_exe.as_deref() == Some("a.exe"))),
+            (j!({"device_video": "@v"}), Box::new(|s| s.device_video.as_deref() == Some("@v"))),
+            (j!({"device_audio": "@a"}), Box::new(|s| s.device_audio.as_deref() == Some("@a"))),
+            (j!({"device_format": {"w": 640, "h": 480, "fps": 30, "codec": ""}}), Box::new(|s| s.device_format.as_ref().is_some_and(|f| f.fps == 30))),
+            (j!({"webcam": true}), Box::new(|s| s.webcam)),
+            (j!({"webcam_device": "@c"}), Box::new(|s| s.webcam_device.as_deref() == Some("@c"))),
+            (j!({"webcam_corner": "tr"}), Box::new(|s| s.webcam_corner == Corner::Tr)),
+            (j!({"webcam_size": "s"}), Box::new(|s| s.webcam_size == WebcamSize::S)),
+            (j!({"webcam_shape": "rect"}), Box::new(|s| s.webcam_shape == WebcamShape::Rect)),
+            (j!({"webcam_mirror": false}), Box::new(|s| !s.webcam_mirror)),
+            (j!({"clicks": true}), Box::new(|s| s.clicks)),
+            (j!({"click_highlight": false}), Box::new(|s| !s.click_highlight)),
+            (j!({"text_overlay": true}), Box::new(|s| s.text_overlay)),
+            (j!({"overlay_text": "hi"}), Box::new(|s| s.overlay_text == "hi")),
+            (j!({"overlay_corner": "bl"}), Box::new(|s| s.overlay_corner == Corner::Bl)),
+            (j!({"overlay_clock": true}), Box::new(|s| s.overlay_clock)),
+            (j!({"screenshot_copy": false}), Box::new(|s| !s.screenshot_copy)),
+        ];
+        for (v, ok) in cases {
+            let s = json(v.clone());
+            assert!(ok(&s), "{v}");
+            let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+            assert!(ok(&back) && back == s, "{v}");
+        }
+    }
+
+    #[test]
+    fn unknown_enum_values_fall_back() {
+        let s = json(serde_json::json!({"record_mode": "hologram", "webcam_corner": "middle", "overlay_corner": 3, "webcam_size": "xl", "webcam_shape": null, "fps": 30}));
+        assert_eq!((s.record_mode, s.webcam_corner, s.overlay_corner, s.webcam_size, s.webcam_shape), (RecordMode::Fullscreen, Corner::Br, Corner::Tl, WebcamSize::M, WebcamShape::Circle));
+        assert_eq!(s.fps, 30);
+    }
+
+    #[test]
+    fn old_file_without_new_keys_loads_defaults() {
+        let s = json(serde_json::json!({"fps": 30, "engine": "native"}));
+        assert_eq!(s.record_mode, RecordMode::Fullscreen);
+        assert!(!s.webcam && !s.clicks && !s.text_overlay && !s.overlay_clock, "every new toggle is off");
+        assert!(s.area.is_none() && s.window_exe.is_none() && s.device_video.is_none() && s.webcam_device.is_none());
+        assert_eq!(s.source, crate::engine::CaptureSource::Fullscreen);
+        assert!(!serde_json::to_string(&s).unwrap().contains("\"source\""), "source is never saved");
+    }
+
+    #[test]
+    fn sanitize_loaded_drops_bad_values() {
+        let dir = temp_dir("sanitize");
+        let path = dir.join("settings.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        let v = serde_json::json!({
+            "area": {"monitor": "D1", "x": 0, "y": 0, "w": 321, "h": 240},
+            "window_exe": format!("{}.exe", "a".repeat(61)),
+            "device_video": "bad\"name", "device_audio": "@ok", "webcam_device": "a\u{7}b",
+            "overlay_text": "x".repeat(300),
+        });
+        std::fs::write(&path, v.to_string()).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.area, None);
+        assert_eq!(s.window_exe, None);
+        assert_eq!((s.device_video, s.device_audio.as_deref(), s.webcam_device), (None, Some("@ok"), None));
+        assert_eq!(s.overlay_text.chars().count(), 120);
+        let a = |w, h| Some(AreaSel { monitor: "D".into(), x: 0, y: 0, w, h });
+        let mut s = Settings { window_exe: Some(r"C:\a.exe".into()), area: a(158, 120), ..Settings::default() };
+        s.sanitize_loaded();
+        assert_eq!((s.window_exe, s.area), (None, None));
+        let mut s = Settings { device_video: Some("y".repeat(513)), area: a(160, 120), window_exe: Some("ok.exe".into()), ..Settings::default() };
+        s.sanitize_loaded();
+        assert_eq!(s.device_video, None);
+        assert!(s.area.is_some() && s.window_exe.is_some(), "valid values stay");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_name_for_every_mode_is_rec_mp4() {
+        let t = SystemTime::now();
+        for m in [RecordMode::Fullscreen, RecordMode::Area, RecordMode::Window, RecordMode::Device, RecordMode::Game, RecordMode::Audio] {
+            let n = file_name_for(m, t);
+            assert!(n.starts_with("rec_") && n.ends_with(".mp4"), "{n}");
+        }
     }
 
     #[test]
@@ -411,6 +662,26 @@ mod tests {
             language: LanguagePref::Fr,
             loopback_pid: None,
             game: None,
+            record_mode: RecordMode::Area,
+            area: Some(AreaSel { monitor: r"\\.\DISPLAY2".into(), x: 10, y: 20, w: 1280, h: 720 }),
+            window_exe: Some("notepad.exe".into()),
+            device_video: Some("@device_pnp_x".into()),
+            device_audio: Some("@device_cm_y".into()),
+            device_format: Some(DevFmt { w: 1920, h: 1080, fps: 60, codec: "mjpeg".into() }),
+            webcam: true,
+            webcam_device: Some("@device_pnp_cam".into()),
+            webcam_corner: Corner::Tl,
+            webcam_size: WebcamSize::L,
+            webcam_shape: WebcamShape::Rect,
+            webcam_mirror: false,
+            clicks: true,
+            click_highlight: false,
+            text_overlay: true,
+            overlay_text: "Hello".into(),
+            overlay_corner: Corner::Br,
+            overlay_clock: true,
+            screenshot_copy: false,
+            source: crate::engine::CaptureSource::Fullscreen,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

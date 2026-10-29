@@ -3,11 +3,13 @@
 use super::settings::{effective_dir, persist_settings, read_settings};
 use super::indicator;
 use super::set_status;
+use super::session_hooks;
+use super::source::{self, Need};
 use super::videos::{refresh_videos, set_active, shell_off_ui, shell_open_worker};
 use crate::App;
 pub use recorder::control::policy::Origin;
 use recorder::control::{Reply, Response, BUSY};
-use recorder::engine::{self, Recorder};
+use recorder::engine::{self, CaptureSource, Recorder};
 use recorder::games::record::{cap_size, game_file_name, on_capture_ended, Ended, FULLSCREEN_WARNING};
 use recorder::games::run::{any_alive, live_window, GameWin, Stamp, WinRunSources};
 use recorder::games::GameKey;
@@ -19,6 +21,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F12};
+
+thread_local! {
+    /// The source of the running recording (UI thread), for `source::end_note`.
+    static SOURCE: std::cell::RefCell<Option<CaptureSource>> = const { std::cell::RefCell::new(None) };
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -345,6 +352,24 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
         c.busy.store(false, SeqCst);
         return Err(BUSY.into());
     }
+    // origin rules first (agents and meetings: Fullscreen, no camera), then the user's mode
+    let mut s = read_settings(ui);
+    source::apply_origin_rules(&mut s, origin);
+    if origin == Origin::User {
+        match source::resolve(s.record_mode, &s, &source::RealSys) {
+            Need::Ready(src) => s.source = src,
+            Need::Refuse(t) => {
+                c.busy.store(false, SeqCst);
+                set_status(ui, t.clone());
+                return Err(t);
+            }
+            // the selector, picker, device dialog and Games page arrive with their tasks
+            Need::OpenSelector | Need::OpenPicker | Need::OpenDevice | Need::OpenGames => {
+                c.busy.store(false, SeqCst);
+                return Ok(());
+            }
+        }
+    }
     c.stop_requested.store(false, SeqCst);
     // a running art sync must not compete with the recording
     super::games::cancel_sync();
@@ -357,8 +382,8 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
     if let Err(e) = c.persist(ui) {
         eprintln!("{e}"); // not fatal for recording; the same save is retried on the next change and at exit
     }
-    let mut s = read_settings(ui);
     s.output_dir = effective_dir(s.output_dir);
+    let src = s.source.clone();
     std::thread::spawn(move || {
         let res = ensure_output_dir(&s.output_dir)
             .and_then(|_| {
@@ -375,7 +400,7 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
                 (path, info)
             });
         c.working.store(false, SeqCst);
-        finish_start(weak, c, res, origin, max_seconds);
+        finish_start(weak, c, res, origin, max_seconds, src);
     });
     Ok(())
 }
@@ -422,7 +447,7 @@ fn stop_inner(ui: &App, c: &Ctx, capture_ended: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>, origin: Origin, max_seconds: Option<u32>) {
+fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>, origin: Origin, max_seconds: Option<u32>, src: CaptureSource) {
     let _ = weak.upgrade_in_event_loop(move |ui| {
         c.busy.store(false, SeqCst);
         ui.set_busy(false);
@@ -442,6 +467,8 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>,
                 ui.set_recording(true);
                 set_status(&ui, format!("Recording {} · {info}", path.display()));
                 ui.set_encoder_line(info.into());
+                SOURCE.with(|x| *x.borrow_mut() = Some(src));
+                session_hooks::started(&ui, &read_settings(&ui), origin);
                 c.answer(Ok(Response::Started { name }));
                 sync_games(&ui, &c);
                 if c.stop_requested.swap(false, SeqCst) {
@@ -503,6 +530,7 @@ fn next_game_part(h: &GameHooks, g: GameStart, ran: Duration) -> Option<GameStar
 
 fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<GameStart>) {
     let _ = weak.upgrade_in_event_loop(move |ui| {
+        session_hooks::stopped(&ui);
         indicator::hide();
         ui.set_capture_warning_open(false);
         c.stop_requested.store(false, SeqCst);
@@ -530,7 +558,8 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<Ga
         };
         let len = std::fs::metadata(&path).ok().map(|m| m.len());
         let status = stop_status(&res, &path, len);
-        set_status(&ui, status.clone());
+        let note = SOURCE.with(|x| x.borrow_mut().take()).and_then(|src| source::end_note(&src, false));
+        set_status(&ui, note.map_or_else(|| status.clone(), String::from));
         let usable = res.is_ok() || len.is_some_and(|n| n > 0);
         c.answer(if usable { Ok(Response::Stopped { name: file_name_of(&path) }) } else { Err(status) });
         if len.is_some_and(|n| n > 0) {

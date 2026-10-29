@@ -305,12 +305,38 @@ export component App inherits Window {
     // never to REC or a dialog button, whose Enter or Space would act at once
     public function focus-after-consent() { if (root.page == 7) { agents-page.focus-first(); } }
 
-    // Only Screen / Fullscreen exist so far; the other modes are faded and cannot change these.
-    in-out property <int> capture-mode: 0;
+    // 0 Area, 1 Fullscreen, 2 Window, 3 Device, 4 Game, 5 Audio (settings.json `record_mode`)
     in-out property <int> record-mode: 1;
+    // the Screen segment returns to the last of Area / Fullscreen / Window
+    in-out property <int> last-screen-mode: 1;
+    // a tile or segment set `record-mode`; Rust opens the selector, picker, device dialog or Games page
+    callback mode-picked(int);
+    // capture extras (declared for the feature tasks; Rust maps them to settings)
+    in-out property <bool> clicks;
+    in-out property <bool> click-highlight: true;
+    in-out property <bool> text-overlay;
+    in-out property <bool> overlay-clock;
+    in-out property <bool> webcam;
+    in-out property <bool> webcam-mirror: true;
+    in-out property <bool> screenshot-copy: true;
+    in-out property <string> overlay-text;
+    in-out property <int> overlay-corner-index;
+    in-out property <int> webcam-corner-index: 3;
+    in-out property <int> webcam-size-index: 1;
+    in-out property <int> webcam-shape-index;
+    in property <bool> camera-present: true;
+    in property <bool> paused;
+    callback toggle-pause();
+    callback take-screenshot(bool /* region */);
+    callback change-area();
+    in property <bool> area-link-visible;
+    in property <float> meter-left;
+    in property <float> meter-right;
+    in property <bool> meter-visible;
 
     // Test hooks (tests/ui_shell.rs): `rec-label`, control centres (`*-at`) and tooltip edges; nothing in the app reads them.
     out property <string> rec-label: rec.label;
+    out property <Pt> screen-at: { x: screen.absolute-position.x + screen.width / 2, y: screen.absolute-position.y + screen.height / 2 };
     out property <Pt> hdmi-at: { x: hdmi.absolute-position.x + hdmi.width / 2, y: hdmi.absolute-position.y + hdmi.height / 2 };
     out property <Pt> game-at: { x: game.absolute-position.x + game.width / 2, y: game.absolute-position.y + game.height / 2 };
     out property <Pt> speaker-at: { x: speaker.absolute-position.x + speaker.width / 2, y: speaker.absolute-position.y + speaker.height / 2 };
@@ -627,9 +653,9 @@ export component App inherits Window {
                         border-color: Tokens.color-border-hairline;
                         HorizontalLayout {
                             padding: 2px;
-                            SegItem { icon: Icons.monitor; text: "Screen"; selected: root.capture-mode == 0; horizontal-stretch: 2; clicked => { root.capture-mode = 0; } }
-                            hdmi := SegItem { icon: Icons.hdmi-port; enabled: false; horizontal-stretch: 1; clicked => { root.capture-mode = 1; } NotYet { } }
-                            game := SegItem { icon: Icons.gamepad-2; enabled: false; horizontal-stretch: 1; clicked => { root.capture-mode = 2; } NotYet { } }
+                            screen := SegItem { icon: Icons.monitor; text: @tr("Screen"); selected: root.record-mode <= 2; horizontal-stretch: 2; clicked => { root.record-mode = root.last-screen-mode; root.mode-picked(root.record-mode); } }
+                            hdmi := SegItem { icon: Icons.hdmi-port; selected: root.record-mode == 3; enabled: false; horizontal-stretch: 1; clicked => { root.record-mode = 3; root.mode-picked(3); } NotYet { } }
+                            game := SegItem { icon: Icons.gamepad-2; selected: root.record-mode == 4; enabled: false; horizontal-stretch: 1; clicked => { root.record-mode = 4; root.mode-picked(4); } NotYet { } }
                         }
                     }
                 }
@@ -743,7 +769,7 @@ export component App inherits Window {
             content := Rectangle {
                 horizontal-stretch: 1;
                 // hidden, not removed, so the tile positions stay readable for the tests
-                home := HomePage { visible: root.page == 0; enabled: !root.busy; tab <=> root.home-tab; record-mode <=> root.record-mode; }
+                home := HomePage { visible: root.page == 0; enabled: !root.busy; tab <=> root.home-tab; record-mode <=> root.record-mode; mode-picked(m) => { if (m <= 2) { root.last-screen-mode = m; } root.mode-picked(m); } }
                 videos-page := VideosPage {
                     visible: root.page == 0 && root.home-tab == 1;
                     y: home.body-y;

@@ -1,4 +1,5 @@
-use super::ffmpeg_args::{build_args, encoder_name, Encoder};
+use super::ffmpeg_args::{build_args, encoder_name, Encoder, InputCaps};
+use super::CaptureSource;
 use super::Recorder;
 use crate::audio::capture::AudioPipeline;
 use crate::settings::{AudioSource, Codec, Settings};
@@ -86,14 +87,16 @@ fn spawn_err(e: std::io::Error) -> String {
     }
 }
 
+/// Encoder probe argv. A synthetic source: ddagrab blocks forever without desktop access (spec F-1).
+pub fn probe_args(codec: Codec, enc: Encoder) -> Vec<String> {
+    ["-hide_banner", "-f", "lavfi", "-i", "testsrc2=size=256x256:rate=1", "-frames:v", "1", "-c:v", encoder_name(codec, enc), "-f", "null", "-"]
+        .map(String::from)
+        .to_vec()
+}
+
 fn probe_one(codec: Codec, enc: Encoder) -> Result<bool, String> {
-    let mut c = command("ffmpeg");
-    c.args(["-hide_banner", "-f", "lavfi", "-i", "ddagrab=output_idx=0:framerate=1", "-frames:v", "1"]);
-    if enc == Encoder::Software {
-        c.args(["-vf", "hwdownload,format=bgra"]);
-    }
-    c.args(["-c:v", encoder_name(codec, enc), "-f", "null", "-"]);
-    let status = c
+    let status = command("ffmpeg")
+        .args(probe_args(codec, enc))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -166,11 +169,46 @@ pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
     start_with("ffmpeg", enc, s, out)
 }
 
+/// The window rect relative to the primary monitor when `hwnd` sits on it (for the ddagrab window fallback).
+fn window_on_primary(hwnd: u64) -> Option<(i32, i32, u32, u32)> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    const MONITORINFOF_PRIMARY: u32 = 1;
+    let h = HWND(hwnd as *mut _);
+    unsafe {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut r = RECT::default();
+        if !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() || mi.dwFlags & MONITORINFOF_PRIMARY == 0 {
+            return None;
+        }
+        GetWindowRect(h, &mut r).ok()?;
+        let m = mi.rcMonitor;
+        let (l, t) = (r.left.max(m.left), r.top.max(m.top));
+        let (w, ht) = (r.right.min(m.right) - l, r.bottom.min(m.bottom) - t);
+        (w > 0 && ht > 0).then(|| (l - m.left, t - m.top, w as u32, ht as u32))
+    }
+}
+
+fn input_caps(s: &Settings) -> InputCaps {
+    let hwnd = match (&s.source, &s.game) {
+        (_, Some(g)) => Some(g.hwnd as u64),
+        (CaptureSource::Window { hwnd }, None) => Some(*hwnd),
+        _ => None,
+    };
+    let needs_gfx = hwnd.is_some() || matches!(s.source, CaptureSource::Area { .. });
+    let gfxcapture = s.game.map_or(needs_gfx && gfxcapture_available(), |g| g.window);
+    InputCaps { gfxcapture, window_on_primary: if gfxcapture { None } else { hwnd.and_then(window_on_primary) } }
+}
+
 pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
-    let with_audio = s.audio != AudioSource::None;
+    let with_audio = s.audio != AudioSource::None || s.source == CaptureSource::AudioOnly;
+    let args = build_args(s, enc, with_audio, out, &input_caps(s))?;
+    // a dshow device carries its own sound: nothing to pipe
+    let with_audio = with_audio && !matches!(s.source, CaptureSource::Device { .. });
     let mut child = command(program)
         .args(["-hide_banner", "-nostats"])
-        .args(build_args(s, enc, with_audio, out))
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -329,6 +367,15 @@ mod tests {
     fn missing_ffmpeg_is_clear_error() {
         let r = start_with("ffmpeg-does-not-exist", Encoder::Software, &Settings::default(), Path::new("x.mp4"));
         assert!(matches!(r, Err(e) if e.contains("ffmpeg not found on PATH")));
+    }
+
+    #[test]
+    fn probe_uses_testsrc2_not_ddagrab() {
+        for enc in [Encoder::Nvenc, Encoder::Amf, Encoder::Software] {
+            let a = probe_args(Codec::Hevc, enc).join(" ");
+            assert!(a.contains("-f lavfi -i testsrc2=size=256x256:rate=1 -frames:v 1 -c:v "), "{a}");
+            assert!(a.ends_with("-f null -") && !a.contains("ddagrab") && !a.contains("hwdownload"), "{a}");
+        }
     }
 
     #[test]
