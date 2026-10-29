@@ -198,9 +198,9 @@ fn notice_ok(ui: &App, path: &Path) {
 }
 
 fn settings_changed(ui: &App, display: Option<(u32, u32)>, path: &Path) {
-    let l = language_of(ui);
-    if l != recorder::i18n::lang() {
-        super::i18n::apply(ui, l); // also refreshes the summary
+    // The OS language is read only when the pick changes: an unrelated edit must not follow a Windows language change.
+    if LAST_PREF.with(Cell::get) != Some(pick(&LANGUAGES, ui.get_language_index())) {
+        apply_language(ui);
     }
     refresh_summary(ui, display);
     if let Err(e) = persist_to(ui, path) {
@@ -219,9 +219,18 @@ pub fn refresh_summary_now(ui: &App) {
     refresh_summary(ui, DISPLAY.with(Cell::get));
 }
 
-/// The language the controls select, resolved against the Windows display language.
-pub fn language_of(ui: &App) -> recorder::i18n::Lang {
-    recorder::i18n::resolve(pick(&LANGUAGES, ui.get_language_index()), &recorder::i18n::os_ui_languages())
+thread_local! {
+    /// The pick last applied (UI thread).
+    static LAST_PREF: Cell<Option<LanguagePref>> = const { Cell::new(None) };
+    /// Source of the Windows display languages; tests swap it.
+    static OS_LANGS: Cell<fn() -> Vec<String>> = const { Cell::new(recorder::i18n::os_ui_languages) };
+}
+
+/// Applies the language the controls select (resolved against the Windows display language) and remembers the pick.
+pub fn apply_language(ui: &App) {
+    let pref = pick(&LANGUAGES, ui.get_language_index());
+    LAST_PREF.with(|p| p.set(Some(pref)));
+    super::i18n::apply(ui, recorder::i18n::resolve(pref, &OS_LANGS.with(Cell::get)()));
 }
 
 /// Blank folder field -> default folder; otherwise `create_dir_all("")` and `join` would target the working directory.
@@ -253,18 +262,23 @@ fn load_from(ui: &App, path: &Path) -> Option<String> {
 
 /// Shows the summary line and autosaves on every settings change. `display` is fixed for the session.
 pub fn wire(ui: &App, display: Option<(u32, u32)>) {
+    wire_at(ui, display, Settings::default_path());
+}
+
+fn wire_at(ui: &App, display: Option<(u32, u32)>, path: PathBuf) {
     refresh_summary(ui, display);
     wire_browse(ui, dialogs::native_folder, dialogs::spawn_thread);
     let weak = ui.as_weak();
+    let p = path.clone();
     ui.on_settings_changed(move || {
         if let Some(ui) = weak.upgrade() {
-            settings_changed(&ui, display, &Settings::default_path());
+            settings_changed(&ui, display, &p);
         }
     });
     let weak = ui.as_weak();
     ui.on_meeting_notice_ok(move || {
         if let Some(ui) = weak.upgrade() {
-            notice_ok(&ui, &Settings::default_path());
+            notice_ok(&ui, &path);
         }
     });
 }
@@ -350,6 +364,37 @@ mod tests {
 
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+
+    static RESOLVES: AtomicUsize = AtomicUsize::new(0);
+    fn fake_os() -> Vec<String> {
+        RESOLVES.fetch_add(1, Ordering::SeqCst);
+        vec!["ja-JP".to_string()]
+    }
+
+    #[test]
+    fn language_resolves_only_when_the_pick_changes_and_follows_while_locked() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        OS_LANGS.with(|o| o.set(fake_os));
+        LAST_PREF.with(|p| p.set(None));
+        let path = temp_file("lang");
+        wire_at(&ui, Some((1920, 1080)), path);
+        assert!(ui.get_summary().contains("1920×1080"), "first summary has the display size");
+        ui.set_language_index(index_of(&LANGUAGES, &LanguagePref::System));
+        ui.invoke_settings_changed();
+        assert_eq!((RESOLVES.load(Ordering::SeqCst), recorder::i18n::lang()), (1, recorder::i18n::Lang::Ja));
+        ui.set_fps_index(ui.get_fps_index() ^ 1); // unrelated edit
+        ui.invoke_settings_changed();
+        assert_eq!(RESOLVES.load(Ordering::SeqCst), 1, "no re-resolve");
+        ui.set_recording(true); // settings are locked, the language still follows
+        ui.set_language_index(index_of(&LANGUAGES, &LanguagePref::Fr));
+        ui.invoke_settings_changed();
+        assert_eq!((RESOLVES.load(Ordering::SeqCst), recorder::i18n::lang()), (2, recorder::i18n::Lang::Fr));
+        assert_eq!(ui.get_language_label(), "Langue");
+        recorder::i18n::set_lang(recorder::i18n::Lang::En);
+        let _ = slint::select_bundled_translation("");
+        OS_LANGS.with(|o| o.set(recorder::i18n::os_ui_languages));
+    }
 
     /// What the fake dialog was given: its start folder and whether the window owns it.
     static SEEN: Mutex<Option<(Option<PathBuf>, bool)>> = Mutex::new(None);

@@ -60,18 +60,21 @@ pub fn resolve(pref: LanguagePref, os_ui_langs: &[String]) -> Lang {
 /// `GetUserPreferredUILanguages(MUI_LANGUAGE_NAME)`, e.g. `["fr-FR", "en-US"]`; empty on failure.
 pub fn os_ui_languages() -> Vec<String> {
     use windows::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
-    let (mut count, mut len) = (0u32, 0u32);
-    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, None, &mut len) }.is_err() || len == 0 {
-        return Vec::new();
+    // the list can change between the size call and the fill call: retry once
+    for _ in 0..2 {
+        let (mut count, mut len) = (0u32, 0u32);
+        if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, None, &mut len) }.is_err() || len == 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u16; len as usize];
+        if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut len) }
+            .is_ok()
+        {
+            // a double-NUL-terminated list of NUL-separated names
+            return buf.split(|&c| c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect();
+        }
     }
-    let mut buf = vec![0u16; len as usize];
-    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut len) }
-        .is_err()
-    {
-        return Vec::new();
-    }
-    // a double-NUL-terminated list of NUL-separated names
-    buf.split(|&c| c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
+    Vec::new()
 }
 
 /// The bundled-translation folder name for `slint::select_bundled_translation` (`""` = English).
@@ -243,6 +246,7 @@ mod tests {
     fn protocol_constants_stay_english_under_fr() {
         with_lang(Lang::Fr, || {
             assert_eq!(crate::control::BUSY, "Busy: recording, starting/stopping or exporting");
+            assert_eq!(lookup(crate::control::BUSY, Lang::Fr), None, "a protocol constant must not be a catalog key");
             let catalogued = CATALOG.iter().any(|(id, _)| *id == crate::control::BUSY);
             assert_eq!(tr_known(crate::control::BUSY) != crate::control::BUSY, catalogued);
         });

@@ -9,7 +9,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     let load_report = ui::settings::load(&ui);
     // after App::new: bundled translations are selected per component context
-    ui::i18n::apply(&ui, ui::settings::language_of(&ui));
+    ui::settings::apply_language(&ui);
     // After App::new so the process is already DPI aware; fixed for the session.
     ui::settings::wire(&ui, recorder::engine::native::primary_size());
     ui::show_ffmpeg_version(&ui);

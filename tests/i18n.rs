@@ -144,10 +144,25 @@ fn every_key_translated_in_all_languages() {
     report("every_key_translated_in_all_languages", STRICT_TRANSLATIONS, &gaps);
 }
 
+/// fr has two plural forms (n > 1): a plural entry with another count would index out of the catalog.
+fn plural_forms_ok(lang: &str, e: &i18n_scan::PoEntry) -> bool {
+    e.plural.is_none() || lang != "fr" || e.msgstr.len() == 2
+}
+
+#[test]
+fn fr_plurals_need_two_forms() {
+    // the catalog has no plurals yet, so the rule is also checked over a fixture
+    let mut e = i18n_scan::PoEntry { ctx: "rs".into(), id: "{0} file".into(), plural: Some("{0} files".into()), msgstr: vec!["{0} fichier".into()], fuzzy: false };
+    assert!(!plural_forms_ok("fr", &e));
+    e.msgstr.push("{0} fichiers".into());
+    assert!(plural_forms_ok("fr", &e));
+}
+
 #[test]
 fn placeholders_match() {
     for lang in LANGS {
         for e in po(lang) {
+            assert!(plural_forms_ok(lang, &e), "{lang}: plural {:?} needs 2 forms", e.id);
             for s in e.msgstr.iter().filter(|s| !s.is_empty()) {
                 let mut want = placeholders(&e.id);
                 if let Some(p) = &e.plural {
