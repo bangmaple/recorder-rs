@@ -128,6 +128,22 @@ fn language_row_renders() {
     }
 }
 
+/// PNGs of the Home page (tiles + Screen/HDMI/Game segment): target/tmp/ui-renders/home-<lang>-<scheme>-<w>x<h>.png.
+#[test]
+fn home_renders() {
+    for lang in ["", "fr"] {
+        for dark in [false, true] {
+            for (w, h) in [(640, 480), (1280, 720)] {
+                let (ui, win) = app(lang, dark, w, h);
+                ui.set_page(0);
+                let shot = capture(ui.window(), &win, w, h);
+                let name = if lang.is_empty() { "en" } else { lang };
+                shot.save_png(&format!("home-{name}-{}-{w}x{h}", if dark { "dark" } else { "light" }));
+            }
+        }
+    }
+}
+
 #[test]
 fn every_key_translated_in_all_languages() {
     let keys: BTreeSet<(String, String)> = source_msgs().into_iter().map(|m| (m.ctx, m.id)).collect();
