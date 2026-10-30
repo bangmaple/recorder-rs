@@ -169,6 +169,9 @@ pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
     start_with("ffmpeg", enc, s, out)
 }
 
+/// shortcut: GetWindowRect/GetMonitorInfoW values become ddagrab offsets unconverted. Exact only if the process is
+/// per-monitor DPI aware (no manifest or build.rs setting; only winit's runtime default, unverified); upgrade: convert
+/// with the monitor DPI if the fallback is offset on scaled displays.
 /// The window rect relative to the primary monitor when `hwnd` sits on it (for the ddagrab window fallback).
 fn window_on_primary(hwnd: u64) -> Option<(i32, i32, u32, u32)> {
     use windows::Win32::Foundation::{HWND, RECT};
@@ -204,8 +207,8 @@ fn input_caps(s: &Settings) -> InputCaps {
 pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
     let with_audio = s.audio != AudioSource::None || s.source == CaptureSource::AudioOnly;
     let args = build_args(s, enc, with_audio, out, &input_caps(s))?;
-    // a dshow device carries its own sound: nothing to pipe
-    let with_audio = with_audio && !matches!(s.source, CaptureSource::Device { .. });
+    // a dshow device that carries its own sound needs no pipe
+    let with_audio = with_audio && !matches!(s.source, CaptureSource::Device { audio: Some(_), .. });
     let mut child = command(program)
         .args(["-hide_banner", "-nostats"])
         .args(args)

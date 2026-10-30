@@ -1,5 +1,5 @@
 use super::CaptureSource;
-use crate::settings::{Codec, GameCapture, Quality, Settings};
+use crate::settings::{AudioSource, Codec, GameCapture, Quality, Settings};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,6 +58,7 @@ pub fn game_codec_tail(enc: Encoder) -> &'static [&'static str] {
 
 pub const NO_GFX_AREA: &str = "This ffmpeg build cannot record an area; update ffmpeg (9.0 or newer)"; // tr
 pub const NO_GFX_WINDOW: &str = "This ffmpeg build cannot record a single window; update ffmpeg"; // tr
+pub const NO_AUDIO_SOURCE: &str = "Turn on system sound or the microphone to record audio"; // tr
 const MAX_DSHOW_NAME: usize = 512;
 
 /// What this ffmpeg and desktop can capture. `window_on_primary`: the window rect (x, y, w, h) relative to the primary
@@ -73,7 +74,7 @@ pub struct InputCaps {
 pub fn dshow_input(video: &str, audio: Option<&str>) -> Result<String, String> {
     let check = |n: &str| {
         if n.is_empty() || n.len() > MAX_DSHOW_NAME || n.chars().any(|c| c == '"' || c == ':' || c.is_control()) {
-            Err(format!("unusable capture device name ({} chars)", n.chars().count()))
+            Err(format!("unusable capture device name ({} bytes)", n.len()))
         } else {
             Ok(())
         }
@@ -143,6 +144,9 @@ pub fn build_args(s: &Settings, enc: Encoder, with_audio: bool, out: &Path, caps
     let out = out.to_string_lossy().into_owned();
     let mut a: Vec<String> = vec!["-y".into()];
     if s.source == CaptureSource::AudioOnly {
+        if s.audio == AudioSource::None {
+            return Err(NO_AUDIO_SOURCE.into());
+        }
         a.extend(input_args(&CaptureSource::AudioOnly, s.fps, caps)?);
         a.extend(["-c:a", "aac", "-b:a", "192k"].map(String::from));
         a.extend(FRAG.map(String::from));
@@ -155,8 +159,8 @@ pub fn build_args(s: &Settings, enc: Encoder, with_audio: bool, out: &Path, caps
         Some(g) => game_input(g, s.fps.min(60), caps)?,
         None => input_args(&s.source, s.fps, caps)?,
     });
-    // a dshow device brings its own sound in the same input: no pipe then
-    let pipe = with_audio && !device;
+    // a dshow device that has audio brings its own sound in the same input: no pipe then; one without gets the user's sound piped
+    let pipe = with_audio && !device_audio;
     if pipe {
         // a game stalls the machine in bursts: a deeper audio queue keeps the pipe from backing up into the capture
         if s.game.is_some() {
@@ -395,6 +399,22 @@ mod tests {
         let a = build_args(&s, Encoder::Nvenc, true, Path::new("out.m4a"), &GFX).unwrap();
         assert_eq!(a.join(" "), "-y -f f32le -ar 48000 -ac 2 -i pipe:0 -c:a aac -b:a 192k -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof -f mp4 out.m4a");
         assert!(!a.iter().any(|x| x == "0:v" || x == "-c:v"), "{a:?}");
+    }
+
+    #[test]
+    fn device_without_audio_pipes_the_users_sound() {
+        let src = CaptureSource::Device { video: "@v".into(), audio: None, fmt: None };
+        let s = Settings { source: src, ..Settings::default() };
+        let a = ba(&s, Encoder::Nvenc, true);
+        assert!(in_order(&a, &["-i video=@v", "-f f32le -ar 48000 -ac 2 -i pipe:0", "-map 0:v -map 1:a", "-vf format=yuv420p", "-c:a aac -b:a 160k", "-shortest"]), "{a:?}");
+        let silent = ba(&s, Encoder::Nvenc, false);
+        assert!(!silent.iter().any(|x| x == "pipe:0" || x == "-c:a" || x == "-shortest"), "{silent:?}");
+    }
+
+    #[test]
+    fn audio_only_without_a_sound_source_is_refused() {
+        let s = Settings { source: CaptureSource::AudioOnly, audio: AudioSource::None, ..Settings::default() };
+        assert_eq!(build_args(&s, Encoder::Nvenc, true, Path::new("o.m4a"), &GFX), Err(NO_AUDIO_SOURCE.to_string()));
     }
 
     #[test]
