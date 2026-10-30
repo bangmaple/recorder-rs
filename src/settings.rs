@@ -677,11 +677,13 @@ mod tests {
 
     #[test]
     fn unreachable_record_modes_load_as_fullscreen() {
-        for m in ["area", "window", "device", "game", "audio", "bogus"] {
+        for m in ["window", "device", "game", "audio", "bogus"] {
             let s = load_json("mode", &format!(r#"{{"record_mode":"{m}"}}"#));
             assert_eq!(s.record_mode, RecordMode::Fullscreen, "{m}");
         }
-        assert_eq!(load_json("mode-ok", r#"{"record_mode":"fullscreen"}"#).record_mode, RecordMode::Fullscreen);
+        for (j, m) in [("fullscreen", RecordMode::Fullscreen), ("area", RecordMode::Area)] {
+            assert_eq!(load_json("mode-ok", &format!(r#"{{"record_mode":"{j}"}}"#)).record_mode, m, "{j}");
+        }
     }
 
     #[test]
