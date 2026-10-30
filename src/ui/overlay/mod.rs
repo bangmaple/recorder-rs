@@ -393,7 +393,11 @@ mod tests {
         std::thread::sleep(Duration::from_millis(60));
         assert_eq!(POLLS.load(SeqCst), before, "idle: no polling");
         let h = start(cfg_for(&on(CaptureSource::Fullscreen), Origin::User, B, 1.0).unwrap());
-        std::thread::sleep(Duration::from_millis(80));
+        // under a loaded test run the first poll can take a while: wait for it (5 s cap)
+        let end = Instant::now() + Duration::from_secs(5);
+        while POLLS.load(SeqCst) == before && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         h.stop();
         let after = POLLS.load(SeqCst);
         assert!(after > before, "polled while running");

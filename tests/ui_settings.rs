@@ -560,4 +560,8 @@ fn video_page_with_the_mouse_section_renders() {
             f.shot().save_png(&format!("page-video-mouse-{w}x{h}-{name}"));
         }
     }
+    slint::select_bundled_translation("fr").unwrap();
+    let f = Fixture::sized(2, 2, 640, 480);
+    f.shot().save_png("page-video-mouse-640x480-dark-fr");
+    slint::select_bundled_translation("").unwrap();
 }
