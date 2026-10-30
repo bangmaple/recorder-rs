@@ -910,3 +910,61 @@ fn dialog_is_keyboard_operable_with_default_focus_on_cancel() {
     open(&f);
     assert!(!f.ui.get_confirm_focused());
 }
+
+#[test]
+fn images_tab_lists_png_with_open_copy_delete() {
+    let f = Fixture::new(true);
+    f.ui.set_home_tab(2);
+    f.ui.set_videos(rows(&["a.png"]));
+    f.shot();
+    let copied = counter(|cb| f.ui.on_copy_image(move |i, n| cb((i, n.to_string()))));
+    f.click_at(f.ui.get_vid_copy_at()); // nothing selected: no copy
+    assert!(copied.borrow().is_empty());
+    f.click_row(0);
+    f.click_at(f.ui.get_vid_copy_at());
+    assert_eq!(*copied.borrow(), [(0, "a.png".to_string())]);
+    f.click_at(f.ui.get_vid_delete_at());
+    assert!(f.ui.get_confirm_open());
+    assert_eq!(f.ui.get_confirm_message().as_str(), r#"Move "a.png" to the Recycle Bin?"#);
+    assert!(f.ui.get_vid_play_at().x > 0.0, "Open button is shown");
+}
+
+#[test]
+fn audios_tab_lists_m4a_with_play_and_transcript_badge_slot() {
+    let f = Fixture::new(true);
+    f.ui.set_home_tab(3);
+    f.ui.set_videos(rows(&["a.m4a"]));
+    f.ui.set_selected_details(ModelRc::new(VecModel::from(vec!["Transcript".into()])));
+    let played = counter(|cb| f.ui.on_play_video(move |i| cb(i)));
+    f.click_row(0);
+    f.click_at(f.ui.get_vid_play_at());
+    assert_eq!(*played.borrow(), [0]);
+    f.shot();
+}
+
+#[test]
+fn edit_only_on_videos() {
+    let f = Fixture::new(true);
+    assert!(f.ui.get_vid_edit_shown());
+    f.ui.set_home_tab(2);
+    f.shot();
+    assert!(!f.ui.get_vid_edit_shown());
+    f.ui.set_home_tab(3);
+    f.shot();
+    assert!(!f.ui.get_vid_edit_shown());
+}
+
+#[test]
+fn delete_flow_per_kind_uses_recycle_bin_and_same_file_name() {
+    use recorder::videos_state::{resolve_delete, DeleteError};
+    let d = scratch("kinddel");
+    for (n, k) in [("a.png", videos::MediaKind::Image), ("a.m4a", videos::MediaKind::Audio)] {
+        make(&d, n, 4, Duration::from_secs(1));
+        let list = videos::scan_kind(&d, k);
+        let none = Default::default();
+        assert_eq!(resolve_delete(&list, 0, n, None, &none, false).unwrap().name, n);
+        assert_eq!(resolve_delete(&list, 0, "other", None, &none, false), Err(DeleteError::Changed));
+    }
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui/videos.rs")).unwrap();
+    assert!(src.contains("videos::delete_to_trash"), "every kind deletes through the Recycle Bin");
+}

@@ -19,23 +19,40 @@ pub enum SortBy {
     Size,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKind {
+    Video,
+    Image,
+    Audio,
+}
+
+/// Extensions listed for a kind (lower case).
+pub fn exts(k: MediaKind) -> &'static [&'static str] {
+    match k {
+        MediaKind::Video => &["mp4"],
+        MediaKind::Image => &["png"],
+        MediaKind::Audio => &["m4a"],
+    }
+}
+
 /// Regular `.mp4` files directly inside `dir` (not recursive). Missing or unreadable dir gives an empty Vec.
 /// Symlinked mp4 files are not listed: `DirEntry::metadata` does not follow links, so they are not regular files.
 pub fn scan(dir: &Path) -> Vec<VideoEntry> {
+    scan_kind(dir, MediaKind::Video)
+}
+
+/// `scan` for any kind. shortcut: `.part.<ext>` is a file still being written (or left by a killed app); it is
+/// not listed and nothing cleans it up. Upgrade when a "recover/clean up" action exists.
+pub fn scan_kind(dir: &Path, k: MediaKind) -> Vec<VideoEntry> {
     let Ok(read) = fs::read_dir(dir) else {
         return Vec::new();
     };
     read.filter_map(Result::ok)
         .filter_map(|entry| {
             let path = entry.path();
-            let is_mp4 = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
-            // shortcut: `.part.mp4` is an export still being written; parts left behind by a
-            // killed app are not listed either, and nothing cleans them up. Upgrade when a "recover/clean up" action exists.
-            let is_part = entry.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".part.mp4");
-            if !is_mp4 || is_part {
+            let ext = path.extension().and_then(|e| e.to_str())?.to_ascii_lowercase();
+            let is_part = entry.file_name().to_string_lossy().to_ascii_lowercase().ends_with(&format!(".part.{ext}"));
+            if !exts(k).contains(&ext.as_str()) || is_part {
                 return None;
             }
             let meta = entry.metadata().ok()?;
@@ -50,6 +67,55 @@ pub fn scan(dir: &Path) -> Vec<VideoEntry> {
             })
         })
         .collect()
+}
+
+const PREVIEW_MAX_DIM: u32 = 4096;
+const PREVIEW_MAX_BYTES: u64 = 8 << 20;
+
+/// Decodes a PNG to RGBA8, downscaled (nearest) so the longer side is at most `max_side`. Refuses files over 8 MiB
+/// and images over 4096x4096 before any pixel buffer is allocated. Call off the UI thread.
+pub fn decode_preview(path: &Path, max_side: u32) -> Result<(u32, u32, Vec<u8>), String> {
+    let f = fs::File::open(path).map_err(|e| e.to_string())?;
+    if f.metadata().map_err(|e| e.to_string())?.len() > PREVIEW_MAX_BYTES {
+        return Err("image file too large".into());
+    }
+    let mut dec = png::Decoder::new(std::io::BufReader::new(f));
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut r = dec.read_info().map_err(|e| e.to_string())?;
+    let (w, h) = (r.info().width, r.info().height);
+    if w == 0 || h == 0 || w > PREVIEW_MAX_DIM || h > PREVIEW_MAX_DIM {
+        return Err("image too large".into());
+    }
+    let mut buf = vec![0u8; r.output_buffer_size().ok_or("image too large")?];
+    let fr = r.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    let n = match fr.color_type {
+        png::ColorType::Grayscale => 1,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        png::ColorType::Indexed => return Err("unsupported PNG".into()),
+    };
+    let (ow, oh) = if w.max(h) > max_side {
+        let sc = max_side.max(1) as f64 / w.max(h) as f64;
+        (((w as f64 * sc).round() as u32).max(1), ((h as f64 * sc).round() as u32).max(1))
+    } else {
+        (w, h)
+    };
+    let mut out = Vec::with_capacity(ow as usize * oh as usize * 4);
+    for y in 0..oh {
+        let sy = (y as u64 * h as u64 / oh as u64) as usize;
+        for x in 0..ow {
+            let sx = (x as u64 * w as u64 / ow as u64) as usize;
+            let p = &buf[(sy * w as usize + sx) * n..][..n];
+            out.extend_from_slice(&match n {
+                1 => [p[0], p[0], p[0], 255],
+                2 => [p[0], p[0], p[0], p[1]],
+                3 => [p[0], p[1], p[2], 255],
+                _ => [p[0], p[1], p[2], p[3]],
+            });
+        }
+    }
+    Ok((ow, oh, out))
 }
 
 pub fn sort(entries: &mut [VideoEntry], by: SortBy) {

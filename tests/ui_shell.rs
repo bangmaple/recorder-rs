@@ -188,9 +188,9 @@ fn tabs_switch_and_faded_tabs_stay() {
     f.click(|ui| ui.get_tab_at().row_data(1).expect("tab"));
     assert_eq!(f.ui.get_home_tab(), 1);
     assert_eq!(tile(&f), bg, "Videos tab still shows the tiles");
-    for faded in [2, 3] {
-        f.click(move |ui| ui.get_tab_at().row_data(faded).expect("tab"));
-        assert_eq!(f.ui.get_home_tab(), 1, "faded tab {faded} was selected");
+    for built in [2, 3] {
+        f.click(move |ui| ui.get_tab_at().row_data(built).expect("tab"));
+        assert_eq!(f.ui.get_home_tab(), built, "Images/Audios tab {built} is selectable");
     }
     f.click(|ui| ui.get_tab_at().row_data(0).expect("tab"));
     assert_eq!(f.ui.get_home_tab(), 0);

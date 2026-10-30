@@ -11,15 +11,19 @@ import { NotYet } from "../components/not-yet.slint";
 // `deleting`: this file is being moved to the Recycle Bin right now (several can be in flight).
 export struct VideoRow { name: string, size: string, date: string, deleting: bool }
 
-// Home > Videos: output folder line + sort menu, the recordings list, details badges of the selected
+// Home > Videos / Images / Audios (`kind` 0 / 1 / 2): output folder line + sort menu, the recordings list, details badges of the selected
 // file and the Play / Edit / Open folder / Delete actions.
-export component VideosPage inherits Rectangle {
+export component MediaPage inherits Rectangle {
     in property <[VideoRow]> videos;
     in property <string> dir;
     in-out property <int> selected: -1;
     in property <[string]> details;
     in-out property <int> sort-index;
     in property <bool> busy;
+    // 0 video, 1 image, 2 audio
+    in property <int> kind: 0;
+    in property <image> preview;
+    callback copy();
     // File name of the recording in progress (empty when idle); that file cannot be deleted.
     in property <string> recording-name;
     callback play();
@@ -63,7 +67,9 @@ export component VideosPage inherits Rectangle {
     }
     // focus returns here when the confirmation closes
     public function focus-delete() { del.focus(); }
-    out property <string> empty-text: root.videos.length == 0 ? "No recordings in " + root.dir : "";
+    out property <string> empty-text: root.videos.length == 0 ? (root.kind == 1 ? @tr("No images in {}", root.dir) : root.kind == 2 ? @tr("No audio files in {}", root.dir) : "No recordings in " + root.dir) : "";
+    out property <bool> edit-shown: root.kind == 0;
+    out property <Pt> copy-at: { x: copy.absolute-position.x + copy.width / 2, y: copy.absolute-position.y + copy.height / 2 };
     // centres and edges in window coordinates, for the offscreen tests
     out property <Pt> play-at: { x: play.absolute-position.x + play.width / 2, y: play.absolute-position.y + play.height / 2 };
     out property <Pt> edit-at: { x: edit.absolute-position.x + edit.width / 2, y: edit.absolute-position.y + edit.height / 2 };
@@ -166,6 +172,10 @@ export component VideosPage inherits Rectangle {
             }
         }
 
+        if root.kind == 1 && root.preview.width > 0: Rectangle {
+            height: 110px;
+            Image { source: root.preview; width: parent.width; height: parent.height; image-fit: contain; horizontal-alignment: left; }
+        }
         // badges appear when the probe returns; the row keeps its height meanwhile
         Rectangle {
             height: 22px;
@@ -181,20 +191,36 @@ export component VideosPage inherits Rectangle {
             spacing: 8px;
             play := Button {
                 icon: Icons.play;
-                text: "Play";
+                text: root.kind == 1 ? @tr("Open") : "Play";
                 enabled: root.has-selection && !root.busy;
                 clicked => { root.play(); }
                 NotYet { active: root.busy && root.has-selection; text: "Locked while working"; }
             }
-            edit := Button {
-                variant: ButtonVariant.outline;
-                icon: Icons.scissors;
-                text: "Edit";
-                enabled: root.edit-enabled;
-                clicked => { root.edit(); }
-                NotYet {
-                    active: root.being-recorded || root.being-deleted || (root.busy && root.has-selection);
-                    text: root.being-recorded ? "Being recorded" : root.being-deleted ? "Moving to the Recycle Bin…" : "Locked while working";
+            Rectangle {
+                visible: root.kind == 1;
+                width: root.kind == 1 ? copy.preferred-width : 0px;
+                height: copy.preferred-height;
+                copy := Button {
+                    variant: ButtonVariant.outline;
+                    text: @tr("Copy");
+                    enabled: root.has-selection && !root.busy;
+                    clicked => { root.copy(); }
+                }
+            }
+            Rectangle {
+                visible: root.kind == 0;
+                width: root.kind == 0 ? edit.preferred-width : 0px;
+                height: edit.preferred-height;
+                edit := Button {
+                    variant: ButtonVariant.outline;
+                    icon: Icons.scissors;
+                    text: "Edit";
+                    enabled: root.edit-enabled;
+                    clicked => { root.edit(); }
+                    NotYet {
+                        active: root.being-recorded || root.being-deleted || (root.busy && root.has-selection);
+                        text: root.being-recorded ? "Being recorded" : root.being-deleted ? "Moving to the Recycle Bin…" : "Locked while working";
+                    }
                 }
             }
             folder := Button {

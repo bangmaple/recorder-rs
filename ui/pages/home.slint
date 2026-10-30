@@ -5,7 +5,7 @@ import { Tabs } from "../components/tabs.slint";
 import { Tile } from "../components/tile.slint";
 import { NotYet } from "../components/not-yet.slint";
 
-// Home: Get Started / Videos / Images / Audios. Images and Audios are faded; the Videos page is drawn by the app below the tabs.
+// Home: Get Started / Videos / Images / Audios. the Videos page is drawn by the app below the tabs.
 export component HomePage inherits Rectangle {
     in-out property <int> tab;
     in-out property <int> record-mode;
@@ -41,7 +41,6 @@ export component HomePage inherits Rectangle {
             alignment: start;
             tabs := Tabs {
                 model: ["Get Started", "Videos", "Images", "Audios"];
-                faded-from: 2;
                 enabled: root.enabled;
                 current-index <=> root.tab;
             }
