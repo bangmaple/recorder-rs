@@ -1,0 +1,9 @@
+[dshow @ 0000023a1b2c3d40] DirectShow video device options (from video devices)
+[dshow @ 0000023a1b2c3d40]  Pin "Capture" (alternative pin name "0")
+[dshow @ 0000023a1b2c3d40]   vcodec=mjpeg  min s=1280x720 fps=5 max s=1280x720 fps=30
+[dshow @ 0000023a1b2c3d40]   vcodec=mjpeg  min s=1280x720 fps=5 max s=1280x720 fps=30 (tv, bt470bg/bt709/unknown, topleft)
+[dshow @ 0000023a1b2c3d40]   vcodec=mjpeg  min s=1920x1080 fps=5 max s=1920x1080 fps=60
+[dshow @ 0000023a1b2c3d40]   vcodec=mjpeg  min s=1920x1080 fps=5 max s=1920x1080 fps=30
+[dshow @ 0000023a1b2c3d40]   vcodec=mjpeg  min s=3840x2160 fps=5 max s=3840x2160 fps=30
+[dshow @ 0000023a1b2c3d40]   vcodec=mjpeg  min s=1920x1080 fps=5 max s=1920x1080 fps=120
+video=@device_pnp_x: Immediate exit requested

@@ -1,0 +1,3 @@
+[dshow @ 000002b1c0d0e0f0] Could not run graph (sometimes caused by a device already in use by other application)
+[in#0 @ 000002b1c0d0e000] Error opening input: I/O error
+Error opening input file video=@device_pnp_x.

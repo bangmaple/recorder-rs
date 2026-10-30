@@ -1,0 +1,7 @@
+[dshow @ 0000023a1b2c3d40] DirectShow video device options (from video devices)
+[dshow @ 0000023a1b2c3d40]  Pin "Capture" (alternative pin name "0")
+[dshow @ 0000023a1b2c3d40]   pixel_format=yuyv422  min s=640x480 fps=5 max s=640x480 fps=30.0003
+[dshow @ 0000023a1b2c3d40]   pixel_format=nv12  min s=640x480 fps=5 max s=640x480 fps=30
+[dshow @ 0000023a1b2c3d40]   pixel_format=yuyv422  min s=320x240 fps=5 max s=320x240 fps=30
+[dshow @ 0000023a1b2c3d40]   unsupported type
+video=@device_pnp_x: Immediate exit requested
