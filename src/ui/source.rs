@@ -60,6 +60,21 @@ pub fn end_note(_src: &CaptureSource, _alive_after: bool) -> Option<&'static str
     None
 }
 
+/// `status` plus the dropped-frames note when a device recording lost frames.
+pub fn with_dropped(status: String, src: Option<&CaptureSource>, dropped: bool) -> String {
+    if dropped && matches!(src, Some(CaptureSource::Device { .. })) {
+        format!("{status} · {}", recorder::capture::dshow::DROPPED_NOTE)
+    } else {
+        status
+    }
+}
+
+/// Set when the saved device audio is left out because its name is unusable (resolve drops it silently otherwise).
+pub fn audio_note(s: &Settings, sys: &dyn SourceSys) -> Option<&'static str> {
+    let bad = s.record_mode == RecordMode::Device && s.device_audio.as_deref().is_some_and(|a| !sys.device_ok(a));
+    bad.then_some("The saved device audio is not usable; recording without it") // tr
+}
+
 /// Agents and meetings always record Fullscreen and never switch on a camera; games get no overlays.
 pub fn apply_origin_rules(s: &mut Settings, origin: Origin) {
     match origin {
@@ -100,6 +115,21 @@ mod tests {
         assert_eq!(resolve(RecordMode::Device, &s, &RealSys), Need::Ready(CaptureSource::Device { video: "@v".into(), audio: None, fmt: None }));
         s.device_video = Some("a\"b".into());
         assert_eq!(resolve(RecordMode::Device, &s, &RealSys), Need::OpenDevice);
+    }
+
+    #[test]
+    fn dropped_note_only_for_device_recordings() {
+        let dev = CaptureSource::Device { video: "@v".into(), audio: None, fmt: None };
+        assert!(with_dropped("Saved a".into(), Some(&dev), true).ends_with(recorder::capture::dshow::DROPPED_NOTE));
+        assert_eq!(with_dropped("Saved a".into(), Some(&dev), false), "Saved a");
+        assert_eq!(with_dropped("Saved a".into(), Some(&CaptureSource::Fullscreen), true), "Saved a");
+    }
+
+    #[test]
+    fn invalid_saved_audio_is_reported() {
+        let s = Settings { record_mode: RecordMode::Device, device_video: Some("@v".into()), device_audio: Some("bad:a".into()), ..Settings::default() };
+        assert!(audio_note(&s, &RealSys).is_some());
+        assert!(audio_note(&Settings { device_audio: Some("@a".into()), ..s }, &RealSys).is_none());
     }
 
     fn busy() -> Settings {

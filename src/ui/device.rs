@@ -3,7 +3,8 @@
 
 use super::settings::{stash, stash_mut};
 use crate::{App, DeviceState, SelectItem};
-use recorder::capture::dshow::{self, default_format, preselect_audio, DevEntry, DevKind};
+use recorder::capture::dshow::{self, default_format, preselect_audio, DevEntry, DevKind, PREVIEW_H, PREVIEW_W};
+use recorder::engine::ffmpeg::ffmpeg_program;
 use recorder::control::activity::sanitize;
 use recorder::engine::ffmpeg_args::dshow_input;
 use recorder::i18n::tr;
@@ -11,18 +12,20 @@ use recorder::settings::DevFmt;
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 
-type Png = Result<Vec<u8>, String>;
+type Rgba = Result<Vec<u8>, String>;
 
 /// The children the dialog starts; tests swap in fakes.
 #[derive(Clone, Copy)]
 pub struct Deps {
-    pub list: fn(&str) -> Result<Vec<DevEntry>, String>,
-    pub options: fn(&str, &str) -> Result<Vec<DevFmt>, String>,
-    pub preview: fn(&str, &str, Option<&DevFmt>) -> Png,
+    pub list: fn(&str, &AtomicBool) -> Result<Vec<DevEntry>, String>,
+    pub options: fn(&str, &str, &AtomicBool) -> Result<Vec<DevFmt>, String>,
+    pub preview: fn(&str, &str, Option<&DevFmt>, &AtomicBool) -> Rgba,
 }
 
-const REAL: Deps = Deps { list: dshow::list_devices, options: dshow::list_options, preview: dshow::preview_png };
+const REAL: Deps = Deps { list: dshow::list_devices, options: dshow::list_options, preview: dshow::preview_rgba };
 
 #[derive(Default)]
 struct State {
@@ -38,6 +41,8 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
     /// bumped by every listing and device change; a worker result from an older generation is dropped
     static GEN: Cell<u64> = const { Cell::new(0) };
+    /// the running worker's kill flag; every new generation sets it, so the old ffmpeg dies at once
+    static KILL: RefCell<Arc<AtomicBool>> = RefCell::new(Arc::new(AtomicBool::new(false)));
     static SAVED: RefCell<Option<Rc<dyn Fn(&App)>>> = RefCell::new(None);
 }
 
@@ -64,11 +69,19 @@ pub fn shown_name() -> Option<String> {
     STATE.with(|s| s.borrow().name.clone())
 }
 
+/// One ffmpeg at a time: a worker holds this from before its first child until its last one is gone.
+static SLOT: Mutex<()> = Mutex::new(());
+
 fn next_gen() -> u64 {
+    KILL.with(|k| k.replace(Arc::new(AtomicBool::new(false))).store(true, SeqCst));
     GEN.with(|g| {
         g.set(g.get() + 1);
         g.get()
     })
+}
+
+fn kill_flag() -> Arc<AtomicBool> {
+    KILL.with(|k| k.borrow().clone())
 }
 
 fn current(gen: u64) -> bool {
@@ -128,11 +141,13 @@ pub fn open(ui: &App) {
     st.set_status(tr("Looking for devices…").as_ref().into());
     let gen = next_gen();
     let deps = DEPS.with(Cell::get);
+    let kill = kill_flag();
     let w = ui.as_weak();
     let spawned = std::thread::Builder::new()
         .name("dshow-list".into())
         .spawn(move || {
-            let r = (deps.list)("ffmpeg");
+            let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+            let r = if kill.load(SeqCst) { Err("cancelled".into()) } else { (deps.list)(ffmpeg_program(), &kill) };
             let _ = w.upgrade_in_event_loop(move |ui| {
                 if current(gen) {
                     listed(&ui, r);
@@ -166,9 +181,7 @@ fn listed(ui: &App, r: Result<Vec<DevEntry>, String>) {
     let ai = saved.device_audio.as_ref().and_then(|a| audios.iter().position(|x| &x.alt == a));
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        if let Some(i) = vi {
-            s.name = Some(label(&videos[i].name));
-        }
+        s.name = vi.map(|i| label(&videos[i].name));
         s.videos = videos;
         s.audios = audios;
         s.formats.clear();
@@ -202,11 +215,13 @@ fn load_video(ui: &App, i: i32, audio: Option<i32>) {
     let saved_fmt = stash().device_format.filter(|_| stash().device_video.as_deref() == Some(v.alt.as_str()));
     let gen = next_gen();
     let deps = DEPS.with(Cell::get);
+    let kill = kill_flag();
     let w = ui.as_weak();
     let _ = std::thread::Builder::new().name("dshow-options".into()).spawn(move || {
-        let formats = (deps.options)("ffmpeg", &v.alt);
+        let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        let formats = if kill.load(SeqCst) { Err("cancelled".into()) } else { (deps.options)(ffmpeg_program(), &v.alt, &kill) };
         let pick = formats.as_ref().ok().and_then(|f| saved_fmt.filter(|s| f.contains(s)).or_else(|| default_format(f)));
-        let png = (deps.preview)("ffmpeg", &v.alt, pick.as_ref()).and_then(|p| decode(&p));
+        let png = if kill.load(SeqCst) { Err("cancelled".into()) } else { (deps.preview)(ffmpeg_program(), &v.alt, pick.as_ref(), &kill).and_then(|p| decode(&p)) };
         let _ = w.upgrade_in_event_loop(move |ui| {
             if !current(gen) {
                 return;
@@ -231,9 +246,11 @@ fn load_preview(ui: &App, fi: i32) {
     st.set_working(true);
     let gen = next_gen();
     let deps = DEPS.with(Cell::get);
+    let kill = kill_flag();
     let w = ui.as_weak();
     let _ = std::thread::Builder::new().name("dshow-preview".into()).spawn(move || {
-        let png = (deps.preview)("ffmpeg", &v.alt, f.as_ref()).and_then(|p| decode(&p));
+        let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        let png = if kill.load(SeqCst) { Err("cancelled".into()) } else { (deps.preview)(ffmpeg_program(), &v.alt, f.as_ref(), &kill).and_then(|p| decode(&p)) };
         let _ = w.upgrade_in_event_loop(move |ui| {
             if current(gen) {
                 shown(&ui, png);
@@ -258,10 +275,11 @@ fn shown(ui: &App, png: Result<SharedPixelBuffer<Rgba8Pixel>, String>) {
     }
 }
 
-fn decode(png: &[u8]) -> Result<SharedPixelBuffer<Rgba8Pixel>, String> {
-    let img = image::load_from_memory_with_format(png, image::ImageFormat::Png).map_err(|e| format!("bad preview frame: {e}"))?;
-    let img = img.to_rgba8();
-    Ok(SharedPixelBuffer::clone_from_slice(img.as_raw(), img.width(), img.height()))
+fn decode(rgba: &[u8]) -> Result<SharedPixelBuffer<Rgba8Pixel>, String> {
+    if rgba.len() != (PREVIEW_W * PREVIEW_H * 4) as usize {
+        return Err("bad preview frame".into()); // tr
+    }
+    Ok(SharedPixelBuffer::clone_from_slice(rgba, PREVIEW_W, PREVIEW_H))
 }
 
 /// OK: refuses a device whose name ffmpeg cannot take (visible message, dialog stays), else saves and closes.
@@ -310,7 +328,7 @@ mod tests {
     fn e(name: &str, alt: &str, kind: DevKind) -> DevEntry {
         DevEntry { name: name.into(), alt: alt.into(), kind }
     }
-    fn list(_: &str) -> Result<Vec<DevEntry>, String> {
+    fn list(_: &str, _: &AtomicBool) -> Result<Vec<DevEntry>, String> {
         LISTS.fetch_add(1, SeqCst);
         Ok(vec![
             e("Cam Link 4K", "@v1", DevKind::Video),
@@ -319,13 +337,11 @@ mod tests {
             e("Digital Audio (Cam Link 4K)", "@a1", DevKind::Audio),
         ])
     }
-    fn options(_: &str, _: &str) -> Result<Vec<DevFmt>, String> {
+    fn options(_: &str, _: &str, _: &AtomicBool) -> Result<Vec<DevFmt>, String> {
         Ok(vec![DevFmt { w: 3840, h: 2160, fps: 30, codec: "mjpeg".into() }, DevFmt { w: 1920, h: 1080, fps: 60, codec: "mjpeg".into() }])
     }
-    fn preview(_: &str, _: &str, _: Option<&DevFmt>) -> Png {
-        let mut out = Vec::new();
-        image::RgbaImage::new(2, 2).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).map_err(|e| e.to_string())?;
-        Ok(out)
+    fn preview(_: &str, _: &str, _: Option<&DevFmt>, _: &AtomicBool) -> Rgba {
+        Ok(vec![0; (PREVIEW_W * PREVIEW_H * 4) as usize])
     }
     const FAKE: Deps = Deps { list, options, preview };
 
@@ -377,6 +393,21 @@ mod tests {
         let s = stash();
         assert_eq!((s.device_video.as_deref(), s.device_audio.as_deref(), s.device_format.map(|f| f.fps)), (Some("@v1"), Some("@a1"), Some(60)));
         assert_eq!((ui.get_record_mode(), shown_name().as_deref()), (3, Some("Cam Link 4K")));
+    }
+
+    #[test]
+    fn new_generation_sets_the_old_kill_flag_and_stale_name_is_dropped() {
+        let _g = test_support::pump_lock();
+        let old = kill_flag();
+        next_gen();
+        assert!(old.load(SeqCst) && !kill_flag().load(SeqCst));
+        let ui = app();
+        stash_mut(|s| s.device_video = Some("@gone".into()));
+        STATE.with(|s| s.borrow_mut().name = Some("Stale".into()));
+        let st = ui.global::<DeviceState>();
+        open(&ui);
+        fake::pump_until(|| !st.get_working());
+        assert_eq!((shown_name(), st.get_video_index()), (None, 0));
     }
 
     struct Quiet;

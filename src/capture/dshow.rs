@@ -4,10 +4,11 @@
 //! Device names come from the system and are untrusted: they are never put in a shell; only alternative names that
 //! `ffmpeg_args::dshow_input` accepts reach an argv, as one element.
 
-use crate::editor::cmd::{command, run_captured};
+use crate::editor::cmd::{command, run_limited, Limits};
 use crate::engine::ffmpeg_args::{dshow_input, input_args, InputCaps};
 use crate::engine::CaptureSource;
 use crate::settings::DevFmt;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,13 +31,17 @@ pub const DROPPED_NOTE: &str = "Some frames were dropped (device faster than enc
 /// Every enumeration child is killed after this.
 pub const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 pub const PREVIEW_TIMEOUT: Duration = Duration::from_secs(8);
-pub const MAX_PREVIEW_BYTES: usize = 8 << 20;
+/// The preview frame is always this size (scaled, letterboxed), so its raw RGBA byte count is exact.
+pub const PREVIEW_W: u32 = 640;
+pub const PREVIEW_H: u32 = 360;
+const MAX_STDERR: usize = 1 << 20;
 
 /// The text after the `[dshow @ 0x…] ` prefix, or the line itself.
 fn body(line: &str) -> &str {
     let l = line.trim_end();
-    match (l.starts_with('['), l.find("] ")) {
-        (true, Some(i)) => &l[i + 2..],
+    // only ffmpeg's `[dshow @ 0x…] ` prefix: a device name may itself start with `[`
+    match l.find("] ") {
+        Some(i) if l.starts_with('[') && l[..i].contains(" @ ") => &l[i + 2..],
         _ => l,
     }
 }
@@ -79,15 +84,17 @@ fn field<'a>(t: &'a str, key: &str) -> Option<&'a str> {
     t.split_whitespace().find_map(|w| w.strip_prefix(key))
 }
 
-/// One format per `vcodec=…`/`pixel_format=…` line, from its `max s=WxH fps=N`; deduplicated and sorted by pixels,
-/// then fps, both descending. Codecs other than mjpeg (h264 …) are skipped: the recording does not request them.
+/// One format per `vcodec=…`/`pixel_format=…` line, from its `max s=WxH fps=N`; deduplicated by size and fps (first
+/// line wins) and sorted by pixels, then fps, both descending. `codec` is `mjpeg` or the real pixel format (yuyv422,
+/// nv12 …) of a raw format; other codecs (h264 …) are skipped. The pixel format is kept for the label only: spec §3.2
+/// lists no `-pixel_format` in the dshow input args, so it is not passed to ffmpeg.
 pub fn parse_list_options(stderr: &str) -> Vec<DevFmt> {
     let mut out: Vec<DevFmt> = Vec::new();
     for line in stderr.lines() {
         let t = body(line).trim();
         let codec = match (field(t, "vcodec="), field(t, "pixel_format=")) {
             (Some("mjpeg"), _) => "mjpeg",
-            (None, Some(_)) => "rawvideo",
+            (None, Some(p)) => p,
             _ => continue,
         };
         let Some(max) = t.find("max ").map(|i| &t[i + 4..]) else { continue };
@@ -98,7 +105,7 @@ pub fn parse_list_options(stderr: &str) -> Vec<DevFmt> {
             continue;
         }
         let f = DevFmt { w, h, fps: fps.round() as u32, codec: codec.into() };
-        if !out.contains(&f) {
+        if !out.iter().any(|o| (o.w, o.h, o.fps) == (f.w, f.h, f.fps)) {
             out.push(f);
         }
     }
@@ -138,26 +145,27 @@ fn tail(stderr: &[u8]) -> String {
     lines[lines.len().saturating_sub(3)..].join("\n")
 }
 
-fn run(program: &str, args: &[String], timeout: Duration) -> Result<(Vec<u8>, Vec<u8>), String> {
+fn run(program: &str, args: &[String], timeout: Duration, max_out: usize, kill: &AtomicBool) -> Result<(Vec<u8>, Vec<u8>), String> {
     let mut c = command(program);
     c.args(args);
+    let lim = Limits { max_out, max_err: MAX_STDERR, kill: Some(kill) };
     // dshow listing ends with a non-zero exit by design ("Immediate exit requested"): the text is the result
-    run_captured(c, None, timeout, "The device did not answer in time") // tr
-        .map(|(_, out, err)| (out, err))
+    run_limited(c, None, timeout, "The device did not answer in time", &lim).map(|(_, out, err)| (out, err)) // tr
 }
 
 /// Every dshow video and audio device. Windowless child, kill-on-close job, 10 s timeout; call it on a worker.
-pub fn list_devices(program: &str) -> Result<Vec<DevEntry>, String> {
+/// `kill` set: the child is killed and the result is `Err("cancelled")`.
+pub fn list_devices(program: &str, kill: &AtomicBool) -> Result<Vec<DevEntry>, String> {
     let args = ["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"].map(String::from);
-    let (_, err) = run(program, &args, LIST_TIMEOUT)?;
+    let (_, err) = run(program, &args, LIST_TIMEOUT, 0, kill)?;
     Ok(parse_list_devices(&String::from_utf8_lossy(&err)))
 }
 
 /// The formats of video device `alt`.
-pub fn list_options(program: &str, alt: &str) -> Result<Vec<DevFmt>, String> {
+pub fn list_options(program: &str, alt: &str, kill: &AtomicBool) -> Result<Vec<DevFmt>, String> {
     let input = dshow_input(alt, None)?;
     let args = ["-hide_banner", "-list_options", "true", "-f", "dshow", "-i", &input].map(String::from);
-    let (_, err) = run(program, &args, LIST_TIMEOUT)?;
+    let (_, err) = run(program, &args, LIST_TIMEOUT, 0, kill)?;
     let err = String::from_utf8_lossy(&err);
     let f = parse_list_options(&err);
     match (f.is_empty(), map_error(&err)) {
@@ -166,19 +174,19 @@ pub fn list_options(program: &str, alt: &str) -> Result<Vec<DevFmt>, String> {
     }
 }
 
-/// One still frame of video device `alt` as PNG bytes (≤ 8 MiB, 8 s timeout).
-pub fn preview_png(program: &str, alt: &str, fmt: Option<&DevFmt>) -> Result<Vec<u8>, String> {
+/// One still frame of video device `alt` as exactly `PREVIEW_W`x`PREVIEW_H` RGBA bytes (scaled to fit, letterboxed).
+pub fn preview_rgba(program: &str, alt: &str, fmt: Option<&DevFmt>, kill: &AtomicBool) -> Result<Vec<u8>, String> {
     let src = CaptureSource::Device { video: alt.into(), audio: None, fmt: fmt.cloned() };
     let mut args = vec!["-hide_banner".to_string()];
     args.extend(input_args(&src, 30, &InputCaps::default())?);
-    args.extend(["-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"].map(String::from));
-    let (out, err) = run(program, &args, PREVIEW_TIMEOUT)?;
-    if out.len() > MAX_PREVIEW_BYTES {
-        return Err("The preview frame is too large".into()); // tr
-    }
-    if !out.starts_with(b"\x89PNG") {
+    let (w, h) = (PREVIEW_W, PREVIEW_H);
+    let vf = format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2");
+    args.extend(["-frames:v", "1", "-vf", &vf, "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"].map(String::from));
+    let want = (w * h * 4) as usize;
+    let (out, err) = run(program, &args, PREVIEW_TIMEOUT, want + 1, kill)?;
+    if out.len() != want {
         let t = tail(&err);
-        return Err(map_error(&t).map_or(t, String::from));
+        return Err(map_error(&t).map_or_else(|| if t.is_empty() { "The device sent no picture".into() } else { t }, String::from)); // tr
     }
     Ok(out)
 }
@@ -229,14 +237,20 @@ mod tests {
             parse_list_options(MJPEG),
             [fmt(3840, 2160, 30, "mjpeg"), fmt(1920, 1080, 120, "mjpeg"), fmt(1920, 1080, 60, "mjpeg"), fmt(1920, 1080, 30, "mjpeg"), fmt(1280, 720, 30, "mjpeg")]
         );
-        assert_eq!(parse_list_options(RAW), [fmt(640, 480, 30, "rawvideo"), fmt(320, 240, 30, "rawvideo")]);
+        assert_eq!(parse_list_options(RAW), [fmt(640, 480, 30, "yuyv422"), fmt(320, 240, 30, "yuyv422")]);
         assert!(parse_list_options("vcodec=h264 min s=1x1 fps=1 max s=1920x1080 fps=30\nvcodec=mjpeg max s=0x0 fps=30\ngarbage").is_empty());
+    }
+
+    #[test]
+    fn bracketed_device_names_survive() {
+        let d = parse_list_devices("[dshow @ 1] \"[HD] Cam\" (video)\n[dshow @ 1]   Alternative name \"@a\"\n\"[x] y\" (audio)\n  Alternative name \"@b\"\n");
+        assert_eq!(d.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["[HD] Cam", "[x] y"]);
     }
 
     #[test]
     fn default_format_picks_1080p60_or_below() {
         assert_eq!(default_format(&parse_list_options(MJPEG)), Some(fmt(1920, 1080, 60, "mjpeg")));
-        assert_eq!(default_format(&parse_list_options(RAW)), Some(fmt(640, 480, 30, "rawvideo")));
+        assert_eq!(default_format(&parse_list_options(RAW)), Some(fmt(640, 480, 30, "yuyv422")));
         assert_eq!(default_format(&[fmt(3840, 2160, 30, "mjpeg")]), None);
     }
 

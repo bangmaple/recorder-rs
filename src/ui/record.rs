@@ -357,7 +357,12 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
     source::apply_origin_rules(&mut s, origin);
     if origin == Origin::User {
         match source::resolve(s.record_mode, &s, &source::RealSys) {
-            Need::Ready(src) => s.source = src,
+            Need::Ready(src) => {
+                if let Some(n) = source::audio_note(&s, &source::RealSys) {
+                    set_status(ui, n.to_string());
+                }
+                s.source = src
+            }
             Need::Refuse(t) => {
                 c.busy.store(false, SeqCst);
                 set_status(ui, t.clone());
@@ -444,15 +449,17 @@ fn stop_inner(ui: &App, c: &Ctx, capture_ended: bool) -> Result<(), String> {
     set_status(ui, "Saving…");
     let game = (c.origin() == Some(Origin::Game)).then(|| c.game()).flatten();
     let (ran, path) = lock(&c.session).as_ref().map(|(t, p)| (t.elapsed(), p.clone())).unzip();
+    let dropped = rec.dropped_flag();
     std::thread::spawn(move || {
         let res = rec.stop();
+        let dropped = dropped.is_some_and(|d| d.load(SeqCst));
         // the process snapshot and window enumeration of the next part stay off the UI thread
         let next = game.as_ref().filter(|_| capture_ended).and_then(|g| next_game_part(&c.hooks(), g.clone(), ran.unwrap_or_default()));
         if game.is_some() {
             drop_empty(path.as_deref());
         }
         c.working.store(false, SeqCst);
-        finish_stop(weak, c, res, next);
+        finish_stop(weak, c, res, next, dropped);
     });
     Ok(())
 }
@@ -538,7 +545,7 @@ fn next_game_part(h: &GameHooks, g: GameStart, ran: Duration) -> Option<GameStar
     }
 }
 
-fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<GameStart>) {
+fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<GameStart>, dropped: bool) {
     let _ = weak.upgrade_in_event_loop(move |ui| {
         session_hooks::stopped(&ui);
         indicator::hide();
@@ -568,8 +575,10 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<Ga
         };
         let len = std::fs::metadata(&path).ok().map(|m| m.len());
         let status = stop_status(&res, &path, len);
-        let note = SOURCE.with(|x| x.borrow_mut().take()).and_then(|src| source::end_note(&src, false));
-        set_status(&ui, note.map_or_else(|| status.clone(), String::from));
+        let src = SOURCE.with(|x| x.borrow_mut().take());
+        let note = src.as_ref().and_then(|src| source::end_note(src, false));
+        let shown = note.map_or_else(|| status.clone(), String::from);
+        set_status(&ui, source::with_dropped(shown, src.as_ref(), dropped));
         let usable = res.is_ok() || len.is_some_and(|n| n > 0);
         c.answer(if usable { Ok(Response::Stopped { name: file_name_of(&path) }) } else { Err(status) });
         if len.is_some_and(|n| n > 0) {

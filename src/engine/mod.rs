@@ -37,6 +37,10 @@ pub trait Recorder: Send {
     fn alive(&self) -> bool;
     /// One-line description of what is recording (engine, encoder, fps, caveats) for the status line.
     fn info(&self) -> String;
+    /// Set once the engine saw "real-time buffer too full" (device frames dropped); read after `stop`.
+    fn dropped_flag(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        None
+    }
 }
 
 pub fn start(s: &Settings, out: &Path) -> Result<Box<dyn Recorder>, String> {
