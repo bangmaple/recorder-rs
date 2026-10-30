@@ -1,6 +1,7 @@
 //! Which capture source a recording uses: the record mode resolved against the system, and the per-origin rules.
 
 use recorder::control::policy::Origin;
+use recorder::capture::windows::{WINDOW_BLOCKS, WINDOW_CLOSED};
 use recorder::engine::CaptureSource;
 use recorder::settings::{AreaSel, RecordMode, Settings};
 
@@ -30,8 +31,12 @@ impl SourceSys for RealSys {
     fn area(&self, _a: &AreaSel) -> Option<(u64, [u32; 4])> {
         None
     }
-    fn window(&self, _exe: Option<&str>) -> Option<u64> {
-        None
+    fn window(&self, exe: Option<&str>) -> Option<u64> {
+        #[cfg(test)]
+        if let Some(f) = fake().as_ref() {
+            return f.window;
+        }
+        super::window_pick::current(exe?)
     }
     fn device_ok(&self, _alt: &str) -> bool {
         false
@@ -40,16 +45,64 @@ impl SourceSys for RealSys {
 
 /// The source for a user recording in `mode`. Only Fullscreen exists so far: the other tiles stay disabled until
 /// their task, so their arms are unreachable from the UI.
-pub fn resolve(mode: RecordMode, _s: &Settings, _sys: &dyn SourceSys) -> Need {
+pub fn resolve(mode: RecordMode, _s: &Settings, sys: &dyn SourceSys) -> Need {
     match mode {
         RecordMode::Fullscreen => Need::Ready(CaptureSource::Fullscreen),
-        RecordMode::Area | RecordMode::Window | RecordMode::Device | RecordMode::Game | RecordMode::Audio => Need::Refuse("This record mode is not available yet".into()), // tr
+        RecordMode::Window => match sys.window(_s.window_exe.as_deref()) {
+            Some(hwnd) => Need::Ready(CaptureSource::Window { hwnd }),
+            // never chosen, closed, minimised or its handle reused by another app: choose again
+            None => Need::OpenPicker,
+        },
+        RecordMode::Area | RecordMode::Device | RecordMode::Game | RecordMode::Audio => Need::Refuse("This record mode is not available yet".into()), // tr
     }
 }
 
 /// The status line after a recording of `src` ended; `alive_after`: its target still exists.
-pub fn end_note(_src: &CaptureSource, _alive_after: bool) -> Option<&'static str> {
-    None
+pub fn end_note(src: &CaptureSource, alive_after: bool) -> Option<&'static str> {
+    match src {
+        CaptureSource::Window { .. } if !alive_after => Some(WINDOW_CLOSED),
+        _ => None,
+    }
+}
+
+/// Whether the target of `src` still exists after the capture ended (only a window can go away).
+pub fn target_alive(src: &CaptureSource) -> bool {
+    #[cfg(test)]
+    if let Some(f) = fake().as_ref() {
+        return f.alive;
+    }
+    match src {
+        CaptureSource::Window { hwnd } => recorder::capture::windows::is_window(*hwnd),
+        _ => true,
+    }
+}
+
+/// The status note at start: a window that excludes itself from capture still records (advisory only).
+pub fn start_note(src: &CaptureSource) -> Option<String> {
+    let CaptureSource::Window { hwnd } = src else { return None };
+    #[cfg(test)]
+    if let Some(f) = fake().as_ref() {
+        return f.blocks.then(|| recorder::i18n::tr_known(WINDOW_BLOCKS).into_owned());
+    }
+    (recorder::capture::windows::blocks_capture(*hwnd) == Some(true)).then(|| recorder::i18n::tr_known(WINDOW_BLOCKS).into_owned())
+}
+
+/// Test stand-in for the desktop: read on the UI thread and the start worker, so a process-wide slot (tests that set
+/// it hold `test_support::pump_lock`).
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub struct FakeWin {
+    pub window: Option<u64>,
+    pub alive: bool,
+    pub blocks: bool,
+}
+
+#[cfg(test)]
+pub static FAKE: std::sync::Mutex<Option<FakeWin>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn fake() -> std::sync::MutexGuard<'static, Option<FakeWin>> {
+    FAKE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Agents and meetings always record Fullscreen and never switch on a camera; games get no overlays.
@@ -75,9 +128,38 @@ mod tests {
 
     #[test]
     fn unbuilt_modes_refuse_with_a_message() {
-        for m in [RecordMode::Area, RecordMode::Window, RecordMode::Device, RecordMode::Game, RecordMode::Audio] {
+        for m in [RecordMode::Area, RecordMode::Device, RecordMode::Game, RecordMode::Audio] {
             assert!(matches!(resolve(m, &Settings::default(), &RealSys), Need::Refuse(t) if !t.is_empty()), "{m:?}");
         }
+    }
+
+    struct Sys(Option<u64>);
+    impl SourceSys for Sys {
+        fn area(&self, _: &AreaSel) -> Option<(u64, [u32; 4])> {
+            None
+        }
+        fn window(&self, exe: Option<&str>) -> Option<u64> {
+            exe.and(self.0)
+        }
+        fn device_ok(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn window_gone_reopens_picker() {
+        let s = Settings { window_exe: Some("notepad.exe".into()), ..Settings::default() };
+        assert_eq!(resolve(RecordMode::Window, &s, &Sys(Some(42))), Need::Ready(CaptureSource::Window { hwnd: 42 }));
+        assert_eq!(resolve(RecordMode::Window, &s, &Sys(None)), Need::OpenPicker);
+        assert_eq!(resolve(RecordMode::Window, &Settings::default(), &Sys(Some(42))), Need::OpenPicker, "never chosen");
+    }
+
+    #[test]
+    fn end_note_only_when_the_window_is_gone() {
+        let w = CaptureSource::Window { hwnd: 1 };
+        assert_eq!(end_note(&w, false), Some(WINDOW_CLOSED));
+        assert_eq!(end_note(&w, true), None);
+        assert_eq!(end_note(&CaptureSource::Fullscreen, false), None);
     }
 
     #[test]

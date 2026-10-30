@@ -206,7 +206,8 @@ fn bad_device(v: &str) -> bool {
 
 /// Not a plain exe file name: empty, too long, a path, an ADS (`a.exe:s`), trailing dot/space, or a reserved device name.
 fn bad_exe(e: &str) -> bool {
-    let stem = e.split('.').next().unwrap_or("").to_ascii_uppercase();
+    // Windows drops trailing spaces of the stem too: `con .txt` is CON
+    let stem = e.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ["COM", "LPT"].iter().any(|p| stem.strip_prefix(p).is_some_and(|d| d.len() == 1 && matches!(d.as_bytes()[0], b'1'..=b'9')));
     e.is_empty()
@@ -219,7 +220,7 @@ fn bad_exe(e: &str) -> bool {
 
 /// Modes whose UI exists. Until a mode's task ships, a hand-edited file naming another mode loads as Fullscreen,
 /// so REC never starts a wrong recording or shows an empty status. Each mode task adds its mode here.
-pub const REACHABLE_MODES: [RecordMode; 1] = [RecordMode::Fullscreen];
+pub const REACHABLE_MODES: [RecordMode; 2] = [RecordMode::Fullscreen, RecordMode::Window];
 
 fn bad_area(a: &AreaSel) -> bool {
     // x/y stay signed: a monitor left of or above the primary one has negative desktop coordinates
@@ -645,7 +646,7 @@ mod tests {
     #[test]
     fn window_exe_hardening() {
         let long = format!("{}.exe", "a".repeat(61));
-        for bad in ["", "a.exe:s", "a.exe.", "a.exe ", "con", "CON.exe", "nul.txt", "Aux.EXE", "com1.exe", "LPT9", "a/b.exe", long.as_str(), "a\u{7}.exe"] {
+        for bad in ["", "a.exe:s", "a.exe.", "a.exe ", "con", "CON.exe", "nul.txt", "Aux.EXE", "com1.exe", "LPT9", "con .txt", "NUL  .exe", "a/b.exe", long.as_str(), "a\u{7}.exe"] {
             let mut s = Settings { window_exe: Some(bad.into()), ..Settings::default() };
             s.sanitize_loaded();
             assert_eq!(s.window_exe, None, "{bad:?}");
@@ -677,7 +678,7 @@ mod tests {
 
     #[test]
     fn unreachable_record_modes_load_as_fullscreen() {
-        for m in ["area", "window", "device", "game", "audio", "bogus"] {
+        for m in ["area", "device", "game", "audio", "bogus"] {
             let s = load_json("mode", &format!(r#"{{"record_mode":"{m}"}}"#));
             assert_eq!(s.record_mode, RecordMode::Fullscreen, "{m}");
         }
@@ -733,7 +734,7 @@ mod tests {
             language: LanguagePref::Fr,
             loopback_pid: None,
             game: None,
-            record_mode: RecordMode::Fullscreen, // other modes load as Fullscreen until their task ships
+            record_mode: RecordMode::Window, // a non-default reachable mode round-trips
             area: Some(AreaSel { monitor: r"\\.\DISPLAY2".into(), x: 10, y: 20, w: 1280, h: 720 }),
             window_exe: Some("notepad.exe".into()),
             device_video: Some("@device_pnp_x".into()),

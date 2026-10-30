@@ -1,0 +1,106 @@
+import { ListView } from "std-widgets.slint";
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Button, ButtonVariant } from "button.slint";
+import { Input } from "input.slint";
+import { NotYet, NotYetState, NotYetTip } from "not-yet.slint";
+
+// One top-level window. `title` is already cleaned and capped by Rust (untrusted text).
+export struct PickRow { title: string, exe: string, minimized: bool }
+
+// Modal window picker. Put it near the end of the Window (only the agent consent goes above it). Escape, Cancel or
+// the backdrop cancel and record nothing; a click on a row chooses it; a minimised row is disabled with a hint.
+export component WindowPicker inherits Rectangle {
+    in property <bool> open;
+    in property <[PickRow]> rows;
+    in-out property <string> query;
+    callback choose(int);
+    callback cancel();
+    callback search(string);
+
+    // row centres and the card, for the offscreen tests
+    out property <length> row-height: 44px;
+    out property <Pt> first-row-at: { x: list.absolute-position.x + list.width / 2, y: list.absolute-position.y + root.row-height / 2 };
+    out property <Pt> cancel-at: { x: cancel-btn.absolute-position.x + cancel-btn.width / 2, y: cancel-btn.absolute-position.y + cancel-btn.height / 2 };
+
+    visible: root.open;
+
+    Rectangle {
+        background: Tokens.color-scrim-2;
+        TouchArea { clicked => { root.cancel(); } }
+    }
+    if root.open: FocusScope {
+        width: 0px;
+        height: 0px;
+        init => { search-box.focus(); }
+    }
+    card := Rectangle {
+        width: min(560px, parent.width - 32px);
+        height: min(440px, parent.height - 32px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Tokens.color-card;
+        border-width: 1px;
+        border-color: Tokens.color-border-hairline-strong;
+        border-radius: Tokens.radius-lg;
+        drop-shadow-blur: Tokens.shadow-e3-blur;
+        drop-shadow-offset-y: Tokens.shadow-e3-offset-y;
+        drop-shadow-color: Tokens.shadow-e3-color;
+        TouchArea { }
+        keys := FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.cancel(); return accept; }
+                return reject;
+            }
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text { text: @tr("Choose a window to record"); font-size: Tokens.typography-title-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-card-foreground; }
+                search-box := Input {
+                    placeholder: @tr("Search windows");
+                    text <=> root.query;
+                    edited(t) => { root.search(t); }
+                }
+                list := ListView {
+                    vertical-stretch: 1;
+                    for row[i] in root.rows: Rectangle {
+                        height: root.row-height;
+                        background: touch.has-hover && !row.minimized ? Tokens.color-surface-1 : transparent;
+                        border-radius: Tokens.radius-md;
+                        opacity: row.minimized ? 0.5 : 1.0;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Text { text: row.title; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; font-size: Tokens.typography-body-size; color: Tokens.color-foreground; }
+                            Text { text: row.exe; overflow: elide; max-width: 160px; vertical-alignment: center; font-size: 12px; color: Tokens.color-muted-foreground; }
+                        }
+                        touch := TouchArea {
+                            enabled: !row.minimized;
+                            // the full title on hover (the row elides it)
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    NotYetState.text = row.title + "\n" + row.exe;
+                                    NotYetState.x = self.absolute-position.x;
+                                    NotYetState.y = self.absolute-position.y + self.height + 4px;
+                                    NotYetState.visible = true;
+                                } else {
+                                    NotYetState.visible = false;
+                                }
+                            }
+                            clicked => { root.choose(i); }
+                        }
+                        if row.minimized: NotYet { text: @tr("Restore the window to record it"); }
+                    }
+                }
+                if root.rows.length == 0: Text { text: @tr("No window to record"); color: Tokens.color-muted-foreground; font-size: Tokens.typography-body-size; }
+                HorizontalLayout {
+                    alignment: end;
+                    cancel-btn := Button { variant: ButtonVariant.outline; text: @tr("Cancel"); clicked => { root.cancel(); } }
+                }
+            }
+        }
+    }
+    // the app's tooltip sits under this dialog: draw it again on top
+    NotYetTip { }
+}

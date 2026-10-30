@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 slint::slint! {
     import { Palette } from "std-widgets.slint";
-    import { App, Pt } from "../ui/app.slint";
+    import { App, Pt, PickRow } from "../ui/app.slint";
     import { NotYetState } from "../ui/components/not-yet.slint";
-    export { App, Pt, Palette, NotYetState }
+    export { App, Pt, PickRow, Palette, NotYetState }
 }
 
 const W: u32 = 720;
@@ -109,7 +109,7 @@ fn faded_items_do_not_click() {
     f.click(|ui| ui.get_hdmi_at());
     f.click(|ui| ui.get_game_at());
     assert_eq!(f.ui.get_record_mode(), 1);
-    for tile in [0, 2, 3, 4, 5] {
+    for tile in [0, 3, 4, 5] {
         f.click(move |ui| ui.get_tile_at().row_data(tile).expect("tile"));
         assert_eq!(f.ui.get_record_mode(), 1, "faded tile {tile} changed the mode");
     }
@@ -304,4 +304,68 @@ fn mode_tiles_report_mode_picked() {
     f.ui.set_last_screen_mode(0);
     f.click(|ui| ui.get_tile_at().row_data(1).expect("tile"));
     assert_eq!((f.ui.get_record_mode(), picked.get(), f.ui.get_last_screen_mode()), (1, 1, 1));
+}
+
+#[test]
+fn window_tile_picks_window_mode() {
+    let f = Fixture::new(1);
+    let picked = Rc::new(Cell::new(-1));
+    let p = picked.clone();
+    f.ui.on_mode_picked(move |m| p.set(m));
+    f.click(|ui| ui.get_tile_at().row_data(2).expect("tile"));
+    assert_eq!((f.ui.get_record_mode(), picked.get(), f.ui.get_last_screen_mode()), (2, 2, 2));
+}
+
+fn picker_rows() -> slint::ModelRc<PickRow> {
+    let long = format!("Quarterly report {}", "very long title ".repeat(30));
+    slint::ModelRc::new(slint::VecModel::from(vec![
+        PickRow { title: long.into(), exe: "winword.exe".into(), minimized: false },
+        PickRow { title: "Tài liệu — 東京".into(), exe: "notepad.exe".into(), minimized: false },
+        PickRow { title: "Minimised app".into(), exe: "calc.exe".into(), minimized: true },
+    ]))
+}
+
+#[test]
+fn picker_renders_and_cancels() {
+    for (w, h) in [(640, 480), (1280, 720)] {
+        for (name, force) in [("light", 1), ("dark", 2)] {
+            let f = Fixture::sized(force, w, h);
+            let (chosen, cancelled) = (Rc::new(Cell::new(-1)), Rc::new(Cell::new(0)));
+            let (c, x) = (chosen.clone(), cancelled.clone());
+            f.ui.on_picker_choose(move |i| c.set(i));
+            f.ui.on_picker_cancel(move || x.set(x.get() + 1));
+            f.ui.set_picker_rows(picker_rows());
+            f.ui.set_picker_open(true);
+            f.shot().save_png(&format!("window-picker-{w}x{h}-{name}"));
+            if force == 2 {
+                slint::select_bundled_translation("fr").expect("fr");
+                f.shot().save_png(&format!("window-picker-{w}x{h}-{name}-fr"));
+                slint::select_bundled_translation("").expect("en");
+            }
+            f.click(|ui| ui.get_picker_first_row_at());
+            assert_eq!(chosen.get(), 0);
+            // the elided title shows in full on hover
+            let p = f.ui.get_picker_first_row_at();
+            hover(&f.win, p.x, p.y + 1.0);
+            f.shot();
+            assert!(f.ui.global::<NotYetState>().get_text().contains("very long title very long title very long title"));
+            common::ui::key(&f.win, slint::platform::Key::Escape);
+            assert_eq!(cancelled.get(), 1, "{w}x{h} {name}: Esc cancels");
+            f.click(|ui| ui.get_picker_cancel_at());
+            assert_eq!(cancelled.get(), 2, "{w}x{h} {name}: Cancel button");
+        }
+    }
+}
+
+#[test]
+fn minimised_picker_row_does_not_choose() {
+    let f = Fixture::new(1);
+    let chosen = Rc::new(Cell::new(-1));
+    let c = chosen.clone();
+    f.ui.on_picker_choose(move |i| c.set(i));
+    f.ui.set_picker_rows(picker_rows());
+    f.ui.set_picker_open(true);
+    f.click(|ui| { let p = ui.get_picker_first_row_at(); Pt { x: p.x, y: p.y + 88.0 } });
+    assert_eq!(chosen.get(), -1);
+    assert_eq!(f.ui.global::<NotYetState>().get_text().as_str(), "Restore the window to record it");
 }
