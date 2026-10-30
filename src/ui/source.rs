@@ -43,7 +43,7 @@ impl SourceSys for RealSys {
 pub fn resolve(mode: RecordMode, _s: &Settings, _sys: &dyn SourceSys) -> Need {
     match mode {
         RecordMode::Fullscreen => Need::Ready(CaptureSource::Fullscreen),
-        RecordMode::Area | RecordMode::Window | RecordMode::Device | RecordMode::Game | RecordMode::Audio => Need::Refuse(String::new()),
+        RecordMode::Area | RecordMode::Window | RecordMode::Device | RecordMode::Game | RecordMode::Audio => Need::Refuse("This record mode is not available yet".into()), // tr
     }
 }
 
@@ -72,6 +72,13 @@ pub fn apply_origin_rules(s: &mut Settings, origin: Origin) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unbuilt_modes_refuse_with_a_message() {
+        for m in [RecordMode::Area, RecordMode::Window, RecordMode::Device, RecordMode::Game, RecordMode::Audio] {
+            assert!(matches!(resolve(m, &Settings::default(), &RealSys), Need::Refuse(t) if !t.is_empty()), "{m:?}");
+        }
+    }
 
     #[test]
     fn fullscreen_is_ready() {
