@@ -10,6 +10,7 @@ export component HomePage inherits Rectangle {
     in-out property <int> tab;
     in-out property <int> record-mode;
     in property <bool> enabled: true;
+    callback mode-picked(int);
     // tile and tab centres, for the offscreen tests
     out property <[Pt]> tile-at: [
         { x: t0.absolute-position.x + t0.width / 2, y: t0.absolute-position.y + t0.height / 2 },
@@ -53,7 +54,7 @@ export component HomePage inherits Rectangle {
                 spacing: 10px;
                 Row {
                     t0 := Tile { icon: Icons.square-dashed; text: "Rectangle area"; index: 1; faded: true; NotYet { } }
-                    t1 := Tile { icon: Icons.monitor; text: "Fullscreen"; index: 2; active: root.record-mode == 1; clicked => { root.record-mode = 1; } }
+                    t1 := Tile { icon: Icons.monitor; text: "Fullscreen"; index: 2; active: root.record-mode == 1; clicked => { root.record-mode = 1; root.mode-picked(1); } }
                     t2 := Tile { icon: Icons.app-window; text: "Specific window"; index: 3; faded: true; NotYet { } }
                 }
                 Row {

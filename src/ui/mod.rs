@@ -1,24 +1,32 @@
 //! UI glue for the generated `App`: each module owns one page's state and callbacks; `main.rs` only wires them.
 
+mod area_select;
 mod clipboard;
 mod consent;
+mod device;
 mod dialogs;
 pub mod editor;
 mod errlog;
 pub mod export;
 pub mod games;
+mod hotkey;
 pub mod i18n;
 pub mod indicator;
 pub mod mcp;
 pub mod meeting;
 mod output;
+mod overlay;
 pub mod preview;
 pub mod record;
+mod screenshot;
+pub mod session_hooks;
 pub mod settings;
+pub mod source;
 pub mod update;
 mod transcript;
 pub mod videos;
 pub mod visible;
+mod window_pick;
 
 use crate::App;
 use recorder::engine::CREATE_NO_WINDOW;

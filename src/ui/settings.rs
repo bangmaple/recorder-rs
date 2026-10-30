@@ -4,7 +4,8 @@ use super::{dialogs, set_status};
 use crate::App;
 use slint::ComponentHandle;
 use recorder::meeting::{should_show_notice, MeetingApp};
-use recorder::settings::{AfterRecord, AudioSource, Codec, Engine, GameDbChoice, LanguagePref, Quality, Settings};
+use recorder::settings::{AfterRecord, AudioSource, Codec, Engine, GameDbChoice, LanguagePref, Quality, RecordMode, Settings};
+use recorder::i18n::{tr, trf};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,9 @@ const AUDIOS: [AudioSource; 4] = [AudioSource::None, AudioSource::System, AudioS
 const CODECS: [Codec; 2] = [Codec::Hevc, Codec::H264];
 const LANGUAGES: [LanguagePref; 6] =
     [LanguagePref::System, LanguagePref::En, LanguagePref::Vi, LanguagePref::Fr, LanguagePref::ZhCn, LanguagePref::Ja];
+/// `record-mode` in app.slint: 0 Area, 1 Fullscreen, 2 Window, 3 Device, 4 Game, 5 Audio.
+const RECORD_MODES: [RecordMode; 6] =
+    [RecordMode::Area, RecordMode::Fullscreen, RecordMode::Window, RecordMode::Device, RecordMode::Game, RecordMode::Audio];
 const AFTER_RECORDS: [AfterRecord; 3] = [AfterRecord::Editor, AfterRecord::Play, AfterRecord::Nothing];
 /// Agents page order: Do nothing, Open in editor, Play in default player.
 const AFTER_AGENT: [AfterRecord; 3] = [AfterRecord::Nothing, AfterRecord::Editor, AfterRecord::Play];
@@ -39,6 +43,7 @@ pub fn pick<T: Copy>(all: &[T], i: i32) -> T {
 }
 
 fn apply_settings(ui: &App, s: &Settings) {
+    ui.set_record_mode(index_of(&RECORD_MODES, &s.record_mode));
     ui.set_engine_index(index_of(&ENGINES, &s.engine));
     ui.set_audio_index(index_of(&AUDIOS, &s.audio));
     ui.set_codec_index(index_of(&CODECS, &s.codec));
@@ -63,6 +68,7 @@ pub fn read_settings(ui: &App) -> Settings {
     let (meeting_auto, meeting_never) = lists_from([ui.get_meeting_teams_index(), ui.get_meeting_zoom_index(), ui.get_meeting_meet_index()]);
     let update_keys = UPDATE_KEYS.with(|k| k.borrow().clone());
     Settings {
+        record_mode: pick(&RECORD_MODES, ui.get_record_mode()),
         engine: pick(&ENGINES, ui.get_engine_index()),
         audio: pick(&AUDIOS, ui.get_audio_index()),
         codec: pick(&CODECS, ui.get_codec_index()),
@@ -81,25 +87,73 @@ pub fn read_settings(ui: &App) -> Settings {
         game_db_sync_choice: GAME_DB.with(Cell::get).choice,
         game_db_last_synced: GAME_DB.with(Cell::get).last_synced,
         game_db_hint_dismissed_until: GAME_DB.with(Cell::get).dismissed_until,
-        loopback_pid: None,
-        game: None,
         mcp_enabled: ui.get_mcp_enabled(),
         mcp_can_stop_user_recordings: ui.get_mcp_can_stop_user(),
         auto_check_updates: ui.get_auto_check_updates(),
         last_update_check: update_keys.last_update_check,
         update_backoff_until: update_keys.update_backoff_until,
         update_dismissed_version: update_keys.update_dismissed_version,
+        ..stash()
     }
 }
 
+/// Facts the summary shows that are not in `Settings` (looked up by the mode tasks).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SummaryExtra {
+    pub area_display: Option<u32>,
+    pub device_name: Option<String>,
+}
+
 /// Left status text, e.g. `Fullscreen · 3840×2160 · 60 fps · HEVC`; the size segment is dropped when unknown.
-fn summary_text(s: &Settings, size: Option<(u32, u32)>) -> String {
+pub fn summary_text(s: &Settings, size: Option<(u32, u32)>, extra: &SummaryExtra) -> String {
     let codec = match s.codec {
         Codec::Hevc => "HEVC",
         Codec::H264 => "H.264",
     };
-    let dims = size.map(|(w, h)| format!(" · {w}×{h}")).unwrap_or_default();
-    format!("Fullscreen{dims} · {} fps · {codec}", s.fps)
+    let fps = trf("{0} fps", &[&s.fps]);
+    match s.record_mode {
+        RecordMode::Fullscreen => {
+            let dims = size.map(|(w, h)| format!(" · {w}×{h}")).unwrap_or_default();
+            format!("{}{dims} · {fps} · {codec}", tr("Fullscreen"))
+        }
+        RecordMode::Area => {
+            let mut t = match &s.area {
+                Some(a) => trf("Area {0} × {1}", &[&a.w, &a.h]),
+                None => tr("Area").into_owned(),
+            };
+            if let Some(n) = extra.area_display {
+                t.push_str(" · ");
+                t.push_str(&trf("Display {0}", &[&n]));
+            }
+            t
+        }
+        RecordMode::Window => match &s.window_exe {
+            Some(exe) => format!("{} · {exe}", tr("Window")),
+            None => tr("Window").into_owned(),
+        },
+        RecordMode::Device => format!("{} · {}", tr("Device"), extra.device_name.clone().unwrap_or_else(|| tr("Device").into_owned())),
+        RecordMode::Game => format!("{} · {fps} · {codec}", tr("Game")),
+        RecordMode::Audio => {
+            let what = match s.audio {
+                AudioSource::System => tr("System"),
+                AudioSource::Mic => tr("Mic"),
+                AudioSource::Both => tr("System + Mic"),
+                AudioSource::None => tr("No sound"),
+            };
+            format!("{} · {what}", tr("Audio only"))
+        }
+    }
+}
+
+/// Every key without a control of its own (area, window_exe, device_*, webcam_*, overlay_*, ...), UI thread.
+pub fn stash() -> Settings {
+    STASH.with(|s| s.borrow().clone())
+}
+
+/// Changes the stashed keys; the next `persist_settings` writes them.
+#[allow(dead_code)] // used by the mode and overlay tasks
+pub fn stash_mut(f: impl FnOnce(&mut Settings)) {
+    STASH.with(|s| f(&mut s.borrow_mut()));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -133,6 +187,8 @@ thread_local! {
     static GAME_DB: Cell<GameDb> = const { Cell::new(GameDb { choice: GameDbChoice::Ask, last_synced: None, dismissed_until: None }) };
     /// What settings.json holds, as far as this process knows (UI thread).
     static SAVED: RefCell<Settings> = RefCell::new(Settings::default());
+    /// The keys `read_settings` takes from here instead of a control (C23).
+    static STASH: RefCell<Settings> = RefCell::new(Settings::default());
     /// The update keys other than `auto_check_updates` (that one is the General page switch) have no control, so the live
     /// values live here and `read_settings` carries them: an autosave never writes a stale copy over them.
     static UPDATE_KEYS: RefCell<UpdateKeys> = RefCell::new(UpdateKeys::default());
@@ -211,7 +267,7 @@ fn settings_changed(ui: &App, display: Option<(u32, u32)>, path: &Path) {
 
 fn refresh_summary(ui: &App, size: Option<(u32, u32)>) {
     DISPLAY.with(|d| d.set(size));
-    ui.set_summary(summary_text(&read_settings(ui), size).into());
+    ui.set_summary(summary_text(&read_settings(ui), size, &SummaryExtra::default()).into());
 }
 
 /// The summary with the display size `wire` was given (for `ui::i18n::relocalize`).
@@ -246,6 +302,7 @@ pub fn load(ui: &App) -> Option<String> {
 fn load_from(ui: &App, path: &Path) -> Option<String> {
     let (loaded, load_report) = Settings::load_with_report(path);
     SAVED.with(|s| *s.borrow_mut() = loaded.clone());
+    STASH.with(|s| *s.borrow_mut() = loaded.clone());
     NOTICE_SEEN.with(|n| n.set(loaded.meeting_notice_seen));
     UPDATE_KEYS.with(|k| {
         *k.borrow_mut() = UpdateKeys {
@@ -271,6 +328,14 @@ fn wire_at(ui: &App, display: Option<(u32, u32)>, path: PathBuf) {
     let weak = ui.as_weak();
     let p = path.clone();
     ui.on_settings_changed(move || {
+        if let Some(ui) = weak.upgrade() {
+            settings_changed(&ui, display, &p);
+        }
+    });
+    // a mode pick is a settings change (record_mode is saved); the mode tasks open their UI here
+    let weak = ui.as_weak();
+    let p = path.clone();
+    ui.on_mode_picked(move |_| {
         if let Some(ui) = weak.upgrade() {
             settings_changed(&ui, display, &p);
         }
@@ -355,11 +420,46 @@ mod tests {
     #[test]
     fn summary_text_cases() {
         let mut s = Settings::default();
-        assert_eq!(summary_text(&s, Some((3840, 2160))), "Fullscreen · 3840×2160 · 60 fps · HEVC");
+        let x = SummaryExtra::default();
+        assert_eq!(summary_text(&s, Some((3840, 2160)), &x), "Fullscreen · 3840×2160 · 60 fps · HEVC");
         s.fps = 30;
         s.codec = Codec::H264;
-        assert_eq!(summary_text(&s, Some((1920, 1080))), "Fullscreen · 1920×1080 · 30 fps · H.264");
-        assert_eq!(summary_text(&s, None), "Fullscreen · 30 fps · H.264");
+        assert_eq!(summary_text(&s, Some((1920, 1080)), &x), "Fullscreen · 1920×1080 · 30 fps · H.264");
+        assert_eq!(summary_text(&s, None, &x), "Fullscreen · 30 fps · H.264");
+    }
+
+    #[test]
+    fn summary_per_mode() {
+        use recorder::settings::AreaSel;
+        let x = SummaryExtra { area_display: Some(2), device_name: Some("Cam Link 4K".into()) };
+        let m = |record_mode, audio| Settings { record_mode, audio, codec: Codec::H264, ..Settings::default() };
+        let mut a = m(RecordMode::Area, AudioSource::System);
+        a.area = Some(AreaSel { monitor: "D2".into(), x: 0, y: 0, w: 1280, h: 720 });
+        assert_eq!(summary_text(&a, None, &x), "Area 1280 × 720 · Display 2");
+        let w = Settings { window_exe: Some("notepad.exe".into()), ..m(RecordMode::Window, AudioSource::System) };
+        assert_eq!(summary_text(&w, None, &x), "Window · notepad.exe");
+        assert_eq!(summary_text(&m(RecordMode::Device, AudioSource::System), None, &x), "Device · Cam Link 4K");
+        assert_eq!(summary_text(&m(RecordMode::Device, AudioSource::System), None, &SummaryExtra::default()), "Device · Device");
+        assert_eq!(summary_text(&m(RecordMode::Game, AudioSource::System), Some((1, 1)), &x), "Game · 60 fps · H.264");
+        for (au, t) in [(AudioSource::System, "System"), (AudioSource::Mic, "Mic"), (AudioSource::Both, "System + Mic"), (AudioSource::None, "No sound")] {
+            assert_eq!(summary_text(&m(RecordMode::Audio, au), None, &x), format!("Audio only · {t}"));
+        }
+    }
+
+    #[test]
+    fn stash_keys_survive_read_settings() {
+        use recorder::settings::AreaSel;
+        crate::ui::test_support::install_platform();
+        let ui = App::new().unwrap();
+        let area = Some(AreaSel { monitor: r"\.\DISPLAY1".into(), x: 2, y: 4, w: 640, h: 360 });
+        stash_mut(|s| {
+            s.area = area.clone();
+            s.overlay_text = "hi".into();
+        });
+        let s = read_settings(&ui);
+        assert_eq!((s.area, s.overlay_text.as_str()), (area, "hi"));
+        assert_eq!((s.loopback_pid, s.game, s.source), (None, None, Default::default()), "per-recording keys never come from the stash");
+        stash_mut(|s| *s = Settings::default());
     }
 
     use std::sync::atomic::{AtomicUsize, Ordering};
