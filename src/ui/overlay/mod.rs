@@ -97,6 +97,10 @@ fn sink() -> Box<dyn Sink> {
 }
 
 pub fn start(cfg: OverlayCfg) -> OverlayHost {
+    start_with(cfg, mouse())
+}
+
+fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSource + Send>) -> OverlayHost {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     LIVE.fetch_add(1, SeqCst);
@@ -105,7 +109,7 @@ pub fn start(cfg: OverlayCfg) -> OverlayHost {
         let _live = live;
         let mut layers: Vec<Box<dyn Layer>> = Vec::new();
         if cfg.clicks {
-            layers.push(Box::new(click::ClickLayer::new(mouse(), cfg.highlight, cfg.bounds, cfg.scale)));
+            layers.push(Box::new(click::ClickLayer::new(mouse, cfg.highlight, cfg.bounds, cfg.scale)));
         }
         let mut out = sink();
         let t0 = Instant::now();
@@ -136,19 +140,26 @@ pub fn start(cfg: OverlayCfg) -> OverlayHost {
 }
 
 impl OverlayHost {
-    /// Stops the worker and waits for it (its windows are destroyed on its own thread).
-    pub fn stop(mut self) {
+    /// Stops the worker and waits for it (its windows are destroyed on its own thread). False = the worker was detached.
+    pub fn stop(self) -> bool {
+        self.stop_within(Duration::from_millis(500))
+    }
+
+    fn stop_within(mut self, wait: Duration) -> bool {
         self.stop.store(true, SeqCst);
         if let Some(t) = self.thread.take() {
             // never block the UI thread unbounded: a stuck worker is detached (it exits on its own once it sees the flag)
-            let end = Instant::now() + Duration::from_millis(500);
+            let end = Instant::now() + wait;
             while !t.is_finished() && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(5));
             }
             if t.is_finished() {
                 let _ = t.join();
+                return true;
             }
+            return false;
         }
+        true
     }
 }
 
@@ -183,19 +194,35 @@ pub fn scale_for(dpi: u32) -> f32 {
 /// Scale of the monitor holding the recording bounds (the process is per-monitor-v2 aware, so positions are physical px).
 /// Falls back to the system DPI when the monitor DPI cannot be read.
 pub fn scale(bounds: RectPx) -> f32 {
+    scale_from(monitor_dpi(bounds), system_dpi)
+}
+
+/// Monitor DPI when readable, else the system DPI (0 when unreadable too, which scale_for maps to 1.0).
+fn scale_from(monitor: Option<u32>, system: impl FnOnce() -> u32) -> f32 {
+    scale_for(monitor.filter(|&d| d > 0).unwrap_or_else(system))
+}
+
+fn monitor_dpi(bounds: RectPx) -> Option<u32> {
     use windows::Win32::Foundation::POINT;
-    use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, MonitorFromPoint, ReleaseDC, LOGPIXELSX, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     unsafe {
         let mon = MonitorFromPoint(POINT { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 }, MONITOR_DEFAULTTONEAREST);
         let (mut dx, mut dy) = (0u32, 0u32);
-        if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_ok() && dx > 0 {
-            return scale_for(dx);
-        }
+        GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).ok().map(|_| dx)
+    }
+}
+
+fn system_dpi() -> u32 {
+    use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSX};
+    unsafe {
         let dc = GetDC(None);
+        if dc.is_invalid() {
+            return 0;
+        }
         let dpi = GetDeviceCaps(Some(dc), LOGPIXELSX);
         ReleaseDC(None, dc);
-        scale_for(dpi.max(0) as u32)
+        dpi.max(0) as u32
     }
 }
 
@@ -334,25 +361,27 @@ mod win {
     }
 }
 
-#[cfg(test)]
-static POLLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
+/// Tests that go through `start` get a mouse that never polls anything global; polling tests inject their own.
 #[cfg(test)]
 fn mouse() -> Box<dyn recorder::capture::clicks::MouseSource + Send> {
-    struct Counting;
-    impl recorder::capture::clicks::MouseSource for Counting {
-        fn physical(&self) -> (bool, bool) {
-            POLLS.fetch_add(1, SeqCst);
-            (false, false)
-        }
-        fn pos(&self) -> (i32, i32) {
-            (0, 0)
-        }
-        fn swapped(&self) -> bool {
-            false
-        }
+    Box::new(CountingMouse(Arc::new(std::sync::atomic::AtomicU32::new(0))))
+}
+
+#[cfg(test)]
+struct CountingMouse(Arc<std::sync::atomic::AtomicU32>);
+
+#[cfg(test)]
+impl recorder::capture::clicks::MouseSource for CountingMouse {
+    fn physical(&self) -> (bool, bool) {
+        self.0.fetch_add(1, SeqCst);
+        (false, false)
     }
-    Box::new(Counting)
+    fn pos(&self) -> (i32, i32) {
+        (0, 0)
+    }
+    fn swapped(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -448,21 +477,37 @@ mod tests {
 
     #[test]
     fn click_polling_only_while_recording() {
-        let _o = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        let before = POLLS.load(SeqCst);
-        std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(POLLS.load(SeqCst), before, "idle: no polling");
-        let h = start(cfg_for(&on(CaptureSource::Fullscreen), Origin::User, B, 1.0).unwrap());
-        // under a loaded test run the first poll can take a while: wait for it (5 s cap)
-        let end = Instant::now() + Duration::from_secs(5);
-        while POLLS.load(SeqCst) == before && Instant::now() < end {
+        let _o = ONE.lock().unwrap_or_else(|e| e.into_inner()); // LIVE is global: keep `running()` tests exact
+        // own counter, no shared state with other overlays; generous caps, no short fixed windows
+        let polls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let cfg = cfg_for(&on(CaptureSource::Fullscreen), Origin::User, B, 1.0).unwrap();
+        let h = start_with(cfg, Box::new(CountingMouse(polls.clone())));
+        let end = Instant::now() + Duration::from_secs(30);
+        while polls.load(SeqCst) == 0 && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
         }
-        h.stop();
-        let after = POLLS.load(SeqCst);
-        assert!(after > before, "polled while running");
-        std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(POLLS.load(SeqCst), after, "stopped: no polling");
+        assert!(polls.load(SeqCst) > 0, "polled while running");
+        assert!(h.stop_within(Duration::from_secs(30)), "worker joined");
+        let after = polls.load(SeqCst);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(polls.load(SeqCst), after, "stopped: no polling");
+    }
+
+    #[test]
+    fn scale_fallback_chain() {
+        assert_eq!(scale_from(Some(144), || panic!("system DPI not needed")), 1.5);
+        assert_eq!(scale_from(None, || 192), 2.0);
+        assert_eq!(scale_from(Some(0), || 120), 1.25);
+        assert_eq!(scale_from(None, || 0), 1.0);
+    }
+
+    #[test]
+    #[ignore = "queries the real primary monitor (opens no window)"]
+    fn scale_matches_primary_monitor_dpi() {
+        let b = bounds_of(&CaptureSource::Fullscreen).expect("primary monitor");
+        let dpi = monitor_dpi(b).expect("GetDpiForMonitor");
+        assert_eq!(scale(b), scale_for(dpi));
+        println!("primary dpi {dpi} scale {}", scale(b));
     }
 
     #[test]
