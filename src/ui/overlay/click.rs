@@ -124,6 +124,20 @@ mod tests {
     }
 
     #[test]
+    fn halo_at_scale_2() {
+        let b = RectPx { x: 0, y: 0, w: 500, h: 500 };
+        let mut l = ClickLayer::new(Box::new(M(Arc::new(Mutex::new((false, (100, 100)))))), true, b, 2.0);
+        let (c, x, y) = l.tick(0).expect("halo");
+        assert_eq!(c.w as i32, 2 * reach(2.0));
+        let a = |px: i32, py: i32| c.px[((py as u32 * c.w + px as u32) * 4 + 3) as usize];
+        let (mx, my) = (100 - x, 100 - y);
+        let r = (HALO_PX as f32 / 2.0 * 2.0) as i32;
+        assert!(a(mx, my) > 0 && a(mx + r - 3, my) > 0, "disc is drawn at the scaled radius");
+        assert_eq!(a(mx + r + 3, my), 0, "nothing beyond the scaled radius");
+        assert_eq!(a(0, 0), 0, "corner clear");
+    }
+
+    #[test]
     fn inside_filter_negative_origin_monitor() {
         let b = RectPx { x: -1920, y: 0, w: 1920, h: 1080 };
         let l = ClickLayer::new(Box::new(M(Arc::new(Mutex::new((false, (0, 0)))))), false, b, 1.0);
