@@ -9,8 +9,8 @@ slint::slint! {
     import { Palette } from "std-widgets.slint";
     import { App, Pt } from "../ui/app.slint";
     import { NotYetState } from "../ui/components/not-yet.slint";
-    import { AreaSelectWindow } from "../ui/area-select.slint";
-    export { App, Pt, Palette, NotYetState, AreaSelectWindow }
+    import { AreaSelectWindow, AreaOutlineWindow } from "../ui/area-select.slint";
+    export { App, Pt, Palette, NotYetState, AreaSelectWindow, AreaOutlineWindow }
 }
 
 const W: u32 = 720;
@@ -342,4 +342,24 @@ fn area_selector_renders() {
         }
     }
     let _ = slint::select_bundled_translation("");
+}
+
+/// PNGs of the Area outline and of Home in Area mode with the "Change area" link (640x480, light and dark).
+#[test]
+fn area_outline_and_home_area_mode_render() {
+    for dark in [false, true] {
+        let scheme = if dark { slint::language::ColorScheme::Dark } else { slint::language::ColorScheme::Light };
+        let d = if dark { "dark" } else { "light" };
+        install_platform();
+        let o = AreaOutlineWindow::new().expect("outline");
+        o.show().expect("show");
+        let win = window(640, 480);
+        o.global::<Palette>().set_color_scheme(scheme);
+        capture(o.window(), &win, 640, 480).save_png(&format!("area-outline-{d}-640x480"));
+        let f = Fixture::sized(if dark { 2 } else { 1 }, 640, 480);
+        f.ui.set_record_mode(2);
+        f.ui.set_summary("Area 1280 × 720 · Display 1".into());
+        f.ui.set_area_link_visible(true);
+        f.shot().save_png(&format!("home-area-{d}-640x480"));
+    }
 }
