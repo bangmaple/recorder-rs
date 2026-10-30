@@ -349,7 +349,13 @@ fn picker_renders_and_cancels() {
             hover(&f.win, p.x, p.y + 1.0);
             f.shot();
             assert!(f.ui.global::<NotYetState>().get_text().contains("very long title very long title very long title"));
+            assert!(f.ui.global::<NotYetState>().get_visible());
             common::ui::key(&f.win, slint::platform::Key::Escape);
+            f.ui.set_picker_open(false); // Rust's close()
+            f.shot();
+            assert!(!f.ui.global::<NotYetState>().get_visible(), "tooltip cleared with the picker");
+            f.ui.set_picker_open(true);
+            f.shot();
             assert_eq!(cancelled.get(), 1, "{w}x{h} {name}: Esc cancels");
             f.click(|ui| ui.get_picker_cancel_at());
             assert_eq!(cancelled.get(), 2, "{w}x{h} {name}: Cancel button");
@@ -367,5 +373,5 @@ fn minimised_picker_row_does_not_choose() {
     f.ui.set_picker_open(true);
     f.click(|ui| { let p = ui.get_picker_first_row_at(); Pt { x: p.x, y: p.y + 88.0 } });
     assert_eq!(chosen.get(), -1);
-    assert_eq!(f.ui.global::<NotYetState>().get_text().as_str(), "Restore the window to record it");
+    assert!(f.ui.get_picker_hint_shown(), "minimised row hover shows the hint");
 }

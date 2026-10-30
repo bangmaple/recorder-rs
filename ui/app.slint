@@ -321,6 +321,7 @@ export component App inherits Window {
     callback picker-cancel();
     callback picker-search(string);
     out property <Pt> picker-first-row-at: picker.first-row-at;
+    out property <bool> picker-hint-shown: picker.hint-shown;
     out property <Pt> picker-cancel-at: picker.cancel-at;
     // capture extras (declared for the feature tasks; Rust maps them to settings)
     in-out property <bool> clicks;

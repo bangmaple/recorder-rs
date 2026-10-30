@@ -370,6 +370,8 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
                 c.busy.store(false, SeqCst);
                 set_status(ui, recorder::i18n::tr("Choose what to record first").as_ref());
                 if need == Need::OpenPicker {
+                    let _ = ui.show(); // hotkey or tray while hidden
+                    super::consent::bring_to_front(ui);
                     super::window_pick::open(ui);
                 }
                 c.answer(Err("Choose what to record first".into())); // tr
@@ -1033,8 +1035,10 @@ mod tests {
         let (ui, r, _d) = window_rig(source::FakeWin { window: None, alive: false, blocks: false });
         start_from(&ui, &r.ctx, Origin::User, None, None, None).unwrap();
         *source::FAKE.lock().unwrap() = None;
-        assert!(!ui.get_status().is_empty() && !ui.get_recording() && !r.ctx.is_busy());
+        assert_eq!(ui.get_status().as_str(), "Choose what to record first");
+        assert!(!ui.get_recording() && !r.ctx.is_busy());
         assert!(lock(&r.log).is_empty());
+        fake::pump_until(|| ui.get_picker_open());
     }
 
     #[test]

@@ -213,7 +213,7 @@ impl Consent for DialogConsent {
 /// Un-minimizes the window and asks Windows to put it in front. Windows may refuse to take the foreground from
 /// another program (the taskbar button then flashes): the dialog never needs the focus to be seen, and Allow needs a
 /// deliberate click either way.
-fn bring_to_front(ui: &App) {
+pub(super) fn bring_to_front(ui: &App) {
     ui.window().set_minimized(false);
     if let Some(hwnd) = dialogs::native_hwnd(ui) {
         // SAFETY: a plain call with the app window's own handle.

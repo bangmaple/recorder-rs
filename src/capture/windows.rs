@@ -36,12 +36,12 @@ pub trait WindowSource {
     fn list(&self) -> Vec<RawWin>;
 }
 
-/// The rows the picker shows: no invisible, cloaked, tool, own, untitled, nameless or tiny windows (a minimised
+/// The rows the picker shows: no invisible, cloaked, tool, own, untitled, tiny, nameless or oddly named (bad exe, bidi/zero-width chars) windows (a minimised
 /// window reports a tiny rect, so it is kept and flagged). Z-order kept; rows of `last_exe` first.
 pub fn pickable(raw: Vec<RawWin>, last_exe: Option<&str>) -> Vec<WinRow> {
     let mut rows: Vec<WinRow> = raw
         .into_iter()
-        .filter(|r| r.visible && !r.cloaked && !r.tool && !r.own && !r.exe.is_empty())
+        .filter(|r| r.visible && !r.cloaked && !r.tool && !r.own && !crate::settings::bad_exe(&r.exe) && !r.exe.chars().any(crate::control::names::is_invisible))
         .filter(|r| r.minimized || (r.w >= MIN_SIDE && r.h >= MIN_SIDE))
         .map(|r| WinRow { hwnd: r.hwnd, pid: r.pid, title: crate::control::activity::sanitize(r.title.trim(), MAX_TITLE), exe: r.exe, minimized: r.minimized })
         .filter(|r| !r.title.trim().is_empty())
@@ -172,6 +172,9 @@ mod tests {
             w(9, "", "a.exe"),
             w(10, "noexe", ""),
             w(11, "x\u{202E}y\n", "z.exe"),
+            w(12, "bidi", "harmless\u{202E}exe.scr"),
+            w(13, "zw", "a\u{200B}.exe"),
+            w(14, "con", "CON.exe"),
         ];
         let rows = pickable(raw.clone(), Some("NOTEPAD.EXE"));
         assert_eq!(rows.iter().map(|r| r.hwnd).collect::<Vec<_>>(), [8, 1, 7, 11]);
@@ -181,6 +184,14 @@ mod tests {
         assert_eq!(long[0].title.chars().count(), MAX_TITLE);
         assert_eq!(find(&Fake(raw), "b.exe"), None, "minimised windows are not recordable");
         assert_eq!(find(&Fake(vec![w(3, "a", "A.EXE")]), "a.exe"), Some(3));
+    }
+
+    #[test]
+    fn invisible_chars_cover_bidi_and_zero_width() {
+        use crate::control::names::is_invisible;
+        for c in ('\u{202A}'..='\u{202E}').chain('\u{2066}'..='\u{2069}').chain('\u{200B}'..='\u{200F}').chain(['\u{FEFF}']) {
+            assert!(is_invisible(c), "{:x}", c as u32);
+        }
     }
 
     #[test]

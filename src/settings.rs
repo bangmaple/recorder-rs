@@ -205,7 +205,7 @@ fn bad_device(v: &str) -> bool {
 }
 
 /// Not a plain exe file name: empty, too long, a path, an ADS (`a.exe:s`), trailing dot/space, or a reserved device name.
-fn bad_exe(e: &str) -> bool {
+pub fn bad_exe(e: &str) -> bool {
     // Windows drops trailing spaces of the stem too: `con .txt` is CON
     let stem = e.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
