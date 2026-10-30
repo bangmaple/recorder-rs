@@ -14,7 +14,7 @@ thread_local! {
 pub fn started(_ui: &App, s: &Settings, origin: Origin) {
     stop_overlay();
     let bounds = overlay::bounds_of(&s.source).unwrap_or_default();
-    if let Some(cfg) = overlay::cfg_for(s, origin, bounds, overlay::scale()) {
+    if let Some(cfg) = overlay::cfg_for(s, origin, bounds, overlay::scale(bounds)) {
         HOST.with(|h| *h.borrow_mut() = Some(overlay::start(cfg)));
     }
 }

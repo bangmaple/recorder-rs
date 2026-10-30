@@ -72,6 +72,15 @@ pub fn running() -> bool {
     LIVE.load(SeqCst) > 0
 }
 
+/// Counts a worker as running until dropped, even when it panics.
+struct Live(&'static AtomicUsize);
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
+    }
+}
+
 pub struct OverlayHost {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -91,7 +100,9 @@ pub fn start(cfg: OverlayCfg) -> OverlayHost {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     LIVE.fetch_add(1, SeqCst);
+    let live = Live(&LIVE); // dropped on panic or when the spawn fails
     let spawned = std::thread::Builder::new().name("overlay".into()).spawn(move || {
+        let _live = live;
         let mut layers: Vec<Box<dyn Layer>> = Vec::new();
         if cfg.clicks {
             layers.push(Box::new(click::ClickLayer::new(mouse(), cfg.highlight, cfg.bounds, cfg.scale)));
@@ -113,12 +124,10 @@ pub fn start(cfg: OverlayCfg) -> OverlayHost {
             // clicks are polled at 16 ms even when nothing shows, or a short press would be missed
             std::thread::sleep(Duration::from_millis(if drawn || cfg.clicks { 16 } else { 100 }));
         }
-        LIVE.fetch_sub(1, SeqCst);
     });
     let thread = match spawned {
         Ok(t) => Some(t),
         Err(e) => {
-            LIVE.fetch_sub(1, SeqCst);
             eprintln!("overlay: cannot start its thread: {e}");
             None
         }
@@ -131,7 +140,14 @@ impl OverlayHost {
     pub fn stop(mut self) {
         self.stop.store(true, SeqCst);
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            // never block the UI thread unbounded: a stuck worker is detached (it exits on its own once it sees the flag)
+            let end = Instant::now() + Duration::from_millis(500);
+            while !t.is_finished() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if t.is_finished() {
+                let _ = t.join();
+            }
         }
     }
 }
@@ -150,18 +166,36 @@ pub fn bounds_of(src: &CaptureSource) -> Option<RectPx> {
         return None;
     }
     let r = mi.rcMonitor;
-    let [l, t, rr, b] = crop.map(|v| v as i32);
-    Some(RectPx { x: r.left + l, y: r.top + t, w: (r.right - r.left - l - rr).max(0), h: (r.bottom - r.top - t - b).max(0) })
+    Some(crop_rect((r.left, r.top, r.right, r.bottom), crop))
 }
 
-/// System DPI scale. shortcut: one scale for every monitor, per-monitor DPI needs Win32_UI_HiDpi.
-pub fn scale() -> f32 {
-    use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSX};
+/// Monitor rect (left, top, right, bottom) minus a crop [left, top, right, bottom], in physical px.
+fn crop_rect((ml, mt, mr, mb): (i32, i32, i32, i32), crop: [u32; 4]) -> RectPx {
+    let [l, t, rr, b] = crop.map(|v| v as i32);
+    RectPx { x: ml + l, y: mt + t, w: (mr - ml - l - rr).max(0), h: (mb - mt - t - b).max(0) }
+}
+
+/// UI scale for a monitor DPI; 0 or an absurd value means 1.0.
+pub fn scale_for(dpi: u32) -> f32 {
+    if (48..=960).contains(&dpi) { dpi as f32 / 96.0 } else { 1.0 }
+}
+
+/// Scale of the monitor holding the recording bounds (the process is per-monitor-v2 aware, so positions are physical px).
+/// Falls back to the system DPI when the monitor DPI cannot be read.
+pub fn scale(bounds: RectPx) -> f32 {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, MonitorFromPoint, ReleaseDC, LOGPIXELSX, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     unsafe {
+        let mon = MonitorFromPoint(POINT { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 }, MONITOR_DEFAULTTONEAREST);
+        let (mut dx, mut dy) = (0u32, 0u32);
+        if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_ok() && dx > 0 {
+            return scale_for(dx);
+        }
         let dc = GetDC(None);
         let dpi = GetDeviceCaps(Some(dc), LOGPIXELSX);
         ReleaseDC(None, dc);
-        if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 }
+        scale_for(dpi.max(0) as u32)
     }
 }
 
@@ -344,6 +378,32 @@ mod tests {
 
     fn on(src: CaptureSource) -> Settings {
         Settings { clicks: true, source: src, ..Settings::default() }
+    }
+
+    #[test]
+    fn scale_for_dpi() {
+        for (dpi, want) in [(96, 1.0), (144, 1.5), (192, 2.0), (0, 1.0), (1, 1.0), (u32::MAX, 1.0)] {
+            assert_eq!(scale_for(dpi), want, "{dpi}");
+        }
+    }
+
+    #[test]
+    fn crop_rect_math() {
+        // secondary monitor left of the primary (negative origin)
+        assert_eq!(crop_rect((-1920, -100, 0, 980), [0; 4]), RectPx { x: -1920, y: -100, w: 1920, h: 1080 });
+        assert_eq!(crop_rect((-1920, 0, 0, 1080), [10, 20, 30, 40]), RectPx { x: -1910, y: 20, w: 1880, h: 1020 });
+        assert_eq!(crop_rect((0, 0, 100, 100), [60, 60, 60, 60]), RectPx { x: 60, y: 60, w: 0, h: 0 }, "over-crop clamps to 0");
+    }
+
+    #[test]
+    fn live_guard_drops_on_panic() {
+        static N: AtomicUsize = AtomicUsize::new(1);
+        let r = std::panic::catch_unwind(|| {
+            let _g = Live(&N);
+            panic!("worker");
+        });
+        assert!(r.is_err());
+        assert_eq!(N.load(SeqCst), 0);
     }
 
     #[test]
