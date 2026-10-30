@@ -968,3 +968,17 @@ fn delete_flow_per_kind_uses_recycle_bin_and_same_file_name() {
     let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui/videos.rs")).unwrap();
     assert!(src.contains("videos::delete_to_trash"), "every kind deletes through the Recycle Bin");
 }
+
+#[test]
+fn media_tabs_render_light_dark_two_sizes() {
+    for (light, w, h) in [(true, 640, 480), (false, 640, 480), (true, 1280, 720), (false, 1280, 720)] {
+        for (tab, names, tag) in [(2, &["holiday.png", "shot_1.png"][..], "images"), (3, &["audio_1.m4a"][..], "audios")] {
+            let f = Fixture::sized(light, w, h);
+            f.ui.set_home_tab(tab);
+            f.ui.set_videos(rows(names));
+            f.ui.set_selected_video(0);
+            if tab == 3 { f.ui.set_selected_details(ModelRc::new(VecModel::from(vec!["Transcript".into()]))); }
+            f.shot().save_png(&format!("media-{tag}-{}-{w}", if light { "light" } else { "dark" }));
+        }
+    }
+}

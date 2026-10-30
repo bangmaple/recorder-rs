@@ -198,9 +198,11 @@ export component MediaPage inherits Rectangle {
             }
             Rectangle {
                 visible: root.kind == 1;
-                width: root.kind == 1 ? copy.preferred-width : 0px;
-                height: copy.preferred-height;
+                width: root.kind == 1 ? copy.width : 0px;
+                height: copy.height;
                 copy := Button {
+                    x: 0px;
+                    y: 0px;
                     variant: ButtonVariant.outline;
                     text: @tr("Copy");
                     enabled: root.has-selection && !root.busy;
@@ -209,9 +211,11 @@ export component MediaPage inherits Rectangle {
             }
             Rectangle {
                 visible: root.kind == 0;
-                width: root.kind == 0 ? edit.preferred-width : 0px;
-                height: edit.preferred-height;
+                width: root.kind == 0 ? edit.width : 0px;
+                height: edit.height;
                 edit := Button {
+                    x: 0px;
+                    y: 0px;
                     variant: ButtonVariant.outline;
                     icon: Icons.scissors;
                     text: "Edit";
