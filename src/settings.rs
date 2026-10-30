@@ -96,6 +96,7 @@ pub struct Settings {
     /// What REC records (`Origin::User`); agents and meetings always record Fullscreen.
     #[serde(deserialize_with = "lenient_default")]
     pub record_mode: RecordMode,
+    #[serde(deserialize_with = "lenient_default")]
     pub area: Option<AreaSel>,
     /// Exe file name only (preselects the picker); window titles are never stored.
     pub window_exe: Option<String>,
@@ -200,7 +201,32 @@ const MAX_DEVICE_LEN: usize = 512;
 const MAX_OVERLAY_CHARS: usize = 120;
 
 fn bad_device(v: &str) -> bool {
-    v.is_empty() || v.len() > MAX_DEVICE_LEN || v.chars().any(|c| c == '"' || c.is_control())
+    v.is_empty() || v.len() > MAX_DEVICE_LEN || v.chars().any(|c| c == '"' || c == ':' || c.is_control())
+}
+
+/// Not a plain exe file name: empty, too long, a path, an ADS (`a.exe:s`), trailing dot/space, or a reserved device name.
+fn bad_exe(e: &str) -> bool {
+    let stem = e.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|p| stem.strip_prefix(p).is_some_and(|d| d.len() == 1 && matches!(d.as_bytes()[0], b'1'..=b'9')));
+    e.is_empty()
+        || e.chars().count() > MAX_EXE_LEN
+        || e.contains(['\\', '/', ':'])
+        || e.ends_with(['.', ' '])
+        || e.chars().any(char::is_control)
+        || reserved
+}
+
+/// Modes whose UI exists. Until a mode's task ships, a hand-edited file naming another mode loads as Fullscreen,
+/// so REC never starts a wrong recording or shows an empty status. Each mode task adds its mode here.
+pub const REACHABLE_MODES: [RecordMode; 1] = [RecordMode::Fullscreen];
+
+fn bad_area(a: &AreaSel) -> bool {
+    // x/y stay signed: a monitor left of or above the primary one has negative desktop coordinates
+    const LIM: i32 = 100_000;
+    a.monitor.is_empty() || a.monitor.len() > 64 || a.monitor.chars().any(char::is_control)
+        || a.w < 160 || a.h < 120 || a.w > LIM || a.h > LIM || a.w % 2 != 0 || a.h % 2 != 0
+        || !(-LIM..=LIM).contains(&a.x) || !(-LIM..=LIM).contains(&a.y)
 }
 
 /// What a game recording captures. `window`: use gfxcapture by `hwnd` (else the monitor `monitor_idx` via ddagrab).
@@ -237,10 +263,13 @@ fn lenient_version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::
 impl Settings {
     /// The capture keys come from a file anyone can edit: drop what cannot be used as is.
     pub fn sanitize_loaded(&mut self) {
-        if self.area.as_ref().is_some_and(|a| a.w < 160 || a.h < 120 || a.w % 2 != 0 || a.h % 2 != 0) {
+        if !REACHABLE_MODES.contains(&self.record_mode) {
+            self.record_mode = RecordMode::Fullscreen;
+        }
+        if self.area.as_ref().is_some_and(bad_area) {
             self.area = None;
         }
-        if self.window_exe.as_ref().is_some_and(|e| e.is_empty() || e.chars().count() > MAX_EXE_LEN || e.contains(['\\', '/', ':'])) {
+        if self.window_exe.as_ref().is_some_and(|e| bad_exe(e)) {
             self.window_exe = None;
         }
         for d in [&mut self.device_video, &mut self.device_audio, &mut self.webcam_device] {
@@ -614,6 +643,48 @@ mod tests {
     }
 
     #[test]
+    fn window_exe_hardening() {
+        let long = format!("{}.exe", "a".repeat(61));
+        for bad in ["", "a.exe:s", "a.exe.", "a.exe ", "con", "CON.exe", "nul.txt", "Aux.EXE", "com1.exe", "LPT9", "a/b.exe", long.as_str(), "a\u{7}.exe"] {
+            let mut s = Settings { window_exe: Some(bad.into()), ..Settings::default() };
+            s.sanitize_loaded();
+            assert_eq!(s.window_exe, None, "{bad:?}");
+        }
+        let max = format!("{}.exe", "a".repeat(60));
+        for ok in ["game.exe", "com0.exe", "com10.exe", "console.exe", max.as_str()] {
+            let mut s = Settings { window_exe: Some(ok.into()), ..Settings::default() };
+            s.sanitize_loaded();
+            assert!(s.window_exe.is_some(), "{ok:?}");
+        }
+    }
+
+    #[test]
+    fn area_validation_and_device_colon() {
+        let a = |m: &str, x, y, w, h| Some(AreaSel { monitor: m.into(), x, y, w, h });
+        for bad in [a("", 0, 0, 320, 240), a("D", 0, 0, -320, 240), a("D", 0, 0, 320, -2), a("D", 0, 0, 200_000, 240), a("D", 200_000, 0, 320, 240)] {
+            let mut s = Settings { area: bad.clone(), ..Settings::default() };
+            s.sanitize_loaded();
+            assert_eq!(s.area, None, "{bad:?}");
+        }
+        let mut s = Settings { area: a("D", -1920, -50, 320, 240), device_video: Some("cam:1".into()), ..Settings::default() };
+        s.sanitize_loaded();
+        assert!(s.area.is_some(), "negative x/y are valid");
+        assert_eq!(s.device_video, None);
+        // an out-of-range int must not make the whole file unreadable
+        let s = load_json("area-huge", r#"{"fps":30,"area":{"monitor":"D","x":0,"y":0,"w":99999999999,"h":240}}"#);
+        assert_eq!((s.fps, s.area), (30, None));
+    }
+
+    #[test]
+    fn unreachable_record_modes_load_as_fullscreen() {
+        for m in ["area", "window", "device", "game", "audio", "bogus"] {
+            let s = load_json("mode", &format!(r#"{{"record_mode":"{m}"}}"#));
+            assert_eq!(s.record_mode, RecordMode::Fullscreen, "{m}");
+        }
+        assert_eq!(load_json("mode-ok", r#"{"record_mode":"fullscreen"}"#).record_mode, RecordMode::Fullscreen);
+    }
+
+    #[test]
     fn language_round_trip() {
         for (l, j) in [(LanguagePref::System, "system"), (LanguagePref::En, "en"), (LanguagePref::Vi, "vi"), (LanguagePref::Fr, "fr"), (LanguagePref::ZhCn, "zh-CN"), (LanguagePref::Ja, "ja")] {
             let s = Settings { language: l, ..Settings::default() };
@@ -662,7 +733,7 @@ mod tests {
             language: LanguagePref::Fr,
             loopback_pid: None,
             game: None,
-            record_mode: RecordMode::Area,
+            record_mode: RecordMode::Fullscreen, // other modes load as Fullscreen until their task ships
             area: Some(AreaSel { monitor: r"\\.\DISPLAY2".into(), x: 10, y: 20, w: 1280, h: 720 }),
             window_exe: Some("notepad.exe".into()),
             device_video: Some("@device_pnp_x".into()),
