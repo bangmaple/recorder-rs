@@ -219,7 +219,7 @@ fn bad_exe(e: &str) -> bool {
 
 /// Modes whose UI exists. Until a mode's task ships, a hand-edited file naming another mode loads as Fullscreen,
 /// so REC never starts a wrong recording or shows an empty status. Each mode task adds its mode here.
-pub const REACHABLE_MODES: [RecordMode; 1] = [RecordMode::Fullscreen];
+pub const REACHABLE_MODES: [RecordMode; 2] = [RecordMode::Fullscreen, RecordMode::Area];
 
 fn bad_area(a: &AreaSel) -> bool {
     // x/y stay signed: a monitor left of or above the primary one has negative desktop coordinates
@@ -733,7 +733,7 @@ mod tests {
             language: LanguagePref::Fr,
             loopback_pid: None,
             game: None,
-            record_mode: RecordMode::Fullscreen, // other modes load as Fullscreen until their task ships
+            record_mode: RecordMode::Area, // a non-default reachable mode round-trips
             area: Some(AreaSel { monitor: r"\\.\DISPLAY2".into(), x: 10, y: 20, w: 1280, h: 720 }),
             window_exe: Some("notepad.exe".into()),
             device_video: Some("@device_pnp_x".into()),

@@ -356,7 +356,8 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
     let mut s = read_settings(ui);
     source::apply_origin_rules(&mut s, origin);
     if origin == Origin::User {
-        match source::resolve(s.record_mode, &s, &source::RealSys) {
+        let need = source::resolve(s.record_mode, &s, &source::RealSys);
+        match need.clone() {
             Need::Ready(src) => s.source = src,
             Need::Refuse(t) => {
                 c.busy.store(false, SeqCst);
@@ -369,6 +370,10 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
             Need::OpenSelector | Need::OpenPicker | Need::OpenDevice | Need::OpenGames => {
                 c.busy.store(false, SeqCst);
                 c.answer(Err("Choose what to record first".into())); // tr
+                set_status(ui, recorder::i18n::tr("Choose what to record first").into_owned());
+                if need == Need::OpenSelector {
+                    super::area_select::pick(ui, Some(c.clone()));
+                }
                 return Ok(());
             }
         }

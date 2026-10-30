@@ -148,7 +148,7 @@ fn open_real(app: MeetingApp, on_stop: Stop) -> Result<(Box<dyn Surface>, bool),
 
 /// Hide, restyle (no taskbar button, never activated, topmost, left out of the recording), show without activating.
 /// Excluding from capture needs Windows 10 2004+; returns false when it fails (the strip is then visible in the video).
-fn harden(hwnd: HWND) -> bool {
+pub(crate) fn harden(hwnd: HWND) -> bool {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -203,6 +203,10 @@ pub mod fake {
     /// The fake OS refuses to leave the strip out of the recording.
     pub fn refuse_exclusion(on: bool) {
         UNEXCLUDED.with(|f| f.set(on));
+    }
+
+    pub fn refused() -> bool {
+        UNEXCLUDED.with(Cell::get)
     }
 
     /// Fresh fake for this thread; no strip is shown.

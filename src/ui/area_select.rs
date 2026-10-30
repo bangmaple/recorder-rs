@@ -1,1 +1,381 @@
-//! Area selector window (T6).
+//! Area selector (T6): one dimmed, capture-excluded window per monitor; the drag picks a rectangle on one of them.
+//! While an Area recording runs, a thin outline sits just outside the recorded area (also excluded from capture,
+//! never shown when the OS refuses the exclusion). No hooks: the selector windows get the mouse and keys themselves.
+
+use super::indicator;
+use crate::{App, AreaSelectWindow};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use recorder::capture::area::{self, Key, Monitor, SelOutcome, SelState};
+use recorder::capture::RectPx;
+use recorder::settings::AreaSel;
+use slint::ComponentHandle;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    Record,
+    #[allow(dead_code)] // region screenshot (T11)
+    Shot,
+}
+
+/// (monitor device name, `HMONITOR`, area relative to that monitor in physical px), or `None` when cancelled.
+pub type Done = Box<dyn FnOnce(Option<(String, u64, RectPx)>) + Send>;
+
+thread_local! {
+    static OPEN: Cell<fn(Purpose, Done)> = const { Cell::new(open_real) };
+    static OUTLINE: RefCell<Option<Box<dyn std::any::Any>>> = const { RefCell::new(None) };
+    static MONITORS: Cell<fn() -> Vec<Monitor>> = const { Cell::new(area::monitors) };
+}
+
+/// Opens the selector on every monitor (UI thread, returns at once); `done` runs once on the UI thread.
+pub fn open(purpose: Purpose, done: Done) {
+    OPEN.with(Cell::get)(purpose, done)
+}
+
+#[cfg(test)]
+pub fn use_opener(f: fn(Purpose, Done)) {
+    OPEN.with(|c| c.set(f));
+}
+
+/// The attached monitors (tests swap the source).
+pub fn monitors() -> Vec<Monitor> {
+    MONITORS.with(Cell::get)()
+}
+
+#[cfg(test)]
+pub fn use_monitors(f: fn() -> Vec<Monitor>) {
+    MONITORS.with(|c| c.set(f));
+}
+
+/// Area tile and the "Change area" link: choose, save. `record`: then start the recording (REC with no saved area).
+pub fn pick(ui: &App, record: Option<super::record::Ctx>) {
+    let weak = ui.as_weak();
+    open(
+        Purpose::Record,
+        Box::new(move |sel| {
+            let Some((monitor, _, r)) = sel else { return };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                super::settings::stash_mut(|s| s.area = Some(AreaSel { monitor, x: r.x, y: r.y, w: r.w, h: r.h }));
+                super::settings::refresh_summary_now(&ui);
+                if let Some(c) = record {
+                    let _ = super::record::start_from(&ui, &c, recorder::control::policy::Origin::User, None, None, None);
+                } else if let Err(e) = c_persist(&ui) {
+                    super::set_status(&ui, e);
+                }
+            });
+        }),
+    );
+}
+
+fn c_persist(ui: &App) -> Result<bool, String> {
+    if cfg!(test) {
+        return Ok(false); // tests never write settings.json
+    }
+    super::settings::persist_settings(ui)
+}
+
+/// The saved area in desktop px, when its monitor is still there and it fits.
+pub fn saved_rect(a: &AreaSel) -> Option<(u64, RectPx, RectPx)> {
+    let mons = monitors();
+    let list: Vec<(String, RectPx)> = mons.iter().map(|m| (m.name.clone(), m.rect)).collect();
+    let (i, r) = area::validate_saved(a, &list)?;
+    Some((mons[i].handle, mons[i].rect, r))
+}
+
+/// Shows the outline around desktop rect `r`; false (nothing shown) when it cannot be left out of the recording.
+pub fn show_outline(r: RectPx) -> bool {
+    hide_outline();
+    let Some((w, excluded)) = outline_real(r) else { return false };
+    if !excluded {
+        return false; // `w` dropped: an outline inside the video would be worse than none
+    }
+    OUTLINE.with(|o| *o.borrow_mut() = Some(w));
+    true
+}
+
+pub fn hide_outline() {
+    let w = OUTLINE.with(|o| o.borrow_mut().take());
+    drop(w);
+}
+
+#[cfg(test)]
+pub fn outline_shown() -> bool {
+    OUTLINE.with(|o| o.borrow().is_some())
+}
+
+fn hwnd_of(w: &slint::Window) -> Option<HWND> {
+    match w.window_handle().window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => Some(HWND(h.hwnd.get() as _)),
+        _ => None,
+    }
+}
+
+fn place(w: &slint::Window, r: RectPx) {
+    w.set_position(slint::PhysicalPosition::new(r.x, r.y));
+    w.set_size(slint::PhysicalSize::new(r.w.max(1) as u32, r.h.max(1) as u32));
+}
+
+#[cfg(not(test))]
+struct Outline(crate::AreaOutlineWindow);
+#[cfg(not(test))]
+impl Drop for Outline {
+    fn drop(&mut self) {
+        let _ = self.0.hide();
+    }
+}
+
+fn outline_real(r: RectPx) -> Option<(Box<dyn std::any::Any>, bool)> {
+    #[cfg(test)]
+    return Some((Box::new(r), !indicator::fake::refused()));
+    #[cfg(not(test))]
+    outline_win(r)
+}
+
+#[cfg(not(test))]
+fn outline_win(r: RectPx) -> Option<(Box<dyn std::any::Any>, bool)> {
+    let w = crate::AreaOutlineWindow::new().ok()?;
+    // 2 px band just outside the area: the recorded pixels stay untouched
+    place(w.window(), RectPx { x: r.x - 2, y: r.y - 2, w: r.w + 4, h: r.h + 4 });
+    w.show().ok()?;
+    let excluded = indicator::harden(hwnd_of(w.window())?);
+    Some((Box::new(Outline(w)), excluded))
+}
+
+struct Sel {
+    wins: Vec<(Monitor, AreaSelectWindow, SelState)>,
+    active: Option<usize>,
+    done: Option<Done>,
+}
+
+/// Hides every selector window and answers once; the windows are dropped after the current callback returns.
+fn finish(st: &Rc<RefCell<Sel>>, out: Option<(String, u64, RectPx)>) {
+    let (wins, done) = {
+        let mut s = st.borrow_mut();
+        (std::mem::take(&mut s.wins), s.done.take())
+    };
+    for (_, w, _) in &wins {
+        let _ = w.hide();
+    }
+    slint::Timer::single_shot(std::time::Duration::ZERO, move || drop(wins));
+    if let Some(d) = done {
+        d(out);
+    }
+}
+
+fn open_real(_purpose: Purpose, done: Done) {
+    let st = Rc::new(RefCell::new(Sel { wins: Vec::new(), active: None, done: Some(done) }));
+    for m in monitors() {
+        let Ok(w) = AreaSelectWindow::new() else { continue };
+        w.global::<crate::Lang>().set_font(recorder::i18n::font_for(recorder::i18n::lang()).into());
+        place(w.window(), m.rect);
+        let i = st.borrow().wins.len();
+        let s2 = st.clone();
+        w.on_dragged(move |ax, ay, bx, by| drag(&s2, i, (ax, ay), (bx, by)));
+        let s2 = st.clone();
+        w.on_key(move |k, shift| key(&s2, i, k, shift));
+        let s2 = st.clone();
+        w.window().on_close_requested(move || {
+            finish(&s2, None);
+            slint::CloseRequestResponse::HideWindow
+        });
+        st.borrow_mut().wins.push((m.clone(), w, SelState { mon: m.rect, rect: None }));
+    }
+    let shown = st.borrow().wins.iter().filter(|(_, w, _)| w.show().is_ok() && hwnd_of(w.window()).is_some_and(exclude)).count();
+    if shown == 0 {
+        finish(&st, None); // no monitor, no window or no exclusion: never record a dimmed screen
+    }
+}
+
+fn exclude(h: HWND) -> bool {
+    unsafe { SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE).is_ok() }
+}
+
+fn drag(st: &Rc<RefCell<Sel>>, i: usize, a: (f32, f32), b: (f32, f32)) {
+    let mut s = st.borrow_mut();
+    s.active = Some(i);
+    for (j, (m, w, sel)) in s.wins.iter_mut().enumerate() {
+        if j != i {
+            sel.rect = None;
+            w.set_has_sel(false);
+            continue;
+        }
+        let scale = w.window().scale_factor();
+        sel.rect = area::normalize(area::to_physical(m.rect, scale, a.0, a.1), area::to_physical(m.rect, scale, b.0, b.1), m.rect);
+        show_sel(w, m.rect, sel.rect);
+    }
+}
+
+fn show_sel(w: &AreaSelectWindow, mon: RectPx, r: Option<RectPx>) {
+    w.set_has_sel(r.is_some());
+    if let Some(r) = r {
+        let s = w.window().scale_factor();
+        let l = |v: i32| v as f32 / s;
+        w.set_sel_x(l(r.x - mon.x));
+        w.set_sel_y(l(r.y - mon.y));
+        w.set_sel_w(l(r.w));
+        w.set_sel_h(l(r.h));
+        w.set_size_label(format!("{} × {}", r.w, r.h).into());
+    }
+}
+
+fn key(st: &Rc<RefCell<Sel>>, i: usize, k: i32, shift: bool) {
+    let k = match k {
+        0 => Key::Esc,
+        1 => Key::Enter,
+        2 => Key::Left,
+        3 => Key::Right,
+        4 => Key::Up,
+        _ => Key::Down,
+    };
+    let idx = st.borrow().active.unwrap_or(i);
+    let out = {
+        let mut s = st.borrow_mut();
+        let Some((m, w, sel)) = s.wins.get_mut(idx) else { return };
+        let o = sel.key(k, shift);
+        show_sel(w, m.rect, sel.rect);
+        o.map_confirm(|r| (m.name.clone(), m.handle, RectPx { x: r.x - m.rect.x, y: r.y - m.rect.y, w: r.w, h: r.h }))
+    };
+    match out {
+        Some(Some(v)) => finish(st, Some(v)),
+        Some(None) => finish(st, None),
+        None => {}
+    }
+}
+
+trait MapConfirm {
+    /// None: keep going; Some(None): cancel; Some(Some(v)): confirmed.
+    fn map_confirm<T>(self, f: impl FnOnce(RectPx) -> T) -> Option<Option<T>>;
+}
+impl MapConfirm for SelOutcome {
+    fn map_confirm<T>(self, f: impl FnOnce(RectPx) -> T) -> Option<Option<T>> {
+        match self {
+            SelOutcome::Continue => None,
+            SelOutcome::Cancel => Some(None),
+            SelOutcome::Confirm(r) => Some(Some(f(r))),
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod fake {
+    use super::*;
+
+    thread_local! {
+        /// What the fake selector answers, and the purposes it was opened with.
+        static ANSWER: RefCell<Option<(String, u64, RectPx)>> = const { RefCell::new(None) };
+        pub static OPENED: RefCell<Vec<Purpose>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn open(p: Purpose, done: Done) {
+        OPENED.with(|o| o.borrow_mut().push(p));
+        done(ANSWER.with(|a| a.borrow().clone()));
+    }
+
+    fn mons() -> Vec<Monitor> {
+        vec![Monitor { name: r"\\.\DISPLAY1".into(), rect: RectPx { x: 0, y: 0, w: 1920, h: 1080 }, handle: 65537 }]
+    }
+
+    pub fn install(answer: Option<(String, u64, RectPx)>) {
+        use_opener(open);
+        use_monitors(mons);
+        OPENED.with(|o| o.borrow_mut().clear());
+        ANSWER.with(|a| *a.borrow_mut() = answer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::record::{fake as rfake, Ctx, StartFn};
+    use super::super::test_support;
+    use super::*;
+    use recorder::engine::{CaptureSource, Recorder};
+    use recorder::settings::{RecordMode, Settings};
+    use std::sync::{Arc, Mutex};
+
+    struct Nop;
+    impl Recorder for Nop {
+        fn stop(self: Box<Self>) -> Result<(), String> {
+            Ok(())
+        }
+        fn alive(&self) -> bool {
+            true
+        }
+        fn info(&self) -> String {
+            "fake".into()
+        }
+    }
+
+    fn rig() -> (App, Ctx, Arc<Mutex<Vec<Settings>>>) {
+        let (ui, _, _) = rfake::app();
+        let log: Arc<Mutex<Vec<Settings>>> = Default::default();
+        let l2 = log.clone();
+        let start: StartFn = Arc::new(move |s, _| {
+            l2.lock().unwrap().push(s.clone());
+            Ok(Box::new(Nop) as Box<dyn Recorder>)
+        });
+        super::super::settings::stash_mut(|s| s.area = None);
+        ui.set_record_mode(0);
+        (ui, Ctx::with_engine(start, |_| Ok(false)), log)
+    }
+
+    #[test]
+    fn rec_in_area_mode_without_saved_area_opens_selector_then_records() {
+        let _g = test_support::pump_lock();
+        let (ui, c, log) = rig();
+        fake::install(Some((r"\\.\DISPLAY1".into(), 65537, RectPx { x: 100, y: 50, w: 400, h: 300 })));
+        assert_eq!(super::super::record::start_from(&ui, &c, recorder::control::policy::Origin::User, None, None, None), Ok(()));
+        rfake::pump_until(|| ui.get_recording());
+        assert_eq!(fake::OPENED.with(|o| o.borrow().clone()), vec![Purpose::Record]);
+        let s = log.lock().unwrap()[0].clone();
+        assert_eq!(s.record_mode, RecordMode::Area);
+        assert_eq!(s.source, CaptureSource::Area { hmonitor: 65537, crop: [100, 50, 1420, 730] });
+        assert!(outline_shown(), "outline shown while recording an area");
+        assert_eq!(super::super::record::stop_from(&ui, &c), Ok(()));
+        rfake::pump_until(|| !ui.get_recording() && !ui.get_busy());
+        assert!(!outline_shown(), "outline hidden after stop");
+    }
+
+    #[test]
+    fn selector_cancel_records_nothing() {
+        let _g = test_support::pump_lock();
+        let (ui, c, log) = rig();
+        fake::install(None);
+        assert_eq!(super::super::record::start_from(&ui, &c, recorder::control::policy::Origin::User, None, None, None), Ok(()));
+        for _ in 0..20 {
+            test_support::pump();
+        }
+        assert!(!ui.get_recording() && !ui.get_busy());
+        assert!(log.lock().unwrap().is_empty());
+        assert_eq!(super::super::settings::stash().area, None);
+    }
+
+    #[test]
+    fn outline_hidden_when_exclusion_unavailable() {
+        indicator::fake::install();
+        indicator::fake::refuse_exclusion(true);
+        assert!(!show_outline(RectPx { x: 0, y: 0, w: 640, h: 360 }));
+        assert!(!outline_shown());
+        indicator::fake::refuse_exclusion(false);
+        assert!(show_outline(RectPx { x: 0, y: 0, w: 640, h: 360 }));
+        assert!(outline_shown());
+        hide_outline();
+        assert!(!outline_shown());
+    }
+
+    #[test]
+    #[ignore = "creates the real winit backend; run alone with --exact"]
+    fn dpi_awareness_after_real_app_new() {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetThreadDpiAwarenessContext() -> isize;
+            fn GetAwarenessFromDpiAwarenessContext(c: isize) -> i32;
+        }
+        let _ui = App::new().expect("app");
+        let a = unsafe { GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()) };
+        eprintln!("DPI awareness after App::new: {a} (2 = per-monitor)");
+        assert_eq!(a, 2, "DPI_AWARENESS_PER_MONITOR_AWARE");
+    }
+}
