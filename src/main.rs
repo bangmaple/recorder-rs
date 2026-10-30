@@ -37,6 +37,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     ui.window().on_close_requested(|| ui::on_main_close(|| drop(slint::quit_event_loop())));
     ui.run()?;
+    ui::hide_outline_at_exit();
     ui::settings::save_at_exit(&ui);
     // an export, an agent job or a model download that is still running is told to stop at once (the engine deletes its .part.mp4),
     // agent requests are refused and the pipe closed, the recorder shuts down meanwhile, then they are waited for

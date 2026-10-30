@@ -12,7 +12,10 @@ use slint::ComponentHandle;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowLongPtrW, SetWindowDisplayAffinity, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE,
+    SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
@@ -57,8 +60,9 @@ pub fn pick(ui: &App, record: Option<super::record::Ctx>) {
         Purpose::Record,
         Box::new(move |sel| {
             let Some((monitor, _, r)) = sel else { return };
+            let size = monitors().iter().find(|m| m.name == monitor).map_or((0, 0), |m| (m.rect.w, m.rect.h));
             let _ = weak.upgrade_in_event_loop(move |ui| {
-                super::settings::stash_mut(|s| s.area = Some(AreaSel { monitor, x: r.x, y: r.y, w: r.w, h: r.h }));
+                super::settings::stash_mut(|s| s.area = Some(AreaSel { monitor, x: r.x, y: r.y, w: r.w, h: r.h, mon_w: size.0, mon_h: size.1 }));
                 super::settings::refresh_summary_now(&ui);
                 if let Some(c) = record {
                     let _ = super::record::start_from(&ui, &c, recorder::control::policy::Origin::User, None, None, None);
@@ -97,13 +101,20 @@ pub fn show_outline(r: RectPx) -> bool {
 }
 
 pub fn hide_outline() {
-    let w = OUTLINE.with(|o| o.borrow_mut().take());
+    // try_with: also safe from the exit path, after thread-local destruction has begun
+    let w = OUTLINE.try_with(|o| o.borrow_mut().take()).ok().flatten();
     drop(w);
 }
 
 #[cfg(test)]
 pub fn outline_shown() -> bool {
     OUTLINE.with(|o| o.borrow().is_some())
+}
+
+/// The outline's extended style: never activated, topmost, no taskbar button, and click-through (TRANSPARENT needs
+/// LAYERED) so the mouse reaches the recorded area underneath. Real click-through is manual check M-1.
+pub(crate) fn outline_ex_style(ex: isize) -> isize {
+    ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0 | WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize
 }
 
 fn hwnd_of(w: &slint::Window) -> Option<HWND> {
@@ -140,7 +151,12 @@ fn outline_win(r: RectPx) -> Option<(Box<dyn std::any::Any>, bool)> {
     // 2 px band just outside the area: the recorded pixels stay untouched
     place(w.window(), RectPx { x: r.x - 2, y: r.y - 2, w: r.w + 4, h: r.h + 4 });
     w.show().ok()?;
-    let excluded = indicator::harden(hwnd_of(w.window())?);
+    let h = hwnd_of(w.window())?;
+    let excluded = indicator::harden_with(h, outline_ex_style);
+    // fully opaque layered alpha: Slint keeps painting, the window stays click-through
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetLayeredWindowAttributes(h, Default::default(), 255, windows::Win32::UI::WindowsAndMessaging::LWA_ALPHA);
+    }
     Some((Box::new(Outline(w)), excluded))
 }
 
@@ -183,9 +199,43 @@ fn open_real(_purpose: Purpose, done: Done) {
         });
         st.borrow_mut().wins.push((m.clone(), w, SelState { mon: m.rect, rect: None }));
     }
-    let shown = st.borrow().wins.iter().filter(|(_, w, _)| w.show().is_ok() && hwnd_of(w.window()).is_some_and(exclude)).count();
-    if shown == 0 {
-        finish(&st, None); // no monitor, no window or no exclusion: never record a dimmed screen
+    let ok = {
+        let s = st.borrow();
+        let n = s.wins.len();
+        n > 0 && bring_up_all(n, &mut |i, op| real_op(&s.wins[i].1, op))
+    };
+    if !ok {
+        finish(&st, None); // no monitor, a window missing or not excludable: never record a dimmed screen
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Op {
+    /// Create the native window and keep it hidden (no taskbar button).
+    Create,
+    Exclude,
+    Show,
+}
+
+/// Every window is created hidden, excluded from capture, then shown; false as soon as one step fails (the caller
+/// cancels and hides them all, so a dimmed window that could end up in the video never stays).
+fn bring_up_all(n: usize, op: &mut dyn FnMut(usize, Op) -> bool) -> bool {
+    (0..n).all(|i| op(i, Op::Create) && op(i, Op::Exclude)) && (0..n).all(|i| op(i, Op::Show))
+}
+
+fn real_op(w: &AreaSelectWindow, op: Op) -> bool {
+    match op {
+        Op::Create => {
+            // Slint creates the native window on the first show: hide it again before anything is painted
+            let Some(h) = w.show().ok().and_then(|_| hwnd_of(w.window())) else { return false };
+            unsafe {
+                let _ = ShowWindow(h, SW_HIDE);
+                SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) | WS_EX_TOOLWINDOW.0 as isize);
+            }
+            true
+        }
+        Op::Exclude => hwnd_of(w.window()).is_some_and(exclude),
+        Op::Show => w.show().is_ok(),
     }
 }
 
@@ -336,6 +386,60 @@ mod tests {
         assert_eq!(super::super::record::stop_from(&ui, &c), Ok(()));
         rfake::pump_until(|| !ui.get_recording() && !ui.get_busy());
         assert!(!outline_shown(), "outline hidden after stop");
+    }
+
+    #[test]
+    fn selector_windows_are_excluded_before_they_are_shown() {
+        let mut log = Vec::new();
+        assert!(bring_up_all(2, &mut |i, op| {
+            log.push((i, op));
+            true
+        }));
+        let pos = |i, o| log.iter().position(|e| *e == (i, o)).unwrap();
+        for i in 0..2 {
+            assert!(pos(i, Op::Create) < pos(i, Op::Exclude) && pos(i, Op::Exclude) < pos(i, Op::Show), "{log:?}");
+        }
+        assert!(pos(1, Op::Exclude) < pos(0, Op::Show), "no window is shown before every one is excluded");
+    }
+
+    #[test]
+    fn selector_cancels_unless_every_window_is_up_and_excluded() {
+        let mut shown = 0;
+        assert!(!bring_up_all(2, &mut |i, op| {
+            shown += (op == Op::Show) as u32;
+            !(i == 1 && op == Op::Exclude)
+        }));
+        assert_eq!(shown, 0, "nothing shown when one window cannot be excluded");
+        assert!(!bring_up_all(1, &mut |_, op| op != Op::Show));
+    }
+
+    #[test]
+    fn outline_is_click_through_and_stays_a_tool_window() {
+        let ex = outline_ex_style(0);
+        for (f, n) in [(WS_EX_TRANSPARENT, "TRANSPARENT"), (WS_EX_LAYERED, "LAYERED"), (WS_EX_TOOLWINDOW, "TOOLWINDOW"), (WS_EX_NOACTIVATE, "NOACTIVATE"), (WS_EX_TOPMOST, "TOPMOST")] {
+            assert!(ex & f.0 as isize != 0, "{n} missing");
+        }
+    }
+
+    thread_local! {
+        static PERSISTED: RefCell<Option<Option<AreaSel>>> = const { RefCell::new(None) };
+    }
+    fn persist_probe(ui: &App) -> Result<bool, String> {
+        PERSISTED.with(|p| *p.borrow_mut() = Some(super::super::settings::read_settings(ui).area));
+        Ok(false)
+    }
+
+    #[test]
+    fn area_chosen_through_rec_is_persisted_with_the_monitor_size() {
+        let _g = test_support::pump_lock();
+        let (ui, _c, _log) = rig();
+        let c = Ctx::with_engine(Arc::new(|_, _| Ok(Box::new(Nop) as Box<dyn Recorder>)), persist_probe);
+        fake::install(Some((r"\\.\DISPLAY1".into(), 65537, RectPx { x: 100, y: 50, w: 400, h: 300 })));
+        PERSISTED.with(|p| *p.borrow_mut() = None);
+        assert_eq!(super::super::record::start_from(&ui, &c, recorder::control::policy::Origin::User, None, None, None), Ok(()));
+        rfake::pump_until(|| ui.get_recording());
+        let a = PERSISTED.with(|p| p.borrow().clone()).expect("persist ran").expect("area saved");
+        assert_eq!((a.x, a.w, a.mon_w, a.mon_h), (100, 400, 1920, 1080));
     }
 
     #[test]

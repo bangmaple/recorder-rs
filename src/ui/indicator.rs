@@ -149,10 +149,15 @@ fn open_real(app: MeetingApp, on_stop: Stop) -> Result<(Box<dyn Surface>, bool),
 /// Hide, restyle (no taskbar button, never activated, topmost, left out of the recording), show without activating.
 /// Excluding from capture needs Windows 10 2004+; returns false when it fails (the strip is then visible in the video).
 pub(crate) fn harden(hwnd: HWND) -> bool {
+    harden_with(hwnd, |ex| ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) as isize)
+}
+
+/// `harden` with the extended style computed by `style` (the outline adds click-through).
+pub(crate) fn harden_with(hwnd: HWND, style: fn(isize) -> isize) -> bool {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) as isize);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style(ex));
         let excluded = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
