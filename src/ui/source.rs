@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn area_uses_the_saved_area_or_opens_the_selector() {
-        let a = |m: &str| Settings { area: Some(AreaSel { monitor: m.into(), x: 0, y: 0, w: 640, h: 360 }), ..Settings::default() };
+        let a = |m: &str| Settings { area: Some(AreaSel { monitor: m.into(), x: 0, y: 0, w: 640, h: 360, mon_w: 0, mon_h: 0 }), ..Settings::default() };
         assert_eq!(resolve(RecordMode::Area, &a("D1"), &OneArea), Need::Ready(CaptureSource::Area { hmonitor: 9, crop: [1, 2, 3, 4] }));
         assert_eq!(resolve(RecordMode::Area, &a("D2"), &OneArea), Need::OpenSelector, "monitor gone");
         assert_eq!(resolve(RecordMode::Area, &Settings::default(), &OneArea), Need::OpenSelector, "nothing saved");

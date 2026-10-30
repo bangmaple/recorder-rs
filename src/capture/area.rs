@@ -30,7 +30,9 @@ pub fn crop_for(mon: RectPx, a: RectPx) -> [u32; 4] {
 pub fn validate_saved(a: &AreaSel, monitors: &[(String, RectPx)]) -> Option<(usize, RectPx)> {
     let (i, (_, m)) = monitors.iter().enumerate().find(|(_, (n, _))| *n == a.monitor)?;
     let fits = a.x >= 0 && a.y >= 0 && a.w >= MIN_W && a.h >= MIN_H && a.x + a.w <= m.w && a.y + a.h <= m.h;
-    fits.then_some((i, RectPx { x: m.x + a.x, y: m.y + a.y, w: a.w, h: a.h }))
+    // same device name, other display (re-plug, dock, reboot): treat as gone; 0 = unknown (older file)
+    let same = (a.mon_w == 0 || a.mon_w == m.w) && (a.mon_h == 0 || a.mon_h == m.h);
+    (fits && same).then_some((i, RectPx { x: m.x + a.x, y: m.y + a.y, w: a.w, h: a.h }))
 }
 
 /// A point on a selector window (logical px, window `scale`) in physical desktop px of its monitor `mon`.
@@ -76,8 +78,8 @@ impl SelState {
         };
         if let Some(r) = &mut self.rect {
             let m = self.mon;
-            r.x = (r.x + dx).clamp(m.x, m.x + m.w - r.w);
-            r.y = (r.y + dy).clamp(m.y, m.y + m.h - r.h);
+            r.x = (r.x + dx).min(m.x + m.w - r.w).max(m.x);
+            r.y = (r.y + dy).min(m.y + m.h - r.h).max(m.y);
         }
         SelOutcome::Continue
     }
@@ -160,11 +162,22 @@ mod tests {
     #[test]
     fn validate_saved_monitor_gone_or_does_not_fit() {
         let mons = vec![("D1".to_string(), M1), ("D2".to_string(), M2)];
-        let a = AreaSel { monitor: "D2".into(), x: 80, y: 20, w: 1280, h: 720 };
+        let a = AreaSel { monitor: "D2".into(), x: 80, y: 20, w: 1280, h: 720, mon_w: 0, mon_h: 0 };
         assert_eq!(validate_saved(&a, &mons), Some((1, RectPx { x: -2800, y: 20, w: 1280, h: 720 })));
         assert_eq!(validate_saved(&AreaSel { monitor: "D3".into(), ..a.clone() }, &mons), None, "monitor gone");
         assert_eq!(validate_saved(&AreaSel { monitor: "D1".into(), x: 1000, ..a.clone() }, &mons), None, "does not fit");
-        assert_eq!(validate_saved(&AreaSel { x: -1, ..a }, &mons), None);
+        assert_eq!(validate_saved(&AreaSel { x: -1, ..a.clone() }, &mons), None);
+        assert_eq!(validate_saved(&AreaSel { mon_w: 1920, mon_h: 1080, ..a.clone() }, &mons), None, "other display under the same name");
+        assert!(validate_saved(&AreaSel { mon_w: 0, mon_h: 0, ..a }, &mons).is_some(), "old file: size unknown");
+    }
+
+    #[test]
+    fn selection_wider_than_monitor_does_not_panic() {
+        let tiny = RectPx { x: 0, y: 0, w: 100, h: 100 };
+        let mut s = SelState { mon: tiny, rect: Some(RectPx { x: 0, y: 0, w: 400, h: 300 }) };
+        s.key(Key::Right, true);
+        s.key(Key::Down, false);
+        assert_eq!(normalize((-50, -50), (900, 900), tiny), None);
     }
 
     #[test]

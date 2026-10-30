@@ -445,7 +445,7 @@ mod tests {
         let x = SummaryExtra { area_display: Some(2), device_name: Some("Cam Link 4K".into()) };
         let m = |record_mode, audio| Settings { record_mode, audio, codec: Codec::H264, ..Settings::default() };
         let mut a = m(RecordMode::Area, AudioSource::System);
-        a.area = Some(AreaSel { monitor: "D2".into(), x: 0, y: 0, w: 1280, h: 720 });
+        a.area = Some(AreaSel { monitor: "D2".into(), x: 0, y: 0, w: 1280, h: 720, mon_w: 0, mon_h: 0 });
         assert_eq!(summary_text(&a, None, &x), "Area 1280 × 720 · Display 2");
         let w = Settings { window_exe: Some("notepad.exe".into()), ..m(RecordMode::Window, AudioSource::System) };
         assert_eq!(summary_text(&w, None, &x), "Window · notepad.exe");
@@ -462,7 +462,7 @@ mod tests {
         use recorder::settings::AreaSel;
         crate::ui::test_support::install_platform();
         let ui = App::new().unwrap();
-        let area = Some(AreaSel { monitor: r"\.\DISPLAY1".into(), x: 2, y: 4, w: 640, h: 360 });
+        let area = Some(AreaSel { monitor: r"\.\DISPLAY1".into(), x: 2, y: 4, w: 640, h: 360, mon_w: 0, mon_h: 0 });
         stash_mut(|s| {
             s.area = area.clone();
             s.overlay_text = "hi".into();
