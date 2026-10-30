@@ -366,7 +366,14 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
             // the selector, picker, device dialog and Games page arrive with their tasks. This User branch is reached by
             // `toggle` (REC button, hotkey, tray), which never registers a reply slot (only mcp.rs does, for Agent, which
             // records Fullscreen), so `answer` is a no-op today and keeps a future caller from hanging.
-            Need::OpenSelector | Need::OpenPicker | Need::OpenDevice | Need::OpenGames => {
+            Need::OpenDevice => {
+                c.busy.store(false, SeqCst);
+                set_status(ui, recorder::i18n::tr("Choose a capture device first").into_owned());
+                super::device::open(ui);
+                c.answer(Err("Choose what to record first".into())); // tr
+                return Ok(());
+            }
+            Need::OpenSelector | Need::OpenPicker | Need::OpenGames => {
                 c.busy.store(false, SeqCst);
                 c.answer(Err("Choose what to record first".into())); // tr
                 return Ok(());

@@ -33,17 +33,25 @@ impl SourceSys for RealSys {
     fn window(&self, _exe: Option<&str>) -> Option<u64> {
         None
     }
-    fn device_ok(&self, _alt: &str) -> bool {
-        false
+    fn device_ok(&self, alt: &str) -> bool {
+        recorder::engine::ffmpeg_args::dshow_input(alt, None).is_ok()
     }
 }
 
 /// The source for a user recording in `mode`. Only Fullscreen exists so far: the other tiles stay disabled until
 /// their task, so their arms are unreachable from the UI.
-pub fn resolve(mode: RecordMode, _s: &Settings, _sys: &dyn SourceSys) -> Need {
+pub fn resolve(mode: RecordMode, s: &Settings, sys: &dyn SourceSys) -> Need {
     match mode {
         RecordMode::Fullscreen => Need::Ready(CaptureSource::Fullscreen),
-        RecordMode::Area | RecordMode::Window | RecordMode::Device | RecordMode::Game | RecordMode::Audio => Need::Refuse("This record mode is not available yet".into()), // tr
+        RecordMode::Device => match &s.device_video {
+            Some(v) if sys.device_ok(v) => Need::Ready(CaptureSource::Device {
+                video: v.clone(),
+                audio: s.device_audio.clone().filter(|a| sys.device_ok(a)),
+                fmt: s.device_format.clone(),
+            }),
+            _ => Need::OpenDevice,
+        },
+        RecordMode::Area | RecordMode::Window | RecordMode::Game | RecordMode::Audio => Need::Refuse("This record mode is not available yet".into()), // tr
     }
 }
 
@@ -75,7 +83,7 @@ mod tests {
 
     #[test]
     fn unbuilt_modes_refuse_with_a_message() {
-        for m in [RecordMode::Area, RecordMode::Window, RecordMode::Device, RecordMode::Game, RecordMode::Audio] {
+        for m in [RecordMode::Area, RecordMode::Window, RecordMode::Game, RecordMode::Audio] {
             assert!(matches!(resolve(m, &Settings::default(), &RealSys), Need::Refuse(t) if !t.is_empty()), "{m:?}");
         }
     }
@@ -83,6 +91,15 @@ mod tests {
     #[test]
     fn fullscreen_is_ready() {
         assert_eq!(resolve(RecordMode::Fullscreen, &Settings::default(), &RealSys), Need::Ready(CaptureSource::Fullscreen));
+    }
+
+    #[test]
+    fn device_mode_needs_a_usable_device() {
+        assert_eq!(resolve(RecordMode::Device, &Settings::default(), &RealSys), Need::OpenDevice);
+        let mut s = Settings { device_video: Some("@v".into()), device_audio: Some("bad:a".into()), ..Settings::default() };
+        assert_eq!(resolve(RecordMode::Device, &s, &RealSys), Need::Ready(CaptureSource::Device { video: "@v".into(), audio: None, fmt: None }));
+        s.device_video = Some("a\"b".into());
+        assert_eq!(resolve(RecordMode::Device, &s, &RealSys), Need::OpenDevice);
     }
 
     fn busy() -> Settings {

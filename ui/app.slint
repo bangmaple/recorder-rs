@@ -30,8 +30,10 @@ import { ConsentDialog } from "components/consent-dialog.slint";
 import { AgentsPage } from "pages/agents.slint";
 import { GamesPage, GameRow, GameTile } from "pages/games.slint";
 import { SyncDialog } from "components/sync-dialog.slint";
+import { DeviceDialog, DeviceState } from "components/device-dialog.slint";
+import { SelectItem } from "components/select.slint";
 
-export { Pt, VideoRow, ClipRow, TimelineSeg, Adj, IndicatorWindow, GameRow, GameTile }
+export { Pt, VideoRow, ClipRow, TimelineSeg, Adj, IndicatorWindow, GameRow, GameTile, DeviceState, SelectItem }
 
 export component App inherits Window {
     title: "recorder-rs";
@@ -654,7 +656,7 @@ export component App inherits Window {
                         HorizontalLayout {
                             padding: 2px;
                             screen := SegItem { icon: Icons.monitor; text: @tr("Screen"); selected: root.record-mode <= 2; horizontal-stretch: 2; clicked => { root.record-mode = root.last-screen-mode; root.mode-picked(root.record-mode); } }
-                            hdmi := SegItem { icon: Icons.hdmi-port; selected: root.record-mode == 3; enabled: false; horizontal-stretch: 1; clicked => { root.record-mode = 3; root.mode-picked(3); } NotYet { } }
+                            hdmi := SegItem { icon: Icons.hdmi-port; selected: root.record-mode == 3; horizontal-stretch: 1; clicked => { root.record-mode = 3; root.mode-picked(3); } }
                             game := SegItem { icon: Icons.gamepad-2; selected: root.record-mode == 4; enabled: false; horizontal-stretch: 1; clicked => { root.record-mode = 4; root.mode-picked(4); } NotYet { } }
                         }
                     }
@@ -669,12 +671,12 @@ export component App inherits Window {
                     speaker := IconToggle {
                         icon: Icons.volume-2;
                         on: root.audio-index == 1 || root.audio-index == 3;
-                        enabled: !root.settings-locked;
+                        enabled: !root.settings-locked && root.record-mode != 3;
                         toggled => {
                             root.audio-index = root.audio-index + (mod(root.audio-index, 2) == 0 ? 1 : -1);
                             root.settings-changed();
                         }
-                        NotYet { active: root.settings-locked; text: root.lock-text; }
+                        NotYet { active: root.settings-locked || root.record-mode == 3; text: root.record-mode == 3 ? @tr("Device mode records the device's audio") : root.lock-text; }
                     }
                 }
                 VerticalLayout {
@@ -682,12 +684,12 @@ export component App inherits Window {
                     mic := IconToggle {
                         icon: Icons.mic;
                         on: root.audio-index == 2 || root.audio-index == 3;
-                        enabled: !root.settings-locked;
+                        enabled: !root.settings-locked && root.record-mode != 3;
                         toggled => {
                             root.audio-index = root.audio-index + (root.audio-index < 2 ? 2 : -2);
                             root.settings-changed();
                         }
-                        NotYet { active: root.settings-locked; text: root.lock-text; }
+                        NotYet { active: root.settings-locked || root.record-mode == 3; text: root.record-mode == 3 ? @tr("Device mode records the device's audio") : root.lock-text; }
                     }
                 }
                 VerticalLayout { alignment: center; IconToggle { icon: Icons.mouse-pointer-click; enabled: false; NotYet { } } }
@@ -1020,6 +1022,8 @@ export component App inherits Window {
         later => { root.game-sync-later(); }
         never => { root.game-sync-never(); }
     }
+
+    device-dialog := DeviceDialog { width: parent.width; height: parent.height; }
 
     // an agent's request can arrive at any time, so it covers every other dialog too
     consent := ConsentDialog {

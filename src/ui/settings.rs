@@ -267,7 +267,7 @@ fn settings_changed(ui: &App, display: Option<(u32, u32)>, path: &Path) {
 
 fn refresh_summary(ui: &App, size: Option<(u32, u32)>) {
     DISPLAY.with(|d| d.set(size));
-    ui.set_summary(summary_text(&read_settings(ui), size, &SummaryExtra::default()).into());
+    ui.set_summary(summary_text(&read_settings(ui), size, &SummaryExtra { device_name: super::device::shown_name(), ..SummaryExtra::default() }).into());
 }
 
 /// The summary with the display size `wire` was given (for `ui::i18n::relocalize`).
@@ -335,11 +335,14 @@ fn wire_at(ui: &App, display: Option<(u32, u32)>, path: PathBuf) {
     // a mode pick is a settings change (record_mode is saved); the mode tasks open their UI here
     let weak = ui.as_weak();
     let p = path.clone();
-    ui.on_mode_picked(move |_| {
+    ui.on_mode_picked(move |m| {
         if let Some(ui) = weak.upgrade() {
             settings_changed(&ui, display, &p);
+            super::device::on_mode(&ui, m);
         }
     });
+    let p = path.clone();
+    super::device::wire(ui, move |ui| settings_changed(ui, display, &p));
     let weak = ui.as_weak();
     ui.on_meeting_notice_ok(move || {
         if let Some(ui) = weak.upgrade() {
