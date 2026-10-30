@@ -30,6 +30,11 @@ impl MouseSource for WinMouse {
     }
 }
 
+/// Canvas margin around a point: the outer ring edge (radius + half its 3 px width + 1 px antialiasing) or the halo.
+fn reach(scale: f32) -> i32 {
+    (RIPPLE_PX.max(HALO_PX as f32 / 2.0) * scale + 3.0 * scale + 2.0) as i32
+}
+
 pub struct ClickLayer {
     mouse: Box<dyn MouseSource + Send>,
     edges: EdgeDetector,
@@ -65,7 +70,7 @@ impl Layer for ClickLayer {
             return None;
         }
         // one canvas around the cursor and every live ripple
-        let reach = (RIPPLE_PX.max(HALO_PX as f32 / 2.0) * self.scale + 4.0) as i32;
+        let reach = reach(self.scale);
         let pts = self.ripples.iter().map(|(_, c)| match *c {
             Click::Left(x, y) | Click::Right(x, y) => (x, y),
         });
@@ -103,6 +108,27 @@ mod tests {
         }
         fn swapped(&self) -> bool {
             false
+        }
+    }
+
+    #[test]
+    fn outermost_ring_pixel_is_inside_the_canvas() {
+        let s = 2.5;
+        let n = (2 * reach(s)) as u32;
+        let mut c = Canvas::new(n, n);
+        let m = n as f32 / 2.0;
+        draw_ring(&mut c, m, m, RIPPLE_PX * s, 3.0 * s, [1, 2, 3, 255]);
+        let a = |x: u32, y: u32| c.px[((y * n + x) * 4 + 3) as usize];
+        assert!((0..n).all(|i| a(i, 0) == 0 && a(i, n - 1) == 0 && a(0, i) == 0 && a(n - 1, i) == 0), "ring clipped at the edge");
+        assert!(a(n / 2, (m - RIPPLE_PX * s) as u32) > 0, "ring drawn");
+    }
+
+    #[test]
+    fn inside_filter_negative_origin_monitor() {
+        let b = RectPx { x: -1920, y: 0, w: 1920, h: 1080 };
+        let l = ClickLayer::new(Box::new(M(Arc::new(Mutex::new((false, (0, 0)))))), false, b, 1.0);
+        for (x, y, want) in [(-1920, 0, true), (-1, 1079, true), (0, 0, false), (-1921, 5, false), (-5, 1080, false), (-5, -1, false)] {
+            assert_eq!(l.inside(x, y), want, "{x},{y}");
         }
     }
 
