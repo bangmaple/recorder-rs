@@ -358,7 +358,12 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
     if origin == Origin::User {
         let need = source::resolve(s.record_mode, &s, &source::RealSys);
         match need.clone() {
-            Need::Ready(src) => s.source = src,
+            Need::Ready(src) => {
+                if let Some(n) = source::audio_note(&s, &source::RealSys) {
+                    set_status(ui, n.to_string());
+                }
+                s.source = src
+            }
             Need::Refuse(t) => {
                 c.busy.store(false, SeqCst);
                 set_status(ui, t.clone());
@@ -367,7 +372,14 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
             // the selector, picker, device dialog and Games page arrive with their tasks. This User branch is reached by
             // `toggle` (REC button, hotkey, tray), which never registers a reply slot (only mcp.rs does, for Agent, which
             // records Fullscreen), so `answer` is a no-op today and keeps a future caller from hanging.
-            need @ (Need::OpenSelector | Need::OpenPicker | Need::OpenDevice | Need::OpenGames) => {
+            Need::OpenDevice => {
+                c.busy.store(false, SeqCst);
+                set_status(ui, recorder::i18n::tr("Choose a capture device first").into_owned());
+                super::device::open(ui);
+                c.answer(Err("Choose what to record first".into())); // tr
+                return Ok(());
+            }
+            need @ (Need::OpenSelector | Need::OpenPicker | Need::OpenGames) => {
                 c.busy.store(false, SeqCst);
                 set_status(ui, recorder::i18n::tr("Choose what to record first").as_ref());
                 if need == Need::OpenPicker {
@@ -448,15 +460,17 @@ fn stop_inner(ui: &App, c: &Ctx, capture_ended: bool) -> Result<(), String> {
     set_status(ui, "Saving…");
     let game = (c.origin() == Some(Origin::Game)).then(|| c.game()).flatten();
     let (ran, path) = lock(&c.session).as_ref().map(|(t, p)| (t.elapsed(), p.clone())).unzip();
+    let dropped = rec.dropped_flag();
     std::thread::spawn(move || {
         let res = rec.stop();
+        let dropped = dropped.is_some_and(|d| d.load(SeqCst));
         // the process snapshot and window enumeration of the next part stay off the UI thread
         let next = game.as_ref().filter(|_| capture_ended).and_then(|g| next_game_part(&c.hooks(), g.clone(), ran.unwrap_or_default()));
         if game.is_some() {
             drop_empty(path.as_deref());
         }
         c.working.store(false, SeqCst);
-        finish_stop(weak, c, res, next);
+        finish_stop(weak, c, res, next, dropped);
     });
     Ok(())
 }
@@ -542,7 +556,7 @@ fn next_game_part(h: &GameHooks, g: GameStart, ran: Duration) -> Option<GameStar
     }
 }
 
-fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<GameStart>) {
+fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<GameStart>, dropped: bool) {
     let _ = weak.upgrade_in_event_loop(move |ui| {
         session_hooks::stopped(&ui);
         indicator::hide();
@@ -572,8 +586,10 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<Ga
         };
         let len = std::fs::metadata(&path).ok().map(|m| m.len());
         let status = stop_status(&res, &path, len);
-        let note = SOURCE.with(|x| x.borrow_mut().take()).and_then(|src| source::end_note(&src, source::target_alive(&src)));
-        set_status(&ui, note.map_or_else(|| status.clone(), String::from));
+        let src = SOURCE.with(|x| x.borrow_mut().take());
+        let note = src.as_ref().and_then(|src| source::end_note(src, source::target_alive(src)));
+        let shown = note.map_or_else(|| status.clone(), String::from);
+        set_status(&ui, source::with_dropped(shown, src.as_ref(), dropped));
         let usable = res.is_ok() || len.is_some_and(|n| n > 0);
         c.answer(if usable { Ok(Response::Stopped { name: file_name_of(&path) }) } else { Err(status) });
         if len.is_some_and(|n| n > 0) {
@@ -839,6 +855,26 @@ mod tests {
                 |_, p, s| calls.borrow_mut().push(format!("play:{}:{s}", p.display())),
             );
             assert_eq!(calls.borrow().join(","), want, "{action:?}");
+        }
+    }
+
+    /// The real stop path: the dropped-frames note shows for a Device recording whose flag is set, only then.
+    #[test]
+    fn finish_stop_adds_the_dropped_note_for_device_recordings_only() {
+        let _g = test_support::pump_lock();
+        let dev = CaptureSource::Device { video: "@v".into(), audio: None, fmt: None };
+        for (src, dropped, want) in [(dev.clone(), true, true), (dev, false, false), (CaptureSource::Fullscreen, true, false)] {
+            let (ui, ctx, _) = fake::app();
+            let dir = fake::TempDir::new("dropped");
+            let path = dir.0.join("a.mp4");
+            std::fs::write(&path, "v").unwrap();
+            *lock(&ctx.session) = Some((Instant::now(), path));
+            SOURCE.with(|x| *x.borrow_mut() = Some(src.clone()));
+            ui.set_recording(true);
+            finish_stop(ui.as_weak(), ctx, Ok(()), None, dropped);
+            fake::pump_until(|| !ui.get_recording());
+            let note = recorder::capture::dshow::DROPPED_NOTE;
+            assert_eq!(ui.get_status().contains(note), want, "{src:?} dropped={dropped}: {}", ui.get_status());
         }
     }
 

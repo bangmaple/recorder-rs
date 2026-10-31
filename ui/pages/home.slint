@@ -57,7 +57,7 @@ export component HomePage inherits Rectangle {
                     t2 := Tile { icon: Icons.app-window; text: "Specific window"; index: 3; active: root.record-mode == 2; clicked => { root.record-mode = 2; root.mode-picked(2); } }
                 }
                 Row {
-                    t3 := Tile { icon: Icons.hdmi-port; text: "Device recording"; index: 4; faded: true; NotYet { } }
+                    t3 := Tile { icon: Icons.hdmi-port; text: "Device recording"; index: 4; active: root.record-mode == 3; clicked => { root.record-mode = 3; root.mode-picked(3); } }
                     t4 := Tile { icon: Icons.gamepad-2; text: "Game recording"; index: 5; faded: true; NotYet { } }
                     t5 := Tile { icon: Icons.audio-lines; text: "Audio only"; index: 6; faded: true; NotYet { } }
                 }

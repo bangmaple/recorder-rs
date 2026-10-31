@@ -38,8 +38,8 @@ impl SourceSys for RealSys {
         }
         super::window_pick::current(exe?)
     }
-    fn device_ok(&self, _alt: &str) -> bool {
-        false
+    fn device_ok(&self, alt: &str) -> bool {
+        recorder::engine::ffmpeg_args::dshow_input(alt, None).is_ok()
     }
 }
 
@@ -58,7 +58,15 @@ pub fn resolve(mode: RecordMode, s: &Settings, sys: &dyn SourceSys) -> Need {
             // never chosen, closed, minimised or its handle reused by another app: choose again
             None => Need::OpenPicker,
         },
-        RecordMode::Device | RecordMode::Game | RecordMode::Audio => Need::Refuse("This record mode is not available yet".into()), // tr
+        RecordMode::Device => match &s.device_video {
+            Some(v) if sys.device_ok(v) => Need::Ready(CaptureSource::Device {
+                video: v.clone(),
+                audio: s.device_audio.clone().filter(|a| sys.device_ok(a)),
+                fmt: s.device_format.clone(),
+            }),
+            _ => Need::OpenDevice,
+        },
+        RecordMode::Game | RecordMode::Audio => Need::Refuse("This record mode is not available yet".into()), // tr
     }
 }
 
@@ -110,6 +118,21 @@ fn fake() -> std::sync::MutexGuard<'static, Option<FakeWin>> {
     FAKE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// `status` plus the dropped-frames note when a device recording lost frames.
+pub fn with_dropped(status: String, src: Option<&CaptureSource>, dropped: bool) -> String {
+    if dropped && matches!(src, Some(CaptureSource::Device { .. })) {
+        format!("{status} · {}", recorder::capture::dshow::DROPPED_NOTE)
+    } else {
+        status
+    }
+}
+
+/// Set when the saved device audio is left out because its name is unusable (resolve drops it silently otherwise).
+pub fn audio_note(s: &Settings, sys: &dyn SourceSys) -> Option<&'static str> {
+    let bad = s.record_mode == RecordMode::Device && s.device_audio.as_deref().is_some_and(|a| !sys.device_ok(a));
+    bad.then_some("The saved device audio is not usable; recording without it") // tr
+}
+
 /// Agents and meetings always record Fullscreen and never switch on a camera; games get no overlays.
 pub fn apply_origin_rules(s: &mut Settings, origin: Origin) {
     match origin {
@@ -133,7 +156,7 @@ mod tests {
 
     #[test]
     fn unbuilt_modes_refuse_with_a_message() {
-        for m in [RecordMode::Device, RecordMode::Game, RecordMode::Audio] {
+        for m in [RecordMode::Game, RecordMode::Audio] {
             assert!(matches!(resolve(m, &Settings::default(), &RealSys), Need::Refuse(t) if !t.is_empty()), "{m:?}");
         }
     }
@@ -191,6 +214,30 @@ mod tests {
         assert_eq!(resolve(RecordMode::Area, &a("D1"), &OneArea), Need::Ready(CaptureSource::Area { hmonitor: 9, crop: [1, 2, 3, 4] }));
         assert_eq!(resolve(RecordMode::Area, &a("D2"), &OneArea), Need::OpenSelector, "monitor gone");
         assert_eq!(resolve(RecordMode::Area, &Settings::default(), &OneArea), Need::OpenSelector, "nothing saved");
+    }
+
+    #[test]
+    fn device_mode_needs_a_usable_device() {
+        assert_eq!(resolve(RecordMode::Device, &Settings::default(), &RealSys), Need::OpenDevice);
+        let mut s = Settings { device_video: Some("@v".into()), device_audio: Some("bad:a".into()), ..Settings::default() };
+        assert_eq!(resolve(RecordMode::Device, &s, &RealSys), Need::Ready(CaptureSource::Device { video: "@v".into(), audio: None, fmt: None }));
+        s.device_video = Some("a\"b".into());
+        assert_eq!(resolve(RecordMode::Device, &s, &RealSys), Need::OpenDevice);
+    }
+
+    #[test]
+    fn dropped_note_only_for_device_recordings() {
+        let dev = CaptureSource::Device { video: "@v".into(), audio: None, fmt: None };
+        assert!(with_dropped("Saved a".into(), Some(&dev), true).ends_with(recorder::capture::dshow::DROPPED_NOTE));
+        assert_eq!(with_dropped("Saved a".into(), Some(&dev), false), "Saved a");
+        assert_eq!(with_dropped("Saved a".into(), Some(&CaptureSource::Fullscreen), true), "Saved a");
+    }
+
+    #[test]
+    fn invalid_saved_audio_is_reported() {
+        let s = Settings { record_mode: RecordMode::Device, device_video: Some("@v".into()), device_audio: Some("bad:a".into()), ..Settings::default() };
+        assert!(audio_note(&s, &RealSys).is_some());
+        assert!(audio_note(&Settings { device_audio: Some("@a".into()), ..s }, &RealSys).is_none());
     }
 
     fn busy() -> Settings {

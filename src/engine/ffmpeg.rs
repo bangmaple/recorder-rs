@@ -151,6 +151,11 @@ pub(crate) fn with_note(mut info: String, note: Option<&str>) -> String {
     info
 }
 
+/// dshow's overrun message: the device delivered faster than ffmpeg encoded.
+pub(crate) fn is_dropped_line(line: &str) -> bool {
+    line.contains("real-time buffer") && line.contains("too full")
+}
+
 fn child_alive(child: &Mutex<Child>) -> bool {
     child.lock().is_ok_and(|mut c| matches!(c.try_wait(), Ok(None)))
 }
@@ -161,12 +166,20 @@ pub struct FfmpegRecorder {
     audio: Option<AudioPipeline>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     stderr_thread: Option<JoinHandle<()>>,
+    dropped: Arc<AtomicBool>,
     info: String,
+}
+
+/// The ffmpeg every recording and device listing runs: the bare name `ffmpeg`, resolved on PATH by CreateProcess. The editor
+/// (`export.rs`, `preview.rs`, `probe.rs`, `subtitles.rs`, `project.rs`, `adjust.rs`) passes the same literal "ffmpeg" to
+/// `editor::cmd::command`, so there is one resolver (PATH) and no configured path anywhere.
+pub fn ffmpeg_program() -> &'static str {
+    "ffmpeg"
 }
 
 pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
     let enc = probe_encoder(s.codec)?;
-    start_with("ffmpeg", enc, s, out)
+    start_with(ffmpeg_program(), enc, s, out)
 }
 
 /// shortcut: GetWindowRect/GetMonitorInfoW values become ddagrab offsets unconverted. Exact only if the process is
@@ -226,8 +239,9 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
     // comes ~0.3 s later (input/encoder init). Without a gate that is a constant 0.3 s lag of sound behind picture.
     // ffmpeg prints "Stream mapping:" right before it starts pulling frames, so audio is dropped until then.
     let started = Arc::new(AtomicBool::new(false));
+    let dropped = Arc::new(AtomicBool::new(false));
     let stderr_thread = child.stderr.take().map(|e| {
-        let (tail, started) = (stderr_tail.clone(), started.clone());
+        let (tail, started, dropped) = (stderr_tail.clone(), started.clone(), dropped.clone());
         std::thread::spawn(move || {
             let mut r = BufReader::new(e);
             let mut buf = Vec::new();
@@ -236,6 +250,9 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
                 buf.clear();
                 if line.is_empty() {
                     continue;
+                }
+                if is_dropped_line(&line) {
+                    dropped.store(true, Ordering::SeqCst);
                 }
                 if line.starts_with("Stream mapping:") {
                     started.store(true, Ordering::SeqCst);
@@ -279,7 +296,7 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
     };
 
     let info = with_note(info_text(s.codec, enc, s.fps), audio.as_ref().and_then(AudioPipeline::note));
-    Ok(FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, info })
+    Ok(FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, dropped, info })
 }
 
 const AUDIO_GATE_FALLBACK: Duration = Duration::from_secs(5);
@@ -335,6 +352,10 @@ impl Recorder for FfmpegRecorder {
         self.info.clone()
     }
 
+    fn dropped_flag(&self) -> Option<Arc<AtomicBool>> {
+        Some(self.dropped.clone())
+    }
+
     fn stop(mut self: Box<Self>) -> Result<(), String> {
         let had_audio = self.audio.is_some();
         let audio = self.audio.take();
@@ -364,6 +385,12 @@ impl Recorder for FfmpegRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_line_detection() {
+        assert!(is_dropped_line("[dshow @ 0x1] real-time buffer [Cam] [video input] too full or near too full (80% of size: 512000000 [rtbufsize parameter])! frame dropped!"));
+        assert!(!is_dropped_line("frame=  10 fps=30"));
+    }
     use crate::settings::Settings;
 
     #[test]

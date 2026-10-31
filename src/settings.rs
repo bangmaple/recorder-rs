@@ -225,7 +225,7 @@ pub fn bad_exe(e: &str) -> bool {
 
 /// Modes whose UI exists. Until a mode's task ships, a hand-edited file naming another mode loads as Fullscreen,
 /// so REC never starts a wrong recording or shows an empty status. Each mode task adds its mode here.
-pub const REACHABLE_MODES: [RecordMode; 3] = [RecordMode::Fullscreen, RecordMode::Area, RecordMode::Window];
+pub const REACHABLE_MODES: [RecordMode; 4] = [RecordMode::Fullscreen, RecordMode::Area, RecordMode::Window, RecordMode::Device];
 
 fn bad_area(a: &AreaSel) -> bool {
     // x/y stay signed: a monitor left of or above the primary one has negative desktop coordinates
@@ -689,11 +689,11 @@ mod tests {
 
     #[test]
     fn unreachable_record_modes_load_as_fullscreen() {
-        for m in ["device", "game", "audio", "bogus"] {
+        for m in ["game", "audio", "bogus"] {
             let s = load_json("mode", &format!(r#"{{"record_mode":"{m}"}}"#));
             assert_eq!(s.record_mode, RecordMode::Fullscreen, "{m}");
         }
-        for (j, m) in [("fullscreen", RecordMode::Fullscreen), ("area", RecordMode::Area)] {
+        for (j, m) in [("fullscreen", RecordMode::Fullscreen), ("area", RecordMode::Area), ("window", RecordMode::Window), ("device", RecordMode::Device)] {
             assert_eq!(load_json("mode-ok", &format!(r#"{{"record_mode":"{j}"}}"#)).record_mode, m, "{j}");
         }
     }

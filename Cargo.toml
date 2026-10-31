@@ -103,3 +103,8 @@ harness = false
 [[test]]
 name = "game_curl"
 harness = false
+
+# acts as a fake ffmpeg for dshow listing and preview when re-run with RS_FAKE_DSHOW (needs its own main)
+[[test]]
+name = "fake_ffmpeg"
+harness = false

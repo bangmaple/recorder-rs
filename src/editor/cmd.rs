@@ -36,10 +36,37 @@ pub(crate) fn export_command(program: &str) -> Command {
 /// kill-on-close job. Past `timeout` the child is killed and the result is `Err(timed_out)`.
 /// Returns the exit status, stdout and stderr.
 pub(crate) fn run_captured(
+    c: Command,
+    stdin: Option<&[u8]>,
+    timeout: Duration,
+    timed_out: &str,
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
+    run_limited(c, stdin, timeout, timed_out, &Limits::default())
+}
+
+/// Bounds for `run_limited`. Output past a cap is still drained (the child never blocks) but dropped.
+pub(crate) struct Limits<'a> {
+    /// keeps the FIRST `max_out` bytes of stdout
+    pub max_out: usize,
+    /// keeps the LAST `max_err` bytes of stderr (the tail holds the error)
+    pub max_err: usize,
+    /// once true the child is killed and the result is `Err("cancelled")`
+    pub kill: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+impl Default for Limits<'_> {
+    fn default() -> Self {
+        Limits { max_out: usize::MAX, max_err: usize::MAX, kill: None }
+    }
+}
+
+/// `run_captured` with capped output and a kill flag polled every 5 ms.
+pub(crate) fn run_limited(
     mut c: Command,
     stdin: Option<&[u8]>,
     timeout: Duration,
     timed_out: &str,
+    lim: &Limits,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
     let program = c.get_program().to_string_lossy().into_owned();
     let mut child = c
@@ -60,27 +87,42 @@ pub(crate) fn run_captured(
                 let _ = pipe.write_all(data);
             });
         }
-        let drain = |p: Option<Box<dyn Read + Send>>| {
+        let drain = |p: Option<Box<dyn Read + Send>>, cap: usize, keep_tail: bool| {
             p.map(|mut p| {
                 s.spawn(move || {
-                    let mut buf = Vec::new();
-                    let _ = p.read_to_end(&mut buf);
+                    let (mut buf, mut chunk) = (Vec::new(), [0u8; 16384]);
+                    while let Ok(n @ 1..) = p.read(&mut chunk) {
+                        if keep_tail {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.len() > cap.saturating_mul(2).max(cap.saturating_add(16384)) {
+                                buf.drain(..buf.len() - cap);
+                            }
+                        } else if buf.len() < cap {
+                            buf.extend_from_slice(&chunk[..n.min(cap - buf.len())]);
+                        }
+                    }
+                    if keep_tail && buf.len() > cap {
+                        buf.drain(..buf.len() - cap);
+                    }
                     buf
                 })
             })
         };
-        let out_t = drain(stdout.map(|p| Box::new(p) as Box<dyn Read + Send>));
-        let err_t = drain(stderr.map(|p| Box::new(p) as Box<dyn Read + Send>));
+        let out_t = drain(stdout.map(|p| Box::new(p) as Box<dyn Read + Send>), lim.max_out, false);
+        let err_t = drain(stderr.map(|p| Box::new(p) as Box<dyn Read + Send>), lim.max_err, true);
         let deadline = Instant::now() + timeout;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(st)) => break Ok(st),
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+                Ok(None) if Instant::now() < deadline && !lim.kill.is_some_and(|k| k.load(std::sync::atomic::Ordering::SeqCst)) => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
                 other => {
                     let _ = child.kill();
                     let _ = child.wait();
                     break Err(match other {
                         Err(e) => format!("{program} wait failed: {e}"),
+                        _ if lim.kill.is_some_and(|k| k.load(std::sync::atomic::Ordering::SeqCst)) => "cancelled".to_string(),
                         _ => timed_out.to_string(),
                     });
                 }
@@ -158,5 +200,28 @@ mod tests {
         }
         let r = run_captured(c, None, Duration::from_millis(200), "ffprobe timed out");
         assert_eq!(r.err().as_deref(), Some("ffprobe timed out"));
+    }
+
+    #[cfg(windows)]
+    fn stderr_child(n: usize) -> Command {
+        let mut c = command("cmd");
+        c.args(["/c", &format!("for /l %i in (1,1,{n}) do @echo line%i 1>&2")]);
+        c
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn default_limits_return_the_childs_stderr() {
+        let (_, _, err) = run_captured(stderr_child(3), None, Duration::from_secs(20), "t").unwrap();
+        assert!(String::from_utf8_lossy(&err).contains("line3"), "stderr lost: {err:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn small_max_err_keeps_the_tail() {
+        let lim = Limits { max_err: 20, ..Limits::default() };
+        let (_, _, err) = run_limited(stderr_child(5000), None, Duration::from_secs(60), "t", &lim).unwrap();
+        let s = String::from_utf8_lossy(&err).into_owned();
+        assert!(err.len() <= 20 && s.contains("5000"), "tail not kept: {s:?}");
     }
 }

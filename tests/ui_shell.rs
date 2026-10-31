@@ -2,15 +2,16 @@
 mod common;
 use common::ui::{capture, click, hover, install_platform, window, Shot};
 use slint::Model;
+use slint::ComponentHandle as _;
 use std::cell::Cell;
 use std::rc::Rc;
 
 slint::slint! {
     import { Palette } from "std-widgets.slint";
-    import { App, Pt, PickRow } from "../ui/app.slint";
+    import { App, Pt, PickRow, DeviceState, SelectItem } from "../ui/app.slint";
     import { NotYetState } from "../ui/components/not-yet.slint";
     import { AreaSelectWindow, AreaOutlineWindow } from "../ui/area-select.slint";
-    export { App, Pt, PickRow, Palette, NotYetState, AreaSelectWindow, AreaOutlineWindow }
+    export { App, Pt, PickRow, Palette, NotYetState, AreaSelectWindow, AreaOutlineWindow, DeviceState, SelectItem }
 }
 
 const W: u32 = 720;
@@ -107,10 +108,9 @@ fn faded_items_do_not_click() {
     let f = Fixture::new(1);
     let (changed, toggles) = counter(&f.ui);
     assert_eq!(f.ui.get_record_mode(), 1);
-    f.click(|ui| ui.get_hdmi_at());
     f.click(|ui| ui.get_game_at());
     assert_eq!(f.ui.get_record_mode(), 1);
-    for tile in [3, 4, 5] {
+    for tile in [4, 5] {
         f.click(move |ui| ui.get_tile_at().row_data(tile).expect("tile"));
         assert_eq!(f.ui.get_record_mode(), 1, "faded tile {tile} changed the mode");
     }
@@ -222,8 +222,13 @@ fn locked_toggles_have_a_tooltip_and_unbuilt_ones_keep_theirs() {
     f.ui.set_busy(false);
     hover(&f.win, 1.0, 1.0);
     f.shot();
-    hover_at(f.ui.get_hdmi_at());
+    hover_at(f.ui.get_game_at());
     assert_eq!(tip(), (true, "Not available yet".to_string()));
+    hover(&f.win, 1.0, 1.0);
+    f.ui.set_record_mode(3);
+    f.shot();
+    hover_at(f.ui.get_mic_at());
+    assert_eq!(tip(), (true, "Device mode records the device's audio".to_string()));
 }
 
 #[test]
@@ -432,4 +437,54 @@ fn minimised_picker_row_does_not_choose() {
     f.click(|ui| { let p = ui.get_picker_first_row_at(); Pt { x: p.x, y: p.y + 88.0 } });
     assert_eq!(chosen.get(), -1);
     assert!(f.ui.get_picker_hint_shown(), "minimised row hover shows the hint");
+}
+
+#[test]
+fn device_tile_and_hdmi_segment_open_dialog() {
+    let f = Fixture::new(1);
+    let picked = Rc::new(Cell::new(-1));
+    let p = picked.clone();
+    f.ui.on_mode_picked(move |m| p.set(m));
+    f.click(|ui| ui.get_tile_at().row_data(3).expect("tile"));
+    assert_eq!((f.ui.get_record_mode(), picked.get()), (3, 3));
+    f.ui.set_record_mode(1);
+    picked.set(-1);
+    f.click(|ui| ui.get_hdmi_at());
+    assert_eq!((f.ui.get_record_mode(), picked.get()), (3, 3));
+}
+
+#[test]
+fn audio_toggles_locked_in_device_mode() {
+    let f = Fixture::new(1);
+    let (settings, _) = counter(&f.ui);
+    f.ui.set_audio_index(0);
+    f.ui.set_record_mode(3);
+    f.click(|ui| ui.get_speaker_at());
+    f.click(|ui| ui.get_mic_at());
+    assert_eq!((f.ui.get_audio_index(), settings.get()), (0, 0));
+    f.ui.set_record_mode(1);
+    f.click(|ui| ui.get_speaker_at());
+    assert_eq!(f.ui.get_audio_index(), 1);
+}
+
+#[test]
+fn device_dialog_renders() {
+    for (w, h) in [(640, 480), (1280, 720)] {
+        for scheme in [1, 2] {
+            let f = Fixture::sized(scheme, w, h);
+            let st = f.ui.global::<DeviceState>();
+            let it = |l: &str| SelectItem { value: l.into(), label: l.into() };
+            st.set_videos(Rc::new(slint::VecModel::from(vec![it("Cam Link 4K")])).into());
+            st.set_formats(Rc::new(slint::VecModel::from(vec![it("1920×1080 · 60 fps · mjpeg")])).into());
+            st.set_audios(Rc::new(slint::VecModel::from(vec![it("None"), it("Digital Audio (Cam Link 4K)")])).into());
+            st.set_video_index(0);
+            st.set_format_index(0);
+            st.set_audio_index(1);
+            st.set_status("The device is in use by another app".into());
+            st.set_open(true);
+            let shot = f.shot();
+            shot.save_png(&format!("device_dialog_{w}x{h}_{}", if scheme == 1 { "light" } else { "dark" }));
+            assert!(shot.mean_luma() > 1.0);
+        }
+    }
 }

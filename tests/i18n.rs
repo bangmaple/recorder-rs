@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 slint::slint! {
     import { Palette } from "std-widgets.slint";
-    import { App, Pt, Lang } from "../ui/app.slint";
-    export { App, Pt, Palette, Lang }
+    import { App, Pt, Lang, DeviceState } from "../ui/app.slint";
+    export { App, Pt, Palette, Lang, DeviceState }
 }
 
 const LANGS: [&str; 4] = ["vi", "fr", "zh_CN", "ja"];
@@ -341,5 +341,16 @@ fn regenerate_pot() {
             s += &add;
             std::fs::write(&path, s).unwrap();
         }
+    }
+}
+
+#[test]
+fn device_dialog_renders_fr() {
+    for dark in [false, true] {
+        let (ui, win) = app("fr", dark, 640, 480);
+        ui.set_page(0);
+        ui.global::<DeviceState>().set_open(true);
+        let shot = capture(ui.window(), &win, 640, 480);
+        shot.save_png(&format!("device-fr-{}-640x480", if dark { "dark" } else { "light" }));
     }
 }

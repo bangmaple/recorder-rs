@@ -1,0 +1,109 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Pt } from "../pt.slint";
+import { Button, ButtonVariant } from "button.slint";
+import { Select, SelectItem } from "select.slint";
+
+struct DeviceRow { label: string, items: [SelectItem], selected: int, placeholder: string }
+
+// Select writes its own selected-index on a pick, which would drop a binding to the row: keep a local copy and re-sync it.
+component RowSelect inherits Select {
+    in property <DeviceRow> data;
+    in property <int> index: data.selected;
+    items: data.items;
+    placeholder: data.placeholder;
+    enabled: !DeviceState.working;
+    init => { self.selected-index = self.index; }
+    changed index => { self.selected-index = self.index; }
+}
+
+// Device recording dialog state. Rust (src/ui/device.rs) owns every field: it lists devices on a worker when the
+// dialog opens and fills the selects; the callbacks fire from user input only.
+export global DeviceState {
+    in-out property <bool> open;
+    in property <[SelectItem]> videos;
+    in property <[SelectItem]> formats;
+    // "None" first, then every audio device
+    in property <[SelectItem]> audios;
+    in-out property <int> video-index: -1;
+    in-out property <int> format-index: -1;
+    in-out property <int> audio-index: 0;
+    in property <image> preview;
+    in property <bool> has-preview;
+    // listing / preview progress or an error; empty when idle
+    in property <string> status;
+    in property <bool> working;
+    // a pick in row `id` (0 video, 1 format, 2 audio) with the new index
+    callback picked(int, int);
+    callback refresh();
+    callback ok();
+    callback cancel();
+}
+
+// Same conventions as SyncDialog: last child of the Window, full size, hidden while closed; the card absorbs clicks;
+// the backdrop and Escape cancel.
+export component DeviceDialog inherits Rectangle {
+    out property <Pt> ok-at: { x: ok-button.absolute-position.x + ok-button.width / 2, y: ok-button.absolute-position.y + ok-button.height / 2 };
+    out property <Pt> cancel-at: { x: cancel-button.absolute-position.x + cancel-button.width / 2, y: cancel-button.absolute-position.y + cancel-button.height / 2 };
+    visible: DeviceState.open;
+    property <[DeviceRow]> rows: [
+        { label: @tr("Video device"), items: DeviceState.videos, selected: DeviceState.video-index, placeholder: @tr("No device found") },
+        { label: @tr("Format"), items: DeviceState.formats, selected: DeviceState.format-index, placeholder: @tr("Device default") },
+        { label: @tr("Audio"), items: DeviceState.audios, selected: DeviceState.audio-index, placeholder: "" },
+    ];
+
+    Rectangle {
+        background: Tokens.color-scrim-2;
+        TouchArea { clicked => { DeviceState.cancel(); } }
+    }
+    if DeviceState.open: FocusScope {
+        width: 0px;
+        height: 0px;
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { DeviceState.cancel(); }
+            return accept;
+        }
+    }
+    card := Rectangle {
+        width: min(520px, parent.width - 32px);
+        height: min(col.preferred-height, parent.height - 16px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Tokens.color-card;
+        border-width: 1px;
+        border-color: Tokens.color-border-hairline-strong;
+        border-radius: Tokens.radius-lg;
+        drop-shadow-blur: Tokens.shadow-e3-blur;
+        drop-shadow-offset-y: Tokens.shadow-e3-offset-y;
+        drop-shadow-color: Tokens.shadow-e3-color;
+        clip: true;
+
+        TouchArea { }
+        col := VerticalLayout {
+            padding: 16px;
+            spacing: 8px;
+            Text { text: @tr("Device recording"); font-size: Tokens.typography-title-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-card-foreground; }
+            for row[id] in rows: HorizontalLayout {
+                spacing: 8px;
+                Text { text: row.label; width: 120px; vertical-alignment: center; color: Tokens.color-card-foreground; }
+                RowSelect { data: row; changed(i) => { DeviceState.picked(id, i); } }
+            }
+            Rectangle {
+                min-height: 90px;
+                preferred-height: 180px;
+                background: Tokens.color-muted;
+                border-radius: Tokens.radius-md;
+                if DeviceState.has-preview: Image { width: parent.width; height: parent.height; source: DeviceState.preview; image-fit: contain; }
+                if !DeviceState.has-preview: Text { text: @tr("No preview"); color: Tokens.color-muted-foreground; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            Text { text: DeviceState.status; wrap: word-wrap; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Button { variant: ButtonVariant.ghost; text: @tr("Refresh"); enabled: !DeviceState.working; clicked => { DeviceState.refresh(); } }
+                cancel-button := Button { variant: ButtonVariant.outline; text: @tr("Cancel"); clicked => { DeviceState.cancel(); } }
+                ok-button := Button { text: @tr("OK"); enabled: !DeviceState.working && DeviceState.video-index >= 0; clicked => { DeviceState.ok(); } }
+            }
+        }
+    }
+}
