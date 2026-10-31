@@ -354,3 +354,23 @@ fn device_dialog_renders_fr() {
         shot.save_png(&format!("device-fr-{}-640x480", if dark { "dark" } else { "light" }));
     }
 }
+
+/// PNGs of the General page scrolled to the Screenshots row: target/tmp/ui-renders/shots-<lang>-<scheme>-<w>x<h>-<n>.png.
+#[test]
+fn screenshots_row_renders() {
+    use slint::platform::WindowEvent;
+    for lang in ["", "fr"] {
+        for dark in [false, true] {
+            for (w, h) in [(640, 480), (1280, 720)] {
+                let (ui, win) = app(lang, dark, w, h);
+                ui.set_page(1);
+                for step in 0..3 {
+                    win.dispatch_event(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(w as f32 / 2.0, h as f32 / 2.0), delta_x: 0.0, delta_y: if step == 0 { 0.0 } else { -260.0 } });
+                    let shot = capture(ui.window(), &win, w, h);
+                    let name = if lang.is_empty() { "en" } else { lang };
+                    shot.save_png(&format!("shots-{name}-{}-{w}x{h}-{step}", if dark { "dark" } else { "light" }));
+                }
+            }
+        }
+    }
+}

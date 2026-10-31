@@ -17,6 +17,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let ctx = ui::record::Ctx::default();
     let _record_timers = ui::record::wire(&ui, &ctx);
     ui::videos::wire(&ui);
+    ui::screenshot::wire(&ui);
     ui::visible::wire(&ui);
     let _games = ui::games::wire(&ui, &ctx);
     ui::editor::wire(&ui);

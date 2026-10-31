@@ -61,6 +61,7 @@ fn apply_settings(ui: &App, s: &Settings) {
     recorder::transcript::set_choice(s.transcript_model, &s.transcript_language);
     super::output::push_settings(ui);
     ui.set_clicks(s.clicks);
+    ui.set_screenshot_copy(s.screenshot_copy);
     ui.set_click_highlight(s.click_highlight);
     ui.set_meeting_detect(s.meeting_detect);
     ui.set_meeting_teams_index(choice_of(s, MeetingApp::Teams));
@@ -91,6 +92,7 @@ pub fn read_settings(ui: &App) -> Settings {
         transcript_model: pick(&recorder::editor::subtitles::ALL, ui.get_transcript_model_index()),
         transcript_language: recorder::editor::output_ui::lang_from_index(ui.get_transcript_language_index()).to_string(),
         clicks: ui.get_clicks(),
+        screenshot_copy: ui.get_screenshot_copy(),
         click_highlight: ui.get_click_highlight(),
         meeting_detect: ui.get_meeting_detect(),
         meeting_auto,

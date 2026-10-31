@@ -746,7 +746,7 @@ export component App inherits Window {
                         clicked => { root.toggle-record(); }
                     }
                 }
-                VerticalLayout { alignment: center; Button { variant: ButtonVariant.ghost; size: ButtonSize.icon; icon: Icons.camera; enabled: false; opacity: 0.4; NotYet { } } }
+                VerticalLayout { alignment: center; Button { variant: ButtonVariant.ghost; size: ButtonSize.icon; icon: Icons.camera; clicked => { root.take-screenshot(false); } } }
             }
         }
 
@@ -862,6 +862,7 @@ export component App inherits Window {
                     auto-transcript <=> root.auto-transcript;
                     transcript-model-index <=> root.transcript-model-index; transcript-language-index <=> root.transcript-language-index; transcript-model-items: root.transcript-model-items; transcript-state: root.transcript-state; transcript-status: root.transcript-status; transcript-model-lock: root.transcript-model-lock; transcript-language-lock: root.transcript-language-lock;
                     download-transcript-model(i) => { root.download-transcript-model(i); } cancel-transcript-download => { root.cancel-transcript-download(); } delete-transcript-model(i) => { root.delete-transcript-model(i); }
+                    screenshot-copy <=> root.screenshot-copy;
                     locked: root.settings-locked;
                     lock-text: root.lock-text;
                     changed => { root.settings-changed(); }

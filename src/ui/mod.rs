@@ -18,7 +18,7 @@ mod output;
 mod overlay;
 pub mod preview;
 pub mod record;
-mod screenshot;
+pub mod screenshot;
 pub mod session_hooks;
 pub mod settings;
 pub mod source;

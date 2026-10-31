@@ -209,18 +209,18 @@ fn copy_payload(path: &std::path::Path, max_bytes: u64) -> Result<Vec<u8>, Strin
 }
 
 #[cfg(not(test))]
-fn put_on_clipboard(ui: &App, data: &[u8]) -> Result<(), String> {
+pub(super) fn put_on_clipboard(ui: &App, data: &[u8]) -> Result<(), String> {
     super::clipboard::set_dib_data(super::dialogs::native_hwnd(ui), data)
 }
 
 #[cfg(test)]
 thread_local! {
     /// Test seam: payload sizes "put on the clipboard" (the real clipboard is never touched by tests).
-    static CLIP: RefCell<Vec<usize>> = RefCell::new(Vec::new());
+    pub(super) static CLIP: RefCell<Vec<usize>> = RefCell::new(Vec::new());
 }
 
 #[cfg(test)]
-fn put_on_clipboard(_: &App, data: &[u8]) -> Result<(), String> {
+pub(super) fn put_on_clipboard(_: &App, data: &[u8]) -> Result<(), String> {
     CLIP.with(|c| c.borrow_mut().push(data.len()));
     Ok(())
 }
