@@ -34,6 +34,17 @@ pub enum Quality {
     High,
 }
 
+/// Which video encoder to use; Auto probes NVENC, AMF, software in that order.
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EncoderPref {
+    #[default]
+    Auto,
+    Nvenc,
+    Amf,
+    Software,
+}
+
 /// What happens when a recording has finished successfully.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -50,6 +61,9 @@ pub struct Settings {
     pub engine: Engine,
     pub audio: AudioSource,
     pub codec: Codec,
+    /// Unknown values read as Auto.
+    #[serde(deserialize_with = "lenient_default")]
+    pub encoder: EncoderPref,
     pub quality: Quality,
     pub fps: u32,
     pub output_dir: PathBuf,
@@ -352,6 +366,7 @@ impl Default for Settings {
             engine: Engine::Ffmpeg,
             audio: AudioSource::System,
             codec: Codec::Hevc,
+            encoder: EncoderPref::Auto,
             quality: Quality::Balanced,
             fps: 60,
             output_dir: std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Videos"),
@@ -602,6 +617,23 @@ mod tests {
     }
 
     #[test]
+    fn encoder_round_trip() {
+        for e in [EncoderPref::Auto, EncoderPref::Nvenc, EncoderPref::Amf, EncoderPref::Software] {
+            let s = Settings { encoder: e, ..Settings::default() };
+            assert_eq!(json(serde_json::to_value(&s).unwrap()).encoder, e);
+        }
+        assert_eq!(json(serde_json::json!({"encoder": "nvenc"})).encoder, EncoderPref::Nvenc);
+        assert_eq!(json(serde_json::json!({})).encoder, EncoderPref::Auto);
+    }
+
+    #[test]
+    fn unknown_encoder_falls_back_to_auto() {
+        for v in [serde_json::json!("quantum"), serde_json::json!(3), serde_json::json!(null)] {
+            assert_eq!(json(serde_json::json!({"encoder": v, "fps": 30})).encoder, EncoderPref::Auto);
+        }
+    }
+
+    #[test]
     fn old_file_without_new_keys_loads_defaults() {
         let s = json(serde_json::json!({"fps": 30, "engine": "native"}));
         assert_eq!(s.record_mode, RecordMode::Fullscreen);
@@ -724,6 +756,7 @@ mod tests {
             engine: Engine::Native,
             audio: AudioSource::Both,
             codec: Codec::H264,
+            encoder: EncoderPref::Amf,
             quality: Quality::High,
             fps: 30,
             output_dir: PathBuf::from("D:\\Clips"),

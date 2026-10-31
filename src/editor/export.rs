@@ -325,6 +325,21 @@ fn pick_encoder_with(cell: &OnceLock<Encoder>, works: impl Fn(Encoder) -> bool) 
     Encoder::Software
 }
 
+/// `pick_encoder` honouring the user's choice; Auto is the cached automatic probe, a forced choice is probed fresh.
+pub fn pick_encoder_pref(codec: Codec, pref: crate::settings::EncoderPref) -> Encoder {
+    static HEVC: OnceLock<Encoder> = OnceLock::new();
+    static H264: OnceLock<Encoder> = OnceLock::new();
+    let cell = if codec == Codec::Hevc { &HEVC } else { &H264 };
+    pick_encoder_pref_with(cell, pref, |enc| encoder_works(codec, enc))
+}
+
+fn pick_encoder_pref_with(cell: &OnceLock<Encoder>, pref: crate::settings::EncoderPref, works: impl Fn(Encoder) -> bool) -> Encoder {
+    if pref == crate::settings::EncoderPref::Auto {
+        return pick_encoder_with(cell, works);
+    }
+    crate::engine::choose(pref, &works).0
+}
+
 /// A finished export. `leftover_part` is set when the file was published but its `.part.mp4` could not be deleted
 /// (something holds it open); the caller may tell the user or retry the delete later.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -855,6 +870,20 @@ mod tests {
         assert_eq!(probes.get(), 4, "second call must probe NVENC and AMF again");
         // The hardware came back: it is picked and cached.
         assert_eq!(pick_encoder_with(&cell, |e| e == Encoder::Nvenc), Encoder::Nvenc);
+    }
+
+    #[test]
+    fn export_honours_setting() {
+        use crate::settings::EncoderPref;
+        let cell = OnceLock::new();
+        let no_gpu = |e| {
+            assert_eq!(e, Encoder::Software, "no GPU probe for a forced software export");
+            true
+        };
+        assert_eq!(pick_encoder_pref_with(&cell, EncoderPref::Software, no_gpu), Encoder::Software);
+        assert_eq!(cell.get(), None);
+        assert_eq!(pick_encoder_pref_with(&cell, EncoderPref::Amf, |e| e == Encoder::Amf), Encoder::Amf);
+        assert_eq!(pick_encoder_pref_with(&cell, EncoderPref::Amf, |_| false), Encoder::Software);
     }
 
     #[test]

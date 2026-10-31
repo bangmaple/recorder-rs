@@ -14,6 +14,7 @@ export component VideoPage inherits Rectangle {
     in-out property <int> codec-index;
     in-out property <int> quality-index;
     in-out property <int> fps-index;
+    in-out property <int> encoder-index;
     in property <string> encoder-line;
     in property <bool> locked;
     in property <string> lock-text: "Locked while recording";
@@ -39,6 +40,8 @@ export component VideoPage inherits Rectangle {
     out property <Pt> codec-at: { x: codec.absolute-position.x + codec.width / 2, y: codec.absolute-position.y + 18px };
     out property <Pt> quality-at: { x: quality.absolute-position.x + quality.width / 2, y: quality.absolute-position.y + 18px };
     out property <Pt> fps-at: { x: fps.absolute-position.x + fps.width / 2, y: fps.absolute-position.y + 18px };
+
+    out property <Pt> encoder-at: { x: encoder.absolute-position.x + encoder.width / 2, y: encoder.absolute-position.y + 18px };
 
     // bottom of the page area in window coordinates, for the minimum-size test (the content scrolls inside it)
     out property <length> bottom: sv.absolute-position.y + sv.height;
@@ -104,6 +107,19 @@ export component VideoPage inherits Rectangle {
             }
             SettingRow {
                 label: "Encoder";
+                HorizontalLayout {
+                    alignment: start;
+                    encoder := Select {
+                        items: [{ value: "auto", label: "Automatic" }, { value: "nvenc", label: "NVENC" }, { value: "amf", label: "AMF" }, { value: "software", label: "Software" }];
+                        selected-index <=> root.encoder-index;
+                        enabled: !root.locked;
+                        changed(i) => { root.changed(); }
+                        NotYet { active: root.locked; text: root.lock-text; }
+                    }
+                }
+            }
+            SettingRow {
+                label: "Encoder in use";
                 Text {
                     text: root.encoder-line != "" ? root.encoder-line : "Chosen when recording starts";
                     wrap: word-wrap;

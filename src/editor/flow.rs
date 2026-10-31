@@ -68,17 +68,23 @@ pub trait Steps {
 /// The real steps. `choose_encoder` replaces the hardware probe of the engine (tests pass `software_only`).
 pub struct Real {
     choose_encoder: Option<fn(Codec) -> Encoder>,
+    pref: crate::settings::EncoderPref,
 }
 
 impl Real {
     /// NVENC, then AMF, then software, as the engine picks it.
     pub fn auto() -> Real {
-        Real { choose_encoder: None }
+        Real { choose_encoder: None, pref: Default::default() }
+    }
+
+    /// `auto` with the encoder the user chose in Settings.
+    pub fn with_pref(pref: crate::settings::EncoderPref) -> Real {
+        Real { choose_encoder: None, pref }
     }
 
     /// Software encoders only, no GPU probe.
     pub fn software_only() -> Real {
-        Real { choose_encoder: Some(|_| Encoder::Software) }
+        Real { choose_encoder: Some(|_| Encoder::Software), pref: Default::default() }
     }
 }
 
@@ -86,7 +92,7 @@ impl Steps for Real {
     fn export(&self, p: &EditProject, fallback: Option<&Path>, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
         match self.choose_encoder {
             Some(choose) => export::export_report_fallback(p, &choose, fallback, on_progress, cancel),
-            None => export::export_report_fallback(p, &export::auto_encoder, fallback, on_progress, cancel),
+            None => export::export_report_fallback(p, &|c| export::pick_encoder_pref(c, self.pref), fallback, on_progress, cancel),
         }
     }
 

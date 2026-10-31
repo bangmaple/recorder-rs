@@ -292,7 +292,7 @@ pub fn wire(ui: &App) {
         let post: Post = Arc::new(move |u| {
             let _ = weak.upgrade_in_event_loop(move |ui| apply(&ui, u, list));
         });
-        start_with(&ui, Arc::new(Real::auto()), spawn_thread, post);
+        start_with(&ui, Arc::new(Real::with_pref(super::settings::read_settings(&ui).encoder)), spawn_thread, post);
     });
     let weak = ui.as_weak();
     ui.on_cancel_export(move || {

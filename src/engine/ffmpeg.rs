@@ -178,8 +178,13 @@ pub fn ffmpeg_program() -> &'static str {
 }
 
 pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
-    let enc = probe_encoder(s.codec)?;
-    start_with(ffmpeg_program(), enc, s, out)
+    if s.encoder == crate::settings::EncoderPref::Auto {
+        return start_with(ffmpeg_program(), probe_encoder(s.codec)?, s, out);
+    }
+    let (enc, note) = super::choose(s.encoder, &|e| probe_one(s.codec, e).unwrap_or(false));
+    let mut r = start_with(ffmpeg_program(), enc, s, out)?;
+    r.info = with_note(r.info, note);
+    Ok(r)
 }
 
 /// shortcut: GetWindowRect/GetMonitorInfoW values become ddagrab offsets unconverted. Exact only if the process is

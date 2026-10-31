@@ -4,7 +4,7 @@ use super::{dialogs, set_status};
 use crate::App;
 use slint::ComponentHandle;
 use recorder::meeting::{should_show_notice, MeetingApp};
-use recorder::settings::{AfterRecord, AudioSource, Codec, Engine, GameDbChoice, LanguagePref, Quality, RecordMode, Settings};
+use recorder::settings::{AfterRecord, AudioSource, Codec, Engine, EncoderPref, GameDbChoice, LanguagePref, Quality, RecordMode, Settings};
 use recorder::i18n::{tr, trf};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -20,6 +20,7 @@ const RECORD_MODES: [RecordMode; 6] =
 const AFTER_RECORDS: [AfterRecord; 3] = [AfterRecord::Editor, AfterRecord::Play, AfterRecord::Nothing];
 /// Agents page order: Do nothing, Open in editor, Play in default player.
 const AFTER_AGENT: [AfterRecord; 3] = [AfterRecord::Nothing, AfterRecord::Editor, AfterRecord::Play];
+const ENCODERS: [EncoderPref; 4] = [EncoderPref::Auto, EncoderPref::Nvenc, EncoderPref::Amf, EncoderPref::Software];
 const QUALITIES: [Quality; 3] = [Quality::Small, Quality::Balanced, Quality::High];
 const MEETING_APPS: [MeetingApp; 3] = [MeetingApp::Teams, MeetingApp::Zoom, MeetingApp::Meet];
 
@@ -47,6 +48,7 @@ fn apply_settings(ui: &App, s: &Settings) {
     ui.set_engine_index(index_of(&ENGINES, &s.engine));
     ui.set_audio_index(index_of(&AUDIOS, &s.audio));
     ui.set_codec_index(index_of(&CODECS, &s.codec));
+    ui.set_encoder_index(index_of(&ENCODERS, &s.encoder));
     ui.set_quality_index(index_of(&QUALITIES, &s.quality));
     ui.set_fps_index(if s.fps == 30 { 0 } else { 1 });
     ui.set_out_dir(s.output_dir.to_string_lossy().as_ref().into());
@@ -74,6 +76,7 @@ pub fn read_settings(ui: &App) -> Settings {
         engine: pick(&ENGINES, ui.get_engine_index()),
         audio: pick(&AUDIOS, ui.get_audio_index()),
         codec: pick(&CODECS, ui.get_codec_index()),
+        encoder: pick(&ENCODERS, ui.get_encoder_index()),
         quality: pick(&QUALITIES, ui.get_quality_index()),
         fps: if ui.get_fps_index() == 0 { 30 } else { 60 },
         output_dir: PathBuf::from(ui.get_out_dir().as_str()),

@@ -6,6 +6,8 @@ F12
 ffmpeg
 native
 HEVC
+NVENC
+AMF
 H.264
 ×
 ·

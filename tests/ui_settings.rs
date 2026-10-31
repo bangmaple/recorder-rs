@@ -565,3 +565,17 @@ fn video_page_with_the_mouse_section_renders() {
     f.shot().save_png("page-video-mouse-640x480-dark-fr");
     slint::select_bundled_translation("").unwrap();
 }
+
+#[test]
+fn encoder_row_on_video_page_locks_while_recording() {
+    let f = Fixture::new(1, 2);
+    let changed = counter(&f.ui);
+    f.pick(|ui| ui.get_encoder_at(), 3);
+    assert_eq!((f.ui.get_encoder_index(), changed.get()), (3, 1));
+    f.ui.set_encoder_index(0);
+    f.shot();
+    assert_eq!(changed.get(), 1, "a pushed value must not echo");
+    f.ui.set_recording(true);
+    f.pick(|ui| ui.get_encoder_at(), 1);
+    assert_eq!((f.ui.get_encoder_index(), changed.get()), (0, 1), "locked while recording");
+}
