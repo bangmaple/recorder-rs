@@ -767,6 +767,13 @@ fn text_counter_shows_chars_left() {
     f.ui.set_text_overlay(true);
     f.shot();
     assert_eq!(f.ui.get_overlay_chars_left(), 120);
+    // the field sits below the fold at 1280x720 (webcam/encoder rows above it): Tab-scroll it into view before clicking
+    for _ in 0..40 {
+        let y = f.ui.get_overlay_text_at().y;
+        if y > 0.0 && y < f.size.1 as f32 - 90.0 { break; }
+        key(&f.win, "\t");
+        f.shot();
+    }
     f.click(|ui| ui.get_overlay_text_at());
     for c in "0123456789".chars() {
         key(&f.win, c.to_string());
