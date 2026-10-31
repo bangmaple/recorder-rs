@@ -24,9 +24,13 @@ pub enum CaptureSource {
 
 pub const NATIVE_FULLSCREEN_ONLY: &str = "ffmpeg engine (native records Fullscreen only)"; // tr
 
+pub const NATIVE_OWN_ENCODER: &str = "ffmpeg engine (native picks its own encoder)"; // tr
+
 /// The engine that records `s`, plus a status note when the user's engine choice was overridden.
 pub fn route(s: &Settings) -> (Engine, Option<&'static str>) {
     match s.engine {
+        // native drives the Media Foundation hardware MFT itself, so a forced encoder can only be honoured by ffmpeg
+        Engine::Native if s.encoder != EncoderPref::Auto && s.game.is_none() && s.source == CaptureSource::Fullscreen => (Engine::Ffmpeg, Some(NATIVE_OWN_ENCODER)),
         Engine::Native if s.game.is_some() || s.source != CaptureSource::Fullscreen => (Engine::Ffmpeg, Some(NATIVE_FULLSCREEN_ONLY)),
         e => (e, None),
     }
@@ -67,8 +71,12 @@ pub trait Recorder: Send {
 
 pub fn start(s: &Settings, out: &Path) -> Result<Box<dyn Recorder>, String> {
     // a game, window, area, device or audio-only recording needs the ffmpeg engine
-    let r = match route(s).0 {
-        Engine::Ffmpeg => ffmpeg::start(s, out).map(|r| Box::new(r) as Box<dyn Recorder>),
+    let (engine, note) = route(s);
+    let r = match engine {
+        Engine::Ffmpeg => ffmpeg::start(s, out).map(|mut r| {
+            r.add_note(note);
+            Box::new(r) as Box<dyn Recorder>
+        }),
         Engine::Native => native::start_native(s, out).map(|r| Box::new(r) as Box<dyn Recorder>),
     };
     if r.is_err() {
@@ -106,6 +114,17 @@ mod tests {
         assert_eq!(choose(EncoderPref::Auto, &|e| e == Amf), (Amf, None));
         assert_eq!(choose(EncoderPref::Auto, &|_| false), (Software, None));
         assert_eq!(choose(EncoderPref::Software, &|_| panic!("software is never probed")), (Software, None));
+    }
+
+    #[test]
+    fn native_with_a_forced_encoder_routes_to_ffmpeg_with_a_note() {
+        let native = |encoder| Settings { engine: Engine::Native, encoder, ..Settings::default() };
+        assert_eq!(route(&native(EncoderPref::Auto)), (Engine::Native, None));
+        for p in [EncoderPref::Nvenc, EncoderPref::Amf, EncoderPref::Software] {
+            assert_eq!(route(&native(p)), (Engine::Ffmpeg, Some(NATIVE_OWN_ENCODER)), "{p:?}");
+        }
+        let ffmpeg = Settings { encoder: EncoderPref::Nvenc, ..Settings::default() };
+        assert_eq!(route(&ffmpeg), (Engine::Ffmpeg, None));
     }
 
     #[test]

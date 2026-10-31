@@ -390,7 +390,7 @@ mod tests {
             }
             on_progress(0.5);
             on_progress(1.0);
-            Ok(Exported { path: "D:/v/a_edited.mp4".into(), leftover_part: self.leftover.then(|| PathBuf::from("D:/v/a_edited.part.mp4")) })
+            Ok(Exported { path: "D:/v/a_edited.mp4".into(), leftover_part: self.leftover.then(|| PathBuf::from("D:/v/a_edited.part.mp4")), note: None })
         }
         fn transcribe(&self, _: &Path, _: &Path, _: &str, _: bool, _: &Path, _: &AtomicBool) -> Result<(), String> {
             Ok(())

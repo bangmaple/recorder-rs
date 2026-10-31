@@ -92,6 +92,11 @@ type Lister = fn(&Path, u32) -> Vec<RecInfo>;
 type Prober = fn(&Path, &str) -> Result<serde_json::Value, String>;
 type Poller = fn(&Jobs, u64) -> Option<JobState>;
 
+/// The steps for one agent job: the real ones with the user's encoder setting read now (agents cannot change it).
+fn job_steps(ui: &App, d: &Disp) -> Arc<dyn Steps + Send + Sync> {
+    d.steps.clone().unwrap_or_else(|| Arc::new(Real::with_pref(read_settings(ui).encoder)))
+}
+
 /// UI-thread side of agent access. The function and engine fields are what the app really does; tests replace them.
 struct Disp {
     ctx: Ctx,
@@ -99,7 +104,8 @@ struct Disp {
     /// True while an agent export/transcribe job runs: `jobs` owns the flag, the policy and the editor's Export read it.
     agent_job: Arc<AtomicBool>,
     jobs: Jobs,
-    steps: Arc<dyn Steps + Send + Sync>,
+    /// Test double; `None` in the app: the real steps are built per job so they see the current encoder setting.
+    steps: Option<Arc<dyn Steps + Send + Sync>>,
     models: fn() -> PathBuf,
     trash: fn(&Path) -> Result<(), String>,
     /// Whether the file's volume has a Recycle Bin (the trash call may delete for good elsewhere).
@@ -119,7 +125,7 @@ impl Disp {
             consent,
             agent_job: jobs.flag(),
             jobs,
-            steps: Arc::new(Real::auto()),
+            steps: None,
             models: model_dir,
             trash: recorder::videos::delete_to_trash,
             recycle: volume::has_recycle_bin,
@@ -338,12 +344,12 @@ fn act(ui: &App, d: &Disp, req: Request, rt: ReplyTx, consented: bool) {
         },
         // pure checks here, so a bad argument is answered at once; the disk and ffprobe work is the job's own
         Request::ExportVideo(a) => {
-            let (dir, steps, free) = (dir(), d.steps.clone(), d.free);
+            let (dir, steps, free) = (dir(), job_steps(ui, d), d.free);
             let r = jobs::check_args(&a).and_then(|()| start_job(ui, d, JobKind::Export, move |c, p| jobs::run_export(&dir, &a, &*steps, &free, c, p)));
             rt.send(r)
         }
         Request::TranscribeToSrt { name, language } => {
-            let (dir, models, steps) = (dir(), (d.models)(), d.steps.clone());
+            let (dir, models, steps) = (dir(), (d.models)(), job_steps(ui, d));
             let r = jobs::check_transcribe(&name, &language)
                 .and_then(|()| model_present_in(&models, ModelChoice::TinyEn).map(drop).ok_or_else(|| MODEL_MISSING.to_string()))
                 .and_then(|()| {
@@ -1535,7 +1541,7 @@ mod tests {
             let first = &p.clips[0].path;
             let out = first.with_file_name(format!("{}_edited.mp4", first.file_stem().unwrap().to_string_lossy()));
             std::fs::write(&out, b"video").unwrap();
-            Ok(Exported { path: out, leftover_part: None })
+            Ok(Exported { path: out, leftover_part: None, note: None })
         }
         fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
             recorder::editor::flow::claim_srt(video)
@@ -1606,7 +1612,7 @@ mod tests {
         let (ctx, counts) = fake::ctx();
         let steps = Arc::new(FakeSteps::default());
         let mut d = Disp::new(ctx.clone(), consent, names::list, names::info);
-        d.steps = steps.clone();
+        d.steps = Some(steps.clone());
         d.models = models_dir;
         d.trash = fake_trash;
         d.recycle = |_| true;
@@ -2115,7 +2121,7 @@ mod tests {
         put(&h.ui, "a.mp4");
         DISP.with(|x| {
             let mut d = Disp::new(h.ctx.clone(), Box::new(DenyAll), names::list, names::info);
-            d.steps = steps.clone();
+            d.steps = Some(steps.clone());
             d.free = |_| Some(1000);
             *x.borrow_mut() = Some(Rc::new(d));
         });
@@ -2130,6 +2136,20 @@ mod tests {
         };
         assert_eq!(r, Err(jobs::NO_SPACE.to_string()));
         assert!(!steps.names().contains(&"export".to_string()));
+        close_all();
+    }
+
+    #[test]
+    fn an_export_job_uses_the_encoder_setting_read_at_job_time() {
+        use recorder::settings::EncoderPref;
+        let _g = pump_lock();
+        let (h, _) = session_harness(Box::new(DenyAll));
+        let mut d = Disp::new(h.ctx.clone(), Box::new(DenyAll), names::list, names::info);
+        assert_eq!(job_steps(&h.ui, &d).encoder_pref(), Some(EncoderPref::Auto));
+        h.ui.set_encoder_index(3);
+        assert_eq!(job_steps(&h.ui, &d).encoder_pref(), Some(EncoderPref::Software));
+        d.steps = Some(Arc::new(FakeSteps::default()));
+        assert_eq!(job_steps(&h.ui, &d).encoder_pref(), None, "an injected fake wins");
         close_all();
     }
 
