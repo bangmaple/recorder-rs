@@ -11,8 +11,9 @@ thread_local! {
 }
 
 /// A recording has started (UI thread). `s.source` is what this recording captures.
-pub fn started(_ui: &App, s: &Settings, origin: Origin) {
+pub fn started(ui: &App, s: &Settings, origin: Origin) {
     stop_overlay();
+    overlay::webcam::stop_preview(); // one camera user at a time; the recording wins
     // the area outline: user Area recordings only (agents and meetings record Fullscreen)
     if let (Origin::User, recorder::settings::RecordMode::Area, Some(a)) = (origin, s.record_mode, &s.area) {
         if let Some((_, _, r)) = super::area_select::saved_rect(a) {
@@ -23,13 +24,20 @@ pub fn started(_ui: &App, s: &Settings, origin: Origin) {
     }
     let bounds = overlay::bounds_of(&s.source).unwrap_or_default();
     if let Some(cfg) = overlay::cfg_for(s, origin, bounds, overlay::scale(bounds)) {
-        HOST.with(|h| *h.borrow_mut() = Some(overlay::start(cfg)));
+        HOST.with(|h| *h.borrow_mut() = Some(overlay::start(cfg, overlay::webcam::fail_to_status(ui))));
     }
 }
 
 /// The recording has stopped (UI thread).
 pub fn stopped(_ui: &App) {
     super::area_select::hide_outline();
+    stop_overlay();
+}
+
+/// App exit (UI thread, after the event loop): the camera goes off and a running camera lookup is cancelled.
+pub fn exit() {
+    overlay::webcam::EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
+    overlay::webcam::stop_preview();
     stop_overlay();
 }
 

@@ -1,0 +1,87 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Switch } from "switch.slint";
+import { Select } from "select.slint";
+import { Button, ButtonVariant } from "button.slint";
+import { NotYet } from "not-yet.slint";
+
+// Video page, Webcam section: the bubble's corner, size, shape and mirror, and a 10 s preview. Locked while recording.
+export component WebcamSection inherits VerticalLayout {
+    in-out property <bool> webcam;
+    in-out property <bool> mirror;
+    in-out property <int> corner-index;
+    in-out property <int> size-index;
+    in-out property <int> shape-index;
+    in property <bool> present;
+    in property <bool> locked;
+    in property <string> lock-text;
+    callback changed();
+    callback preview();
+    callback reveal(length, length);
+    out property <bool> preview-focused: pv.has-focus;
+    property <bool> can: !root.locked && root.present;
+
+    spacing: 6px;
+    Text { text: @tr("Webcam"); font-weight: 600; color: Tokens.color-foreground; }
+    Switch {
+        label: @tr("Show the webcam");
+        checked <=> root.webcam;
+        enabled: root.can;
+        toggled(on) => { root.changed(); }
+        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+        NotYet { active: !root.can; text: root.locked ? root.lock-text : @tr("No camera found"); }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        Select {
+            width: 130px;
+            compact: true;
+            items: [{ value: "tl", label: @tr("Top left") }, { value: "tr", label: @tr("Top right") }, { value: "bl", label: @tr("Bottom left") }, { value: "br", label: @tr("Bottom right") }];
+            selected-index <=> root.corner-index;
+            enabled: root.can;
+            changed(i) => { root.changed(); }
+            focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+        }
+        Select {
+            width: 100px;
+            compact: true;
+            items: [{ value: "s", label: @tr("Small") }, { value: "m", label: @tr("Medium") }, { value: "l", label: @tr("Large") }];
+            selected-index <=> root.size-index;
+            enabled: root.can;
+            changed(i) => { root.changed(); }
+            focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+        }
+        Select {
+            width: 110px;
+            compact: true;
+            items: [{ value: "circle", label: @tr("Circle") }, { value: "rect", label: @tr("Rectangle") }];
+            selected-index <=> root.shape-index;
+            enabled: root.can;
+            changed(i) => { root.changed(); }
+            focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+        }
+    }
+    Switch {
+        label: @tr("Mirror");
+        checked <=> root.mirror;
+        enabled: root.can;
+        toggled(on) => { root.changed(); }
+        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+    }
+    HorizontalLayout {
+        alignment: start;
+        pv := Button {
+            variant: ButtonVariant.outline;
+            text: @tr("Preview 10 s");
+            enabled: root.can;
+            clicked => { root.preview(); }
+            focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+        }
+    }
+    Text {
+        text: @tr("The camera is on only while recording or previewing. Agents and meetings never use it.");
+        wrap: word-wrap;
+        font-size: Tokens.typography-body-sm-size;
+        color: Tokens.color-muted-foreground;
+    }
+}

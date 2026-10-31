@@ -2,12 +2,13 @@
 //! recording runs with an overlay on. The windows are NOT excluded from capture: the recording must show them.
 
 mod click;
+pub mod webcam;
 
 use recorder::capture::pixels::Canvas;
 use recorder::capture::RectPx;
 use recorder::control::policy::Origin;
 use recorder::engine::CaptureSource;
-use recorder::settings::{Corner, Settings, WebcamShape, WebcamSize};
+use recorder::settings::{Corner, Settings, WebcamShape};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -42,20 +43,26 @@ pub fn cfg_for(s: &Settings, origin: Origin, bounds: RectPx, scale: f32) -> Opti
     let webcam = s.webcam_device.clone().filter(|_| cam_ok).map(|alt| WebcamCfg {
         alt,
         corner: s.webcam_corner,
-        px: (match s.webcam_size {
-            WebcamSize::S => 160.0,
-            WebcamSize::M => 240.0,
-            WebcamSize::L => 320.0,
-        } * scale) as u32,
+        px: cap_px(recorder::capture::webcam::bubble_px(s.webcam_size, scale), bounds),
         circle: s.webcam_shape == WebcamShape::Circle,
         mirror: s.webcam_mirror,
     });
     (s.clicks || text.is_some() || webcam.is_some()).then_some(OverlayCfg { clicks: s.clicks, highlight: s.click_highlight, text, webcam, bounds, scale })
 }
 
+/// The bubble never covers more than a third of the shorter side of the captured bounds (unknown bounds: uncapped).
+fn cap_px(px: u32, b: RectPx) -> u32 {
+    let cap = (b.w.min(b.h).max(0) as u32 / 3) & !1;
+    if cap >= 2 { px.min(cap) } else { px }
+}
+
 /// One overlay picture source; `tick` returns the canvas and its screen position, None = hidden.
 pub(crate) trait Layer: Send {
     fn tick(&mut self, now_ms: u64) -> Option<(Canvas, i32, i32)>;
+    /// False = the picture is the same as last tick: no repaint.
+    fn redraw(&self, _now_ms: u64) -> bool {
+        true
+    }
 }
 
 /// Where layer pictures go: real layered windows, or nothing in tests.
@@ -65,6 +72,10 @@ trait Sink {
 }
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// Tests: holds the worker inside its loop (a stuck worker).
+#[cfg(test)]
+static STALL: AtomicBool = AtomicBool::new(false);
 
 /// An overlay worker is running (tests).
 #[cfg(test)]
@@ -84,6 +95,8 @@ impl Drop for Live {
 pub struct OverlayHost {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// kills the camera child from the caller's thread, so a stuck worker cannot keep the camera on
+    cam: webcam::CamSlot,
 }
 
 #[cfg(not(test))]
@@ -96,13 +109,43 @@ fn sink() -> Box<dyn Sink> {
     Box::new(win::Windows::default())
 }
 
-pub fn start(cfg: OverlayCfg) -> OverlayHost {
-    start_with(cfg, mouse())
+/// `fail` reports a camera failure; the overlay (and the recording) go on without the bubble.
+pub fn start(cfg: OverlayCfg, fail: webcam::Fail) -> OverlayHost {
+    start_with(cfg, mouse(), fail)
 }
 
-fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSource + Send>) -> OverlayHost {
+/// The worker loop: ticks the layers that changed, then sleeps (16 ms while drawing or polling clicks, else 100 ms).
+fn run(layers: &mut [Box<dyn Layer>], out: &mut dyn Sink, flag: &AtomicBool, clicks: bool) {
+    let t0 = Instant::now();
+    while !flag.load(SeqCst) {
+        #[cfg(test)]
+        while STALL.load(SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let now = t0.elapsed().as_millis() as u64;
+        let mut drawn = false;
+        for (i, l) in layers.iter_mut().enumerate() {
+            if !l.redraw(now) {
+                continue;
+            }
+            match l.tick(now) {
+                Some((c, x, y)) => {
+                    out.show(i, &c, x, y);
+                    drawn = true;
+                }
+                None => out.hide(i),
+            }
+        }
+        // clicks are polled at 16 ms even when nothing shows, or a short press would be missed
+        std::thread::sleep(Duration::from_millis(if drawn || clicks { 16 } else { 100 }));
+    }
+}
+
+fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSource + Send>, fail: webcam::Fail) -> OverlayHost {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
+    let cam = webcam::CamSlot::default();
+    let slot = cam.clone();
     LIVE.fetch_add(1, SeqCst);
     let live = Live(&LIVE); // dropped on panic or when the spawn fails
     let spawned = std::thread::Builder::new().name("overlay".into()).spawn(move || {
@@ -111,23 +154,11 @@ fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSo
         if cfg.clicks {
             layers.push(Box::new(click::ClickLayer::new(mouse, cfg.highlight, cfg.bounds, cfg.scale)));
         }
-        let mut out = sink();
-        let t0 = Instant::now();
-        while !flag.load(SeqCst) {
-            let now = t0.elapsed().as_millis() as u64;
-            let mut drawn = false;
-            for (i, l) in layers.iter_mut().enumerate() {
-                match l.tick(now) {
-                    Some((c, x, y)) => {
-                        out.show(i, &c, x, y);
-                        drawn = true;
-                    }
-                    None => out.hide(i),
-                }
-            }
-            // clicks are polled at 16 ms even when nothing shows, or a short press would be missed
-            std::thread::sleep(Duration::from_millis(if drawn || cfg.clicks { 16 } else { 100 }));
+        // the camera child is killed and reaped when `layers` drops at the end of this thread
+        if let Some(w) = &cfg.webcam {
+            layers.push(Box::new(webcam::WebcamLayer::open(w, cfg.bounds, cfg.scale, fail, &slot, &flag)));
         }
+        run(&mut layers, &mut *sink(), &flag, cfg.clicks);
     });
     let thread = match spawned {
         Ok(t) => Some(t),
@@ -136,17 +167,20 @@ fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSo
             None
         }
     };
-    OverlayHost { stop, thread }
+    OverlayHost { stop, thread, cam }
 }
 
 impl OverlayHost {
     /// Stops the worker and waits for it (its windows are destroyed on its own thread). False = the worker was detached.
-    pub fn stop(self) -> bool {
-        self.stop_within(Duration::from_millis(500))
+    pub fn stop(mut self) -> bool {
+        self.halt(Duration::from_millis(500))
     }
 
-    fn stop_within(mut self, wait: Duration) -> bool {
+    /// Stops the worker and kills the camera (idempotent; also what Drop runs). `stop()` then `Drop` is safe because
+    /// `webcam::kill` empties the slot (the second call finds nothing) and `thread.take()` is then None.
+    fn halt(&mut self, wait: Duration) -> bool {
         self.stop.store(true, SeqCst);
+        webcam::kill(&self.cam); // before the bounded join: the camera LED never outlives stop
         if let Some(t) = self.thread.take() {
             // never block the UI thread unbounded: a stuck worker is detached (it exits on its own once it sees the flag)
             let end = Instant::now() + wait;
@@ -160,6 +194,12 @@ impl OverlayHost {
             return false;
         }
         true
+    }
+}
+
+impl Drop for OverlayHost {
+    fn drop(&mut self) {
+        self.halt(Duration::from_millis(500));
     }
 }
 
@@ -400,9 +440,7 @@ mod tests {
     use super::super::session_hooks;
     use super::super::test_support;
     use super::*;
-    use std::sync::Mutex;
 
-    static ONE: Mutex<()> = Mutex::new(());
     const B: RectPx = RectPx { x: 0, y: 0, w: 1920, h: 1080 };
 
     fn on(src: CaptureSource) -> Settings {
@@ -454,7 +492,7 @@ mod tests {
 
     #[test]
     fn no_overlay_thread_when_all_off_or_game() {
-        let _o = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _o = test_support::overlay_lock();
         let _g = test_support::pump_lock();
         let (ui, ctx, _) = fake::app();
         for (clicks, origin, want) in [(false, Origin::User, false), (true, Origin::Game, false), (true, Origin::User, true)] {
@@ -477,20 +515,126 @@ mod tests {
 
     #[test]
     fn click_polling_only_while_recording() {
-        let _o = ONE.lock().unwrap_or_else(|e| e.into_inner()); // LIVE is global: keep `running()` tests exact
+        let _o = test_support::overlay_lock(); // LIVE is global: keep `running()` tests exact
         // own counter, no shared state with other overlays; generous caps, no short fixed windows
         let polls = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let cfg = cfg_for(&on(CaptureSource::Fullscreen), Origin::User, B, 1.0).unwrap();
-        let h = start_with(cfg, Box::new(CountingMouse(polls.clone())));
+        let mut h = start_with(cfg, Box::new(CountingMouse(polls.clone())), Arc::new(|_| {}));
         let end = Instant::now() + Duration::from_secs(30);
         while polls.load(SeqCst) == 0 && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(polls.load(SeqCst) > 0, "polled while running");
-        assert!(h.stop_within(Duration::from_secs(30)), "worker joined");
+        assert!(h.halt(Duration::from_secs(30)), "worker joined");
         let after = polls.load(SeqCst);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(polls.load(SeqCst), after, "stopped: no polling");
+    }
+
+    #[test]
+    fn camera_killed_inside_stop_even_when_worker_is_detached() {
+        let _o = test_support::overlay_lock();
+        webcam::fake::use_running();
+        let live = || webcam::fake::LIVE.load(SeqCst);
+        let before = live();
+        let cam = WebcamCfg { alt: "@device_pnp_cam".into(), corner: Corner::Br, px: 4, circle: true, mirror: false };
+        let cfg = OverlayCfg { clicks: false, highlight: false, text: None, webcam: Some(cam), bounds: B, scale: 1.0 };
+        STALL.store(true, SeqCst); // the worker hangs in its loop: stop must detach it
+        let h = start_with(cfg, mouse(), Arc::new(|_| {}));
+        let end = Instant::now() + Duration::from_secs(10);
+        while live() == before && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(live(), before + 1, "camera on");
+        assert!(!{ let mut h = h; h.halt(Duration::from_millis(50)) }, "worker detached");
+        assert_eq!(live(), before, "camera killed within stop");
+        STALL.store(false, SeqCst);
+        let end = Instant::now() + Duration::from_secs(10);
+        while running() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(live(), before, "no double stop");
+    }
+
+    #[test]
+    fn all_unchanged_loop_sleeps_the_idle_interval() {
+        struct Still(Arc<std::sync::atomic::AtomicU32>);
+        impl Layer for Still {
+            fn redraw(&self, _: u64) -> bool {
+                self.0.fetch_add(1, SeqCst);
+                false
+            }
+            fn tick(&mut self, _: u64) -> Option<(Canvas, i32, i32)> {
+                panic!("unchanged layer must not be ticked")
+            }
+        }
+        struct Null;
+        impl Sink for Null {
+            fn show(&mut self, _: usize, _: &Canvas, _: i32, _: i32) {}
+            fn hide(&mut self, _: usize) {}
+        }
+        let n = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let flag = Arc::new(AtomicBool::new(false));
+        let (n2, f2) = (n.clone(), flag.clone());
+        let t = std::thread::spawn(move || run(&mut [Box::new(Still(n2))], &mut Null, &f2, false));
+        std::thread::sleep(Duration::from_millis(3000));
+        flag.store(true, SeqCst);
+        t.join().unwrap();
+        // 100 ms idle: ~30 passes in 3 s; a 16 ms sleep would give ~190. Wide band, load only lowers the count.
+        let k = n.load(SeqCst);
+        assert!((8..=45).contains(&k), "100 ms idle sleep: ~10 passes per second, got {k}");
+    }
+
+    #[test]
+    fn halt_with_a_stuck_camera_does_not_block_the_ui_thread() {
+        use recorder::capture::webcam::{stop_path, Reapable};
+        struct Stuck(std::sync::mpsc::Receiver<()>);
+        impl Reapable for Stuck {
+            fn kill(&mut self) {}
+            fn exited(&mut self) -> bool {
+                false
+            }
+            fn wait(&mut self) {
+                let _ = self.0.recv_timeout(Duration::from_secs(30));
+            }
+        }
+        let _o = test_support::overlay_lock();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let cfg = OverlayCfg { clicks: true, highlight: false, text: None, webcam: None, bounds: B, scale: 1.0 };
+        let h = start_with(cfg, mouse(), Arc::new(|_| {}));
+        *h.cam.lock().unwrap() = Some(stop_path(Stuck(rx)));
+        let t = Instant::now();
+        assert!(h.stop(), "worker joined");
+        assert!(t.elapsed() <= Duration::from_millis(450), "stop blocked the UI thread {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn dropping_the_host_kills_the_camera() {
+        let _o = test_support::overlay_lock();
+        webcam::fake::use_running();
+        let live = || webcam::fake::LIVE.load(SeqCst);
+        let before = live();
+        let cam = WebcamCfg { alt: "@device_pnp_cam".into(), corner: Corner::Br, px: 4, circle: true, mirror: false };
+        let cfg = OverlayCfg { clicks: false, highlight: false, text: None, webcam: Some(cam), bounds: B, scale: 1.0 };
+        let h = start_with(cfg, mouse(), Arc::new(|_| {}));
+        let end = Instant::now() + Duration::from_secs(10);
+        while live() == before && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(live(), before + 1);
+        drop(h);
+        assert_eq!(live(), before, "Drop killed the camera");
+    }
+
+    #[test]
+    fn bubble_capped_to_a_third_of_a_small_area() {
+        let small = RectPx { x: 100, y: 100, w: 400, h: 300 };
+        let s = Settings { webcam: true, webcam_device: Some("@device_pnp_x".into()), webcam_size: recorder::settings::WebcamSize::L, source: CaptureSource::Area { hmonitor: 1, crop: [0; 4] }, ..Settings::default() };
+        let px = cfg_for(&s, Origin::User, small, 2.0).unwrap().webcam.unwrap().px;
+        assert_eq!(px, 100, "640 wanted, 300/3 allowed");
+        let (x, y) = recorder::capture::pixels::place_corner(Corner::Br, small, px, px, 48);
+        assert!(x >= small.x && y >= small.y && x + px as i32 <= small.x + small.w && y + px as i32 <= small.y + small.h, "({x},{y}) inside");
+        assert_eq!(cfg_for(&s, Origin::User, B, 1.0).unwrap().webcam.unwrap().px, 320, "big screen: uncapped");
     }
 
     #[test]

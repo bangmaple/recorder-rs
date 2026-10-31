@@ -360,6 +360,9 @@ export component App inherits Window {
     in-out property <int> webcam-size-index: 1;
     in-out property <int> webcam-shape-index;
     in property <bool> camera-present: true;
+    callback webcam-preview();
+    out property <bool> webcam-preview-focused: video-page.webcam-preview-focused;
+    out property <Pt> webcam-toggle-at: { x: webcam-toggle.absolute-position.x + webcam-toggle.width / 2, y: webcam-toggle.absolute-position.y + webcam-toggle.height / 2 };
     in property <bool> paused;
     callback toggle-pause();
     callback take-screenshot(bool /* region */);
@@ -707,7 +710,7 @@ export component App inherits Window {
                     alignment: center;
                     Separator { orientation: SeparatorOrientation.vertical; min-height: 24px; max-height: 24px; }
                 }
-                VerticalLayout { alignment: center; IconToggle { icon: Icons.webcam; enabled: false; NotYet { } } }
+                VerticalLayout { alignment: center; webcam-toggle := IconToggle { icon: Icons.webcam; on: root.webcam; enabled: root.camera-present && !root.settings-locked; toggled => { root.webcam = !root.webcam; root.settings-changed(); } NotYet { active: !root.camera-present || root.settings-locked; text: root.settings-locked ? root.lock-text : @tr("No camera found"); } } }
                 VerticalLayout {
                     alignment: center;
                     speaker := IconToggle {
@@ -895,6 +898,13 @@ export component App inherits Window {
                     lock-text: root.lock-text;
                     clicks <=> root.clicks;
                     click-highlight <=> root.click-highlight;
+                    webcam <=> root.webcam;
+                    webcam-mirror <=> root.webcam-mirror;
+                    webcam-corner-index <=> root.webcam-corner-index;
+                    webcam-size-index <=> root.webcam-size-index;
+                    webcam-shape-index <=> root.webcam-shape-index;
+                    camera-present: root.camera-present;
+                    webcam-preview => { root.webcam-preview(); }
                     changed => { root.settings-changed(); }
                 }
                 audio-page := AudioPage {

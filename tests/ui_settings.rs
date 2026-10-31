@@ -641,6 +641,72 @@ fn model_section_renders_in_french() {
 }
 
 #[test]
+fn webcam_toggle_maps_and_locks_without_camera_or_while_recording() {
+    let f = Fixture::new(1, 0);
+    let changed = counter(&f.ui);
+    f.click(|ui| ui.get_webcam_toggle_at());
+    assert_eq!((f.ui.get_webcam(), changed.get()), (true, 1));
+    f.ui.set_recording(true);
+    f.click(|ui| ui.get_webcam_toggle_at());
+    assert_eq!((f.ui.get_webcam(), changed.get()), (true, 1), "locked while recording");
+    f.ui.set_recording(false);
+    f.ui.set_camera_present(false);
+    f.click(|ui| ui.get_webcam_toggle_at());
+    assert_eq!((f.ui.get_webcam(), changed.get()), (true, 1), "no camera: disabled");
+    f.hover_at(f.ui.get_webcam_toggle_at());
+    assert_eq!(f.tip(), (true, "No camera found".to_string()));
+}
+
+#[test]
+fn video_page_tab_reveals_webcam_section() {
+    let f = Fixture::sized(1, 2, 640, 480);
+    f.shot();
+    let mut reached = false;
+    for _ in 0..40 {
+        key(&f.win, "	");
+        f.shot();
+        if f.ui.get_webcam_preview_focused() {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab never reached the webcam preview button");
+    assert!(f.ui.get_video_scroll_y() < 0.0, "scrolled: {}", f.ui.get_video_scroll_y());
+}
+
+/// Tabs to the webcam Preview button so the section is scrolled into view (a no-op scroll when it already shows).
+fn tab_to_webcam(f: &Fixture) {
+    f.shot();
+    for _ in 0..40 {
+        if f.ui.get_webcam_preview_focused() {
+            return;
+        }
+        key(&f.win, "	");
+        f.shot();
+    }
+    panic!("Tab never reached the webcam preview button");
+}
+
+#[test]
+fn video_page_with_the_webcam_section_renders() {
+    for (lang, langs) in [("", ""), ("fr", "-fr")] {
+        if !lang.is_empty() {
+            slint::select_bundled_translation(lang).unwrap(); // "" before any App exists errs NoTranslationsBundled
+        }
+        for (name, force) in [("light", 1), ("dark", 2)] {
+            for (w, h) in [(640, 480), (1280, 720)] {
+                let f = Fixture::sized(force, 2, w, h);
+                f.ui.set_webcam(true);
+                tab_to_webcam(&f);
+                assert!(f.ui.get_page_bottom() <= f.ui.get_content_bottom());
+                f.shot().save_png(&format!("page-video-webcam-{w}x{h}-{name}{langs}"));
+            }
+        }
+    }
+    slint::select_bundled_translation("").unwrap();
+}
+
+#[test]
 fn download_only_on_click() {
     let f = Fixture::sized(1, 1, 1280, 1000);
     let n = downloads(&f.ui);
