@@ -9,6 +9,11 @@ const LANGS: [&str; 4] = ["vi", "fr", "zh_CN", "ja"];
 fn main() {
     let config = slint_build::CompilerConfiguration::new().with_bundled_translations("i18n");
     slint_build::compile_with_config("ui/app.slint", config).unwrap();
+    // The generated `App` (~360 KiB) is built by value on the main thread's stack and needs ~1.5 MiB
+    // there; the Windows default of 1 MiB overflows (0xc00000fd). Reserve 16 MiB, commit 1 MiB.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bin=recorder-rs=/STACK:16777216,1048576");
+    }
 
     println!("cargo:rerun-if-changed=i18n");
     let mut singles: std::collections::BTreeMap<String, [String; 4]> = Default::default();
