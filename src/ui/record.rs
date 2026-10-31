@@ -847,6 +847,26 @@ mod tests {
         }
     }
 
+    /// The real stop path: the dropped-frames note shows for a Device recording whose flag is set, only then.
+    #[test]
+    fn finish_stop_adds_the_dropped_note_for_device_recordings_only() {
+        let _g = test_support::pump_lock();
+        let dev = CaptureSource::Device { video: "@v".into(), audio: None, fmt: None };
+        for (src, dropped, want) in [(dev.clone(), true, true), (dev, false, false), (CaptureSource::Fullscreen, true, false)] {
+            let (ui, ctx, _) = fake::app();
+            let dir = fake::TempDir::new("dropped");
+            let path = dir.0.join("a.mp4");
+            std::fs::write(&path, "v").unwrap();
+            *lock(&ctx.session) = Some((Instant::now(), path));
+            SOURCE.with(|x| *x.borrow_mut() = Some(src.clone()));
+            ui.set_recording(true);
+            finish_stop(ui.as_weak(), ctx, Ok(()), None, dropped);
+            fake::pump_until(|| !ui.get_recording());
+            let note = recorder::capture::dshow::DROPPED_NOTE;
+            assert_eq!(ui.get_status().contains(note), want, "{src:?} dropped={dropped}: {}", ui.get_status());
+        }
+    }
+
     #[test]
     fn after_action_picks_the_setting_by_origin() {
         let all = [AfterRecord::Editor, AfterRecord::Play, AfterRecord::Nothing];
