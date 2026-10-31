@@ -80,6 +80,8 @@ pub struct GameHooks {
     pub fullscreen: Arc<dyn Fn(&[u32]) -> bool + Send + Sync>,
     pub window_facts: Arc<dyn Fn(isize) -> Option<(i32, i32, u32)> + Send + Sync>,
     pub gfxcapture: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Process id of the foreground window (Game mode picks the game in front).
+    pub foreground_pid: Arc<dyn Fn() -> Option<u32> + Send + Sync>,
     /// A part that ended sooner than this is a failure, not a window change: no continuation.
     pub min_part: Duration,
 }
@@ -92,6 +94,7 @@ impl Default for GameHooks {
             fullscreen: Arc::new(recorder::games::record::fullscreen_now),
             window_facts: Arc::new(recorder::games::record::window_facts),
             gfxcapture: Arc::new(engine::ffmpeg::gfxcapture_available),
+            foreground_pid: Arc::new(recorder::games::record::foreground_pid),
             min_part: MIN_PART,
         }
     }
@@ -379,7 +382,13 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
                 c.answer(Err("Choose what to record first".into())); // tr
                 return Ok(());
             }
-            need @ (Need::OpenSelector | Need::OpenPicker | Need::OpenGames) => {
+            Need::OpenGames => {
+                c.busy.store(false, SeqCst);
+                c.answer(Err("Choose what to record first".into())); // tr
+                super::games::record_running(ui);
+                return Ok(());
+            }
+            need @ (Need::OpenSelector | Need::OpenPicker) => {
                 c.busy.store(false, SeqCst);
                 set_status(ui, recorder::i18n::tr("Choose what to record first").as_ref());
                 if need == Need::OpenPicker {
@@ -810,6 +819,7 @@ pub(in crate::ui) mod fake {
             fullscreen: Arc::new(|_| false),
             window_facts: Arc::new(|_| Some((3840, 2160, 1))),
             gfxcapture: Arc::new(|| true),
+            foreground_pid: Arc::new(|| None),
             min_part: Duration::ZERO,
         }
     }

@@ -678,7 +678,7 @@ export component App inherits Window {
                             padding: 2px;
                             screen := SegItem { icon: Icons.monitor; text: @tr("Screen"); selected: root.record-mode <= 2; horizontal-stretch: 2; clicked => { root.record-mode = root.last-screen-mode; root.mode-picked(root.record-mode); } }
                             hdmi := SegItem { icon: Icons.hdmi-port; selected: root.record-mode == 3; horizontal-stretch: 1; clicked => { root.record-mode = 3; root.mode-picked(3); } }
-                            game := SegItem { icon: Icons.gamepad-2; selected: root.record-mode == 4; enabled: false; horizontal-stretch: 1; clicked => { root.record-mode = 4; root.mode-picked(4); } NotYet { } }
+                            game := SegItem { icon: Icons.gamepad-2; selected: root.record-mode == 4; horizontal-stretch: 1; clicked => { root.record-mode = 4; root.mode-picked(4); } }
                         }
                     }
                 }

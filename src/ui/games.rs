@@ -1184,6 +1184,45 @@ fn record(ui: &App, st: &mut State, key: &str) {
     }
 }
 
+/// REC in Game mode: the game to record among those running (UI thread, pure). The one in front wins, else the only one.
+pub fn pick_game(running: &[(String, Vec<u32>)], fg_pid: Option<u32>) -> Option<String> {
+    let fg = fg_pid.and_then(|p| running.iter().find(|(_, pids)| pids.contains(&p)));
+    match (fg, running) {
+        (Some((k, _)), _) => Some(k.clone()),
+        (None, [(k, _)]) => Some(k.clone()),
+        _ => None,
+    }
+}
+
+const GAME_HINT: &str = "Start a game from Games, or press F12 while the game is in front"; // tr
+
+/// REC in Game mode: one process snapshot on a worker (no polling), then the Record path of the Games page.
+pub fn record_running(ui: &App) {
+    let hint = |ui: &App| {
+        super::set_status(ui, recorder::i18n::tr(GAME_HINT).into_owned());
+        ui.set_page(PAGE);
+    };
+    let Some((det, src, games, ctx, weak)) = with_state(ui, |st| (st.detector.clone(), st.deps.run.clone(), st.poll_games.clone(), st.ctx.clone(), ui.as_weak())) else { return hint(ui) };
+    let _ = std::thread::Builder::new().name("game-rec".into()).spawn(move || {
+        let found = det.lock().map(|mut d| d.poll(&games, &*src)).unwrap_or_default();
+        let fg = (ctx.hooks().foreground_pid)();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let list: Vec<(String, Vec<u32>)> = found.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+            match pick_game(&list, fg).and_then(|k| GameKey::parse(&k)) {
+                None => hint(&ui),
+                Some(k) => with(&ui, |ui, st| {
+                    st.running.insert(k.clone(), found[&k].clone());
+                    record(ui, st, &k.to_string());
+                }),
+            }
+        });
+    });
+}
+
+fn with_state<R>(_ui: &App, f: impl FnOnce(&State) -> R) -> Option<R> {
+    state()?.try_borrow().ok().map(|s| f(&s))
+}
+
 /// A game recording started or ended: the badge and the hero button follow, and the poll stops or resumes.
 pub fn recording_changed(ui: &App, key: Option<GameKey>) {
     with(ui, |ui, st| {

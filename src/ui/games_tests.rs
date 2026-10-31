@@ -1581,3 +1581,60 @@ fn a_visible_hint_steps_aside_when_a_game_recording_starts() {
     assert!(!p.ui.get_game_hint_visible());
     let _ = std::fs::remove_dir_all(&rig.dir);
 }
+
+fn running(v: &[(&str, &[u32])]) -> Vec<(String, Vec<u32>)> {
+    v.iter().map(|(k, p)| (k.to_string(), p.to_vec())).collect()
+}
+
+#[test]
+fn pick_game_zero_one_two_and_foreground() {
+    assert_eq!(pick_game(&[], Some(1)), None);
+    assert_eq!(pick_game(&running(&[("steam:1", &[7])]), None).as_deref(), Some("steam:1"));
+    let two = running(&[("steam:1", &[7]), ("steam:2", &[9])]);
+    assert_eq!(pick_game(&two, None), None, "two games, none in front");
+    assert_eq!(pick_game(&two, Some(5)), None, "foreground is not a game");
+    assert_eq!(pick_game(&two, Some(9)).as_deref(), Some("steam:2"));
+}
+
+#[test]
+fn rec_in_game_mode_starts_game_recording() {
+    let (p, _rig, _fake, _out) = live_page("recgame");
+    p.ctx.set_game_hooks(window_hooks(Some(5), false));
+    p.ui.set_record_mode(4);
+    super::super::record::start_from(&p.ui, &p.ctx, super::super::record::Origin::User, None, None, None).unwrap();
+    super::super::record::fake::pump_until(|| p.ui.get_recording());
+    assert_eq!(p.ctx.origin(), Some(super::super::record::Origin::Game));
+    assert_eq!(p.ctx.game().map(|g| (g.key, g.pids)), Some(("steam:1".into(), vec![(7, 1)])));
+}
+
+#[test]
+fn rec_in_game_mode_with_no_game_shows_hint() {
+    let (p, _rig, fake, _out) = live_page("recnogame");
+    fake.set(&[]);
+    tick(&p.ui);
+    p.settle();
+    p.ui.set_page(0);
+    p.ui.set_record_mode(4);
+    super::super::record::start_from(&p.ui, &p.ctx, super::super::record::Origin::User, None, None, None).unwrap();
+    super::super::record::fake::pump_until(|| p.ui.get_page() == PAGE);
+    assert_eq!(p.ui.get_status().to_string(), GAME_HINT);
+    assert!(!p.ui.get_recording());
+}
+
+#[test]
+fn no_detection_poll_added() {
+    let (p, _rig, fake, clock) = run_page("nopoll");
+    p.open();
+    fake.set(&[(7, "a.exe")]);
+    p.ui.set_page(0);
+    p.ui.set_record_mode(4);
+    changes();
+    p.settle();
+    let n = fake.snapshots.load(Ordering::SeqCst);
+    for _ in 0..5 {
+        *clock.lock().unwrap() += Duration::from_secs(1);
+        tick(&p.ui);
+        p.settle();
+    }
+    assert_eq!(fake.snapshots.load(Ordering::SeqCst), n, "game mode alone never polls");
+}
