@@ -702,9 +702,14 @@ pub fn wire(ui: &App, ctx: &Ctx) -> [Timer; 2] {
         let was_down = Cell::new(false);
         key_timer.start(TimerMode::Repeated, Duration::from_millis(30), move || {
             let down = unsafe { GetAsyncKeyState(VK_F12.0 as i32) } as u16 & 0x8000 != 0;
-            if down && !was_down.get() {
-                if let Some(ui) = weak.upgrade() {
-                    toggle(&ui, &ctx);
+            use super::hotkey::{decode, HotAction};
+            let action = decode(down && !was_down.get(), super::hotkey::shift_down(), super::hotkey::ctrl_down());
+            if let (Some(a), Some(ui)) = (action, weak.upgrade()) {
+                match a {
+                    HotAction::Record => toggle(&ui, &ctx),
+                    HotAction::Shot => super::screenshot::take(&ui, false),
+                    HotAction::RegionShot => super::screenshot::take(&ui, true),
+                    HotAction::Pause => {}
                 }
             }
             was_down.set(down);

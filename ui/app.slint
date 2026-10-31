@@ -725,7 +725,7 @@ export component App inherits Window {
                         clicked => { root.toggle-record(); }
                     }
                 }
-                VerticalLayout { alignment: center; Button { variant: ButtonVariant.ghost; size: ButtonSize.icon; icon: Icons.camera; enabled: false; opacity: 0.4; NotYet { } } }
+                VerticalLayout { alignment: center; Button { variant: ButtonVariant.ghost; size: ButtonSize.icon; icon: Icons.camera; clicked => { root.take-screenshot(false); } } }
             }
         }
 
@@ -830,6 +830,7 @@ export component App inherits Window {
                     after-record-index <=> root.after-record-index;
                     language-index <=> root.language-index;
                     auto-transcript <=> root.auto-transcript;
+                    screenshot-copy <=> root.screenshot-copy;
                     locked: root.settings-locked;
                     lock-text: root.lock-text;
                     changed => { root.settings-changed(); }

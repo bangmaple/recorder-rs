@@ -20,7 +20,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
     Record,
-    #[allow(dead_code)] // region screenshot (T11)
     Shot,
 }
 

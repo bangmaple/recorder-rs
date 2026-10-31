@@ -55,6 +55,7 @@ fn apply_settings(ui: &App, s: &Settings) {
     ui.set_after_record_agent_index(index_of(&AFTER_AGENT, &s.after_record_agent));
     ui.set_auto_transcript(s.auto_transcript);
     ui.set_clicks(s.clicks);
+    ui.set_screenshot_copy(s.screenshot_copy);
     ui.set_click_highlight(s.click_highlight);
     ui.set_meeting_detect(s.meeting_detect);
     ui.set_meeting_teams_index(choice_of(s, MeetingApp::Teams));
@@ -82,6 +83,7 @@ pub fn read_settings(ui: &App) -> Settings {
         after_record_agent: pick(&AFTER_AGENT, ui.get_after_record_agent_index()),
         auto_transcript: ui.get_auto_transcript(),
         clicks: ui.get_clicks(),
+        screenshot_copy: ui.get_screenshot_copy(),
         click_highlight: ui.get_click_highlight(),
         meeting_detect: ui.get_meeting_detect(),
         meeting_auto,

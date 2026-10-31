@@ -28,6 +28,7 @@ export component GeneralPage inherits Rectangle {
     in-out property <int> after-record-index;
     in-out property <int> language-index;
     in-out property <bool> auto-transcript;
+    in-out property <bool> screenshot-copy;
     in property <bool> locked;
     in property <string> lock-text: "Locked while recording";
     callback changed();
@@ -233,6 +234,14 @@ export component GeneralPage inherits Rectangle {
                         }
                     }
                     Text { text: "starts and stops recording"; vertical-alignment: center; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
+                }
+            }
+            SettingRow {
+                label: @tr("Screenshots");
+                VerticalLayout {
+                    spacing: 6px;
+                    Switch { label: @tr("Copy screenshots to the clipboard"); checked <=> root.screenshot-copy; enabled: !root.locked; toggled(on) => { root.changed(); } }
+                    Text { text: @tr("Ctrl+F12 takes a screenshot, Ctrl+Shift+F12 a region"); wrap: word-wrap; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
                 }
             }
             // Updates. Release notes are untrusted text from the network: drawn as plain text, wrapped and elided, never as markup.
