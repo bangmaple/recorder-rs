@@ -715,6 +715,7 @@ mod tests {
         }
         fn transcribe(&self, _: &Path, model: &Path, lang: &str, gpu: bool, srt: &Path, cancel: &AtomicBool) -> Result<(), String> {
             self.note(format!("transcribe gpu={gpu}"));
+            crate::editor::subtitles::transcribe_args(Path::new("v.mp4"), model, lang, gpu, srt)?; // the real validation
             if gpu {
                 self.seen.lock().unwrap().push(format!("{} {lang}", model.file_name().unwrap().to_string_lossy()));
             }

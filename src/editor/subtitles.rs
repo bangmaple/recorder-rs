@@ -146,6 +146,13 @@ fn model_dir_from(os: &str, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
 
 /// ffmpeg arguments (no program name) that transcribe `src` into an SRT at `out_srt`.
 /// Paths use the quoted, drive-colon-escaped form from the whisper trial (a bare `C:/...` breaks on the option `:`).
+pub fn transcribe_args(src: &Path, model: &Path, language: &str, use_gpu: bool, out_srt: &Path) -> Result<Vec<String>, String> {
+    if !valid_language(language) {
+        return Err("invalid language code".into());
+    }
+    Ok(whisper_args(src, model, language, use_gpu, out_srt))
+}
+
 pub fn whisper_args(src: &Path, model: &Path, language: &str, use_gpu: bool, out_srt: &Path) -> Vec<String> {
     let filter = format!(
         "aformat=sample_rates=16000:channel_layouts=mono,whisper=model='{}':language={language}:queue=30:use_gpu={use_gpu}:destination='{}':format=srt",
@@ -212,10 +219,10 @@ fn tail(s: &str) -> String {
     flat.chars().skip(skip).collect()
 }
 
-/// `auto`, or a language tag: 2-3 letters then `-` groups of 2-8 letters/digits (`en`, `pt-BR`, `zh-Hans-CN`).
+/// `auto`, `lock` (detect once, see `effective_language`), or a language tag: 2-3 letters then `-` groups of 2-8 letters/digits (`en`, `pt-BR`, `zh-Hans-CN`).
 /// The value goes into the filtergraph unquoted, so anything with `:`, `=`, `,`, quotes or spaces must not pass.
 pub fn valid_language(l: &str) -> bool {
-    if l == "auto" {
+    if l == "auto" || l == "lock" {
         return true;
     }
     let mut parts = l.split('-');
@@ -252,7 +259,7 @@ pub fn transcribe(
     }
     remove_stale(out_srt)?;
     let mut cmd = export_command("ffmpeg");
-    cmd.args(whisper_args(src, model, language, use_gpu, out_srt));
+    cmd.args(transcribe_args(src, model, language, use_gpu, out_srt)?);
     match run_polled(cmd, "ffmpeg", cancel)? {
         Outcome::Cancelled => {
             let _ = std::fs::remove_file(out_srt);
@@ -604,6 +611,21 @@ mod tests {
     fn auto_maps_to_lock() {
         assert_eq!(effective_language(ModelChoice::Base, "auto"), "lock");
         assert_eq!(effective_language(ModelChoice::TurboQ5, "auto"), "lock");
+    }
+
+    #[test]
+    fn every_model_with_auto_passes_the_language_check() {
+        for m in ALL {
+            let l = effective_language(m, "auto");
+            assert!(valid_language(l), "{m:?} -> {l}");
+            assert!(transcribe_args(Path::new("in.mp4"), Path::new("m.bin"), l, false, Path::new("o.srt")).is_ok(), "{m:?}");
+        }
+        for l in ["en", "vi", "zh", "ja", "fr", "pt-BR"] {
+            assert!(valid_language(l), "{l}");
+        }
+        for bad in ["lock;x", "", "LOCKX", "lock:x", "Lock", "lock ", "lock-", "lock,x", "lock'"] {
+            assert!(!valid_language(bad), "{bad:?}");
+        }
     }
 
     #[test]

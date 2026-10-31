@@ -263,6 +263,7 @@ mod tests {
         fn transcribe(&self, v: &Path, _m: &Path, lang: &str, gpu: bool, srt: &Path, cancel: &AtomicBool) -> Result<(), String> {
             self.calls.lock().unwrap().push(format!("{}:{lang}:{gpu}", v.file_name().unwrap().to_string_lossy()));
             self.started.fetch_add(1, SeqCst);
+            crate::editor::subtitles::transcribe_args(v, _m, lang, gpu, srt)?; // the real validation
             if self.partial.load(SeqCst) {
                 std::fs::write(srt, "partial").unwrap();
             }
