@@ -751,8 +751,12 @@ pub(in crate::ui) mod fake {
         starts: Arc<AtomicUsize>,
         stops: Arc<AtomicUsize>,
         dir: Option<Arc<TempDir>>,
+        last: Arc<Mutex<Option<Settings>>>,
     }
     impl Counts {
+        pub fn last_settings(&self) -> Option<Settings> {
+            lock(&self.last).clone()
+        }
         pub fn starts(&self) -> usize {
             self.starts.load(SeqCst)
         }
@@ -783,8 +787,9 @@ pub(in crate::ui) mod fake {
     pub fn ctx() -> (Ctx, Counts) {
         let c = Counts::default();
         let cc = c.clone();
-        let start: StartFn = Arc::new(move |_, _| {
+        let start: StartFn = Arc::new(move |s, _| {
             cc.starts.fetch_add(1, SeqCst);
+            *lock(&cc.last) = Some(s.clone());
             Ok(Box::new(Fake(cc.stops.clone(), None)) as Rec)
         });
         (Ctx::with_engine(start, no_persist), c)

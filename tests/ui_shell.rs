@@ -108,10 +108,8 @@ fn faded_items_do_not_click() {
     let f = Fixture::new(1);
     let (changed, toggles) = counter(&f.ui);
     assert_eq!(f.ui.get_record_mode(), 1);
-    for tile in [5] {
-        f.click(move |ui| ui.get_tile_at().row_data(tile).expect("tile"));
-        assert_eq!(f.ui.get_record_mode(), 1, "faded tile {tile} changed the mode");
-    }
+    f.click(|ui| ui.get_tile_at().row_data(5).expect("tile"));
+    assert_eq!(f.ui.get_record_mode(), 1, "faded tile 5 changed the mode");
     assert_eq!((changed.get(), toggles.get()), (0, 0));
 }
 
