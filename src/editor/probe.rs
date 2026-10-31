@@ -30,6 +30,15 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Parses ffprobe `-of json` output. Pure: no process is spawned.
 pub fn parse_probe_json(json: &str) -> Result<MediaInfo, String> {
+    parse_inner(json, true)
+}
+
+/// Like `parse_probe_json` but an audio-only file is fine (video fields 0/empty): what the transcript needs.
+pub fn parse_probe_json_lenient(json: &str) -> Result<MediaInfo, String> {
+    parse_inner(json, false)
+}
+
+fn parse_inner(json: &str, need_video: bool) -> Result<MediaInfo, String> {
     let root: Value = serde_json::from_str(json).map_err(|e| format!("bad ffprobe json: {e}"))?;
     let streams: &[Value] = root
         .get("streams")
@@ -40,7 +49,12 @@ pub fn parse_probe_json(json: &str) -> Result<MediaInfo, String> {
             .iter()
             .find(|s| s.get("codec_type").and_then(Value::as_str) == Some(kind))
     };
-    let video = of_type("video").ok_or_else(|| "no video stream".to_string())?;
+    let none = Value::Null;
+    let video = match of_type("video") {
+        Some(v) => v,
+        None if !need_video && of_type("audio").is_some() => &none,
+        None => return Err("no video stream".to_string()),
+    };
     let format = root.get("format");
     let format_str = |key: &str| format.and_then(|f| f.get(key)).and_then(Value::as_str);
     let stream_str = |s: &Value, key: &str| s.get(key).and_then(Value::as_str).map(str::to_string);
@@ -91,6 +105,15 @@ fn parse_rate(rate: &str) -> f64 {
 
 /// Runs ffprobe on `path` and parses the result.
 pub fn probe(path: &Path) -> Result<MediaInfo, String> {
+    probe_with(path, parse_probe_json)
+}
+
+/// `probe` that accepts audio-only files.
+pub fn probe_lenient(path: &Path) -> Result<MediaInfo, String> {
+    probe_with(path, parse_probe_json_lenient)
+}
+
+fn probe_with(path: &Path, parse: fn(&str) -> Result<MediaInfo, String>) -> Result<MediaInfo, String> {
     let mut c = cmd::command("ffprobe");
     c.args(["-v", "error", "-show_entries", SHOW_ENTRIES, "-of", "json"]).arg(path);
     let (status, stdout, stderr) = cmd::run_captured(c, None, PROBE_TIMEOUT, "ffprobe timed out")?;
@@ -103,7 +126,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo, String> {
             first.to_string()
         });
     }
-    parse_probe_json(&String::from_utf8_lossy(&stdout))
+    parse(&String::from_utf8_lossy(&stdout))
 }
 
 #[cfg(test)]
@@ -215,6 +238,12 @@ mod tests {
             parse_probe_json(AUDIO_ONLY),
             Err("no video stream".to_string())
         );
+    }
+
+    #[test]
+    fn audio_only_file_probes_for_transcripts() {
+        let i = parse_probe_json_lenient(AUDIO_ONLY).unwrap();
+        assert_eq!((i.duration_s, i.acodec.as_deref(), i.width), (2.0, Some("aac"), 0));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use recorder::control::policy::Origin;
 use recorder::capture::windows::{WINDOW_BLOCKS, WINDOW_CLOSED};
 use recorder::engine::CaptureSource;
-use recorder::settings::{AreaSel, RecordMode, Settings};
+use recorder::settings::{AreaSel, AudioSource, RecordMode, Settings};
 
 /// What REC must do for the chosen mode: record now, or open the UI that completes the choice first.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,7 +67,8 @@ pub fn resolve(mode: RecordMode, s: &Settings, sys: &dyn SourceSys) -> Need {
             _ => Need::OpenDevice,
         },
         RecordMode::Game => Need::OpenGames,
-        RecordMode::Audio => Need::Refuse("This record mode is not available yet".into()), // tr
+        RecordMode::Audio if s.audio == AudioSource::None => Need::Refuse(recorder::i18n::tr_known(recorder::engine::ffmpeg_args::NO_AUDIO_SOURCE).into_owned()),
+        RecordMode::Audio => Need::Ready(CaptureSource::AudioOnly),
     }
 }
 
@@ -156,10 +157,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unbuilt_modes_refuse_with_a_message() {
-        for m in [RecordMode::Audio] {
-            assert!(matches!(resolve(m, &Settings::default(), &RealSys), Need::Refuse(t) if !t.is_empty()), "{m:?}");
-        }
+    fn refuses_without_any_sound_source() {
+        let s = Settings { audio: AudioSource::None, ..Settings::default() };
+        assert_eq!(resolve(RecordMode::Audio, &s, &RealSys), Need::Refuse(recorder::engine::ffmpeg_args::NO_AUDIO_SOURCE.into()));
+        let s = Settings { audio: AudioSource::Mic, ..Settings::default() };
+        assert_eq!(resolve(RecordMode::Audio, &s, &RealSys), Need::Ready(CaptureSource::AudioOnly));
     }
 
     struct Sys(Option<u64>);

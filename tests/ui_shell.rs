@@ -104,26 +104,10 @@ fn speaker_mic_toggles_map_to_audio_index() {
 }
 
 #[test]
-fn faded_items_do_not_click() {
+fn audio_tile_picks_audio_mode() {
     let f = Fixture::new(1);
-    let (changed, toggles) = counter(&f.ui);
-    assert_eq!(f.ui.get_record_mode(), 1);
     f.click(|ui| ui.get_tile_at().row_data(5).expect("tile"));
-    assert_eq!(f.ui.get_record_mode(), 1, "faded tile 5 changed the mode");
-    assert_eq!((changed.get(), toggles.get()), (0, 0));
-}
-
-#[test]
-fn faded_hover_shows_tooltip() {
-    let f = Fixture::new(1);
-    let before = f.shot();
-    let p = f.ui.get_hdmi_at();
-    hover(&f.win, p.x, p.y);
-    let during = f.shot();
-    let differing = before.rgba.chunks_exact(4).zip(during.rgba.chunks_exact(4)).filter(|(a, b)| a != b).count();
-    assert!(differing > 200, "no tooltip drawn over a faded item ({differing} px differ)");
-    hover(&f.win, 2.0, H as f32 - 2.0);
-    assert_eq!(f.shot().rgba, before.rgba, "tooltip did not go away");
+    assert_eq!(f.ui.get_record_mode(), 5);
 }
 
 #[test]
@@ -219,7 +203,7 @@ fn locked_toggles_have_a_tooltip_and_unbuilt_ones_keep_theirs() {
     hover(&f.win, 1.0, 1.0);
     f.shot();
     hover_at(f.ui.get_tile_at().row_data(5).expect("tile"));
-    assert_eq!(tip(), (true, "Not available yet".to_string()));
+    assert!(!tip().0, "live audio tile must not show a tooltip");
     hover(&f.win, 1.0, 1.0);
     f.ui.set_record_mode(3);
     f.shot();
@@ -497,4 +481,25 @@ fn device_dialog_renders() {
             assert!(shot.mean_luma() > 1.0);
         }
     }
+}
+
+/// PNGs of Home in Audio mode while recording (meter bars beside the summary): audio-home-<lang>-<scheme>-<w>x<h>.png.
+#[test]
+fn audio_mode_meter_renders() {
+    for lang in ["", "fr"] {
+        let _ = slint::select_bundled_translation(lang);
+        for dark in [false, true] {
+            for (w, h) in [(640u32, 480u32), (1280, 720)] {
+                let f = Fixture::sized(if dark { 2 } else { 1 }, w, h);
+                f.ui.set_record_mode(5);
+                f.ui.set_recording(true);
+                f.ui.set_meter_visible(true);
+                f.ui.set_meter_left(0.7);
+                f.ui.set_meter_right(0.4);
+                f.ui.set_summary("System + Mic · audio only".into());
+                f.shot().save_png(&format!("audio-home-{}-{}-{w}x{h}", if lang.is_empty() { "en" } else { lang }, if dark { "dark" } else { "light" }));
+            }
+        }
+    }
+    let _ = slint::select_bundled_translation("");
 }

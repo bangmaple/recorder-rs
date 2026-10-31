@@ -239,7 +239,7 @@ pub fn bad_exe(e: &str) -> bool {
 
 /// Modes whose UI exists. Until a mode's task ships, a hand-edited file naming another mode loads as Fullscreen,
 /// so REC never starts a wrong recording or shows an empty status. Each mode task adds its mode here.
-pub const REACHABLE_MODES: [RecordMode; 5] = [RecordMode::Fullscreen, RecordMode::Area, RecordMode::Window, RecordMode::Device, RecordMode::Game];
+pub const REACHABLE_MODES: [RecordMode; 6] = [RecordMode::Fullscreen, RecordMode::Area, RecordMode::Window, RecordMode::Device, RecordMode::Game, RecordMode::Audio];
 
 fn bad_area(a: &AreaSel) -> bool {
     // x/y stay signed: a monitor left of or above the primary one has negative desktop coordinates
@@ -550,9 +550,12 @@ pub fn file_name(t: SystemTime) -> String {
         .to_string()
 }
 
-/// The output file name of a recording in `mode` (every mode writes `rec_...mp4` for now).
-pub fn file_name_for(_mode: RecordMode, t: SystemTime) -> String {
-    file_name(t)
+/// The output file name of a recording in `mode`: `rec_...mp4`, or `audio_...m4a` for Audio only.
+pub fn file_name_for(mode: RecordMode, t: SystemTime) -> String {
+    if mode != RecordMode::Audio {
+        return file_name(t);
+    }
+    chrono::DateTime::<chrono::Local>::from(t).format("audio_%Y-%m-%d_%H-%M-%S.m4a").to_string()
 }
 
 pub fn ensure_output_dir(dir: &Path) -> Result<(), String> {
@@ -672,9 +675,15 @@ mod tests {
     }
 
     #[test]
-    fn file_name_for_every_mode_is_rec_mp4() {
+    fn audio_file_name() {
+        let n = file_name_for(RecordMode::Audio, SystemTime::now());
+        assert!(n.starts_with("audio_") && n.ends_with(".m4a"), "{n}");
+    }
+
+    #[test]
+    fn file_name_for_every_other_mode_is_rec_mp4() {
         let t = SystemTime::now();
-        for m in [RecordMode::Fullscreen, RecordMode::Area, RecordMode::Window, RecordMode::Device, RecordMode::Game, RecordMode::Audio] {
+        for m in [RecordMode::Fullscreen, RecordMode::Area, RecordMode::Window, RecordMode::Device, RecordMode::Game] {
             let n = file_name_for(m, t);
             assert!(n.starts_with("rec_") && n.ends_with(".mp4"), "{n}");
         }
@@ -721,11 +730,11 @@ mod tests {
 
     #[test]
     fn unreachable_record_modes_load_as_fullscreen() {
-        for m in ["game", "audio", "bogus"] {
+        for m in ["bogus"] {
             let s = load_json("mode", &format!(r#"{{"record_mode":"{m}"}}"#));
             assert_eq!(s.record_mode, RecordMode::Fullscreen, "{m}");
         }
-        for (j, m) in [("fullscreen", RecordMode::Fullscreen), ("area", RecordMode::Area), ("window", RecordMode::Window), ("device", RecordMode::Device)] {
+        for (j, m) in [("fullscreen", RecordMode::Fullscreen), ("area", RecordMode::Area), ("window", RecordMode::Window), ("device", RecordMode::Device), ("game", RecordMode::Game), ("audio", RecordMode::Audio)] {
             assert_eq!(load_json("mode-ok", &format!(r#"{{"record_mode":"{j}"}}"#)).record_mode, m, "{j}");
         }
     }

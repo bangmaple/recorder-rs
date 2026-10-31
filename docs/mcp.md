@@ -71,7 +71,7 @@ Check with `/mcp` inside Claude Code: `recorder` should list 10 tools.
 
 ## Tools
 
-File names are bare names from `list_recordings` (for example `rec_2026-01-02_10-00-00.mp4`), only `.mp4` and `.srt`, no folders.
+File names are bare names from `list_recordings` (for example `rec_2026-01-02_10-00-00.mp4`), only `.mp4` and `.srt`, no folders. Audio-only recordings (`audio_*.m4a`) are intentionally not visible to agents: they are not listed, cannot be transcribed, exported or deleted through MCP.
 
 | Tool | Input | Needs your click | Notes |
 |---|---|---|---|

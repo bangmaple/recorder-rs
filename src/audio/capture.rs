@@ -115,6 +115,8 @@ impl AudioPipeline {
                         Ok(mut m) => m.tick(),
                         Err(_) => break,
                     };
+                    let (l, r) = super::meter::peaks(&tick);
+                    super::meter::METER.update(l, r);
                     sink(&tick);
                     n += 1;
                 }

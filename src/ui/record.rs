@@ -13,7 +13,7 @@ use recorder::engine::{self, CaptureSource, Recorder};
 use recorder::games::record::{cap_size, game_file_name, on_capture_ended, Ended, FULLSCREEN_WARNING};
 use recorder::games::run::{any_alive, live_window, GameWin, Stamp, WinRunSources};
 use recorder::games::GameKey;
-use recorder::settings::{ensure_output_dir, file_name, AfterRecord, AudioSource, Codec, Engine as EngineKind, GameCapture, Settings};
+use recorder::settings::{ensure_output_dir, file_name_for, AfterRecord, AudioSource, Codec, Engine as EngineKind, GameCapture, Settings};
 use slint::{ComponentHandle, Timer, TimerMode, Weak};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -300,7 +300,7 @@ pub fn start_from(
                 s.audio = a;
             }
             s.loopback_pid = loopback_pid;
-            Ok((s.output_dir.join(file_name(SystemTime::now())), source::start_note(&s.source)))
+            Ok((s.output_dir.join(file_name_for(s.record_mode, SystemTime::now())), source::start_note(&s.source)))
         }),
     )
 }
@@ -365,6 +365,10 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
                 if let Some(n) = source::audio_note(&s, &source::RealSys) {
                     set_status(ui, n.to_string());
                 }
+                // only the ffmpeg engine takes AudioOnly (the native one records Fullscreen only)
+                if src == CaptureSource::AudioOnly {
+                    s.engine = EngineKind::Ffmpeg;
+                }
                 s.source = src
             }
             Need::Refuse(t) => {
@@ -406,6 +410,7 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
         }
     }
     c.stop_requested.store(false, SeqCst);
+    recorder::audio::meter::METER.take(); // a stale peak from the last recording must not show
     // a running art sync must not compete with the recording
     super::games::cancel_sync();
     *lock(&c.game) = game;
@@ -651,6 +656,8 @@ fn route_after_record(
     editor: impl FnOnce(&App, Vec<PathBuf>),
     play: impl FnOnce(&App, PathBuf, String),
 ) {
+    // the editor opens video only: audio goes to the player
+    let action = if action == AfterRecord::Editor && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("m4a")) { AfterRecord::Play } else { action };
     match action {
         AfterRecord::Editor => editor(ui, vec![path]),
         AfterRecord::Play => play(ui, path, saved),
@@ -670,6 +677,13 @@ pub(super) fn tick(ui: &App, c: &Ctx) {
     if ui.get_recording() && c.max_reached(Instant::now()) {
         let _ = stop_from(ui, c);
         return;
+    }
+    let (ml, mr) = recorder::audio::meter::METER.take();
+    let vis = ui.get_recording() && ui.get_record_mode() == 5;
+    ui.set_meter_visible(vis);
+    if vis {
+        ui.set_meter_left(ml);
+        ui.set_meter_right(mr);
     }
     if let Some((start, path)) = lock(&c.session).as_ref() {
         let s = start.elapsed().as_secs();
@@ -873,6 +887,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn editor_after_record_plays_audio() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        let calls = std::cell::RefCell::new(Vec::new());
+        route_after_record(&ui, AfterRecord::Editor, PathBuf::from("a.m4a"), "s".into(), |_, _| calls.borrow_mut().push("editor"), |_, _, _| calls.borrow_mut().push("play"));
+        assert_eq!(calls.borrow().join(","), "play");
+    }
+
+    #[test]
+    fn meter_bars_visible_only_while_recording_audio_only() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        let c = Ctx::default();
+        for (rec, mode, want) in [(true, 5, true), (true, 1, false), (false, 5, false)] {
+            ui.set_recording(rec);
+            ui.set_record_mode(mode);
+            tick(&ui, &c);
+            assert_eq!(ui.get_meter_visible(), want, "{rec} {mode}");
+        }
+    }
+
     /// The real stop path: the dropped-frames note shows for a Device recording whose flag is set, only then.
     #[test]
     fn finish_stop_adds_the_dropped_note_for_device_recordings_only() {
@@ -1055,6 +1091,46 @@ mod tests {
         super::super::settings::stash_mut(|s| s.window_exe = Some("notepad.exe".into()));
         ui.set_record_mode(2);
         (ui, game_rig(), dir)
+    }
+
+    #[test]
+    fn audio_mode_uses_audio_only_source_and_m4a_path() {
+        let _g = test_support::pump_lock();
+        let (ui, r, _d) = window_rig(source::FakeWin { window: None, alive: false, blocks: false });
+        for engine in [0, 1] {
+            ui.set_record_mode(5);
+            ui.set_engine_index(engine);
+            ui.set_audio_index(1); // system sound
+            start_from(&ui, &r.ctx, Origin::User, None, None, None).unwrap();
+            fake::pump_until(|| ui.get_recording());
+            stop_from(&ui, &r.ctx).unwrap();
+            fake::pump_until(|| idle(&ui));
+        }
+        *source::FAKE.lock().unwrap() = None;
+        let log = lock(&r.log);
+        assert_eq!(log.len(), 2);
+        for (s, p) in log.iter() {
+            assert_eq!((s.engine, &s.source), (EngineKind::Ffmpeg, &CaptureSource::AudioOnly));
+            assert!(file_name_of(p).starts_with("audio_") && file_name_of(p).ends_with(".m4a"), "{p:?}");
+            let a = recorder::engine::ffmpeg_args::build_args(s, recorder::engine::ffmpeg_args::Encoder::Software, true, p, &Default::default()).unwrap();
+            assert!(!a.iter().any(|x| x == "0:v" || x == "-c:v") && a.iter().any(|x| x == "pipe:0"), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_recording_starts_with_a_zero_meter() {
+        let _g = test_support::pump_lock();
+        let (ui, r, _d) = window_rig(source::FakeWin { window: None, alive: false, blocks: false });
+        recorder::audio::meter::METER.update(0.9, 0.9);
+        ui.set_record_mode(5);
+        ui.set_audio_index(1);
+        start_from(&ui, &r.ctx, Origin::User, None, None, None).unwrap();
+        fake::pump_until(|| ui.get_recording());
+        let peak = recorder::audio::meter::METER.take();
+        *source::FAKE.lock().unwrap() = None;
+        stop_from(&ui, &r.ctx).unwrap();
+        fake::pump_until(|| idle(&ui));
+        assert_eq!(peak, (0.0, 0.0));
     }
 
     #[test]

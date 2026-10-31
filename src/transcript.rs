@@ -4,7 +4,7 @@
 
 use crate::editor::flow::claim_srt;
 use crate::editor::output_ui::model_present;
-use crate::editor::probe::{probe, MediaInfo};
+use crate::editor::probe::{probe_lenient as probe, MediaInfo};
 use crate::editor::subtitles::{transcribe, ModelChoice};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};

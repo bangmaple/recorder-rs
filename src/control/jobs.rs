@@ -602,6 +602,13 @@ mod tests {
     }
 
     #[test]
+    fn m4a_is_deliberately_invisible_to_agents() {
+        // plan T10 review focus: the MCP allow-list stays .mp4/.srt; audio recordings are the user's own
+        assert!(!is_mp4("audio_2026-01-02_10-00-00.m4a"));
+        assert!(!crate::control::names::name_ok("audio_x.m4a"));
+    }
+
+    #[test]
     fn check_transcribe_rules() {
         assert_eq!(check_transcribe("a.mp4", "en"), Ok(()));
         assert_eq!(check_transcribe("a.mp4", "auto"), Ok(()));
