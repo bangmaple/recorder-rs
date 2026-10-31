@@ -94,15 +94,70 @@ pub fn probe_args(codec: Codec, enc: Encoder) -> Vec<String> {
         .to_vec()
 }
 
+const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+
 fn probe_one(codec: Codec, enc: Encoder) -> Result<bool, String> {
-    let status = command("ffmpeg")
+    probe_one_with(ffmpeg_program(), codec, enc, PROBE_TIMEOUT)
+}
+
+/// One probe run with a deadline: a wedged driver must not hang the Record button. The child is in the kill-on-close
+/// job and is killed on timeout (a timeout counts as "does not work").
+fn probe_one_with(program: &str, codec: Codec, enc: Encoder, timeout: Duration) -> Result<bool, String> {
+    let mut child = command(program)
         .args(probe_args(codec, enc))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .spawn()
         .map_err(spawn_err)?;
-    Ok(status.success())
+    assign_to_kill_on_close_job(&child);
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => return Ok(st.success()),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(false);
+            }
+        }
+    }
+}
+
+/// Forced encoders that passed a probe this session, per codec. Only successes are cached: a failure may be
+/// transient (driver busy), so the next start probes again, like the Auto cache.
+static FORCED_OK: Mutex<Vec<(Codec, Encoder)>> = Mutex::new(Vec::new());
+
+/// `choose` for a forced preference with the deadline probe and the success cache; a spawn failure (ffmpeg missing)
+/// is the same error Auto reports, not a silent fallback.
+fn pick_forced(program: &str, s: &Settings, timeout: Duration, cache: &Mutex<Vec<(Codec, Encoder)>>) -> Result<(Encoder, Option<&'static str>), String> {
+    let err = Mutex::new(None);
+    let picked = super::choose(s.encoder, &|e| {
+        if cache.lock().is_ok_and(|c| c.contains(&(s.codec, e))) {
+            return true;
+        }
+        match probe_one_with(program, s.codec, e, timeout) {
+            Ok(ok) => {
+                if ok && e != Encoder::Software {
+                    if let Ok(mut c) = cache.lock() {
+                        c.push((s.codec, e));
+                    }
+                }
+                ok
+            }
+            Err(e) => {
+                if let Ok(mut slot) = err.lock() {
+                    *slot = Some(e);
+                }
+                false
+            }
+        }
+    });
+    match err.into_inner().ok().flatten() {
+        Some(e) => Err(e),
+        None => Ok(picked),
+    }
 }
 
 /// Only a hardware result is cached for the process: an Err or a Software fallback may be a transient
@@ -178,8 +233,20 @@ pub fn ffmpeg_program() -> &'static str {
 }
 
 pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
-    let enc = probe_encoder(s.codec)?;
-    start_with(ffmpeg_program(), enc, s, out)
+    if s.encoder == crate::settings::EncoderPref::Auto {
+        return start_with(ffmpeg_program(), probe_encoder(s.codec)?, s, out);
+    }
+    let (enc, note) = pick_forced(ffmpeg_program(), s, PROBE_TIMEOUT, &FORCED_OK)?;
+    let mut r = start_with(ffmpeg_program(), enc, s, out)?;
+    r.add_note(note);
+    Ok(r)
+}
+
+impl FfmpegRecorder {
+    /// Appends a status note (encoder fallback, engine override) to the one-line description.
+    pub(crate) fn add_note(&mut self, note: Option<&str>) {
+        self.info = with_note(std::mem::take(&mut self.info), note);
+    }
 }
 
 /// shortcut: GetWindowRect/GetMonitorInfoW values become ddagrab offsets unconverted. Exact only if the process is
@@ -397,6 +464,41 @@ mod tests {
     fn missing_ffmpeg_is_clear_error() {
         let r = start_with("ffmpeg-does-not-exist", Encoder::Software, &Settings::default(), Path::new("x.mp4"));
         assert!(matches!(r, Err(e) if e.contains("ffmpeg not found on PATH")));
+    }
+
+    /// A batch file standing in for ffmpeg: `body` is its script.
+    fn fake_program(tag: &str, body: &str) -> String {
+        let d = std::env::temp_dir().join(format!("rs-forced-probe-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let bat = d.join("ffmpeg.bat");
+        std::fs::write(&bat, format!("@echo off\r\n{body}\r\n")).unwrap();
+        bat.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_hanging_forced_probe_times_out_and_falls_back_with_the_notice() {
+        let hang = fake_program("hang", "ping -n 6 127.0.0.1 >nul");
+        let s = Settings { encoder: crate::settings::EncoderPref::Nvenc, ..Settings::default() };
+        let t = Instant::now();
+        let r = pick_forced(&hang, &s, Duration::from_millis(200), &Mutex::new(Vec::new()));
+        assert_eq!(r, Ok((Encoder::Software, Some(super::super::ENCODER_FALLBACK))));
+        assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_working_forced_probe_is_cached_so_the_second_start_does_not_probe() {
+        let ok = fake_program("ok", "exit /b 0");
+        let s = Settings { encoder: crate::settings::EncoderPref::Amf, ..Settings::default() };
+        let cache = Mutex::new(Vec::new());
+        assert_eq!(pick_forced(&ok, &s, Duration::from_secs(5), &cache), Ok((Encoder::Amf, None)));
+        // a program that cannot even start would be an Err if the probe ran again
+        assert_eq!(pick_forced("ffmpeg-does-not-exist", &s, Duration::from_secs(5), &cache), Ok((Encoder::Amf, None)));
+    }
+
+    #[test]
+    fn a_forced_probe_that_cannot_start_ffmpeg_reports_the_same_error_as_auto() {
+        let s = Settings { encoder: crate::settings::EncoderPref::Nvenc, ..Settings::default() };
+        assert_eq!(pick_forced("ffmpeg-does-not-exist", &s, Duration::from_secs(5), &Mutex::new(Vec::new())), Err(NOT_FOUND.to_string()));
     }
 
     #[test]

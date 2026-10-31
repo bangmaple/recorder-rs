@@ -700,7 +700,7 @@ mod tests {
             let first = &p.clips[0].path;
             let out = first.with_file_name(format!("{}_edited.mp4", first.file_stem().unwrap().to_string_lossy()));
             std::fs::write(&out, b"video").unwrap();
-            Ok(Exported { path: out, leftover_part: None })
+            Ok(Exported { path: out, leftover_part: None, note: None })
         }
         fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
             crate::editor::flow::claim_srt(video)

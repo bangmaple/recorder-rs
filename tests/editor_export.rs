@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use recorder::editor::adjust::Adjustments;
-use recorder::editor::export::{export, run_export};
+use recorder::editor::export::{export, export_report_fallback, run_export};
 use recorder::editor::probe::probe;
 use recorder::editor::project::{Clip, EditProject, Output, SubtitleMode};
 use recorder::settings::{Codec, Quality};
@@ -221,6 +221,19 @@ fn failed_and_cancelled_exports_leave_only_the_source() {
     let r = export(&p, &mut |_| {}, &AtomicBool::new(true));
     assert_eq!(r, Err("export cancelled".to_string()));
     assert_eq!(file_names(&dir), ["bad.mp4", "good.mp4"], "cancelled export left files behind");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "runs ffmpeg"]
+fn the_encoder_fallback_note_is_carried_by_the_export_result() {
+    use recorder::engine::ffmpeg_args::Encoder;
+    let dir = scratch("encnote");
+    let src = make_source(&dir, "in.mp4", 2);
+    let p = project_for(&src, vec![], Adjustments { brightness: 10, ..Adjustments::default() });
+    let run = |note| export_report_fallback(&p, &|_| (Encoder::Software, note), None, &mut |_| {}, &AtomicBool::new(false)).map(|e| e.note);
+    assert_eq!(run(Some("fallback")), Ok(Some("fallback")));
+    assert_eq!(run(None), Ok(None));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

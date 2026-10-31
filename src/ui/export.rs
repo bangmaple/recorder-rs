@@ -292,7 +292,7 @@ pub fn wire(ui: &App) {
         let post: Post = Arc::new(move |u| {
             let _ = weak.upgrade_in_event_loop(move |ui| apply(&ui, u, list));
         });
-        start_with(&ui, Arc::new(Real::auto()), spawn_thread, post);
+        start_with(&ui, Arc::new(Real::with_pref(super::settings::read_settings(&ui).encoder)), spawn_thread, post);
     });
     let weak = ui.as_weak();
     ui.on_cancel_export(move || {
@@ -390,7 +390,7 @@ mod tests {
             }
             on_progress(0.5);
             on_progress(1.0);
-            Ok(Exported { path: "D:/v/a_edited.mp4".into(), leftover_part: self.leftover.then(|| PathBuf::from("D:/v/a_edited.part.mp4")) })
+            Ok(Exported { path: "D:/v/a_edited.mp4".into(), leftover_part: self.leftover.then(|| PathBuf::from("D:/v/a_edited.part.mp4")), note: None })
         }
         fn transcribe(&self, _: &Path, _: &Path, _: &str, _: bool, _: &Path, _: &AtomicBool) -> Result<(), String> {
             Ok(())

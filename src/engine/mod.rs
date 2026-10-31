@@ -2,7 +2,8 @@ pub mod ffmpeg;
 pub mod ffmpeg_args;
 pub mod native;
 
-use crate::settings::{DevFmt, Engine, Settings};
+use crate::settings::{DevFmt, Engine, EncoderPref, Settings};
+use ffmpeg_args::Encoder;
 use std::path::Path;
 
 /// Process creation flag: a spawned console program opens no window. The one definition for the whole crate and the binary.
@@ -23,11 +24,36 @@ pub enum CaptureSource {
 
 pub const NATIVE_FULLSCREEN_ONLY: &str = "ffmpeg engine (native records Fullscreen only)"; // tr
 
+pub const NATIVE_OWN_ENCODER: &str = "ffmpeg engine (native picks its own encoder)"; // tr
+
 /// The engine that records `s`, plus a status note when the user's engine choice was overridden.
 pub fn route(s: &Settings) -> (Engine, Option<&'static str>) {
     match s.engine {
+        // native drives the Media Foundation hardware MFT itself, so a forced encoder can only be honoured by ffmpeg
+        Engine::Native if s.encoder != EncoderPref::Auto && s.game.is_none() && s.source == CaptureSource::Fullscreen => (Engine::Ffmpeg, Some(NATIVE_OWN_ENCODER)),
         Engine::Native if s.game.is_some() || s.source != CaptureSource::Fullscreen => (Engine::Ffmpeg, Some(NATIVE_FULLSCREEN_ONLY)),
         e => (e, None),
+    }
+}
+
+pub const ENCODER_FALLBACK: &str = "Chosen encoder unavailable; using automatic choice"; // tr
+
+pub fn encoder_order(p: EncoderPref) -> &'static [Encoder] {
+    match p {
+        EncoderPref::Auto => &[Encoder::Nvenc, Encoder::Amf, Encoder::Software],
+        EncoderPref::Nvenc => &[Encoder::Nvenc],
+        EncoderPref::Amf => &[Encoder::Amf],
+        EncoderPref::Software => &[Encoder::Software],
+    }
+}
+
+/// The encoder for `p`; a forced hardware encoder whose probe fails falls back to Auto order with a notice.
+pub fn choose(p: EncoderPref, probe: &dyn Fn(Encoder) -> bool) -> (Encoder, Option<&'static str>) {
+    let auto = || encoder_order(EncoderPref::Auto).iter().copied().find(|e| *e == Encoder::Software || probe(*e)).unwrap_or(Encoder::Software);
+    match (p, encoder_order(p)[0]) {
+        (EncoderPref::Auto, _) => (auto(), None),
+        (_, f) if f == Encoder::Software || probe(f) => (f, None),
+        _ => (auto(), Some(ENCODER_FALLBACK)),
     }
 }
 
@@ -45,8 +71,12 @@ pub trait Recorder: Send {
 
 pub fn start(s: &Settings, out: &Path) -> Result<Box<dyn Recorder>, String> {
     // a game, window, area, device or audio-only recording needs the ffmpeg engine
-    let r = match route(s).0 {
-        Engine::Ffmpeg => ffmpeg::start(s, out).map(|r| Box::new(r) as Box<dyn Recorder>),
+    let (engine, note) = route(s);
+    let r = match engine {
+        Engine::Ffmpeg => ffmpeg::start(s, out).map(|mut r| {
+            r.add_note(note);
+            Box::new(r) as Box<dyn Recorder>
+        }),
         Engine::Native => native::start_native(s, out).map(|r| Box::new(r) as Box<dyn Recorder>),
     };
     if r.is_err() {
@@ -60,6 +90,42 @@ pub fn start(s: &Settings, out: &Path) -> Result<Box<dyn Recorder>, String> {
 mod tests {
     use super::*;
     use crate::settings::GameCapture;
+
+    #[test]
+    fn encoder_order_table() {
+        use ffmpeg_args::Encoder::*;
+        assert_eq!(encoder_order(EncoderPref::Auto), [Nvenc, Amf, Software]);
+        assert_eq!(encoder_order(EncoderPref::Nvenc), [Nvenc]);
+        assert_eq!(encoder_order(EncoderPref::Amf), [Amf]);
+        assert_eq!(encoder_order(EncoderPref::Software), [Software]);
+    }
+
+    #[test]
+    fn forced_unavailable_falls_back_with_notice() {
+        use ffmpeg_args::Encoder::*;
+        assert_eq!(choose(EncoderPref::Nvenc, &|e| e != Nvenc), (Amf, Some(ENCODER_FALLBACK)));
+        assert_eq!(choose(EncoderPref::Nvenc, &|e| e == Software), (Software, Some(ENCODER_FALLBACK)));
+        assert_eq!(choose(EncoderPref::Amf, &|e| e == Amf), (Amf, None));
+    }
+
+    #[test]
+    fn auto_has_no_notice() {
+        use ffmpeg_args::Encoder::*;
+        assert_eq!(choose(EncoderPref::Auto, &|e| e == Amf), (Amf, None));
+        assert_eq!(choose(EncoderPref::Auto, &|_| false), (Software, None));
+        assert_eq!(choose(EncoderPref::Software, &|_| panic!("software is never probed")), (Software, None));
+    }
+
+    #[test]
+    fn native_with_a_forced_encoder_routes_to_ffmpeg_with_a_note() {
+        let native = |encoder| Settings { engine: Engine::Native, encoder, ..Settings::default() };
+        assert_eq!(route(&native(EncoderPref::Auto)), (Engine::Native, None));
+        for p in [EncoderPref::Nvenc, EncoderPref::Amf, EncoderPref::Software] {
+            assert_eq!(route(&native(p)), (Engine::Ffmpeg, Some(NATIVE_OWN_ENCODER)), "{p:?}");
+        }
+        let ffmpeg = Settings { encoder: EncoderPref::Nvenc, ..Settings::default() };
+        assert_eq!(route(&ffmpeg), (Engine::Ffmpeg, None));
+    }
 
     #[test]
     fn native_routes_non_fullscreen_to_ffmpeg() {

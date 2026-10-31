@@ -63,30 +63,41 @@ pub trait Steps {
     fn claim_srt(&self, video: &Path) -> Result<PathBuf, String>;
     fn transcribe(&self, video: &Path, model: &Path, language: &str, use_gpu: bool, srt: &Path, cancel: &AtomicBool) -> Result<(), String>;
     fn probe(&self, path: &Path) -> Result<MediaInfo, String>;
+    /// The encoder setting these steps export with; `None` for fakes.
+    fn encoder_pref(&self) -> Option<crate::settings::EncoderPref> {
+        None
+    }
 }
 
 /// The real steps. `choose_encoder` replaces the hardware probe of the engine (tests pass `software_only`).
 pub struct Real {
     choose_encoder: Option<fn(Codec) -> Encoder>,
+    pref: crate::settings::EncoderPref,
 }
 
 impl Real {
     /// NVENC, then AMF, then software, as the engine picks it.
     pub fn auto() -> Real {
-        Real { choose_encoder: None }
+        Real { choose_encoder: None, pref: Default::default() }
+    }
+
+    /// `auto` with the encoder the user chose in Settings.
+    pub fn with_pref(pref: crate::settings::EncoderPref) -> Real {
+        Real { choose_encoder: None, pref }
     }
 
     /// Software encoders only, no GPU probe.
     pub fn software_only() -> Real {
-        Real { choose_encoder: Some(|_| Encoder::Software) }
+        Real { choose_encoder: Some(|_| Encoder::Software), pref: Default::default() }
     }
 }
 
 impl Steps for Real {
     fn export(&self, p: &EditProject, fallback: Option<&Path>, on_progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Result<Exported, String> {
+        // `pref` is ignored when `choose_encoder` is set: that is the tests' fixed chooser (software_only), never the user's choice
         match self.choose_encoder {
-            Some(choose) => export::export_report_fallback(p, &choose, fallback, on_progress, cancel),
-            None => export::export_report_fallback(p, &export::auto_encoder, fallback, on_progress, cancel),
+            Some(choose) => export::export_report_fallback(p, &|c| (choose(c), None), fallback, on_progress, cancel),
+            None => export::export_report_fallback(p, &|c| export::pick_encoder_pref(c, self.pref), fallback, on_progress, cancel),
         }
     }
 
@@ -100,6 +111,10 @@ impl Steps for Real {
 
     fn probe(&self, path: &Path) -> Result<MediaInfo, String> {
         probe::probe(path)
+    }
+
+    fn encoder_pref(&self) -> Option<crate::settings::EncoderPref> {
+        Some(self.pref)
     }
 }
 
@@ -220,7 +235,7 @@ pub fn run_export_flow(
     report.export(Stage::Exporting, 0.0, export_hi, 0.0);
     let fallback = snap.fallback_dir.as_deref();
     let first = steps.export(&snap.project, fallback, &mut |f| report.export(Stage::Exporting, 0.0, export_hi, f), cancel)?;
-    let mut res = FlowResult { video: first.path.clone(), srt: None, leftover_part: first.leftover_part, notes: Vec::new() };
+    let mut res = FlowResult { video: first.path.clone(), srt: None, leftover_part: first.leftover_part, notes: first.note.map(str::to_string).into_iter().collect() };
     // the engine only leaves the first clip's folder when that folder refuses new files
     if first.path.parent() != snap.project.clips[0].path.parent() {
         let dir = first.path.parent().map_or_else(String::new, |d| d.display().to_string());
@@ -403,7 +418,7 @@ mod tests {
             }
             let dir = self.export_dir.unwrap_or("D:/v");
             let name = if n == 0 { format!("{dir}/a_edited.mp4") } else { format!("{dir}/a_edited_edited.mp4") };
-            Ok(Exported { path: PathBuf::from(name), leftover_part: None })
+            Ok(Exported { path: PathBuf::from(name), leftover_part: None, note: None })
         }
 
         fn transcribe(&self, video: &Path, model: &Path, language: &str, use_gpu: bool, srt: &Path, cancel: &AtomicBool) -> Result<(), String> {
@@ -591,12 +606,37 @@ mod tests {
     }
 
     #[test]
+    fn the_encoder_fallback_note_reaches_the_flow_result() {
+        struct Noted(Option<&'static str>);
+        impl Steps for Noted {
+            fn export(&self, _: &EditProject, _: Option<&Path>, _: &mut dyn FnMut(f64), _: &AtomicBool) -> Result<Exported, String> {
+                Ok(Exported { path: "D:/v/o.mp4".into(), leftover_part: None, note: self.0 })
+            }
+            fn transcribe(&self, _: &Path, _: &Path, _: &str, _: bool, _: &Path, _: &AtomicBool) -> Result<(), String> {
+                Ok(())
+            }
+            fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
+                Ok(video.with_extension("srt"))
+            }
+            fn probe(&self, _: &Path) -> Result<MediaInfo, String> {
+                Ok(info())
+            }
+        }
+        let dir = model_dir("encnote", ModelChoice::TinyEn);
+        let snap = Snapshot::of(&session(), None).unwrap_or_else(|e| panic!("{e}"));
+        let run = |n| run_export_flow(&snap, &dir, &Noted(n), &AtomicBool::new(false), &mut |_| {}, &mut |_| {}).map(|r| r.notes);
+        assert_eq!(run(Some(crate::engine::ENCODER_FALLBACK)), Ok(vec![crate::engine::ENCODER_FALLBACK.to_string()]));
+        assert_eq!(run(None), Ok(vec![]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn leftover_part_files_are_reported_from_either_export() {
         struct Leftover(AtomicUsize);
         impl Steps for Leftover {
             fn export(&self, _: &EditProject, _: Option<&Path>, _: &mut dyn FnMut(f64), _: &AtomicBool) -> Result<Exported, String> {
                 let n = self.0.fetch_add(1, Ordering::SeqCst);
-                Ok(Exported { path: format!("D:/v/o{n}.mp4").into(), leftover_part: (n == 1).then(|| PathBuf::from("D:/v/o1.part.mp4")) })
+                Ok(Exported { path: format!("D:/v/o{n}.mp4").into(), leftover_part: (n == 1).then(|| PathBuf::from("D:/v/o1.part.mp4")), note: None })
             }
             fn transcribe(&self, _: &Path, _: &Path, _: &str, _: bool, _: &Path, _: &AtomicBool) -> Result<(), String> {
                 Ok(())

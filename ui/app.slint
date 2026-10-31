@@ -50,6 +50,7 @@ export component App inherits Window {
     in-out property <int> engine-index;
     in-out property <int> audio-index;
     in-out property <int> codec-index;
+    in-out property <int> encoder-index;
     in-out property <int> quality-index;
     in-out property <int> fps-index;
     in-out property <string> out-dir;
@@ -410,6 +411,7 @@ export component App inherits Window {
     out property <Pt> codec-at: video-page.codec-at;
     out property <Pt> quality-at: video-page.quality-at;
     out property <Pt> fps-at: video-page.fps-at;
+    out property <Pt> encoder-at: video-page.encoder-at;
     out property <Pt> clicks-toggle-at: { x: clicks-toggle.absolute-position.x + clicks-toggle.width / 2, y: clicks-toggle.absolute-position.y + clicks-toggle.height / 2 };
     out property <bool> click-highlight-focused: video-page.highlight-focused;
     out property <length> video-scroll-y: video-page.scroll-y;
@@ -856,6 +858,7 @@ export component App inherits Window {
                     codec-index <=> root.codec-index;
                     quality-index <=> root.quality-index;
                     fps-index <=> root.fps-index;
+                    encoder-index <=> root.encoder-index;
                     encoder-line: root.encoder-line;
                     locked: root.settings-locked;
                     lock-text: root.lock-text;

@@ -423,6 +423,25 @@ mod tests {
     }
 
     #[test]
+    fn recording_args_use_chosen_encoder() {
+        let s = Settings::default();
+        for (enc, name) in [(Encoder::Nvenc, "hevc_nvenc"), (Encoder::Amf, "hevc_amf"), (Encoder::Software, "libx265")] {
+            let a = ba(&s, enc, false);
+            assert!(in_order(&a, &["-c:v", name]), "{name}: {a:?}");
+            assert_eq!(a.iter().filter(|x| x.ends_with("_nvenc") || x.ends_with("_amf") || x.starts_with("libx26")).count(), 1, "{a:?}");
+        }
+        let h264 = Settings { codec: Codec::H264, ..s };
+        assert!(in_order(&ba(&h264, Encoder::Amf, false), &["-c:v h264_amf"]));
+    }
+
+    #[test]
+    fn auto_recording_args_are_byte_identical_to_the_base() {
+        // golden taken from 510130b, where this file is byte-identical to HEAD (`git diff 510130b HEAD -- src/engine/ffmpeg_args.rs` is empty)
+        let a = ba(&Settings::default(), Encoder::Nvenc, false);
+        assert_eq!(a.join(" "), "-y -f lavfi -i ddagrab=output_idx=0:framerate=60 -map 0:v -c:v hevc_nvenc -rc vbr -cq 28 -b:v 0 -bf 0 -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof out.mp4");
+    }
+
+    #[test]
     fn game_software_keeps_hwdownload_and_ultrafast() {
         let a = ba(&game(true, None), Encoder::Software, true);
         assert!(in_order(&a, &["-fps_mode cfr", "-vf hwdownload,format=bgra", "-c:v libx264", "-preset ultrafast", "-bf 0"]), "{a:?}");

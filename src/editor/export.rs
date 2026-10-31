@@ -325,12 +325,31 @@ fn pick_encoder_with(cell: &OnceLock<Encoder>, works: impl Fn(Encoder) -> bool) 
     Encoder::Software
 }
 
+/// `pick_encoder` honouring the user's choice, plus the fallback notice; Auto is the shared cached probe, a forced
+/// choice is probed fresh (an export is rare and the probe has a deadline).
+pub fn pick_encoder_pref(codec: Codec, pref: crate::settings::EncoderPref) -> (Encoder, Option<&'static str>) {
+    pick_encoder_pref_with(pref, || pick_encoder(codec), |enc| encoder_works(codec, enc))
+}
+
+fn pick_encoder_pref_with(
+    pref: crate::settings::EncoderPref,
+    auto: impl Fn() -> Encoder,
+    works: impl Fn(Encoder) -> bool,
+) -> (Encoder, Option<&'static str>) {
+    if pref == crate::settings::EncoderPref::Auto {
+        return (auto(), None);
+    }
+    crate::engine::choose(pref, &works)
+}
+
 /// A finished export. `leftover_part` is set when the file was published but its `.part.mp4` could not be deleted
 /// (something holds it open); the caller may tell the user or retry the delete later.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exported {
     pub path: PathBuf,
     pub leftover_part: Option<PathBuf>,
+    /// Set when the chosen encoder was unavailable and the automatic one ran (`ENCODER_FALLBACK`).
+    pub note: Option<&'static str>,
 }
 
 /// `export_report` for callers that only need the output path.
@@ -372,12 +391,20 @@ pub fn export_report_with(
 /// `export_report_with` that falls back to the Videos folder, for the app (see `export_report_in`).
 pub fn export_report_fallback(
     p: &EditProject,
-    choose: &dyn Fn(Codec) -> Encoder,
+    choose: &dyn Fn(Codec) -> (Encoder, Option<&'static str>),
     fallback: Option<&Path>,
     on_progress: &mut dyn FnMut(f64),
     cancel: &AtomicBool,
 ) -> Result<Exported, String> {
-    export_report_in(p, choose, fallback, &create_part, on_progress, cancel)
+    let note = std::cell::Cell::new(None);
+    let pick = |c| {
+        let (e, n) = choose(c);
+        note.set(n);
+        e
+    };
+    let mut done = export_report_in(p, &pick, fallback, &create_part, on_progress, cancel)?;
+    done.note = note.get();
+    Ok(done)
 }
 
 /// `export_report_with` that falls back to the folder `fallback` (the Videos folder) when the folder of the first clip
@@ -405,7 +432,7 @@ pub fn export_report_in(
     }
     let leftover_part =
         run_and_publish(&out, &part, || run_export_owned("ffmpeg", args, total_duration_s(p), &part, on_progress, cancel))?;
-    Ok(Exported { path: out, leftover_part })
+    Ok(Exported { path: out, leftover_part, note: None })
 }
 
 /// Runs the export into `part`, then publishes it as `out`; returns the part file if it could not be deleted afterwards.
@@ -855,6 +882,42 @@ mod tests {
         assert_eq!(probes.get(), 4, "second call must probe NVENC and AMF again");
         // The hardware came back: it is picked and cached.
         assert_eq!(pick_encoder_with(&cell, |e| e == Encoder::Nvenc), Encoder::Nvenc);
+    }
+
+    #[test]
+    fn export_honours_setting() {
+        use crate::settings::EncoderPref;
+        let auto = || -> Encoder { panic!("a forced choice never asks the automatic probe") };
+        let no_gpu = |e| {
+            assert_eq!(e, Encoder::Software, "no GPU probe for a forced software export");
+            true
+        };
+        assert_eq!(pick_encoder_pref_with(EncoderPref::Software, auto, no_gpu), (Encoder::Software, None));
+        assert_eq!(pick_encoder_pref_with(EncoderPref::Amf, auto, |e| e == Encoder::Amf), (Encoder::Amf, None));
+    }
+
+    #[test]
+    fn a_forced_encoder_that_fails_the_probe_returns_the_fallback_note_and_auto_none() {
+        use crate::settings::EncoderPref;
+        let auto = || Encoder::Software;
+        assert_eq!(pick_encoder_pref_with(EncoderPref::Amf, auto, |_| false), (Encoder::Software, Some(crate::engine::ENCODER_FALLBACK)));
+        assert_eq!(pick_encoder_pref_with(EncoderPref::Auto, auto, |_| panic!("auto uses the shared probe")), (Encoder::Software, None));
+    }
+
+    #[test]
+    fn auto_goes_through_the_shared_cached_probe() {
+        use crate::settings::EncoderPref;
+        let cell = OnceLock::new();
+        let probes = std::cell::Cell::new(0);
+        let works = |_| {
+            probes.set(probes.get() + 1);
+            true
+        };
+        for _ in 0..2 {
+            let auto = || pick_encoder_with(&cell, works);
+            assert_eq!(pick_encoder_pref_with(EncoderPref::Auto, auto, |_| panic!("no private probe")), (Encoder::Nvenc, None));
+        }
+        assert_eq!(probes.get(), 1, "second Auto export must hit the cache");
     }
 
     #[test]
