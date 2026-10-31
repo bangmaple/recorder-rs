@@ -174,7 +174,7 @@ fn subtitles_second_pass_on_a_cut_export_embeds_and_burns() {
     // a model file the flow accepts (zero filled; the canned transcript never reads it)
     let models = scratch("flow_models");
     let f = std::fs::File::create(models.join(ModelChoice::TinyEn.file_name())).unwrap_or_else(|e| panic!("{e}"));
-    f.set_len(ModelChoice::TinyEn.approx_bytes()).unwrap_or_else(|e| panic!("{e}"));
+    f.set_len(ModelChoice::TinyEn.bytes()).unwrap_or_else(|e| panic!("{e}"));
     for choice in [SubtitleChoice::Embed, SubtitleChoice::Burn, SubtitleChoice::Sidecar] {
         let dir = scratch(&format!("flow_subs_{choice:?}"));
         let src = gen(&dir, "in.mp4", Spec::new(320, 180, 25, 5));
@@ -215,7 +215,7 @@ fn subtitles_second_pass_on_a_cut_export_embeds_and_burns() {
 fn an_existing_transcript_is_never_overwritten() {
     let models = scratch("flow_models_srt");
     let f = std::fs::File::create(models.join(ModelChoice::TinyEn.file_name())).unwrap_or_else(|e| panic!("{e}"));
-    f.set_len(ModelChoice::TinyEn.approx_bytes()).unwrap_or_else(|e| panic!("{e}"));
+    f.set_len(ModelChoice::TinyEn.bytes()).unwrap_or_else(|e| panic!("{e}"));
     let dir = scratch("flow_srt_kept");
     let src = gen(&dir, "in.mp4", Spec::new(320, 180, 25, 3));
     // the transcript of an earlier export whose video was deleted

@@ -244,9 +244,10 @@ pub fn run_export_flow(
         }
     };
     // a machine without a usable GPU for whisper gets one more try on the CPU; a cancel is not retried
-    let mut made = steps.transcribe(&first.path, &model, &snap.language, true, &srt, cancel);
+    let lang = subtitles::effective_language(snap.model, &snap.language);
+    let mut made = steps.transcribe(&first.path, &model, lang, true, &srt, cancel);
     if made.is_err() && !cancel.load(Ordering::SeqCst) {
-        made = steps.transcribe(&first.path, &model, &snap.language, false, &srt, cancel);
+        made = steps.transcribe(&first.path, &model, lang, false, &srt, cancel);
     }
     if let Err(e) = made {
         let why = if cancel.load(Ordering::SeqCst) { "Cancelled while making the subtitles".to_string() } else { format!("Could not make the subtitles: {e}") };
@@ -359,7 +360,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         assert!(std::fs::create_dir_all(&d).is_ok());
         let f = std::fs::File::create(d.join(choice.file_name())).unwrap_or_else(|e| panic!("{e}"));
-        f.set_len(choice.approx_bytes()).unwrap_or_else(|e| panic!("{e}"));
+        f.set_len(choice.bytes()).unwrap_or_else(|e| panic!("{e}"));
         d
     }
 
@@ -461,7 +462,7 @@ mod tests {
             let srt = format!("D:/v/a_edited.srt").replace('/', std::path::MAIN_SEPARATOR_STR);
             // the transcript is made from the FINISHED export (a_edited.mp4), never from the source, and after the export
             assert_eq!(log[0], "export D:/v/a.mp4", "{choice:?}");
-            assert!(log[1].starts_with("transcribe D:/v/a_edited.mp4 ggml-tiny.en.bin vi gpu=true -> "), "{choice:?}: {}", log[1]);
+            assert!(log[1].starts_with("transcribe D:/v/a_edited.mp4 ggml-tiny.en.bin en gpu=true -> "), "{choice:?}: {}", log[1]);
             assert!(log[1].ends_with("a_edited.srt"), "{}", log[1]);
             assert_eq!(r.srt.as_ref().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())), Some(Some("a_edited.srt".to_string())), "{srt}");
             assert!(progress.windows(2).all(|w| w[0] <= w[1]), "progress went back: {progress:?}");
