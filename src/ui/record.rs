@@ -280,7 +280,8 @@ pub fn pause_toggle(ui: &App, c: &Ctx) -> Result<(), String> {
     if !ui.get_recording() {
         return Err(NOT_RECORDING.into());
     }
-    if let Some(Err(why)) = c.origin().map(recorder::control::policy::can_pause) {
+    // fail closed: a recording whose starter is unknown might be an agent's
+    if let Err(why) = c.origin().map_or(Err(recorder::control::policy::UNKNOWN_NO_PAUSE), recorder::control::policy::can_pause) {
         let e = recorder::i18n::tr_known(why).into_owned();
         set_status(ui, e.clone());
         return Err(e);
@@ -1026,6 +1027,9 @@ mod tests {
         assert_eq!(pause_toggle(&ui, &ctx), Err("Recordings started by an agent cannot be paused".into()));
         ctx.set_origin(Origin::Game, None, Instant::now());
         assert_eq!(pause_toggle(&ui, &ctx), Err("Game recordings cannot be paused".into()));
+        assert!(!ui.get_busy());
+        ctx.clear_origin();
+        assert_eq!(pause_toggle(&ui, &ctx), Err("Who started this recording is unknown; it cannot be paused".into()), "fails closed");
         assert!(!ui.get_busy());
     }
 

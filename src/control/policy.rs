@@ -69,6 +69,7 @@ pub fn is_mutating(req: &Request) -> bool {
 
 pub const AGENT_NO_PAUSE: &str = "Recordings started by an agent cannot be paused"; // tr
 pub const GAME_NO_PAUSE: &str = "Game recordings cannot be paused"; // tr
+pub const UNKNOWN_NO_PAUSE: &str = "Who started this recording is unknown; it cannot be paused"; // tr
 
 /// Agents asked for a continuous recording (`max_seconds` is wall clock); game continuation files would collide with parts.
 pub fn can_pause(origin: Origin) -> Result<(), &'static str> {
