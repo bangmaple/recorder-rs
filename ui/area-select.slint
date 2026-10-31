@@ -1,0 +1,70 @@
+import { Tokens } from "theme/tokens.slint";
+import { Lang } from "i18n.slint";
+
+// One per monitor, covering it: 45 % dim outside the selection, 2 px accent border, size label, hint. Rust makes it
+// topmost, excluded from capture and feeds the selection back (logical px of this window); no hooks.
+export component AreaSelectWindow inherits Window {
+    in property <length> sel-x;
+    in property <length> sel-y;
+    in property <length> sel-w;
+    in property <length> sel-h;
+    in property <bool> has-sel;
+    in property <string> size-label;
+    // the drag: start and current point (logical px)
+    callback dragged(length, length, length, length);
+    // 0 Esc, 1 Enter, 2 Left, 3 Right, 4 Up, 5 Down
+    callback key(int, bool);
+
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-family: Lang.font;
+    title: "Select area";
+
+    // dim: four bands around the selection (the whole window when nothing is selected)
+    Rectangle { x: 0; y: 0; width: parent.width; height: root.has-sel ? root.sel-y : parent.height; background: #00000073; }
+    if root.has-sel: Rectangle { x: 0; y: root.sel-y + root.sel-h; width: parent.width; height: parent.height - self.y; background: #00000073; }
+    if root.has-sel: Rectangle { x: 0; y: root.sel-y; width: root.sel-x; height: root.sel-h; background: #00000073; }
+    if root.has-sel: Rectangle { x: root.sel-x + root.sel-w; y: root.sel-y; width: parent.width - self.x; height: root.sel-h; background: #00000073; }
+    if root.has-sel: Rectangle {
+        x: root.sel-x - 2px; y: root.sel-y - 2px; width: root.sel-w + 4px; height: root.sel-h + 4px;
+        border-width: 2px; border-color: Tokens.color-ring; background: transparent;
+    }
+    if root.has-sel: Rectangle {
+        x: root.sel-x; y: max(0px, root.sel-y - 28px); width: label.preferred-width + 12px; height: 24px;
+        border-radius: 4px; background: Tokens.color-card;
+        label := Text { text: root.size-label; color: Tokens.color-card-foreground; font-size: 12px; }
+    }
+    Rectangle {
+        y: 24px; height: 32px; width: hint.preferred-width + 24px; x: (parent.width - self.width) / 2;
+        border-radius: 6px; background: Tokens.color-card;
+        hint := Text { text: @tr("Drag to select · Enter to record · Esc to cancel"); color: Tokens.color-card-foreground; font-size: 13px; }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: crosshair;
+        moved => { if (self.pressed) { root.dragged(self.pressed-x, self.pressed-y, self.mouse-x, self.mouse-y); } }
+        pointer-event(e) => { if (e.kind == PointerEventKind.up) { root.dragged(self.pressed-x, self.pressed-y, self.mouse-x, self.mouse-y); } }
+    }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.key(0, false); return accept; }
+            if (e.text == Key.Return) { root.key(1, false); return accept; }
+            if (e.text == Key.LeftArrow) { root.key(2, e.modifiers.shift); return accept; }
+            if (e.text == Key.RightArrow) { root.key(3, e.modifiers.shift); return accept; }
+            if (e.text == Key.UpArrow) { root.key(4, e.modifiers.shift); return accept; }
+            if (e.text == Key.DownArrow) { root.key(5, e.modifiers.shift); return accept; }
+            reject
+        }
+    }
+    init => { fs.focus(); }
+}
+
+// The thin frame around the recorded area while recording; it sits just outside the area, never inside it.
+export component AreaOutlineWindow inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    title: "Recording area";
+    Rectangle { border-width: 2px; border-color: Tokens.color-destructive-solid; background: transparent; }
+}

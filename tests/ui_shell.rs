@@ -9,7 +9,8 @@ slint::slint! {
     import { Palette } from "std-widgets.slint";
     import { App, Pt } from "../ui/app.slint";
     import { NotYetState } from "../ui/components/not-yet.slint";
-    export { App, Pt, Palette, NotYetState }
+    import { AreaSelectWindow, AreaOutlineWindow } from "../ui/area-select.slint";
+    export { App, Pt, Palette, NotYetState, AreaSelectWindow, AreaOutlineWindow }
 }
 
 const W: u32 = 720;
@@ -109,7 +110,7 @@ fn faded_items_do_not_click() {
     f.click(|ui| ui.get_hdmi_at());
     f.click(|ui| ui.get_game_at());
     assert_eq!(f.ui.get_record_mode(), 1);
-    for tile in [0, 2, 3, 4, 5] {
+    for tile in [2, 3, 4, 5] {
         f.click(move |ui| ui.get_tile_at().row_data(tile).expect("tile"));
         assert_eq!(f.ui.get_record_mode(), 1, "faded tile {tile} changed the mode");
     }
@@ -304,4 +305,61 @@ fn mode_tiles_report_mode_picked() {
     f.ui.set_last_screen_mode(0);
     f.click(|ui| ui.get_tile_at().row_data(1).expect("tile"));
     assert_eq!((f.ui.get_record_mode(), picked.get(), f.ui.get_last_screen_mode()), (1, 1, 1));
+}
+
+#[test]
+fn area_tile_sets_mode_and_opens_selector() {
+    let f = Fixture::new(1);
+    let picked = Rc::new(Cell::new(-1));
+    let p = picked.clone();
+    f.ui.on_mode_picked(move |m| p.set(m));
+    f.click(|ui| ui.get_tile_at().row_data(0).expect("tile"));
+    assert_eq!((f.ui.get_record_mode(), picked.get(), f.ui.get_last_screen_mode()), (0, 0, 0));
+}
+
+/// PNGs of the selector window: target/tmp/ui-renders/area-select-<lang>-<scheme>-<w>x<h>.png.
+#[test]
+fn area_selector_renders() {
+    for lang in ["", "fr"] {
+        let _ = slint::select_bundled_translation(lang);
+        for dark in [false, true] {
+            for (w, h) in [(640u32, 480u32), (1280, 720)] {
+                install_platform();
+                let ui = AreaSelectWindow::new().expect("selector");
+                ui.show().expect("show");
+                let win = window(w, h);
+                ui.set_has_sel(true);
+                ui.set_sel_x(80.0);
+                ui.set_sel_y(120.0);
+                ui.set_sel_w(320.0);
+                ui.set_sel_h(180.0);
+                ui.set_size_label("1280 × 720".into());
+                ui.global::<Palette>().set_color_scheme(if dark { slint::language::ColorScheme::Dark } else { slint::language::ColorScheme::Light });
+                let shot = capture(ui.window(), &win, w, h);
+                let name = if lang.is_empty() { "en" } else { lang };
+                shot.save_png(&format!("area-select-{name}-{}-{w}x{h}", if dark { "dark" } else { "light" }));
+            }
+        }
+    }
+    let _ = slint::select_bundled_translation("");
+}
+
+/// PNGs of the Area outline and of Home in Area mode with the "Change area" link (640x480, light and dark).
+#[test]
+fn area_outline_and_home_area_mode_render() {
+    for dark in [false, true] {
+        let scheme = if dark { slint::language::ColorScheme::Dark } else { slint::language::ColorScheme::Light };
+        let d = if dark { "dark" } else { "light" };
+        install_platform();
+        let o = AreaOutlineWindow::new().expect("outline");
+        o.show().expect("show");
+        let win = window(640, 480);
+        o.global::<Palette>().set_color_scheme(scheme);
+        capture(o.window(), &win, 640, 480).save_png(&format!("area-outline-{d}-640x480"));
+        let f = Fixture::sized(if dark { 2 } else { 1 }, 640, 480);
+        f.ui.set_record_mode(2);
+        f.ui.set_summary("Area 1280 × 720 · Display 1".into());
+        f.ui.set_area_link_visible(true);
+        f.shot().save_png(&format!("home-area-{d}-640x480"));
+    }
 }

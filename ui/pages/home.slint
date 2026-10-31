@@ -52,7 +52,7 @@ export component HomePage inherits Rectangle {
             grid := GridLayout {
                 spacing: 10px;
                 Row {
-                    t0 := Tile { icon: Icons.square-dashed; text: "Rectangle area"; index: 1; faded: true; NotYet { } }
+                    t0 := Tile { icon: Icons.square-dashed; text: "Rectangle area"; index: 1; active: root.record-mode == 0; clicked => { root.record-mode = 0; root.mode-picked(0); } }
                     t1 := Tile { icon: Icons.monitor; text: "Fullscreen"; index: 2; active: root.record-mode == 1; clicked => { root.record-mode = 1; root.mode-picked(1); } }
                     t2 := Tile { icon: Icons.app-window; text: "Specific window"; index: 3; faded: true; NotYet { } }
                 }

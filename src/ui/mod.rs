@@ -34,6 +34,11 @@ use slint::{ComponentHandle, SharedString};
 use std::cell::Cell;
 use std::os::windows::process::CommandExt;
 
+/// Exit path: the Area outline must not outlive the event loop.
+pub fn hide_outline_at_exit() {
+    area_select::hide_outline();
+}
+
 /// Closing the main window ends the app: the event loop must quit even while another window (the recording
 /// indicator) is open, so shutdown stops the recording and hides the strip.
 pub fn on_main_close(quit: impl FnOnce()) -> slint::CloseRequestResponse {

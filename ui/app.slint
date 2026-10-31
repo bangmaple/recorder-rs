@@ -26,12 +26,13 @@ import { ConfirmDialog } from "components/confirm-dialog.slint";
 import { MeetingPrompt } from "components/meeting-prompt.slint";
 import { CaptureBanner } from "components/capture-banner.slint";
 import { IndicatorWindow } from "indicator.slint";
+import { AreaSelectWindow, AreaOutlineWindow } from "area-select.slint";
 import { ConsentDialog } from "components/consent-dialog.slint";
 import { AgentsPage } from "pages/agents.slint";
 import { GamesPage, GameRow, GameTile } from "pages/games.slint";
 import { SyncDialog } from "components/sync-dialog.slint";
 
-export { Pt, VideoRow, ClipRow, TimelineSeg, Adj, IndicatorWindow, GameRow, GameTile }
+export { Pt, VideoRow, ClipRow, TimelineSeg, Adj, IndicatorWindow, AreaSelectWindow, AreaOutlineWindow, GameRow, GameTile }
 
 export component App inherits Window {
     title: "recorder-rs";
@@ -724,8 +725,18 @@ export component App inherits Window {
                 font-size: Tokens.typography-body-sm-size;
                 color: Tokens.color-muted-foreground;
             }
+            area-link := Text {
+                x: summary-text.x + summary-text.width + 8px;
+                y: (parent.height - self.height) / 2;
+                visible: root.area-link-visible && !root.settings-locked;
+                width: self.visible ? self.preferred-width : 0px;
+                text: @tr("Change area");
+                font-size: Tokens.typography-body-sm-size;
+                color: Tokens.color-primary;
+                TouchArea { mouse-cursor: pointer; clicked => { root.change-area(); } }
+            }
             status-text := Text {
-                x: summary-text.x + summary-text.width + 16px;
+                x: area-link.x + area-link.width + 8px;
                 y: (parent.height - self.height) / 2;
                 width: max(parent.width - self.x - 20px, 0px);
                 height: min(self.preferred-height, parent.height - 16px);

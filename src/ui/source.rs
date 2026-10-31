@@ -27,8 +27,8 @@ pub trait SourceSys {
 pub struct RealSys;
 
 impl SourceSys for RealSys {
-    fn area(&self, _a: &AreaSel) -> Option<(u64, [u32; 4])> {
-        None
+    fn area(&self, a: &AreaSel) -> Option<(u64, [u32; 4])> {
+        super::area_select::saved_rect(a).map(|(h, mon, r)| (h, recorder::capture::area::crop_for(mon, r)))
     }
     fn window(&self, _exe: Option<&str>) -> Option<u64> {
         None
@@ -40,10 +40,15 @@ impl SourceSys for RealSys {
 
 /// The source for a user recording in `mode`. Only Fullscreen exists so far: the other tiles stay disabled until
 /// their task, so their arms are unreachable from the UI.
-pub fn resolve(mode: RecordMode, _s: &Settings, _sys: &dyn SourceSys) -> Need {
+pub fn resolve(mode: RecordMode, s: &Settings, sys: &dyn SourceSys) -> Need {
     match mode {
         RecordMode::Fullscreen => Need::Ready(CaptureSource::Fullscreen),
-        RecordMode::Area | RecordMode::Window | RecordMode::Device | RecordMode::Game | RecordMode::Audio => Need::Refuse("This record mode is not available yet".into()), // tr
+        // no saved area, or its monitor is gone or changed: choose again
+        RecordMode::Area => match s.area.as_ref().and_then(|a| sys.area(a)) {
+            Some((hmonitor, crop)) => Need::Ready(CaptureSource::Area { hmonitor, crop }),
+            None => Need::OpenSelector,
+        },
+        RecordMode::Window | RecordMode::Device | RecordMode::Game | RecordMode::Audio => Need::Refuse("This record mode is not available yet".into()), // tr
     }
 }
 
@@ -75,7 +80,7 @@ mod tests {
 
     #[test]
     fn unbuilt_modes_refuse_with_a_message() {
-        for m in [RecordMode::Area, RecordMode::Window, RecordMode::Device, RecordMode::Game, RecordMode::Audio] {
+        for m in [RecordMode::Window, RecordMode::Device, RecordMode::Game, RecordMode::Audio] {
             assert!(matches!(resolve(m, &Settings::default(), &RealSys), Need::Refuse(t) if !t.is_empty()), "{m:?}");
         }
     }
@@ -83,6 +88,27 @@ mod tests {
     #[test]
     fn fullscreen_is_ready() {
         assert_eq!(resolve(RecordMode::Fullscreen, &Settings::default(), &RealSys), Need::Ready(CaptureSource::Fullscreen));
+    }
+
+    struct OneArea;
+    impl SourceSys for OneArea {
+        fn area(&self, a: &AreaSel) -> Option<(u64, [u32; 4])> {
+            (a.monitor == "D1").then_some((9, [1, 2, 3, 4]))
+        }
+        fn window(&self, _: Option<&str>) -> Option<u64> {
+            None
+        }
+        fn device_ok(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn area_uses_the_saved_area_or_opens_the_selector() {
+        let a = |m: &str| Settings { area: Some(AreaSel { monitor: m.into(), x: 0, y: 0, w: 640, h: 360, mon_w: 0, mon_h: 0 }), ..Settings::default() };
+        assert_eq!(resolve(RecordMode::Area, &a("D1"), &OneArea), Need::Ready(CaptureSource::Area { hmonitor: 9, crop: [1, 2, 3, 4] }));
+        assert_eq!(resolve(RecordMode::Area, &a("D2"), &OneArea), Need::OpenSelector, "monitor gone");
+        assert_eq!(resolve(RecordMode::Area, &Settings::default(), &OneArea), Need::OpenSelector, "nothing saved");
     }
 
     fn busy() -> Settings {

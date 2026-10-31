@@ -267,7 +267,9 @@ fn settings_changed(ui: &App, display: Option<(u32, u32)>, path: &Path) {
 
 fn refresh_summary(ui: &App, size: Option<(u32, u32)>) {
     DISPLAY.with(|d| d.set(size));
-    ui.set_summary(summary_text(&read_settings(ui), size, &SummaryExtra::default()).into());
+    let s = read_settings(ui);
+    ui.set_area_link_visible(s.record_mode == RecordMode::Area);
+    ui.set_summary(summary_text(&s, size, &SummaryExtra::default()).into());
 }
 
 /// The summary with the display size `wire` was given (for `ui::i18n::relocalize`).
@@ -335,9 +337,18 @@ fn wire_at(ui: &App, display: Option<(u32, u32)>, path: PathBuf) {
     // a mode pick is a settings change (record_mode is saved); the mode tasks open their UI here
     let weak = ui.as_weak();
     let p = path.clone();
-    ui.on_mode_picked(move |_| {
+    ui.on_mode_picked(move |m| {
         if let Some(ui) = weak.upgrade() {
             settings_changed(&ui, display, &p);
+            if m == 0 {
+                super::area_select::pick(&ui, None);
+            }
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_change_area(move || {
+        if let Some(ui) = weak.upgrade() {
+            super::area_select::pick(&ui, None);
         }
     });
     let weak = ui.as_weak();
@@ -434,7 +445,7 @@ mod tests {
         let x = SummaryExtra { area_display: Some(2), device_name: Some("Cam Link 4K".into()) };
         let m = |record_mode, audio| Settings { record_mode, audio, codec: Codec::H264, ..Settings::default() };
         let mut a = m(RecordMode::Area, AudioSource::System);
-        a.area = Some(AreaSel { monitor: "D2".into(), x: 0, y: 0, w: 1280, h: 720 });
+        a.area = Some(AreaSel { monitor: "D2".into(), x: 0, y: 0, w: 1280, h: 720, mon_w: 0, mon_h: 0 });
         assert_eq!(summary_text(&a, None, &x), "Area 1280 × 720 · Display 2");
         let w = Settings { window_exe: Some("notepad.exe".into()), ..m(RecordMode::Window, AudioSource::System) };
         assert_eq!(summary_text(&w, None, &x), "Window · notepad.exe");
@@ -451,7 +462,7 @@ mod tests {
         use recorder::settings::AreaSel;
         crate::ui::test_support::install_platform();
         let ui = App::new().unwrap();
-        let area = Some(AreaSel { monitor: r"\.\DISPLAY1".into(), x: 2, y: 4, w: 640, h: 360 });
+        let area = Some(AreaSel { monitor: r"\.\DISPLAY1".into(), x: 2, y: 4, w: 640, h: 360, mon_w: 0, mon_h: 0 });
         stash_mut(|s| {
             s.area = area.clone();
             s.overlay_text = "hi".into();

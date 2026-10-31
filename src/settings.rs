@@ -149,6 +149,11 @@ pub struct AreaSel {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+    /// The monitor's pixel size when chosen; 0 = unknown (older files), which any monitor of that name satisfies.
+    #[serde(default)]
+    pub mon_w: i32,
+    #[serde(default)]
+    pub mon_h: i32,
 }
 
 /// A dshow capture format from `-list_options`; `codec` is `mjpeg`, `rawvideo` or empty.
@@ -219,7 +224,7 @@ fn bad_exe(e: &str) -> bool {
 
 /// Modes whose UI exists. Until a mode's task ships, a hand-edited file naming another mode loads as Fullscreen,
 /// so REC never starts a wrong recording or shows an empty status. Each mode task adds its mode here.
-pub const REACHABLE_MODES: [RecordMode; 1] = [RecordMode::Fullscreen];
+pub const REACHABLE_MODES: [RecordMode; 2] = [RecordMode::Fullscreen, RecordMode::Area];
 
 fn bad_area(a: &AreaSel) -> bool {
     // x/y stay signed: a monitor left of or above the primary one has negative desktop coordinates
@@ -622,7 +627,7 @@ mod tests {
         assert_eq!(s.window_exe, None);
         assert_eq!((s.device_video, s.device_audio.as_deref(), s.webcam_device), (None, Some("@ok"), None));
         assert_eq!(s.overlay_text.chars().count(), 120);
-        let a = |w, h| Some(AreaSel { monitor: "D".into(), x: 0, y: 0, w, h });
+        let a = |w, h| Some(AreaSel { monitor: "D".into(), x: 0, y: 0, w, h, mon_w: 0, mon_h: 0 });
         let mut s = Settings { window_exe: Some(r"C:\a.exe".into()), area: a(158, 120), ..Settings::default() };
         s.sanitize_loaded();
         assert_eq!((s.window_exe, s.area), (None, None));
@@ -659,8 +664,14 @@ mod tests {
     }
 
     #[test]
+    fn area_from_an_old_file_has_unknown_monitor_size() {
+        let a: AreaSel = serde_json::from_str(r#"{"monitor":"D","x":0,"y":0,"w":320,"h":240}"#).unwrap();
+        assert_eq!((a.mon_w, a.mon_h), (0, 0));
+    }
+
+    #[test]
     fn area_validation_and_device_colon() {
-        let a = |m: &str, x, y, w, h| Some(AreaSel { monitor: m.into(), x, y, w, h });
+        let a = |m: &str, x, y, w, h| Some(AreaSel { monitor: m.into(), x, y, w, h, mon_w: 0, mon_h: 0 });
         for bad in [a("", 0, 0, 320, 240), a("D", 0, 0, -320, 240), a("D", 0, 0, 320, -2), a("D", 0, 0, 200_000, 240), a("D", 200_000, 0, 320, 240)] {
             let mut s = Settings { area: bad.clone(), ..Settings::default() };
             s.sanitize_loaded();
@@ -677,11 +688,13 @@ mod tests {
 
     #[test]
     fn unreachable_record_modes_load_as_fullscreen() {
-        for m in ["area", "window", "device", "game", "audio", "bogus"] {
+        for m in ["window", "device", "game", "audio", "bogus"] {
             let s = load_json("mode", &format!(r#"{{"record_mode":"{m}"}}"#));
             assert_eq!(s.record_mode, RecordMode::Fullscreen, "{m}");
         }
-        assert_eq!(load_json("mode-ok", r#"{"record_mode":"fullscreen"}"#).record_mode, RecordMode::Fullscreen);
+        for (j, m) in [("fullscreen", RecordMode::Fullscreen), ("area", RecordMode::Area)] {
+            assert_eq!(load_json("mode-ok", &format!(r#"{{"record_mode":"{j}"}}"#)).record_mode, m, "{j}");
+        }
     }
 
     #[test]
@@ -733,8 +746,8 @@ mod tests {
             language: LanguagePref::Fr,
             loopback_pid: None,
             game: None,
-            record_mode: RecordMode::Fullscreen, // other modes load as Fullscreen until their task ships
-            area: Some(AreaSel { monitor: r"\\.\DISPLAY2".into(), x: 10, y: 20, w: 1280, h: 720 }),
+            record_mode: RecordMode::Area, // a non-default reachable mode round-trips
+            area: Some(AreaSel { monitor: r"\\.\DISPLAY2".into(), x: 10, y: 20, w: 1280, h: 720, mon_w: 0, mon_h: 0 }),
             window_exe: Some("notepad.exe".into()),
             device_video: Some("@device_pnp_x".into()),
             device_audio: Some("@device_cm_y".into()),
