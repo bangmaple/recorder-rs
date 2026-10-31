@@ -2,12 +2,13 @@
 //! recording runs with an overlay on. The windows are NOT excluded from capture: the recording must show them.
 
 mod click;
+pub mod webcam;
 
 use recorder::capture::pixels::Canvas;
 use recorder::capture::RectPx;
 use recorder::control::policy::Origin;
 use recorder::engine::CaptureSource;
-use recorder::settings::{Corner, Settings, WebcamShape, WebcamSize};
+use recorder::settings::{Corner, Settings, WebcamShape};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -42,11 +43,7 @@ pub fn cfg_for(s: &Settings, origin: Origin, bounds: RectPx, scale: f32) -> Opti
     let webcam = s.webcam_device.clone().filter(|_| cam_ok).map(|alt| WebcamCfg {
         alt,
         corner: s.webcam_corner,
-        px: (match s.webcam_size {
-            WebcamSize::S => 160.0,
-            WebcamSize::M => 240.0,
-            WebcamSize::L => 320.0,
-        } * scale) as u32,
+        px: recorder::capture::webcam::bubble_px(s.webcam_size, scale),
         circle: s.webcam_shape == WebcamShape::Circle,
         mirror: s.webcam_mirror,
     });
@@ -96,11 +93,12 @@ fn sink() -> Box<dyn Sink> {
     Box::new(win::Windows::default())
 }
 
-pub fn start(cfg: OverlayCfg) -> OverlayHost {
-    start_with(cfg, mouse())
+/// `fail` reports a camera failure; the overlay (and the recording) go on without the bubble.
+pub fn start(cfg: OverlayCfg, fail: webcam::Fail) -> OverlayHost {
+    start_with(cfg, mouse(), fail)
 }
 
-fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSource + Send>) -> OverlayHost {
+fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSource + Send>, fail: webcam::Fail) -> OverlayHost {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     LIVE.fetch_add(1, SeqCst);
@@ -110,6 +108,10 @@ fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSo
         let mut layers: Vec<Box<dyn Layer>> = Vec::new();
         if cfg.clicks {
             layers.push(Box::new(click::ClickLayer::new(mouse, cfg.highlight, cfg.bounds, cfg.scale)));
+        }
+        // the camera child is killed and reaped when `layers` drops at the end of this thread
+        if let Some(w) = &cfg.webcam {
+            layers.push(Box::new(webcam::WebcamLayer::open(w, cfg.bounds, cfg.scale, fail)));
         }
         let mut out = sink();
         let t0 = Instant::now();
@@ -402,7 +404,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    static ONE: Mutex<()> = Mutex::new(());
+    pub(super) static ONE: Mutex<()> = Mutex::new(());
     const B: RectPx = RectPx { x: 0, y: 0, w: 1920, h: 1080 };
 
     fn on(src: CaptureSource) -> Settings {
@@ -481,7 +483,7 @@ mod tests {
         // own counter, no shared state with other overlays; generous caps, no short fixed windows
         let polls = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let cfg = cfg_for(&on(CaptureSource::Fullscreen), Origin::User, B, 1.0).unwrap();
-        let h = start_with(cfg, Box::new(CountingMouse(polls.clone())));
+        let h = start_with(cfg, Box::new(CountingMouse(polls.clone())), Arc::new(|_| {}));
         let end = Instant::now() + Duration::from_secs(30);
         while polls.load(SeqCst) == 0 && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));

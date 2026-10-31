@@ -565,3 +565,37 @@ fn video_page_with_the_mouse_section_renders() {
     f.shot().save_png("page-video-mouse-640x480-dark-fr");
     slint::select_bundled_translation("").unwrap();
 }
+
+#[test]
+fn webcam_toggle_maps_and_locks_without_camera_or_while_recording() {
+    let f = Fixture::new(1, 0);
+    let changed = counter(&f.ui);
+    f.click(|ui| ui.get_webcam_toggle_at());
+    assert_eq!((f.ui.get_webcam(), changed.get()), (true, 1));
+    f.ui.set_recording(true);
+    f.click(|ui| ui.get_webcam_toggle_at());
+    assert_eq!((f.ui.get_webcam(), changed.get()), (true, 1), "locked while recording");
+    f.ui.set_recording(false);
+    f.ui.set_camera_present(false);
+    f.click(|ui| ui.get_webcam_toggle_at());
+    assert_eq!((f.ui.get_webcam(), changed.get()), (true, 1), "no camera: disabled");
+    f.hover_at(f.ui.get_webcam_toggle_at());
+    assert_eq!(f.tip(), (true, "No camera found".to_string()));
+}
+
+#[test]
+fn video_page_with_the_webcam_section_renders() {
+    for (name, force) in [("light", 1), ("dark", 2)] {
+        for (w, h) in [(640, 480), (1280, 720)] {
+            let f = Fixture::sized(force, 2, w, h);
+            f.ui.set_webcam(true);
+            f.shot();
+            assert!(f.ui.get_page_bottom() <= f.ui.get_content_bottom());
+            f.shot().save_png(&format!("page-video-webcam-{w}x{h}-{name}"));
+        }
+    }
+    slint::select_bundled_translation("fr").unwrap();
+    let f = Fixture::sized(2, 2, 1280, 720);
+    f.shot().save_png("page-video-webcam-1280x720-dark-fr");
+    slint::select_bundled_translation("").unwrap();
+}

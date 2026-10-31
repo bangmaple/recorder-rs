@@ -1,5 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { MouseSection } from "../components/mouse-section.slint";
+import { WebcamSection } from "../components/webcam-section.slint";
 import { Tokens } from "../theme/tokens.slint";
 import { Pt } from "../pt.slint";
 import { Select } from "../components/select.slint";
@@ -19,6 +20,13 @@ export component VideoPage inherits Rectangle {
     in property <string> lock-text: "Locked while recording";
     in-out property <bool> clicks;
     in-out property <bool> click-highlight;
+    in-out property <bool> webcam;
+    in-out property <bool> webcam-mirror;
+    in-out property <int> webcam-corner-index;
+    in-out property <int> webcam-size-index;
+    in-out property <int> webcam-shape-index;
+    in property <bool> camera-present;
+    callback webcam-preview();
     callback changed();
     out property <bool> highlight-focused: mouse.highlight-focused;
     out property <Pt> clicks-at: { x: mouse.clicks-x, y: mouse.clicks-y };
@@ -119,6 +127,7 @@ export component VideoPage inherits Rectangle {
                 changed => { root.changed(); }
                 reveal(t, b) => { root.reveal(t, b); }
             }
+            WebcamSection { webcam <=> root.webcam; mirror <=> root.webcam-mirror; corner-index <=> root.webcam-corner-index; size-index <=> root.webcam-size-index; shape-index <=> root.webcam-shape-index; present: root.camera-present; locked: root.locked; lock-text: root.lock-text; changed => { root.changed(); } preview => { root.webcam-preview(); } reveal(t, b) => { root.reveal(t, b); } }
         }
     }
 }

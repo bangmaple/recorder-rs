@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 const ENGINES: [Engine; 2] = [Engine::Ffmpeg, Engine::Native];
 const AUDIOS: [AudioSource; 4] = [AudioSource::None, AudioSource::System, AudioSource::Mic, AudioSource::Both];
 const CODECS: [Codec; 2] = [Codec::Hevc, Codec::H264];
+const CORNERS: [recorder::settings::Corner; 4] = { use recorder::settings::Corner::*; [Tl, Tr, Bl, Br] };
+const CAM_SIZES: [recorder::settings::WebcamSize; 3] = { use recorder::settings::WebcamSize::*; [S, M, L] };
+const CAM_SHAPES: [recorder::settings::WebcamShape; 2] = { use recorder::settings::WebcamShape::*; [Circle, Rect] };
 const LANGUAGES: [LanguagePref; 6] =
     [LanguagePref::System, LanguagePref::En, LanguagePref::Vi, LanguagePref::Fr, LanguagePref::ZhCn, LanguagePref::Ja];
 /// `record-mode` in app.slint: 0 Area, 1 Fullscreen, 2 Window, 3 Device, 4 Game, 5 Audio.
@@ -56,6 +59,11 @@ fn apply_settings(ui: &App, s: &Settings) {
     ui.set_auto_transcript(s.auto_transcript);
     ui.set_clicks(s.clicks);
     ui.set_click_highlight(s.click_highlight);
+    ui.set_webcam(s.webcam);
+    ui.set_webcam_mirror(s.webcam_mirror);
+    ui.set_webcam_corner_index(index_of(&CORNERS, &s.webcam_corner));
+    ui.set_webcam_size_index(index_of(&CAM_SIZES, &s.webcam_size));
+    ui.set_webcam_shape_index(index_of(&CAM_SHAPES, &s.webcam_shape));
     ui.set_meeting_detect(s.meeting_detect);
     ui.set_meeting_teams_index(choice_of(s, MeetingApp::Teams));
     ui.set_meeting_zoom_index(choice_of(s, MeetingApp::Zoom));
@@ -83,6 +91,11 @@ pub fn read_settings(ui: &App) -> Settings {
         auto_transcript: ui.get_auto_transcript(),
         clicks: ui.get_clicks(),
         click_highlight: ui.get_click_highlight(),
+        webcam: ui.get_webcam(),
+        webcam_mirror: ui.get_webcam_mirror(),
+        webcam_corner: pick(&CORNERS, ui.get_webcam_corner_index()),
+        webcam_size: pick(&CAM_SIZES, ui.get_webcam_size_index()),
+        webcam_shape: pick(&CAM_SHAPES, ui.get_webcam_shape_index()),
         meeting_detect: ui.get_meeting_detect(),
         meeting_auto,
         meeting_app_audio_only: ui.get_meeting_audio_only(),
@@ -263,6 +276,7 @@ fn settings_changed(ui: &App, display: Option<(u32, u32)>, path: &Path) {
         apply_language(ui);
     }
     refresh_summary(ui, display);
+    super::overlay::webcam::on_settings(ui);
     if let Err(e) = persist_to(ui, path) {
         set_status(ui, e);
     }
@@ -305,7 +319,7 @@ pub fn load(ui: &App) -> Option<String> {
     load_from(ui, &Settings::default_path())
 }
 
-fn load_from(ui: &App, path: &Path) -> Option<String> {
+pub(super) fn load_from(ui: &App, path: &Path) -> Option<String> {
     let (loaded, load_report) = Settings::load_with_report(path);
     SAVED.with(|s| *s.borrow_mut() = loaded.clone());
     STASH.with(|s| *s.borrow_mut() = loaded.clone());
@@ -328,7 +342,7 @@ pub fn wire(ui: &App, display: Option<(u32, u32)>) {
     wire_at(ui, display, Settings::default_path());
 }
 
-fn wire_at(ui: &App, display: Option<(u32, u32)>, path: PathBuf) {
+pub(super) fn wire_at(ui: &App, display: Option<(u32, u32)>, path: PathBuf) {
     refresh_summary(ui, display);
     wire_browse(ui, dialogs::native_folder, dialogs::spawn_thread);
     let weak = ui.as_weak();
@@ -358,6 +372,8 @@ fn wire_at(ui: &App, display: Option<(u32, u32)>, path: PathBuf) {
             super::area_select::pick(&ui, None);
         }
     });
+    let p = path.clone();
+    super::overlay::webcam::wire(ui, move |ui| settings_changed(ui, display, &p));
     let p = path.clone();
     super::device::wire(ui, move |ui| settings_changed(ui, display, &p));
     let weak = ui.as_weak();
