@@ -2,6 +2,7 @@
 //! recording runs with an overlay on. The windows are NOT excluded from capture: the recording must show them.
 
 mod click;
+mod text;
 
 use recorder::capture::pixels::Canvas;
 use recorder::capture::RectPx;
@@ -56,6 +57,10 @@ pub fn cfg_for(s: &Settings, origin: Origin, bounds: RectPx, scale: f32) -> Opti
 /// One overlay picture source; `tick` returns the canvas and its screen position, None = hidden.
 pub(crate) trait Layer: Send {
     fn tick(&mut self, now_ms: u64) -> Option<(Canvas, i32, i32)>;
+    /// False = the picture is unchanged, skip this tick (no repaint).
+    fn redraw(&self, _now_ms: u64) -> bool {
+        true
+    }
 }
 
 /// Where layer pictures go: real layered windows, or nothing in tests.
@@ -111,12 +116,18 @@ fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSo
         if cfg.clicks {
             layers.push(Box::new(click::ClickLayer::new(mouse, cfg.highlight, cfg.bounds, cfg.scale)));
         }
+        if let Some((t, corner, clock)) = &cfg.text {
+            layers.push(Box::new(text::TextLayer::new(t.clone(), *corner, *clock, cfg.bounds, cfg.scale)));
+        }
         let mut out = sink();
         let t0 = Instant::now();
         while !flag.load(SeqCst) {
             let now = t0.elapsed().as_millis() as u64;
             let mut drawn = false;
             for (i, l) in layers.iter_mut().enumerate() {
+                if !l.redraw(now) {
+                    continue;
+                }
                 match l.tick(now) {
                     Some((c, x, y)) => {
                         out.show(i, &c, x, y);

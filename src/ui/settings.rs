@@ -4,11 +4,12 @@ use super::{dialogs, set_status};
 use crate::App;
 use slint::ComponentHandle;
 use recorder::meeting::{should_show_notice, MeetingApp};
-use recorder::settings::{AfterRecord, AudioSource, Codec, Engine, GameDbChoice, LanguagePref, Quality, RecordMode, Settings};
+use recorder::settings::{AfterRecord, AudioSource, Codec, Corner, Engine, GameDbChoice, LanguagePref, Quality, RecordMode, Settings};
 use recorder::i18n::{tr, trf};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
+const CORNERS: [Corner; 4] = [Corner::Tl, Corner::Tr, Corner::Bl, Corner::Br];
 const ENGINES: [Engine; 2] = [Engine::Ffmpeg, Engine::Native];
 const AUDIOS: [AudioSource; 4] = [AudioSource::None, AudioSource::System, AudioSource::Mic, AudioSource::Both];
 const CODECS: [Codec; 2] = [Codec::Hevc, Codec::H264];
@@ -56,6 +57,10 @@ fn apply_settings(ui: &App, s: &Settings) {
     ui.set_auto_transcript(s.auto_transcript);
     ui.set_clicks(s.clicks);
     ui.set_click_highlight(s.click_highlight);
+    ui.set_text_overlay(s.text_overlay);
+    ui.set_overlay_clock(s.overlay_clock);
+    ui.set_overlay_text(s.overlay_text.as_str().into());
+    ui.set_overlay_corner_index(index_of(&CORNERS, &s.overlay_corner));
     ui.set_meeting_detect(s.meeting_detect);
     ui.set_meeting_teams_index(choice_of(s, MeetingApp::Teams));
     ui.set_meeting_zoom_index(choice_of(s, MeetingApp::Zoom));
@@ -83,6 +88,9 @@ pub fn read_settings(ui: &App) -> Settings {
         auto_transcript: ui.get_auto_transcript(),
         clicks: ui.get_clicks(),
         click_highlight: ui.get_click_highlight(),
+        text_overlay: ui.get_text_overlay(),
+        overlay_clock: ui.get_overlay_clock(),
+        overlay_corner: pick(&CORNERS, ui.get_overlay_corner_index()),
         meeting_detect: ui.get_meeting_detect(),
         meeting_auto,
         meeting_app_audio_only: ui.get_meeting_audio_only(),
@@ -339,6 +347,19 @@ fn wire_at(ui: &App, display: Option<(u32, u32)>, path: PathBuf) {
         }
     });
     super::window_pick::wire(ui);
+    // the text is typed freely and committed on Enter or focus loss only (sanitised, then saved)
+    let weak = ui.as_weak();
+    let p = path.clone();
+    ui.on_overlay_text_committed(move || {
+        if let Some(ui) = weak.upgrade() {
+            let clean = recorder::capture::text::sanitize_overlay(ui.get_overlay_text().as_str());
+            ui.set_overlay_text(clean.as_str().into());
+            if stash().overlay_text != clean {
+                stash_mut(|s| s.overlay_text = clean);
+                settings_changed(&ui, display, &p);
+            }
+        }
+    });
     // a mode pick is a settings change (record_mode is saved); the mode tasks open their UI here
     let weak = ui.as_weak();
     let p = path.clone();
@@ -844,5 +865,25 @@ mod tests {
         wire_browse(&ui, recovery_opener, dialogs::spawn_thread);
         ui.invoke_browse_folder();
         wait_for(&RECOVERY_OPENS, 1);
+    }
+
+    #[test]
+    fn overlay_text_saved_on_enter_or_focus_loss_only() {
+        let _lang = super::super::test_support::lang_lock();
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        let path = temp_file("overlay-text");
+        stash_mut(|s| *s = Settings::default());
+        SAVED.with(|s| *s.borrow_mut() = Settings::default());
+        wire_at(&ui, None, path.clone());
+        ui.set_overlay_text("Li\u{202E}ve".into()); // typing alone: nothing saved
+        assert!(!path.exists());
+        ui.set_text_overlay(true);
+        ui.invoke_settings_changed(); // an unrelated change does not take the typed text
+        assert_eq!(Settings::load_with_report(&path).0.overlay_text, "");
+        ui.invoke_overlay_text_committed(); // Enter or focus loss
+        assert_eq!(ui.get_overlay_text().as_str(), "Live");
+        assert_eq!(Settings::load_with_report(&path).0.overlay_text, "Live");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

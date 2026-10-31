@@ -1,5 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { MouseSection } from "../components/mouse-section.slint";
+import { TextOverlaySection } from "../components/text-overlay-section.slint";
 import { Tokens } from "../theme/tokens.slint";
 import { Pt } from "../pt.slint";
 import { Select } from "../components/select.slint";
@@ -19,7 +20,14 @@ export component VideoPage inherits Rectangle {
     in property <string> lock-text: "Locked while recording";
     in-out property <bool> clicks;
     in-out property <bool> click-highlight;
+    in-out property <bool> text-overlay;
+    in-out property <bool> overlay-clock;
+    in-out property <string> overlay-text;
+    in-out property <int> overlay-corner-index;
     callback changed();
+    callback overlay-text-committed();
+    out property <Pt> text-field-at: { x: textsec.field-x, y: textsec.field-y };
+    out property <int> chars-left: textsec.chars-left;
     out property <bool> highlight-focused: mouse.highlight-focused;
     out property <Pt> clicks-at: { x: mouse.clicks-x, y: mouse.clicks-y };
     out property <length> scroll-y: sv.content-y;
@@ -117,6 +125,17 @@ export component VideoPage inherits Rectangle {
                 locked: root.locked;
                 lock-text: root.lock-text;
                 changed => { root.changed(); }
+                reveal(t, b) => { root.reveal(t, b); }
+            }
+            textsec := TextOverlaySection {
+                enabled-on <=> root.text-overlay;
+                clock <=> root.overlay-clock;
+                text <=> root.overlay-text;
+                corner-index <=> root.overlay-corner-index;
+                locked: root.locked;
+                lock-text: root.lock-text;
+                changed => { root.changed(); }
+                committed => { root.overlay-text-committed(); }
                 reveal(t, b) => { root.reveal(t, b); }
             }
         }

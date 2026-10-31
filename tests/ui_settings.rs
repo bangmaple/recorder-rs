@@ -565,3 +565,26 @@ fn video_page_with_the_mouse_section_renders() {
     f.shot().save_png("page-video-mouse-640x480-dark-fr");
     slint::select_bundled_translation("").unwrap();
 }
+
+#[test]
+fn text_counter_shows_chars_left() {
+    let f = Fixture::sized(1, 2, 1280, 720);
+    f.ui.set_text_overlay(true);
+    f.shot();
+    assert_eq!(f.ui.get_overlay_chars_left(), 120);
+    f.click(|ui| ui.get_overlay_text_at());
+    for c in "0123456789".chars() {
+        key(&f.win, c.to_string());
+    }
+    f.shot();
+    assert_eq!((f.ui.get_overlay_text().as_str(), f.ui.get_overlay_chars_left()), ("0123456789", 110));
+    f.shot().save_png("page-video-text-1280x720-light");
+    let d = Fixture::sized(2, 2, 1280, 720);
+    d.ui.set_text_overlay(true);
+    d.ui.set_overlay_text("Live · Xin chào · 你好 · مرحبا".into());
+    d.shot().save_png("page-video-text-1280x720-dark");
+    slint::select_bundled_translation("fr").unwrap();
+    let fr = Fixture::sized(1, 2, 640, 480);
+    fr.shot().save_png("page-video-text-640x480-light-fr");
+    slint::select_bundled_translation("").unwrap();
+}

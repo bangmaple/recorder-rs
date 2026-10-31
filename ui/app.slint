@@ -84,6 +84,9 @@ export component App inherits Window {
     in property <string> status;
     callback toggle-record();
     callback settings-changed();
+    callback overlay-text-committed();
+    out property <Pt> overlay-text-at: video-page.text-field-at;
+    out property <int> overlay-chars-left: video-page.chars-left;
 
     // 0 Home, 1 General, 2 Video, 3 Audio, 4 Editor, 5 About, 6 Meetings, 7 Agents, 8 Games
     in-out property <int> page: 0;
@@ -714,7 +717,7 @@ export component App inherits Window {
                     }
                 }
                 VerticalLayout { alignment: center; clicks-toggle := IconToggle { icon: Icons.mouse-pointer-click; on: root.clicks; enabled: !root.settings-locked; toggled => { root.clicks = !root.clicks; root.settings-changed(); } NotYet { active: root.settings-locked; text: root.lock-text; } } }
-                VerticalLayout { alignment: center; IconToggle { icon: Icons.type; enabled: false; NotYet { } } }
+                VerticalLayout { alignment: center; IconToggle { icon: Icons.type; on: root.text-overlay; enabled: !root.settings-locked; toggled => { root.text-overlay = !root.text-overlay; root.settings-changed(); } NotYet { active: root.settings-locked; text: root.lock-text; } } }
                 Rectangle { horizontal-stretch: 1; }
                 VerticalLayout { alignment: center; Button { variant: ButtonVariant.ghost; size: ButtonSize.icon; icon: Icons.pause; enabled: false; opacity: 0.4; NotYet { } } }
                 VerticalLayout {
@@ -861,6 +864,11 @@ export component App inherits Window {
                     lock-text: root.lock-text;
                     clicks <=> root.clicks;
                     click-highlight <=> root.click-highlight;
+                    text-overlay <=> root.text-overlay;
+                    overlay-clock <=> root.overlay-clock;
+                    overlay-text <=> root.overlay-text;
+                    overlay-corner-index <=> root.overlay-corner-index;
+                    overlay-text-committed => { root.overlay-text-committed(); }
                     changed => { root.settings-changed(); }
                 }
                 audio-page := AudioPage {

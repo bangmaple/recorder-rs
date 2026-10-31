@@ -203,7 +203,7 @@ fn lenient_tl<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Corner, D::Error
 
 const MAX_EXE_LEN: usize = 64;
 const MAX_DEVICE_LEN: usize = 512;
-const MAX_OVERLAY_CHARS: usize = 120;
+pub const MAX_OVERLAY_CHARS: usize = 120;
 
 fn bad_device(v: &str) -> bool {
     v.is_empty() || v.len() > MAX_DEVICE_LEN || v.chars().any(|c| c == '"' || c == ':' || c.is_control())
