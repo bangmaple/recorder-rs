@@ -63,6 +63,10 @@ trait Sink {
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
+/// Tests: holds the worker inside its loop (a stuck worker).
+#[cfg(test)]
+static STALL: AtomicBool = AtomicBool::new(false);
+
 /// An overlay worker is running (tests).
 #[cfg(test)]
 pub fn running() -> bool {
@@ -81,6 +85,8 @@ impl Drop for Live {
 pub struct OverlayHost {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// kills the camera child from the caller's thread, so a stuck worker cannot keep the camera on
+    cam: webcam::CamSlot,
 }
 
 #[cfg(not(test))]
@@ -101,6 +107,8 @@ pub fn start(cfg: OverlayCfg, fail: webcam::Fail) -> OverlayHost {
 fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSource + Send>, fail: webcam::Fail) -> OverlayHost {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
+    let cam = webcam::CamSlot::default();
+    let slot = cam.clone();
     LIVE.fetch_add(1, SeqCst);
     let live = Live(&LIVE); // dropped on panic or when the spawn fails
     let spawned = std::thread::Builder::new().name("overlay".into()).spawn(move || {
@@ -111,11 +119,15 @@ fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSo
         }
         // the camera child is killed and reaped when `layers` drops at the end of this thread
         if let Some(w) = &cfg.webcam {
-            layers.push(Box::new(webcam::WebcamLayer::open(w, cfg.bounds, cfg.scale, fail)));
+            layers.push(Box::new(webcam::WebcamLayer::open(w, cfg.bounds, cfg.scale, fail, &slot, &flag)));
         }
         let mut out = sink();
         let t0 = Instant::now();
         while !flag.load(SeqCst) {
+            #[cfg(test)]
+            while STALL.load(SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
             let now = t0.elapsed().as_millis() as u64;
             let mut drawn = false;
             for (i, l) in layers.iter_mut().enumerate() {
@@ -138,7 +150,7 @@ fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSo
             None
         }
     };
-    OverlayHost { stop, thread }
+    OverlayHost { stop, thread, cam }
 }
 
 impl OverlayHost {
@@ -149,6 +161,7 @@ impl OverlayHost {
 
     fn stop_within(mut self, wait: Duration) -> bool {
         self.stop.store(true, SeqCst);
+        webcam::kill(&self.cam); // before the bounded join: the camera LED never outlives stop
         if let Some(t) = self.thread.take() {
             // never block the UI thread unbounded: a stuck worker is detached (it exits on its own once it sees the flag)
             let end = Instant::now() + wait;
@@ -493,6 +506,31 @@ mod tests {
         let after = polls.load(SeqCst);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(polls.load(SeqCst), after, "stopped: no polling");
+    }
+
+    #[test]
+    fn camera_killed_inside_stop_even_when_worker_is_detached() {
+        let _o = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        webcam::fake::use_running();
+        let live = || webcam::fake::LIVE.load(SeqCst);
+        let before = live();
+        let cam = WebcamCfg { alt: "@device_pnp_cam".into(), corner: Corner::Br, px: 4, circle: true, mirror: false };
+        let cfg = OverlayCfg { clicks: false, highlight: false, text: None, webcam: Some(cam), bounds: B, scale: 1.0 };
+        STALL.store(true, SeqCst); // the worker hangs in its loop: stop must detach it
+        let h = start_with(cfg, mouse(), Arc::new(|_| {}));
+        let end = Instant::now() + Duration::from_secs(10);
+        while live() == before && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(live(), before + 1, "camera on");
+        assert!(!h.stop_within(Duration::from_millis(50)), "worker detached");
+        assert_eq!(live(), before, "camera killed within stop");
+        STALL.store(false, SeqCst);
+        let end = Instant::now() + Duration::from_secs(10);
+        while running() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(live(), before, "no double stop");
     }
 
     #[test]

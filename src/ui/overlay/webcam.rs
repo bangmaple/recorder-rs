@@ -31,6 +31,17 @@ pub struct Cam {
     pub stop: Box<dyn FnMut() + Send>,
 }
 
+/// The running camera's kill+wait, shared by its layer and the overlay host; whoever runs first takes it.
+pub type CamSlot = Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>;
+
+/// Kills and reaps the camera in `slot`, if any (idempotent).
+pub fn kill(slot: &CamSlot) {
+    let stop = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(mut stop) = stop {
+        stop();
+    }
+}
+
 type Spawn = fn(&str, u32) -> Result<Cam, String>;
 
 /// The camera spawner; tests swap in a fake (held under the overlay test lock).
@@ -59,7 +70,7 @@ fn reason(stderr: &str) -> String {
 }
 
 pub(crate) struct WebcamLayer {
-    cam: Option<Cam>,
+    cam: CamSlot,
     killed: Arc<AtomicBool>,
     latest: Arc<Mutex<Option<Vec<u8>>>>,
     px: u32,
@@ -70,12 +81,13 @@ pub(crate) struct WebcamLayer {
 
 impl WebcamLayer {
     /// Starts the camera; a failure is reported through `fail` and leaves a layer that draws nothing.
-    pub fn open(c: &WebcamCfg, bounds: RectPx, scale: f32, fail: Fail) -> WebcamLayer {
+    /// `slot` receives the camera's stop; `halt` set = the host is already stopping, the camera is killed at once.
+    pub fn open(c: &WebcamCfg, bounds: RectPx, scale: f32, fail: Fail, slot: &CamSlot, halt: &AtomicBool) -> WebcamLayer {
         let px = c.px.max(2);
         let killed = Arc::new(AtomicBool::new(false));
         let latest = Arc::new(Mutex::new(None));
         let spawn = *SPAWN.lock().unwrap_or_else(|e| e.into_inner());
-        let cam = match spawn(&c.alt, px) {
+        match spawn(&c.alt, px) {
             Ok(mut cam) => {
                 let frames = std::mem::replace(&mut cam.frames, Box::new(std::io::empty()));
                 let err = cam.err.take();
@@ -103,16 +115,22 @@ impl WebcamLayer {
                         fail(reason(&text));
                     }
                 });
-                Some(cam)
+                let (k, mut stop) = (killed.clone(), cam.stop);
+                let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
+                *g = Some(Box::new(move || {
+                    k.store(true, SeqCst);
+                    stop();
+                }));
+                drop(g);
+                if halt.load(SeqCst) {
+                    kill(slot); // the host stopped while the camera was starting
+                }
             }
-            Err(e) => {
-                fail(sanitize(&e, 120));
-                None
-            }
+            Err(e) => fail(sanitize(&e, 120)),
         };
         let margin = (24.0 * scale.max(0.5)) as u32;
         WebcamLayer {
-            cam,
+            cam: slot.clone(),
             killed,
             latest,
             px,
@@ -135,9 +153,7 @@ impl Layer for WebcamLayer {
 impl Drop for WebcamLayer {
     fn drop(&mut self) {
         self.killed.store(true, SeqCst);
-        if let Some(mut c) = self.cam.take() {
-            (c.stop)();
-        }
+        kill(&self.cam);
     }
 }
 
