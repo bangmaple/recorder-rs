@@ -8,9 +8,9 @@ thread_local! {
     static MINIMIZED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Home (page 0) with its Videos tab (1) in a window that is not minimised.
+/// Home (page 0) with its Videos / Images / Audios tab (1-3) in a window that is not minimised.
 pub fn videos_visible(page: i32, home_tab: i32, minimized: bool) -> bool {
-    page == 0 && home_tab == 1 && !minimized
+    page == 0 && (1..=3).contains(&home_tab) && !minimized
 }
 
 pub fn is_minimized() -> bool {
@@ -25,6 +25,13 @@ pub fn set_minimized(ui: &App, m: bool) {
 
 /// Re-evaluates every visibility-gated timer after the page, the Home tab or the minimised state changed.
 pub fn on_change(ui: &App) {
+    if (1..=3).contains(&ui.get_home_tab()) {
+        super::videos::set_kind(ui, match ui.get_home_tab() {
+            2 => recorder::videos::MediaKind::Image,
+            3 => recorder::videos::MediaKind::Audio,
+            _ => recorder::videos::MediaKind::Video,
+        });
+    }
     super::videos::set_running(ui, videos_visible(ui.get_page(), ui.get_home_tab(), is_minimized()));
     super::games::reevaluate(ui);
 }
@@ -63,5 +70,6 @@ mod tests {
         assert!(!videos_visible(0, 0, false));
         assert!(!videos_visible(8, 1, false));
         assert!(!videos_visible(0, 1, true));
+        assert!(videos_visible(0, 2, false) && videos_visible(0, 3, false));
     }
 }

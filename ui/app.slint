@@ -21,7 +21,7 @@ import { EditorPage } from "pages/editor.slint";
 import { TimelineSeg } from "components/timeline.slint";
 import { ClipRow } from "components/clip-strip.slint";
 import { Adj } from "pages/editor-adjust.slint";
-import { VideosPage, VideoRow } from "pages/videos.slint";
+import { MediaPage, VideoRow } from "pages/media.slint";
 import { ConfirmDialog } from "components/confirm-dialog.slint";
 import { MeetingPrompt } from "components/meeting-prompt.slint";
 import { CaptureBanner } from "components/capture-banner.slint";
@@ -175,6 +175,8 @@ export component App inherits Window {
     callback sort-changed();
     // the selection changed, by the user or by Rust (details are probed off the UI thread)
     callback selection-changed(int);
+    in property <image> media-preview;
+    callback copy-image(int, string);
     in-out property <bool> confirm-open: false;
     // the row the dialog was opened for; Rust moves `confirm-index` when rows are added or removed above it
     in-out property <int> confirm-index: -1;
@@ -455,6 +457,9 @@ export component App inherits Window {
     out property <bool> meeting-prompt-has-focus: meeting-prompt.has-focus;
     out property <string> empty-text: videos-page.empty-text;
     out property <Pt> vid-play-at: videos-page.play-at;
+    out property <Pt> vid-copy-at: videos-page.copy-at;
+    out property <bool> vid-edit-shown: videos-page.edit-shown;
+    out property <string> vid-play-label: videos-page.play-label;
     out property <Pt> vid-edit-at: videos-page.edit-at;
     out property <bool> vid-edit-enabled: videos-page.edit-enabled;
     out property <Pt> vid-folder-at: videos-page.folder-at;
@@ -770,8 +775,11 @@ export component App inherits Window {
                 horizontal-stretch: 1;
                 // hidden, not removed, so the tile positions stay readable for the tests
                 home := HomePage { visible: root.page == 0; enabled: !root.busy; tab <=> root.home-tab; record-mode <=> root.record-mode; mode-picked(m) => { if (m <= 2) { root.last-screen-mode = m; } root.mode-picked(m); } }
-                videos-page := VideosPage {
-                    visible: root.page == 0 && root.home-tab == 1;
+                videos-page := MediaPage {
+                    visible: root.page == 0 && root.home-tab >= 1;
+                    kind: root.home-tab - 1;
+                    preview: root.media-preview;
+                    copy => { root.copy-image(root.selected-video, root.videos[root.selected-video].name); }
                     y: home.body-y;
                     height: parent.height - self.y;
                     videos: root.videos;

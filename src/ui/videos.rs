@@ -1,10 +1,11 @@
 //! Videos page glue: the listed entries, rescans, selection + details probe, delete, play / open folder.
 
 use super::settings::{effective_dir, pick};
+use recorder::i18n::tr;
 use super::{apply_if_status_unchanged_since, set_status, status_generation};
 use crate::{App, VideoRow};
 use recorder::settings::ensure_output_dir;
-use recorder::videos::{self, SortBy, VideoEntry};
+use recorder::videos::{self, MediaKind, SortBy, VideoEntry};
 use recorder::videos_state::{auto_select_wanted, diff_scan, guard_delete, keep_result, probe_key, remap_dialog, resolve_delete, resolve_edit, run_off_thread, DeleteError, ProbeKey, ProbeSlot, ScanDiff};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
 use std::cell::RefCell;
@@ -76,7 +77,6 @@ fn edit_refusal(err: &DeleteError, name: &str) -> Option<String> {
 const SORTS: [SortBy; 3] = [SortBy::Date, SortBy::Name, SortBy::Size];
 
 /// UI-thread state of the Videos page: the listed entries (in display order) and the selected file.
-#[derive(Default)]
 struct VideosState {
     /// The one model the page shows; it is updated in place so scroll, hover and the delete dialog survive rescans.
     rows: Rc<VecModel<VideoRow>>,
@@ -95,6 +95,14 @@ struct VideosState {
     probe: ProbeSlot<(PathBuf, ProbeKey)>,
     /// Bumped per scan; a result from an older scan is dropped.
     generation: u64,
+    /// Which Home tab's files are listed.
+    kind: MediaKind,
+}
+
+impl Default for VideosState {
+    fn default() -> Self {
+        VideosState { rows: Default::default(), entries: Vec::new(), selected: None, shown: None, pending_select: None, active: None, deleting: HashSet::new(), probe: Default::default(), generation: 0, kind: MediaKind::Video }
+    }
 }
 
 thread_local! {
@@ -165,6 +173,58 @@ pub(super) fn trash_in_background(
     }
 }
 
+/// The Delete action for any kind: re-resolves the row, then moves the file to the Recycle Bin through `trash`.
+fn delete_selected(ui: &App, i: i32, name: &str, trash: impl FnOnce(&std::path::Path) -> Result<(), String> + Send + 'static) {
+    let resolved = VIDEOS.with(|v| {
+        let v = v.borrow();
+        resolve_delete(&v.entries, i, name, v.active.as_deref(), &v.deleting, ui.get_busy())
+    });
+    let e = match resolved {
+        Ok(e) => e,
+        Err(DeleteError::Busy | DeleteError::InFlight) => return,
+        Err(DeleteError::Recording) => {
+            set_status(ui, format!("{name} is being recorded"));
+            return;
+        }
+        Err(DeleteError::Changed) => {
+            set_status(ui, "That file changed — nothing deleted");
+            refresh_videos(ui, None);
+            return;
+        }
+    };
+    trash_in_background(ui, e.name, e.path, trash, |_| {});
+}
+
+/// Largest decoded image (32-bit) put on the clipboard.
+const COPY_MAX_BYTES: u64 = 32 << 20;
+
+/// CF_DIB payload of a PNG (decode, BGRA swap, DIB rows), all on the calling worker; declines above `max_bytes`.
+fn copy_payload(path: &std::path::Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let (w, h, mut px) = videos::decode_preview(path, 4096)?;
+    if w as u64 * h as u64 * 4 > max_bytes {
+        return Err(tr("Image too large to copy").into_owned()); // tr
+    }
+    px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+    Ok(super::clipboard::dib_bytes(w, h, &px))
+}
+
+#[cfg(not(test))]
+fn put_on_clipboard(ui: &App, data: &[u8]) -> Result<(), String> {
+    super::clipboard::set_dib_data(super::dialogs::native_hwnd(ui), data)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: payload sizes "put on the clipboard" (the real clipboard is never touched by tests).
+    static CLIP: RefCell<Vec<usize>> = RefCell::new(Vec::new());
+}
+
+#[cfg(test)]
+fn put_on_clipboard(_: &App, data: &[u8]) -> Result<(), String> {
+    CLIP.with(|c| c.borrow_mut().push(data.len()));
+    Ok(())
+}
+
 /// Hands the page its model (once, at startup).
 fn install_videos_model(ui: &App) {
     ui.set_videos(ModelRc::from(VIDEOS.with(|v| v.borrow().rows.clone())));
@@ -182,17 +242,17 @@ pub fn set_active(path: Option<PathBuf>) {
 pub fn refresh_videos(ui: &App, select: Option<PathBuf>) {
     let dir = videos_dir(ui);
     ui.set_videos_dir(dir.to_string_lossy().as_ref().into());
-    let generation = VIDEOS.with(|v| {
+    let (generation, kind) = VIDEOS.with(|v| {
         let mut v = v.borrow_mut();
         if let Some(p) = select {
             v.pending_select = Some((p, v.selected.clone()));
         }
         v.generation += 1;
-        v.generation
+        (v.generation, v.kind)
     });
     let weak = ui.as_weak();
     let _ = std::thread::Builder::new().name("scan".into()).spawn(move || {
-        let list = videos::scan(&dir);
+        let list = videos::scan_kind(&dir, kind);
         let _ = weak.upgrade_in_event_loop(move |ui| apply_scan(&ui, generation, list));
     });
 }
@@ -266,7 +326,32 @@ fn set_selected(ui: &App, entry: Option<VideoEntry>) {
     });
     let Some(key) = key else { return };
     ui.set_selected_details(strings_model(Vec::new()));
+    ui.set_media_preview(slint::Image::default());
     let (Some(entry), Some(key)) = (entry, key) else { return };
+    match VIDEOS.with(|v| v.borrow().kind) {
+        MediaKind::Video => {}
+        MediaKind::Audio => {
+            if entry.path.with_extension("srt").is_file() {
+                ui.set_selected_details(strings_model(vec![tr("Transcript").into_owned()]));
+            }
+            return;
+        }
+        MediaKind::Image => {
+            let (weak, path) = (ui.as_weak(), entry.path);
+            run_off_thread("preview", move || videos::decode_preview(&path, 480), move |res| {
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if !VIDEOS.with(|v| keep_result(v.borrow().shown.as_ref(), &key)) {
+                        return;
+                    }
+                    if let Ok((w, h, px)) = res {
+                        let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&px, w, h);
+                        ui.set_media_preview(slint::Image::from_rgba8(buf));
+                    }
+                });
+            });
+            return;
+        }
+    }
     request_probe(ui.as_weak(), (entry.path, key));
 }
 
@@ -358,7 +443,7 @@ pub fn wire(ui: &App) {
         let weak = ui.as_weak();
         ui.on_edit_video(move |i, name| {
             let Some(ui) = weak.upgrade() else { return };
-            if ui.get_busy() {
+            if ui.get_busy() || VIDEOS.with(|v| v.borrow().kind) != MediaKind::Video {
                 return;
             }
             let resolved = VIDEOS.with(|v| {
@@ -385,28 +470,61 @@ pub fn wire(ui: &App) {
         let weak = ui.as_weak();
         ui.on_delete_video(move |i, name| {
             let Some(ui) = weak.upgrade() else { return };
+            delete_selected(&ui, i, name.as_str(), videos::delete_to_trash);
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
+        ui.on_copy_image(move |i, name| {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_busy() || VIDEOS.with(|v| v.borrow().kind) != MediaKind::Image {
+                return;
+            }
+            // same re-resolution as Edit: the row must still be this file, and not be on its way to the Recycle Bin
             let resolved = VIDEOS.with(|v| {
                 let v = v.borrow();
-                resolve_delete(&v.entries, i, name.as_str(), v.active.as_deref(), &v.deleting, ui.get_busy())
+                resolve_edit(&v.entries, i, name.as_str(), None, &v.deleting)
             });
-            let e = match resolved {
-                Ok(e) => e,
-                Err(DeleteError::Busy | DeleteError::InFlight) => return,
-                Err(DeleteError::Recording) => {
-                    set_status(&ui, format!("{name} is being recorded"));
-                    return;
-                }
-                Err(DeleteError::Changed) => {
-                    set_status(&ui, "That file changed — nothing deleted");
-                    refresh_videos(&ui, None);
-                    return;
-                }
-            };
-            trash_in_background(&ui, e.name, e.path, videos::delete_to_trash, |_| {});
+            let Ok(e) = resolved else { return };
+            let weak = ui.as_weak();
+            let started = run_off_thread("copy-image", move || copy_payload(&e.path, COPY_MAX_BYTES), move |res| {
+                let _ = weak.upgrade_in_event_loop(move |ui| match res.and_then(|d| put_on_clipboard(&ui, &d)) {
+                    Ok(()) => set_status(&ui, tr("Image copied").as_ref()),
+                    Err(e) => set_status(&ui, e),
+                });
+            });
+            if !started {
+                set_status(&ui, tr("cannot start the copy worker").as_ref());
+            }
         });
     }
 
     refresh_videos(ui, None);
+}
+
+/// Switches the listed kind (Home tab 1 / 2 / 3): the old rows and selection go, the new folder listing starts.
+pub fn set_kind(ui: &App, k: MediaKind) {
+    let changed = VIDEOS.with(|v| {
+        let mut v = v.borrow_mut();
+        let c = v.kind != k;
+        if c {
+            v.kind = k;
+            v.entries.clear();
+            v.selected = None;
+            v.shown = None;
+            v.pending_select = None;
+        }
+        c
+    });
+    if changed {
+        VIDEOS.with(|v| v.borrow().rows.set_vec(Vec::new()));
+        ui.set_selected_video(-1);
+        ui.set_selected_details(strings_model(Vec::new()));
+        ui.set_media_preview(slint::Image::default());
+        ui.set_confirm_open(false);
+        refresh_videos(ui, None);
+    }
 }
 
 thread_local! {
@@ -461,6 +579,19 @@ mod tests {
 
     use super::super::test_support::{install_platform, pump, pump_lock};
     use super::super::visible;
+
+    #[test]
+    fn copy_declines_above_the_cap_and_builds_the_dib_off_the_ui_thread() {
+        let d = std::env::temp_dir().join(format!("recorder-test-{}-copycap", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("a.png");
+        let mut enc = png::Encoder::new(std::fs::File::create(&p).unwrap(), 4, 2);
+        enc.set_color(png::ColorType::Rgba);
+        enc.write_header().unwrap().write_image_data(&[255u8; 32]).unwrap();
+        assert_eq!(copy_payload(&p, 31), Err("Image too large to copy".to_string()));
+        assert_eq!(copy_payload(&p, 32).unwrap().len(), 40 + 32);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn generation() -> u64 {
         VIDEOS.with(|v| v.borrow().generation)
@@ -532,5 +663,129 @@ mod tests {
         ui.set_home_tab(0);
         changes();
         pump();
+    }
+
+    #[test]
+    fn media_timer_stops_when_hidden_and_tab_switch_resets_selection() {
+        let (ui, _g) = videos_app("media");
+        for tab in [2, 3] {
+            ui.set_home_tab(tab);
+            changes();
+            assert!(timer_running(), "tab {tab}");
+        }
+        visible::set_minimized(&ui, true);
+        assert!(!timer_running(), "minimised");
+        visible::set_minimized(&ui, false);
+        ui.set_home_tab(2);
+        changes();
+        VIDEOS.with(|v| v.borrow_mut().selected = Some(PathBuf::from("x.png")));
+        ui.set_selected_video(0);
+        let g = generation();
+        ui.set_home_tab(3);
+        changes();
+        assert_eq!(generation(), g + 1, "switching kind rescans");
+        assert_eq!(ui.get_selected_video(), -1);
+        assert!(VIDEOS.with(|v| v.borrow().selected.is_none() && v.borrow().kind == MediaKind::Audio));
+        ui.set_home_tab(0);
+        changes();
+        assert!(!timer_running());
+        pump();
+    }
+
+    #[test]
+    fn switching_tab_refreshes_and_resets_selection_audio_badge() {
+        let (ui, _g) = videos_app("badge");
+        let dir = PathBuf::from(ui.get_out_dir().as_str());
+        std::fs::write(dir.join("a.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("a.srt"), b"x").unwrap();
+        ui.set_home_tab(3);
+        changes();
+        for _ in 0..200 {
+            pump();
+            if VIDEOS.with(|v| v.borrow().entries.len()) == 1 { break; }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(VIDEOS.with(|v| v.borrow().entries.len()), 1);
+        select_path(&ui, Some(dir.join("a.m4a")));
+        assert_eq!(ui.get_selected_details().row_data(0).unwrap().as_str(), "Transcript");
+        ui.set_home_tab(0);
+        changes();
+        pump();
+    }
+
+    fn png_at(p: &std::path::Path) {
+        let mut enc = png::Encoder::new(std::fs::File::create(p).unwrap(), 4, 2);
+        enc.set_color(png::ColorType::Rgba);
+        enc.write_header().unwrap().write_image_data(&[255u8; 32]).unwrap();
+    }
+
+    fn wait_for(mut f: impl FnMut() -> bool) -> bool {
+        for _ in 0..300 {
+            pump();
+            if f() { return true; }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    fn listed_app(name: &str, tab: i32, file: &str) -> (App, std::sync::MutexGuard<'static, ()>, PathBuf) {
+        let (ui, g) = videos_app(name);
+        wire(&ui);
+        let dir = PathBuf::from(ui.get_out_dir().as_str());
+        if file.ends_with(".png") { png_at(&dir.join(file)); } else { std::fs::write(dir.join(file), b"x").unwrap(); }
+        ui.set_home_tab(tab);
+        changes();
+        assert!(wait_for(|| VIDEOS.with(|v| v.borrow().entries.len()) == 1), "listed");
+        (ui, g, dir)
+    }
+
+    #[test]
+    fn copy_image_acts_only_for_an_idle_image_row() {
+        let (ui, _g, _d) = listed_app("copyok", 2, "a.png");
+        CLIP.with(|c| c.borrow_mut().clear());
+        ui.set_busy(true);
+        ui.invoke_copy_image(0, "a.png".into());
+        std::thread::sleep(Duration::from_millis(200));
+        pump();
+        assert!(CLIP.with(|c| c.borrow().is_empty()), "busy: no-op");
+        ui.set_busy(false);
+        ui.invoke_copy_image(0, "a.png".into());
+        assert!(wait_for(|| !CLIP.with(|c| c.borrow().is_empty())), "idle image: copied");
+        assert_eq!(CLIP.with(|c| c.borrow()[0]), 40 + 32);
+        assert_eq!(ui.get_status().as_str(), "Image copied");
+        ui.set_home_tab(0);
+        changes();
+        pump();
+    }
+
+    #[test]
+    fn copy_image_on_the_wrong_kind_is_a_no_op() {
+        let (ui, _g, _d) = listed_app("copykind", 3, "a.m4a");
+        CLIP.with(|c| c.borrow_mut().clear());
+        ui.invoke_copy_image(0, "a.m4a".into());
+        std::thread::sleep(Duration::from_millis(200));
+        pump();
+        assert!(CLIP.with(|c| c.borrow().is_empty()));
+        ui.set_home_tab(0);
+        changes();
+        pump();
+    }
+
+    #[test]
+    fn delete_flow_per_kind_goes_through_the_injected_deleter() {
+        for (tab, file) in [(2, "a.png"), (3, "a.m4a")] {
+            let (ui, _g, dir) = listed_app(&format!("del{tab}"), tab, file);
+            let (tx, rx) = std::sync::mpsc::channel();
+            delete_selected(&ui, 0, "other.png", {
+                let tx = tx.clone();
+                move |p| { let _ = tx.send(p.to_path_buf()); Ok(()) }
+            });
+            assert!(rx.try_recv().is_err(), "a changed name never reaches the deleter");
+            delete_selected(&ui, 0, file, move |p| { let _ = tx.send(p.to_path_buf()); Ok(()) });
+            assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), dir.join(file), "tab {tab}: the file goes to the deleter");
+            ui.set_home_tab(0);
+            changes();
+            pump();
+        }
     }
 }
