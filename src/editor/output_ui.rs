@@ -120,9 +120,12 @@ pub fn apply_output(s: &mut Session, v: OutputDraftView) {
     s.codec = codec_from_index(v.codec_index);
     s.quality = quality_from_index(v.quality_index);
     s.subtitles_after_export = mode_from_index(v.sub_mode_index);
-    s.sub_model = model_from_index(v.sub_model_index);
-    // the locked row shows English for an English-only model; the stored choice is kept for a multilingual one
-    if !s.sub_model.english_only() {
+    let model = model_from_index(v.sub_model_index);
+    // the locked row shows English for an English-only model, so the row is read only when the model was and stays
+    // multilingual (switching away from an English-only model must not store that "English")
+    let keep = model.english_only() || s.sub_model.english_only();
+    s.sub_model = model;
+    if !keep {
         s.sub_language = lang_from_index(v.sub_lang_index).to_string();
     }
 }
@@ -346,6 +349,7 @@ mod tests {
     #[test]
     fn apply_stores_every_choice_and_view_reads_them_back() {
         let mut s = sess(1920, 1080, 30.0, 10.0);
+        s.sub_model = ModelChoice::Small; // the row is read only while a multilingual model is chosen
         let v = OutputDraftView { fps_index: 3, smooth: true, res_index: 4, codec_index: 1, quality_index: 2, sub_mode_index: 3, sub_lang_index: 2, sub_model_index: 3 };
         apply_output(&mut s, v);
         assert_eq!((s.fps, s.smooth_fps, s.scale_height, s.codec, s.quality), (Some(60), true, Some(720), Codec::H264, Quality::High));
@@ -357,6 +361,9 @@ mod tests {
         // tiny.en is English-only: its locked row does not overwrite the stored language
         assert_eq!((s.sub_model, s.sub_language.as_str()), (ModelChoice::TinyEn, "vi"));
         assert_eq!(view_of(&s), OutputDraftView { quality_index: 1, sub_lang_index: 2, ..OutputDraftView::default() });
+        // back to a multilingual model: the locked "English" row is not stored, the earlier choice is back
+        apply_output(&mut s, OutputDraftView { quality_index: 1, sub_lang_index: 1, sub_model_index: 3, ..OutputDraftView::default() });
+        assert_eq!((s.sub_model, s.sub_language.as_str()), (ModelChoice::Small, "vi"));
     }
 
     #[test]

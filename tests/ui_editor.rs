@@ -204,6 +204,7 @@ fn push_output(ui: &App, s: &Session) {
     ui.set_sub_model_present(p.model_present);
     ui.set_sub_downloading(MODELS.with(|m| m.borrow().downloading));
     ui.set_sub_warning(p.warning.into());
+    ui.set_sub_lang_lock(p.language_lock.into());
 }
 
 /// The App wired to a real `Session` like the glue does; every callback is also logged.
@@ -1939,14 +1940,14 @@ fn model_status_reflects_files_on_disk() {
     assert_eq!((status(&r).as_str(), r.f.ui.get_sub_model_present()), ("Ready (74 MiB)", true));
     assert!(!r.ctl_enabled(DOWNLOAD), "nothing to download");
     // the other model is judged by its own file: switching the Select refreshes the line
-    r.pick(MODEL, 0, 1, 2);
+    r.pick(MODEL, 0, 1, 5);
     assert_eq!(r.session.borrow().sub_model, recorder::editor::subtitles::ModelChoice::BaseEn);
     assert_eq!((status(&r).as_str(), r.f.ui.get_sub_model_present()), ("Not downloaded", false));
     assert!(r.ctl_enabled(DOWNLOAD));
     file_of(&dir, "ggml-base.en.bin", 147_964_211);
     r.models(|_| {});
     assert_eq!(status(&r), "Ready (141 MiB)");
-    r.pick(MODEL, 1, 0, 2);
+    r.pick(MODEL, 1, 0, 5);
     assert_eq!(status(&r), "Ready (74 MiB)");
     // a failed download shows its error until the model is there
     std::fs::remove_file(dir.join("ggml-tiny.en.bin")).unwrap_or_else(|e| panic!("{e}"));
@@ -2002,17 +2003,18 @@ fn subtitle_mode_requires_model_message() {
     }
     assert_eq!(r.session.borrow().subtitles_after_export, Some(recorder::editor::session::SubtitleChoice::Burn));
     // the message names the chosen model
-    r.pick(MODEL, 0, 1, 2);
+    r.pick(MODEL, 0, 1, 5);
     assert_eq!(r.f.ui.get_ed_sub_warning_text().as_str(), "Download the base.en model to make subtitles");
     // with the model on disk there is nothing to say
     file_of(&dir, "ggml-base.en.bin", 147_964_211);
     r.models(|_| {});
     assert_eq!(r.f.ui.get_ed_sub_warning_height(), 0.0);
-    r.pick(MODEL, 1, 0, 2); // tiny.en is not there
+    r.pick(MODEL, 1, 0, 5); // tiny.en is not there
     assert!(r.f.ui.get_ed_sub_warning_height() > 0.0);
     r.pick(MODE, 3, 0, 4); // Off again
     assert_eq!(r.f.ui.get_ed_sub_warning_height(), 0.0);
-    // language rows reach the session as codes the transcriber accepts
+    // language rows reach the session as codes the transcriber accepts (a multilingual model unlocks the row)
+    r.pick(MODEL, 0, 3, 5);
     let mut cur = 0;
     for to in 0..9 {
         r.pick(LANG, cur, to, 9);
@@ -2118,7 +2120,10 @@ fn panels_stay_inside_the_scroll_area_and_are_reachable_by_tab() {
             let (tl, br) = r.ctl_box(i);
             assert!(tl.x >= 0.0 && br.x <= right + 0.5 && br.x - tl.x > 20.0, "{w}x{h}: control {i} spans {}..{} in a column ending at {right}", tl.x, br.x);
         }
-        // Tab from the last slider: every control gets the focus once, completely in view
+        // Tab from the last slider: every control gets the focus once, completely in view (a multilingual model,
+        // so the language row is enabled)
+        r.session.borrow_mut().sub_model = recorder::editor::subtitles::ModelChoice::Small;
+        r.models(|_| {});
         r.click_slider(13, 0.5);
         let mut seen = Vec::new();
         for _ in 0..60 {
@@ -2179,7 +2184,7 @@ fn render_output_panel_light_dark() {
             r.pick(QUALITY, 1, 2, 3);
             r.pick(MODE, 0, 2, 4); // embed
             r.pick(LANG, 0, 2, 9); // Vietnamese
-            r.pick(MODEL, 0, 1, 2); // base.en: missing -> the warning
+            r.pick(MODEL, 0, 1, 5); // base.en: missing -> the warning
             // top of the Output card
             r.bring(|ui| ui.invoke_ed_out_ctl_tl(FPS as i32));
             r.f.ui.set_ed_adj_scroll_y((r.f.ui.get_ed_adj_scroll_y() + 40.0).min(0.0)); // the card's title too
@@ -2434,4 +2439,16 @@ fn render_export_bar_states() {
             }
         }
     }
+}
+
+#[test]
+fn editor_language_row_locked_on_en_model_with_reason() {
+    let r = clip_rig();
+    assert!(!r.ctl_enabled(LANG), "tiny.en: vi/ja are not selectable");
+    assert_eq!(r.f.ui.get_ed_sub_lang_lock_text().as_str(), output_ui::ENGLISH_ONLY);
+    assert_eq!(r.f.ui.get_sub_lang_index(), 1, "the row shows English, what whisper gets");
+    r.pick(MODEL, 0, 3, 5); // small, multilingual
+    assert_eq!(r.session.borrow().sub_model, recorder::editor::subtitles::ModelChoice::Small);
+    assert!(r.ctl_enabled(LANG));
+    assert_eq!(r.f.ui.get_ed_sub_lang_lock_text().as_str(), "");
 }
