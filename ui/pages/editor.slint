@@ -63,6 +63,7 @@ export component EditorPage inherits Rectangle {
     in-out property <int> sub-model-index;
     in property <string> sub-model-status;
     in property <bool> sub-model-present;
+    in property <string> sub-lang-lock;
     in property <bool> sub-downloading;
     in property <string> sub-warning;
     callback output-changed();
@@ -160,6 +161,7 @@ export component EditorPage inherits Rectangle {
     out property <Pt> out-card-br: output-panel.card-br;
     out property <string> sub-status-text: subtitles-panel.status-text;
     out property <string> sub-warning-text: subtitles-panel.warning-text;
+    out property <string> sub-lang-lock-text: subtitles-panel.lang-lock-text;
     out property <length> sub-warning-height: subtitles-panel.warning-height;
     out property <Pt> sub-card-br: subtitles-panel.card-br;
     public pure function out-ctl-tl(i: int) -> Pt { return i < 5 ? output-panel.ctl-tl(i) : subtitles-panel.ctl-tl(i - 5); }
@@ -369,6 +371,7 @@ export component EditorPage inherits Rectangle {
                             model-index <=> root.sub-model-index;
                             model-status: root.sub-model-status;
                             model-present: root.sub-model-present;
+                            lang-lock: root.sub-lang-lock;
                             downloading: root.sub-downloading;
                             warning: root.sub-warning;
                             exporting: root.exporting;

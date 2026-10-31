@@ -8,9 +8,9 @@ use std::rc::Rc;
 
 slint::slint! {
     import { Palette } from "std-widgets.slint";
-    import { App, Pt } from "../ui/app.slint";
+    import { App, Pt, SelectItem } from "../ui/app.slint";
     import { NotYetState } from "../ui/components/not-yet.slint";
-    export { App, Pt, Palette, NotYetState }
+    export { App, Pt, Palette, NotYetState, SelectItem }
 }
 
 const W: u32 = 720;
@@ -578,4 +578,107 @@ fn encoder_row_on_video_page_locks_while_recording() {
     f.ui.set_recording(true);
     f.pick(|ui| ui.get_encoder_at(), 1);
     assert_eq!((f.ui.get_encoder_index(), changed.get()), (0, 1), "locked while recording");
+}
+
+fn model_items(ui: &App) {
+    let rows: Vec<SelectItem> = ["tiny.en · Fast · 74 MiB", "base.en · Balanced · 141 MiB", "base · Fast · 141 MiB", "small · Balanced · 465 MiB", "large-v3-turbo-q5_0 · Accurate · 547 MiB"]
+        .iter()
+        .map(|l| SelectItem { value: (*l).into(), label: (*l).into() })
+        .collect();
+    ui.set_transcript_model_items(std::rc::Rc::new(slint::VecModel::from(rows)).into());
+}
+
+fn downloads(ui: &App) -> Rc<Cell<u32>> {
+    let n = Rc::new(Cell::new(0));
+    let c = n.clone();
+    ui.on_download_transcript_model(move |_| c.set(c.get() + 1));
+    n
+}
+
+#[test]
+fn model_section_under_auto_transcript_shows_size_and_state() {
+    for (name, force) in [("light", 1), ("dark", 2)] {
+        for (w, h) in [(640, 480), (1280, 720)] {
+            let f = Fixture::sized(force, 1, w, h);
+            model_items(&f.ui);
+            f.ui.set_transcript_model_index(3);
+            f.ui.set_transcript_status("Ready (465 MiB)".into());
+            f.ui.set_transcript_state(2);
+            let shot = f.shot();
+            assert!(f.ui.get_tm_download_at().y > f.ui.get_auto_transcript_at().y, "the section sits under the switch");
+            assert!(!f.ui.get_tm_download_enabled(), "ready: nothing to download");
+            shot.save_png(&format!("page-general-transcript-model-{w}x{h}-{name}"));
+        }
+    }
+}
+
+#[test]
+fn model_status_line_is_drawn() {
+    let f = Fixture::sized(1, 1, 1280, 1000);
+    model_items(&f.ui);
+    f.ui.set_transcript_model_index(3);
+    f.ui.set_transcript_state(2);
+    f.ui.set_transcript_status("".into());
+    let blank = f.shot().rgba;
+    f.ui.set_transcript_status("Ready (465 MiB)".into());
+    assert!(blank != f.shot().rgba, "the size/state line is drawn");
+}
+
+#[test]
+fn model_section_renders_in_french() {
+    for (name, force) in [("light", 1), ("dark", 2)] {
+        for (w, h) in [(640, 480), (1280, 720)] {
+            let f = Fixture::sized(force, 1, w, h);
+            slint::select_bundled_translation("fr").unwrap(); // only valid once an App exists
+            model_items(&f.ui);
+            f.ui.set_transcript_model_index(4);
+            f.ui.set_transcript_status("Downloading\u{2026} 42 % \u{b7} not verified yet".into());
+            f.ui.set_transcript_state(1);
+            f.shot().save_png(&format!("page-general-transcript-model-{w}x{h}-{name}-fr"));
+        }
+    }
+    slint::select_bundled_translation("").unwrap();
+}
+
+#[test]
+fn download_only_on_click() {
+    let f = Fixture::sized(1, 1, 1280, 1000);
+    let n = downloads(&f.ui);
+    model_items(&f.ui);
+    f.ui.set_transcript_model_index(2);
+    f.shot();
+    assert_eq!(n.get(), 0, "loading and opening the page download nothing");
+    f.click(|ui| ui.get_tm_download_at());
+    assert_eq!(n.get(), 1);
+}
+
+#[test]
+fn delete_model_removes_file_and_state() {
+    let f = Fixture::sized(1, 1, 1280, 1000);
+    let got = Rc::new(Cell::new(-1));
+    let g = got.clone();
+    f.ui.on_delete_transcript_model(move |i| g.set(i));
+    model_items(&f.ui);
+    f.ui.set_transcript_model_index(4);
+    f.click(|ui| ui.get_tm_delete_at());
+    assert_eq!(got.get(), -1, "nothing on disk: Delete is disabled");
+    f.ui.set_transcript_state(2);
+    f.click(|ui| ui.get_tm_delete_at());
+    assert_eq!(got.get(), 4);
+}
+
+#[test]
+fn model_row_greyed_without_whisper() {
+    let f = Fixture::sized(1, 1, 1280, 1000);
+    let n = downloads(&f.ui);
+    model_items(&f.ui);
+    f.ui.set_transcript_model_lock("This ffmpeg build has no whisper filter (needs ffmpeg 8.0 or newer built with whisper)".into());
+    f.shot();
+    assert!(!f.ui.get_tm_download_enabled() && !f.ui.get_tm_model_enabled() && !f.ui.get_tm_language_enabled());
+    f.click(|ui| ui.get_tm_download_at());
+    assert_eq!(n.get(), 0);
+    f.ui.set_transcript_model_lock("".into());
+    f.ui.set_transcript_language_lock("English-only model; pick a multilingual model".into());
+    f.shot();
+    assert!(f.ui.get_tm_download_enabled() && !f.ui.get_tm_language_enabled());
 }

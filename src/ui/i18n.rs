@@ -18,4 +18,5 @@ pub fn apply(ui: &App, l: Lang) {
 /// Re-pushes every stateful label Rust set (`@tr` bindings update by themselves). Later tasks append here.
 pub fn relocalize(ui: &App) {
     super::settings::refresh_summary_now(ui);
+    super::output::push_settings(ui);
 }

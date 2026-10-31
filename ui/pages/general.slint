@@ -8,6 +8,8 @@ import { Select } from "../components/select.slint";
 import { Switch } from "../components/switch.slint";
 import { SettingRow } from "../components/setting-row.slint";
 import { NotYet } from "../components/not-yet.slint";
+import { TranscriptModelSection } from "../components/transcript-model-section.slint";
+import { SelectItem } from "../components/select.slint";
 import { PageTitle } from "page-title.slint";
 
 // Wraps one button of the row so it takes no width (and no gap) while `shown` is false; `gap` is the space before it.
@@ -28,6 +30,21 @@ export component GeneralPage inherits Rectangle {
     in-out property <int> after-record-index;
     in-out property <int> language-index;
     in-out property <bool> auto-transcript;
+    in-out property <int> transcript-model-index;
+    in-out property <int> transcript-language-index;
+    in property <[SelectItem]> transcript-model-items;
+    in property <int> transcript-state;
+    in property <string> transcript-status;
+    in property <string> transcript-model-lock;
+    in property <string> transcript-language-lock;
+    callback download-transcript-model(int);
+    callback cancel-transcript-download();
+    callback delete-transcript-model(int);
+    out property <bool> tm-download-enabled: tm.download-enabled;
+    out property <bool> tm-language-enabled: tm.language-enabled;
+    out property <bool> tm-model-enabled: tm.model-enabled;
+    out property <Pt> tm-download-at: { x: tm.download-x, y: tm.download-y };
+    out property <Pt> tm-delete-at: { x: tm.delete-x, y: tm.delete-y };
     in property <bool> locked;
     in property <string> lock-text: "Locked while recording";
     callback changed();
@@ -208,11 +225,12 @@ export component GeneralPage inherits Rectangle {
                     NotYet { active: root.locked; text: root.lock-text; }
                 }
                 Text {
-                    text: "Uses the local whisper model; runs in the background at low priority. Download the model from the Editor > Output > Subtitles if missing.";
+                    text: "Uses the local whisper model; runs in the background at low priority. Download the model below if missing.";
                     wrap: word-wrap;
                     font-size: Tokens.typography-body-sm-size;
                     color: Tokens.color-muted-foreground;
                 }
+                tm := TranscriptModelSection { model-index <=> root.transcript-model-index; language-index <=> root.transcript-language-index; model-items: root.transcript-model-items; state: root.transcript-state; status: root.transcript-status; model-lock-reason: root.transcript-model-lock; language-lock-reason: root.transcript-language-lock; locked: root.locked; bounds-top: sv.absolute-position.y; bounds-bottom: sv.absolute-position.y + sv.visible-height; changed => { root.changed(); } download(i) => { root.download-transcript-model(i); } cancel => { root.cancel-transcript-download(); } delete(i) => { root.delete-transcript-model(i); } focus-at(t, b) => { root.reveal(t, b); } }
             }
             SettingRow {
                 label: "Hotkey";

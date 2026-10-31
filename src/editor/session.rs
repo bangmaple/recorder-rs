@@ -270,7 +270,7 @@ impl Session {
     pub fn is_dirty(&self) -> bool {
         // Exhaustive on purpose (no `..`): a new `Session` field is a compile error here until it is classified as
         // "work worth keeping" (add it to the checks) or "view state" (bind it to `_`), and `is_dirty_matrix` covers it.
-        let Session { clips, selected: _, playhead: _, adjust, fps, smooth_fps, scale_height, codec, quality, subtitles_after_export, sub_language, sub_model } = self;
+        let Session { clips, selected: _, playhead: _, adjust, fps, smooth_fps, scale_height, codec, quality, subtitles_after_export, sub_language: _, sub_model: _ } = self;
         clips.len() > 1
             || clips.iter().any(|c| c.segs != [(0.0, c.info.duration_s)])
             || *adjust != Adjustments::default()
@@ -280,8 +280,6 @@ impl Session {
             || *codec != Codec::Hevc
             || *quality != Quality::Balanced
             || subtitles_after_export.is_some()
-            || sub_language != "auto"
-            || *sub_model != ModelChoice::TinyEn
     }
 
     pub fn to_project(&self) -> Result<EditProject, String> {
@@ -554,8 +552,6 @@ mod tests {
             ("codec", Box::new(|s| s.codec = Codec::H264)),
             ("quality", Box::new(|s| s.quality = Quality::High)),
             ("subtitles", Box::new(|s| s.subtitles_after_export = Some(SubtitleChoice::Embed))),
-            ("subtitle language", Box::new(|s| s.sub_language = "vi".into())),
-            ("subtitle model", Box::new(|s| s.sub_model = ModelChoice::BaseEn)),
         ];
         for (name, change) in &cases {
             let mut s = sess();
@@ -564,9 +560,10 @@ mod tests {
         }
         // what leaves it clean
         let mut s = sess();
-        s.sub_language = "auto".into();
-        s.sub_model = ModelChoice::TinyEn;
-        assert!(!s.is_dirty(), "the subtitle defaults are not work");
+        // the transcript model and language are saved settings (Settings > General), not work in this session
+        s.sub_language = "vi".into();
+        s.sub_model = ModelChoice::BaseEn;
+        assert!(!s.is_dirty(), "the transcript model and language are settings, not work");
         s.set_playhead(4.0);
         assert!(!s.is_dirty(), "moving the playhead is not work");
         let _ = s.split_at_playhead();

@@ -36,11 +36,13 @@ struct State {
     /// The last failed download (not a cancelled one), shown for its model until the next attempt.
     error: Option<(ModelChoice, String)>,
     /// Both models on disk as last looked at (`recheck`): a stat on every editor refresh would be needless disk work.
-    status: [ModelStatus; 2],
+    status: [ModelStatus; 5],
+    /// Bytes of the running download so far (`None` until the first report).
+    progress: Option<u64>,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { running: None, error: None, status: [ModelStatus::Missing; 2] }) };
+    static STATE: RefCell<State> = const { RefCell::new(State { running: None, error: None, status: [ModelStatus::Missing; 5], progress: None }) };
     /// Tests look at their own folder, never at the real model folder.
     #[cfg(test)]
     static TEST_DIR: RefCell<PathBuf> = RefCell::new(std::env::temp_dir().join("recorder-rs-test-no-models"));
@@ -66,7 +68,7 @@ fn slot(c: ModelChoice) -> usize {
 /// the page, a download ends.
 pub fn recheck() {
     let dir = model_folder();
-    let status = [ModelChoice::TinyEn, ModelChoice::BaseEn].map(|c| output_ui::model_status(&dir, c));
+    let status = subtitles::ALL.map(|c| output_ui::model_status(&dir, c));
     STATE.with(|s| s.borrow_mut().status = status);
 }
 
@@ -113,6 +115,7 @@ pub fn push(ui: &App) {
     ui.set_sub_model_present(p.model_present);
     ui.set_sub_downloading(any_download);
     ui.set_sub_warning(p.warning.into());
+    ui.set_sub_lang_lock(p.language_lock.into());
 }
 
 /// The page's choices as plain values.
@@ -137,6 +140,14 @@ fn output_changed(ui: &App) {
         let v = draft_view(ui);
         with_session(|s| output_ui::apply_output(s, v));
         recheck();
+        // the editor's model and language are the settings' values: write them back (the settings glue saves them)
+        if let Some((m, l)) = with_session(|s| (s.sub_model, s.sub_language.clone())) {
+            if (ui.get_transcript_model_index(), ui.get_transcript_language_index()) != (output_ui::model_to_index(m), output_ui::lang_to_index(&l)) {
+                ui.set_transcript_model_index(output_ui::model_to_index(m));
+                ui.set_transcript_language_index(output_ui::lang_to_index(&l));
+                ui.invoke_settings_changed();
+            }
+        }
     }
     refresh(ui);
 }
@@ -154,6 +165,7 @@ pub struct Finished {
 /// here when the worker could not be started; a panicking downloader still reaches `deliver`.
 pub fn start_download(
     ui: &App,
+    choice: ModelChoice,
     downloader: impl FnOnce(ModelChoice, &AtomicBool) -> Result<PathBuf, String> + Send + 'static,
     spawn: Spawner,
     deliver: impl FnOnce(Finished) + Send + 'static,
@@ -165,7 +177,6 @@ pub fn start_download(
         super::set_status(ui, m);
         return;
     }
-    let choice = output_ui::model_from_index(ui.get_sub_model_index());
     recheck();
     let cancel = Arc::new(AtomicBool::new(false));
     let working = Arc::new(AtomicBool::new(true));
@@ -176,10 +187,12 @@ pub fn start_download(
         }
         s.running = Some(Running { choice, cancel: cancel.clone(), working: working.clone() });
         s.error = None;
+        s.progress = None;
         true
     });
     if !begun {
         push(ui); // the page shows "Ready" if the model turned up on disk
+        push_settings(ui);
         return;
     }
     let job = Box::new(move || {
@@ -189,7 +202,10 @@ pub fn start_download(
         deliver(Finished { choice, cancelled: cancel.load(Ordering::SeqCst), result });
     });
     match spawn(job) {
-        Ok(()) => push(ui),
+        Ok(()) => {
+            push(ui);
+            push_settings(ui);
+        }
         Err(e) => finish(ui, Finished { choice, cancelled: false, result: Err(format!("cannot start the download: {e}")) }),
     }
 }
@@ -200,6 +216,7 @@ pub fn finish(ui: &App, done: Finished) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.running = None;
+        s.progress = None;
         s.error = match done.result {
             Err(e) if !done.cancelled => Some((done.choice, e)),
             _ => None,
@@ -207,6 +224,61 @@ pub fn finish(ui: &App, done: Finished) {
     });
     recheck();
     push(ui);
+    push_settings(ui);
+}
+
+thread_local! {
+    /// Why every transcript control is greyed (no whisper filter in ffmpeg); empty until the probe says so.
+    static NO_WHISPER: RefCell<&'static str> = const { RefCell::new("") };
+}
+
+/// Settings > General: the model list, the chosen model's state and both lock reasons, from the settings indices. The
+/// open editor session follows the same values (one source of truth).
+pub fn push_settings(ui: &App) {
+    let m = output_ui::model_from_index(ui.get_transcript_model_index());
+    let items: Vec<crate::SelectItem> = subtitles::ALL
+        .iter()
+        .map(|c| crate::SelectItem { value: c.name().into(), label: format!("{} \u{b7} {} \u{b7} {} MiB", c.name(), recorder::i18n::tr(c.tier()), (c.bytes() + (1 << 19)) >> 20).into() })
+        .collect();
+    ui.set_transcript_model_items(std::rc::Rc::new(slint::VecModel::from(items)).into());
+    let (state, text) = STATE.with(|s| {
+        let s = s.borrow();
+        let downloading = s.running.as_ref().is_some_and(|r| r.choice == m);
+        let error = s.error.as_ref().filter(|(e, _)| *e == m).map(|(_, e)| e.as_str());
+        let st = s.status[slot(m)];
+        let state = if downloading { 1 } else if st != ModelStatus::Missing { 2 } else if error.is_some() { 3 } else { 0 };
+        let mut text = match (downloading, s.progress) {
+            (true, Some(b)) => recorder::i18n::trf("Downloading\u{2026} {0} %", &[&(b.saturating_mul(100) / m.bytes().max(1)).min(99)]), // tr
+            _ => output_ui::status_text(st, downloading, error),
+        };
+        if m.unverified() {
+            text = format!("{text} \u{b7} {}", recorder::i18n::tr("not verified yet")); // tr
+        }
+        (state, text)
+    });
+    ui.set_transcript_state(state);
+    ui.set_transcript_status(text.into());
+    ui.set_transcript_model_lock(recorder::i18n::tr(NO_WHISPER.with(|n| *n.borrow())).into_owned().into());
+    ui.set_transcript_language_lock(if m.english_only() { recorder::i18n::tr(output_ui::ENGLISH_ONLY).into_owned().into() } else { Default::default() });
+    let lang = output_ui::lang_from_index(ui.get_transcript_language_index()).to_string();
+    if with_session(|s| (s.sub_model, s.sub_language.clone()) != (m, lang.clone())).unwrap_or(false) {
+        with_session(|s| (s.sub_model, s.sub_language) = (m, lang));
+        push(ui);
+    }
+}
+
+/// `delete-transcript-model`: removes the file (not while it downloads or an export runs).
+pub fn delete_model(ui: &App, i: i32) {
+    let m = output_ui::model_from_index(i);
+    if ui.get_exporting() || STATE.with(|s| s.borrow().running.as_ref().is_some_and(|r| r.choice == m)) {
+        return;
+    }
+    if let Err(e) = subtitles::delete_model(&model_folder(), m) {
+        super::set_status(ui, e);
+    }
+    recheck();
+    push(ui);
+    push_settings(ui);
 }
 
 /// `cancel-download`: asks the running download to stop. The page keeps saying "Downloading…" until the worker has
@@ -223,6 +295,54 @@ pub fn cancel_download(ui: &App) {
     });
 }
 
+/// The running download reported `bytes` (UI thread): the settings status shows the percentage.
+pub fn set_progress(ui: &App, bytes: u64) {
+    if STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.progress = Some(bytes);
+        s.running.is_some()
+    }) {
+        push_settings(ui);
+    }
+}
+
+/// Passes at most one report per `every` on to `apply` (the first one always); worker side.
+fn throttled(apply: impl Fn(u64) + Send + Sync, every: std::time::Duration) -> impl Fn(u64) + Send + Sync {
+    let last = std::sync::Mutex::new(None::<std::time::Instant>);
+    move |b| {
+        let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
+        if l.is_none_or(|t| t.elapsed() >= every) {
+            *l = Some(std::time::Instant::now());
+            apply(b);
+        }
+    }
+}
+
+type Downloader = fn(ModelChoice, &AtomicBool, &dyn Fn(u64)) -> Result<PathBuf, String>;
+
+/// `start_download` with progress: the downloader's reports are throttled (5 per second) before `apply` gets them.
+fn download_via(ui: &App, choice: ModelChoice, dl: Downloader, apply: impl Fn(u64) + Send + Sync + 'static, spawn: Spawner, deliver: impl FnOnce(Finished) + Send + 'static) {
+    let sink = throttled(apply, std::time::Duration::from_millis(200));
+    start_download(ui, choice, move |m, c| dl(m, c, &sink), spawn, deliver);
+}
+
+/// A Download click (editor or settings): the only way a model download starts.
+fn download_clicked(ui: &App, choice: ModelChoice, weak: slint::Weak<App>) {
+    let w = weak.clone();
+    download_via(
+        ui,
+        choice,
+        subtitles::download_model,
+        move |b| {
+            let _ = w.upgrade_in_event_loop(move |ui| set_progress(&ui, b));
+        },
+        spawn_thread,
+        move |done| {
+            let _ = weak.upgrade_in_event_loop(move |ui| finish(&ui, done));
+        },
+    );
+}
+
 pub fn wire(ui: &App) {
     recheck();
     let weak = ui.as_weak();
@@ -234,11 +354,40 @@ pub fn wire(ui: &App) {
     let weak = ui.as_weak();
     ui.on_download_model(move || {
         let Some(ui) = weak.upgrade() else { return };
-        let weak = weak.clone();
-        start_download(&ui, subtitles::download_model, spawn_thread, move |done| {
-            let _ = weak.upgrade_in_event_loop(move |ui| finish(&ui, done));
-        });
+        let choice = output_ui::model_from_index(ui.get_sub_model_index());
+        download_clicked(&ui, choice, weak.clone());
     });
+    let weak = ui.as_weak();
+    ui.on_download_transcript_model(move |i| {
+        let Some(ui) = weak.upgrade() else { return };
+        download_clicked(&ui, output_ui::model_from_index(i), weak.clone());
+    });
+    let weak = ui.as_weak();
+    ui.on_cancel_transcript_download(move || {
+        if let Some(ui) = weak.upgrade() {
+            cancel_download(&ui);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_delete_transcript_model(move |i| {
+        if let Some(ui) = weak.upgrade() {
+            delete_model(&ui, i);
+        }
+    });
+    #[cfg(not(test))]
+    {
+        // asked once on a worker (it starts ffmpeg); the answer greys the transcript controls with the reason
+        let weak = ui.as_weak();
+        let _ = spawn_thread(Box::new(move || {
+            if let Err(why) = subtitles::whisper_ready() {
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    NO_WHISPER.with(|n| *n.borrow_mut() = why);
+                    push_settings(&ui);
+                });
+            }
+        }));
+    }
+    push_settings(ui);
     let weak = ui.as_weak();
     ui.on_cancel_download(move || {
         if let Some(ui) = weak.upgrade() {
@@ -286,7 +435,7 @@ mod tests {
         let d = temp_dir(tag);
         if let Some(c) = with {
             let f = std::fs::File::create(d.join(c.file_name())).unwrap_or_else(|e| panic!("{e}"));
-            f.set_len(c.approx_bytes()).unwrap_or_else(|e| panic!("{e}"));
+            f.set_len(c.bytes()).unwrap_or_else(|e| panic!("{e}"));
         }
         TEST_DIR.with(|t| *t.borrow_mut() = d.clone());
         recheck();
@@ -305,7 +454,7 @@ mod tests {
     /// A `start_download` whose outcome the test applies itself: `(started jobs, results receiver)`.
     fn start(ui: &App, downloader: impl FnOnce(ModelChoice, &AtomicBool) -> Outcome + Send + 'static, spawn: Spawner) -> mpsc::Receiver<Finished> {
         let (tx, rx) = mpsc::channel();
-        start_download(ui, downloader, spawn, move |f| {
+        start_download(ui, output_ui::model_from_index(ui.get_sub_model_index()), downloader, spawn, move |f| {
             let _ = tx.send(f);
         });
         rx
@@ -360,6 +509,7 @@ mod tests {
         with_session(|s| {
             s.fps = Some(24);
             s.sub_language = "vi".into();
+            s.sub_model = ModelChoice::Small; // multilingual: the row shows the stored language
         });
         push(&ui);
         assert_eq!((ui.get_out_fps_index(), ui.get_sub_lang_index()), (1, 2));
@@ -489,6 +639,49 @@ mod tests {
         assert_eq!(ui.get_sub_model_status().as_str(), "Not downloaded", "a cancel is not an error");
         // cancelling with nothing running does nothing
         cancel_download(&ui);
+    }
+
+    fn emitting(_: ModelChoice, _: &AtomicBool, p: &dyn Fn(u64)) -> Outcome {
+        for b in 0..1000 {
+            p(b);
+        }
+        Err("boom".into())
+    }
+
+    #[test]
+    fn progress_is_throttled_shown_and_cleared() {
+        let (ui, _dir) = page_with_session("progress");
+        ui.set_transcript_model_index(3); // small
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let (tx, rx) = mpsc::channel();
+        download_via(&ui, ModelChoice::Small, emitting, move |b| s.lock().unwrap().push(b), defer, move |f| {
+            let _ = tx.send(f);
+        });
+        assert_eq!(run_deferred(), 1);
+        assert_eq!(seen.lock().unwrap().len(), 1, "1000 reports in a tight loop: one passes the 200 ms throttle");
+        // the worker is done but `finish` has not run yet: the guard still holds, so a report shows
+        set_progress(&ui, ModelChoice::Small.bytes() / 2);
+        assert_eq!(ui.get_transcript_status().as_str(), "Downloading\u{2026} 49 %");
+        done(&ui, &rx);
+        assert_eq!(ui.get_transcript_status().as_str(), "Download failed: boom", "the percentage clears on failure");
+        // cancel clears it too
+        let rx = start(&ui, fail, defer);
+        set_progress(&ui, 1);
+        cancel_download(&ui);
+        run_deferred();
+        done(&ui, &rx);
+        assert!(!ui.get_transcript_status().contains('%'));
+    }
+
+    #[test]
+    fn only_the_quantised_model_says_it_is_not_verified() {
+        let (ui, _dir) = page_with_session("unverified");
+        for m in subtitles::ALL {
+            ui.set_transcript_model_index(output_ui::model_to_index(m));
+            push_settings(&ui);
+            assert_eq!(ui.get_transcript_status().contains("not verified yet"), m == ModelChoice::TurboQ5, "{m:?}: {}", ui.get_transcript_status());
+        }
     }
 
     #[test]

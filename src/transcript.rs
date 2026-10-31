@@ -3,9 +3,9 @@
 //! job. It never downloads a model and never overwrites a file. The caller polls it on the UI tick.
 
 use crate::editor::flow::claim_srt;
-use crate::editor::output_ui::model_present;
+use crate::editor::output_ui::model_present_in;
 use crate::editor::probe::{probe_lenient as probe, MediaInfo};
-use crate::editor::subtitles::{transcribe, ModelChoice};
+use crate::editor::subtitles::{effective_language, model_dir, transcribe, ModelChoice};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 /// Recordings shorter than this are not worth a transcript.
 pub const MIN_SECONDS: f64 = 2.0;
 pub const MAX_QUEUE: usize = 3;
-pub const HINT_MODEL: &str = "Transcript skipped: model not downloaded (Editor > Output > Subtitles)";
+pub const HINT_MODEL: &str = "Transcript skipped: model not downloaded (Settings > General > Transcript model)";
 pub const FAILED: &str = "Transcript failed";
 
 /// What the app is doing right now; any of these keeps a transcript from starting.
@@ -29,8 +29,8 @@ pub struct Busy {
 
 /// The programs and files the worker touches; tests replace them.
 pub trait Deps: Send + Sync {
-    /// The transcript model, when it is already on disk.
-    fn model(&self) -> Option<PathBuf>;
+    /// The chosen transcript model, when it is already on disk, and the language whisper gets.
+    fn model(&self) -> Option<(PathBuf, String)>;
     fn probe(&self, video: &Path) -> Result<MediaInfo, String>;
     fn claim_srt(&self, video: &Path) -> Result<PathBuf, String>;
     fn transcribe(&self, video: &Path, model: &Path, language: &str, use_gpu: bool, srt: &Path, cancel: &AtomicBool) -> Result<(), String>;
@@ -38,9 +38,27 @@ pub trait Deps: Send + Sync {
 
 pub struct Real;
 
+static CHOICE: std::sync::Mutex<Option<(ModelChoice, String)>> = std::sync::Mutex::new(None);
+
+/// The user's `transcript_model` / `transcript_language` (the UI sets them whenever the settings change).
+pub fn set_choice(m: ModelChoice, language: &str) {
+    *CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((m, language.to_string()));
+}
+
+pub fn choice() -> (ModelChoice, String) {
+    CHOICE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or((ModelChoice::TinyEn, "auto".into()))
+}
+
+/// The chosen model's file in `dir` with the language whisper gets; `None` when that model is missing (never another
+/// model instead: results would differ).
+pub fn pick_model(dir: &Path, m: ModelChoice, language: &str) -> Option<(PathBuf, String)> {
+    model_present_in(dir, m).map(|p| (p, effective_language(m, language).to_string()))
+}
+
 impl Deps for Real {
-    fn model(&self) -> Option<PathBuf> {
-        model_present(ModelChoice::TinyEn)
+    fn model(&self) -> Option<(PathBuf, String)> {
+        let (m, lang) = choice();
+        pick_model(&model_dir(), m, &lang)
     }
     fn probe(&self, video: &Path) -> Result<MediaInfo, String> {
         probe(video)
@@ -82,12 +100,12 @@ fn run_job(deps: &dyn Deps, video: &Path, cancel: &AtomicBool) -> Outcome {
     if cancel.load(SeqCst) {
         return Outcome::Cancelled;
     }
-    let Some(model) = deps.model() else { return Outcome::Skipped };
+    let Some((model, lang)) = deps.model() else { return Outcome::Skipped };
     let Ok(srt) = deps.claim_srt(video) else { return Outcome::Failed };
     // GPU first; a machine without a usable GPU for whisper gets one more try on the CPU (a cancel is not retried)
-    let mut made = deps.transcribe(video, &model, "auto", true, &srt, cancel);
+    let mut made = deps.transcribe(video, &model, &lang, true, &srt, cancel);
     if made.is_err() && !cancel.load(SeqCst) {
-        made = deps.transcribe(video, &model, "auto", false, &srt, cancel);
+        made = deps.transcribe(video, &model, &lang, false, &srt, cancel);
     }
     match made {
         Ok(()) => Outcome::Saved(srt.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
@@ -232,8 +250,8 @@ mod tests {
     }
 
     impl Deps for Fake {
-        fn model(&self) -> Option<PathBuf> {
-            (!self.no_model.load(SeqCst)).then(|| PathBuf::from("m.bin"))
+        fn model(&self) -> Option<(PathBuf, String)> {
+            (!self.no_model.load(SeqCst)).then(|| (PathBuf::from("m.bin"), "auto".to_string()))
         }
         fn probe(&self, v: &Path) -> Result<MediaInfo, String> {
             let name = v.file_name().unwrap().to_string_lossy().into_owned();
@@ -245,6 +263,7 @@ mod tests {
         fn transcribe(&self, v: &Path, _m: &Path, lang: &str, gpu: bool, srt: &Path, cancel: &AtomicBool) -> Result<(), String> {
             self.calls.lock().unwrap().push(format!("{}:{lang}:{gpu}", v.file_name().unwrap().to_string_lossy()));
             self.started.fetch_add(1, SeqCst);
+            crate::editor::subtitles::transcribe_args(v, _m, lang, gpu, srt)?; // the real validation
             if self.partial.load(SeqCst) {
                 std::fs::write(srt, "partial").unwrap();
             }
@@ -280,6 +299,21 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn auto_transcript_uses_settings_model() {
+        use crate::editor::subtitles::ModelChoice;
+        let d = Dir::new("pick");
+        let put = |m: ModelChoice| std::fs::File::create(d.0.join(m.file())).unwrap().set_len(m.bytes()).unwrap();
+        put(ModelChoice::TinyEn);
+        assert_eq!(pick_model(&d.0, ModelChoice::Small, "vi"), None, "no silent fallback to tiny.en");
+        put(ModelChoice::Small);
+        assert_eq!(pick_model(&d.0, ModelChoice::Small, "vi"), Some((d.0.join("ggml-small.bin"), "vi".to_string())));
+        assert_eq!(pick_model(&d.0, ModelChoice::Small, "auto"), Some((d.0.join("ggml-small.bin"), "lock".to_string())));
+        assert_eq!(pick_model(&d.0, ModelChoice::TinyEn, "vi"), Some((d.0.join("ggml-tiny.en.bin"), "en".to_string())));
+        set_choice(ModelChoice::Small, "ja");
+        assert_eq!(choice(), (ModelChoice::Small, "ja".to_string()));
     }
 
     fn setup(tag: &str) -> (Dir, Arc<Fake>, Transcriber) {

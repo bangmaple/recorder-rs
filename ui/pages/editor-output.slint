@@ -235,12 +235,14 @@ export component SubtitlesPanel inherits Rectangle {
     in-out property <int> mode-index;
     // 0 auto, 1 en, 2 vi, 3 ja, 4 ko, 5 zh, 6 es, 7 fr, 8 de
     in-out property <int> lang-index;
-    // 0 tiny.en, 1 base.en
+    // 0 tiny.en, 1 base.en, 2 base, 3 small, 4 large-v3-turbo-q5_0 (subtitles::ALL order)
     in-out property <int> model-index;
     // "Not downloaded" / "Ready (74 MiB)" / "Downloading…" / "Download failed: ..."
     in property <string> model-status;
     // the chosen model is on disk
     in property <bool> model-present;
+    // why the language is locked (English-only model); empty when free
+    in property <string> lang-lock;
     in property <bool> downloading;
     // "Download the <name> model to make subtitles" while subtitles are on and the model is missing; else empty
     in property <string> warning;
@@ -272,11 +274,15 @@ export component SubtitlesPanel inherits Rectangle {
     property <[SelectItem]> model-items: [
         { value: "tiny.en", label: "tiny.en" },
         { value: "base.en", label: "base.en" },
+        { value: "base", label: "base" },
+        { value: "small", label: "small" },
+        { value: "large-v3-turbo-q5_0", label: "large-v3-turbo-q5_0" },
     ];
 
     // test hooks (tests/ui_editor.rs); nothing in the app reads them
     out property <string> status-text: status-label.text;
     out property <string> warning-text: warning-label.text;
+    out property <string> lang-lock-text: lang-lock-label.text;
     out property <length> warning-height: warning-label.height;
     out property <Pt> card-br: { x: root.absolute-position.x + root.width, y: root.absolute-position.y + root.height };
     public pure function ctl-tl(i: int) -> Pt {
@@ -324,7 +330,7 @@ export component SubtitlesPanel inherits Rectangle {
                 s-lang := Select {
                     items: root.lang-items;
                     selected-index <=> root.lang-index;
-                    enabled: !root.exporting;
+                    enabled: !root.exporting && root.lang-lock == "";
                     min-width: 0px;
                     preferred-width: 100px;
                     font-size: Tokens.typography-body-sm-size;
@@ -335,9 +341,17 @@ export component SubtitlesPanel inherits Rectangle {
                     focus-gained => { root.ensure-visible(self.absolute-position.y, self.absolute-position.y + self.height); }
                 }
             }
+            lang-lock-label := Text {
+                text: root.lang-lock;
+                visible: root.lang-lock != "";
+                height: root.lang-lock != "" ? self.preferred-height : 0px;
+                wrap: word-wrap;
+                font-size: Tokens.typography-label-size;
+                color: Tokens.color-muted-foreground;
+            }
             Field {
                 // size and character of the model in the caption: the column is too narrow for them inside the Select
-                label: root.model-index == 0 ? "Model (74 MiB, fast)" : "Model (141 MiB, better)";
+                label: root.model-index == 0 ? @tr("Model (74 MiB, fast)") : root.model-index == 1 ? @tr("Model (141 MiB, better)") : root.model-index == 2 ? @tr("Model (141 MiB, multilingual)") : root.model-index == 3 ? @tr("Model (465 MiB, multilingual)") : @tr("Model (547 MiB, best)");
                 s-model := Select {
                     items: root.model-items;
                     selected-index <=> root.model-index;

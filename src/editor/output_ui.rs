@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use super::session::{format_time, scale_for, Session, SubtitleChoice};
-use super::subtitles::{model_dir, ModelChoice};
+use super::subtitles::{model_dir, ModelChoice, ALL};
 use crate::settings::{Codec, Quality};
 
 /// Select rows of the frame rate: Keep, 24, 30, 60, 120.
@@ -87,18 +87,15 @@ pub fn lang_to_index(code: &str) -> i32 {
 }
 
 pub fn model_from_index(i: i32) -> ModelChoice {
-    at(&[ModelChoice::TinyEn, ModelChoice::BaseEn], i, ModelChoice::TinyEn)
+    at(&ALL, i, ModelChoice::TinyEn)
 }
 
 pub fn model_to_index(m: ModelChoice) -> i32 {
-    i32::from(m == ModelChoice::BaseEn)
+    ALL.iter().position(|x| *x == m).unwrap_or(0) as i32
 }
 
 pub fn model_name(m: ModelChoice) -> &'static str {
-    match m {
-        ModelChoice::TinyEn => "tiny.en",
-        ModelChoice::BaseEn => "base.en",
-    }
+    m.name()
 }
 
 /// The page's Output and Subtitles controls as plain values (what `out-*` / `sub-*` hold).
@@ -123,8 +120,14 @@ pub fn apply_output(s: &mut Session, v: OutputDraftView) {
     s.codec = codec_from_index(v.codec_index);
     s.quality = quality_from_index(v.quality_index);
     s.subtitles_after_export = mode_from_index(v.sub_mode_index);
-    s.sub_language = lang_from_index(v.sub_lang_index).to_string();
-    s.sub_model = model_from_index(v.sub_model_index);
+    let model = model_from_index(v.sub_model_index);
+    // the locked row shows English for an English-only model, so the row is read only when the model was and stays
+    // multilingual (switching away from an English-only model must not store that "English")
+    let keep = model.english_only() || s.sub_model.english_only();
+    s.sub_model = model;
+    if !keep {
+        s.sub_language = lang_from_index(v.sub_lang_index).to_string();
+    }
 }
 
 /// The session's drafts as the page's choices.
@@ -166,11 +169,11 @@ pub enum ModelStatus {
     Present(u64),
 }
 
-/// The model file inside `dir`, if it is there and at least 90 % of its nominal size (the check `download_model` uses
-/// for a finished download; a cut-off file is not a model).
+/// The model file inside `dir`, if it is there with its exact pinned size (a cut-off or foreign file is not the model;
+/// the sha256 is checked once, when it is downloaded).
 pub fn model_present_in(dir: &Path, choice: ModelChoice) -> Option<PathBuf> {
     let path = dir.join(choice.file_name());
-    std::fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() >= choice.approx_bytes() / 10 * 9).map(|_| path)
+    std::fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() == choice.bytes()).map(|_| path)
 }
 
 /// `model_present_in` the app's model folder (what Export checks).
@@ -210,12 +213,22 @@ pub struct OutputPage {
     pub model_status: String,
     pub model_present: bool,
     pub warning: String,
+    /// Why the language row is locked (an English-only model); empty when it is free.
+    pub language_lock: String,
 }
+
+pub const ENGLISH_ONLY: &str = "English-only model; pick a multilingual model"; // tr
 
 /// `status`: the chosen model on disk; `downloading`: it is being downloaded; `error`: its last failed download.
 pub fn page_of(s: &Session, status: ModelStatus, downloading: bool, error: Option<&str>) -> OutputPage {
+    let en = s.sub_model.english_only();
+    let mut drafts = view_of(s);
+    if en {
+        drafts.sub_lang_index = lang_to_index("en");
+    }
     OutputPage {
-        drafts: view_of(s),
+        language_lock: if en { ENGLISH_ONLY.to_string() } else { String::new() },
+        drafts,
         estimate: estimate_line(s),
         upscale: is_upscaling(s),
         model_status: status_text(status, downloading, error),
@@ -318,17 +331,39 @@ mod tests {
     }
 
     #[test]
+    fn language_is_locked_with_a_reason_on_english_only_models() {
+        for m in ALL {
+            let mut s = sess(1920, 1080, 30.0, 10.0);
+            s.sub_model = m;
+            s.sub_language = "vi".into();
+            let p = page_of(&s, ModelStatus::Missing, false, None);
+            if m.english_only() {
+                assert_eq!(p.language_lock, ENGLISH_ONLY, "{m:?}");
+                assert_eq!(p.drafts.sub_lang_index, 1, "{m:?}: the row shows English, what whisper gets");
+            } else {
+                assert_eq!((p.language_lock.as_str(), p.drafts.sub_lang_index), ("", 2), "{m:?}");
+            }
+        }
+    }
+
+    #[test]
     fn apply_stores_every_choice_and_view_reads_them_back() {
         let mut s = sess(1920, 1080, 30.0, 10.0);
-        let v = OutputDraftView { fps_index: 3, smooth: true, res_index: 4, codec_index: 1, quality_index: 2, sub_mode_index: 3, sub_lang_index: 2, sub_model_index: 1 };
+        s.sub_model = ModelChoice::Small; // the row is read only while a multilingual model is chosen
+        let v = OutputDraftView { fps_index: 3, smooth: true, res_index: 4, codec_index: 1, quality_index: 2, sub_mode_index: 3, sub_lang_index: 2, sub_model_index: 3 };
         apply_output(&mut s, v);
         assert_eq!((s.fps, s.smooth_fps, s.scale_height, s.codec, s.quality), (Some(60), true, Some(720), Codec::H264, Quality::High));
-        assert_eq!((s.subtitles_after_export, s.sub_language.as_str(), s.sub_model), (Some(SubtitleChoice::Burn), "vi", ModelChoice::BaseEn));
+        assert_eq!((s.subtitles_after_export, s.sub_language.as_str(), s.sub_model), (Some(SubtitleChoice::Burn), "vi", ModelChoice::Small));
         assert_eq!(view_of(&s), v);
         assert!(s.is_dirty());
         apply_output(&mut s, OutputDraftView { quality_index: 1, ..OutputDraftView::default() });
         assert!(!s.is_dirty(), "the page's defaults are the session's defaults");
-        assert_eq!(view_of(&s), OutputDraftView { quality_index: 1, ..OutputDraftView::default() });
+        // tiny.en is English-only: its locked row does not overwrite the stored language
+        assert_eq!((s.sub_model, s.sub_language.as_str()), (ModelChoice::TinyEn, "vi"));
+        assert_eq!(view_of(&s), OutputDraftView { quality_index: 1, sub_lang_index: 2, ..OutputDraftView::default() });
+        // back to a multilingual model: the locked "English" row is not stored, the earlier choice is back
+        apply_output(&mut s, OutputDraftView { quality_index: 1, sub_lang_index: 1, sub_model_index: 3, ..OutputDraftView::default() });
+        assert_eq!((s.sub_model, s.sub_language.as_str()), (ModelChoice::Small, "vi"));
     }
 
     #[test]
@@ -413,13 +448,15 @@ mod tests {
         assert_eq!(model_present_in(&d, tiny), None);
         assert_eq!(model_status(&d.join("no-such-folder"), tiny), ModelStatus::Missing);
         // too small (a cut-off download under its final name, or a .part file)
-        file_of(&d, tiny.file_name(), tiny.approx_bytes() / 10 * 9 - 1);
+        file_of(&d, tiny.file_name(), tiny.bytes() / 10 * 9 - 1);
         assert_eq!(model_status(&d, tiny), ModelStatus::Missing);
-        file_of(&d, &format!("{}.part", base.file_name()), base.approx_bytes());
+        file_of(&d, &format!("{}.part", base.file_name()), base.bytes());
         assert_eq!(model_status(&d, base), ModelStatus::Missing, "a .part file is not the model");
-        // present: exactly the 90 % mark counts, and the real size is reported
-        file_of(&d, tiny.file_name(), tiny.approx_bytes() / 10 * 9);
-        assert_eq!(model_status(&d, tiny), ModelStatus::Present(tiny.approx_bytes() / 10 * 9));
+        // one byte too many is not the model either; only the exact pinned size counts
+        file_of(&d, tiny.file_name(), tiny.bytes() + 1);
+        assert_eq!(model_status(&d, tiny), ModelStatus::Missing);
+        file_of(&d, tiny.file_name(), tiny.bytes());
+        assert_eq!(model_status(&d, tiny), ModelStatus::Present(tiny.bytes()));
         assert_eq!(model_present_in(&d, tiny), Some(d.join("ggml-tiny.en.bin")));
         // the other model is judged by its own file
         assert_eq!(model_status(&d, base), ModelStatus::Missing);
@@ -469,7 +506,7 @@ mod tests {
         assert_eq!(p.estimate, "Estimated output: 1920\u{d7}1080, 30 fps, 0:10.0");
         assert!(p.upscale && !p.model_present);
         assert_eq!((p.model_status.as_str(), p.warning.as_str()), ("Download failed: boom", "Download the tiny.en model to make subtitles"));
-        assert_eq!(p.drafts, view_of(&s));
+        assert_eq!(p.drafts, OutputDraftView { sub_lang_index: 1, ..view_of(&s) }, "tiny.en is English-only: the row shows English");
         let p = page_of(&s, ModelStatus::Present(77_704_715), false, None);
         assert!(p.model_present);
         assert_eq!((p.model_status.as_str(), p.warning.as_str()), ("Ready (74 MiB)", ""));

@@ -59,6 +59,21 @@ export component App inherits Window {
     in-out property <int> language-index;
     // General page switch: write a text transcript after each recording
     in-out property <bool> auto-transcript;
+    in-out property <int> transcript-model-index;
+    in-out property <int> transcript-language-index;
+    in property <[SelectItem]> transcript-model-items;
+    in property <int> transcript-state;
+    in property <string> transcript-status;
+    in property <string> transcript-model-lock;
+    in property <string> transcript-language-lock;
+    callback download-transcript-model(int);
+    callback cancel-transcript-download();
+    callback delete-transcript-model(int);
+    out property <bool> tm-download-enabled: general-page.tm-download-enabled;
+    out property <bool> tm-language-enabled: general-page.tm-language-enabled;
+    out property <bool> tm-model-enabled: general-page.tm-model-enabled;
+    out property <Pt> tm-download-at: general-page.tm-download-at;
+    out property <Pt> tm-delete-at: general-page.tm-delete-at;
     // Meetings page. Per-app index: 0 Ask me, 1 Start automatically, 2 Never. Rust pushes them; a user's edit is
     // stored here first and announced once with `settings-changed()`. `meeting-notice-open` is set from Rust only.
     in-out property <bool> meeting-detect;
@@ -250,6 +265,8 @@ export component App inherits Window {
     // "Not downloaded" / "Ready (74 MiB)" / "Downloading…" / "Download failed: <error>" for the chosen model
     in property <string> sub-model-status;
     in property <bool> sub-model-present;
+    // why the subtitle language is locked (English-only model); empty when free
+    in property <string> sub-lang-lock;
     in property <bool> sub-downloading;
     // "Download the <name> model to make subtitles" (subtitles on, model missing); empty otherwise
     in property <string> sub-warning;
@@ -566,6 +583,7 @@ export component App inherits Window {
     out property <Pt> ed-out-card-br: editor-page.out-card-br;
     out property <string> ed-sub-status-text: editor-page.sub-status-text;
     out property <string> ed-sub-warning-text: editor-page.sub-warning-text;
+    out property <string> ed-sub-lang-lock-text: editor-page.sub-lang-lock-text;
     out property <length> ed-sub-warning-height: editor-page.sub-warning-height;
     out property <Pt> ed-sub-card-br: editor-page.sub-card-br;
     public pure function ed-out-ctl-tl(i: int) -> Pt { return editor-page.out-ctl-tl(i); }
@@ -842,6 +860,8 @@ export component App inherits Window {
                     after-record-index <=> root.after-record-index;
                     language-index <=> root.language-index;
                     auto-transcript <=> root.auto-transcript;
+                    transcript-model-index <=> root.transcript-model-index; transcript-language-index <=> root.transcript-language-index; transcript-model-items: root.transcript-model-items; transcript-state: root.transcript-state; transcript-status: root.transcript-status; transcript-model-lock: root.transcript-model-lock; transcript-language-lock: root.transcript-language-lock;
+                    download-transcript-model(i) => { root.download-transcript-model(i); } cancel-transcript-download => { root.cancel-transcript-download(); } delete-transcript-model(i) => { root.delete-transcript-model(i); }
                     locked: root.settings-locked;
                     lock-text: root.lock-text;
                     changed => { root.settings-changed(); }
@@ -982,6 +1002,7 @@ export component App inherits Window {
                     sub-model-index <=> root.sub-model-index;
                     sub-model-status: root.sub-model-status;
                     sub-model-present: root.sub-model-present;
+                    sub-lang-lock: root.sub-lang-lock;
                     sub-downloading: root.sub-downloading;
                     sub-warning: root.sub-warning;
                     output-changed => { root.output-changed(); }

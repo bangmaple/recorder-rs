@@ -17,7 +17,7 @@ const MAX_HEADERS: u64 = 64 * 1024;
 const POLL: Duration = Duration::from_millis(50);
 const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
 /// Variables that could route curl through a proxy or a foreign trust store or config.
-const SCRUBBED_ENV: &[&str] = &[
+pub(crate) const SCRUBBED_ENV: &[&str] = &[
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_HOME",
 ];
 

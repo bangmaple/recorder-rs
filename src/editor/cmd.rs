@@ -183,7 +183,7 @@ mod tests {
         let code_of = |src: &'static str| src.split("#[cfg(test)]").next().unwrap_or_default();
         let subs = code_of(include_str!("subtitles.rs"));
         assert!(subs.contains("= export_command(\"ffmpeg\")"), "the whisper child must run below normal");
-        assert!(subs.contains("= command(\"curl\")"), "the model download keeps the default flags");
+        assert!(subs.contains("= command(&crate::update::source::default_curl()"), "the model download keeps the default flags");
         assert_eq!(subs.matches("export_command(").count(), 1, "only the whisper child is lowered");
         let probe = code_of(include_str!("probe.rs"));
         assert!(probe.contains("command(\""), "probe.rs no longer builds its child with `command`");

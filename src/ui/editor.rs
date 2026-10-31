@@ -222,7 +222,8 @@ fn land_clip(
     }
     Some(info.and_then(|info| match (landing, session.as_mut()) {
         (Landing::Add, Some(s)) => s.add_clip(path.to_path_buf(), info).map_err(|e| unreadable(path, &e)),
-        _ => Session::open(path.to_path_buf(), info).map_err(|e| unreadable(path, &e)).map(|s| {
+        _ => Session::open(path.to_path_buf(), info).map_err(|e| unreadable(path, &e)).map(|mut s| {
+            (s.sub_model, s.sub_language) = recorder::transcript::choice();
             *session = Some(s);
             loader.opened(ticket);
         }),
