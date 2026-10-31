@@ -283,9 +283,7 @@ impl Settings {
                 *d = None;
             }
         }
-        if let Some((i, _)) = self.overlay_text.char_indices().nth(MAX_OVERLAY_CHARS) {
-            self.overlay_text.truncate(i);
-        }
+        self.overlay_text = crate::capture::text::sanitize_overlay(&self.overlay_text);
     }
 
     /// The update keys come from a file anyone can edit: never trust them as written.
@@ -620,14 +618,14 @@ mod tests {
             "area": {"monitor": "D1", "x": 0, "y": 0, "w": 321, "h": 240},
             "window_exe": format!("{}.exe", "a".repeat(61)),
             "device_video": "bad\"name", "device_audio": "@ok", "webcam_device": "a\u{7}b",
-            "overlay_text": "x".repeat(300),
+            "overlay_text": format!("\u{202E}{}", "x".repeat(300)),
         });
         std::fs::write(&path, v.to_string()).unwrap();
         let s = Settings::load(&path);
         assert_eq!(s.area, None);
         assert_eq!(s.window_exe, None);
         assert_eq!((s.device_video, s.device_audio.as_deref(), s.webcam_device), (None, Some("@ok"), None));
-        assert_eq!(s.overlay_text.chars().count(), 120);
+        assert_eq!(s.overlay_text, "x".repeat(120), "bidi stripped, capped");
         let a = |w, h| Some(AreaSel { monitor: "D".into(), x: 0, y: 0, w, h, mon_w: 0, mon_h: 0 });
         let mut s = Settings { window_exe: Some(r"C:\a.exe".into()), area: a(158, 120), ..Settings::default() };
         s.sanitize_loaded();

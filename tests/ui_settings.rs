@@ -1,6 +1,6 @@
 //! Offscreen tests of the settings pages (General, Video, Audio, About) in the real `ui/app.slint`.
 mod common;
-use common::ui::{capture, click, hover, install_platform, key, window, Shot};
+use common::ui::{capture, click, hover, install_platform, key, luma, window, Shot};
 use slint::platform::Key;
 use slint::Model;
 use std::cell::Cell;
@@ -567,6 +567,18 @@ fn video_page_with_the_mouse_section_renders() {
 }
 
 #[test]
+fn text_counter_counts_clusters_and_never_goes_negative() {
+    let f = Fixture::sized(1, 2, 1280, 720);
+    f.ui.set_text_overlay(true);
+    f.ui.set_overlay_text("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}e\u{301}".into());
+    f.shot();
+    assert_eq!(f.ui.get_overlay_chars_left(), 118, "one family emoji and one decomposed e are one each, as in the cap");
+    f.ui.set_overlay_text("x".repeat(130).as_str().into());
+    f.shot();
+    assert_eq!(f.ui.get_overlay_chars_left(), 0, "over the cap: clamped, the text is cut on commit");
+}
+
+#[test]
 fn text_counter_shows_chars_left() {
     let f = Fixture::sized(1, 2, 1280, 720);
     f.ui.set_text_overlay(true);
@@ -579,12 +591,36 @@ fn text_counter_shows_chars_left() {
     f.shot();
     assert_eq!((f.ui.get_overlay_text().as_str(), f.ui.get_overlay_chars_left()), ("0123456789", 110));
     f.shot().save_png("page-video-text-1280x720-light");
+    // the section must really be on screen: scroll it into view with Tab, then its field area has ink (text, border)
+    let on_screen = |f: &Fixture, name: &str| {
+        for _ in 0..40 {
+            let y = f.ui.get_overlay_text_at().y;
+            if y > 0.0 && y < f.size.1 as f32 - 90.0 {
+                break;
+            }
+            key(&f.win, "\t");
+            f.shot();
+        }
+        let shot = f.shot();
+        let p = f.ui.get_overlay_text_at();
+        assert!(p.y > 0.0 && p.y < f.size.1 as f32 - 90.0, "{name}: field not scrolled into view ({})", p.y);
+        shot.save_png(name);
+        let y = p.y as u32;
+        let lumas: Vec<f64> = (0..shot.width).map(|x| luma(&shot.pixel(x, y))).collect();
+        let (lo, hi) = lumas.iter().fold((255.0f64, 0.0f64), |(l, h), v| (l.min(*v), h.max(*v)));
+        assert!(hi - lo > 20.0, "{name}: blank row at the field ({lo}..{hi})");
+    };
     let d = Fixture::sized(2, 2, 1280, 720);
     d.ui.set_text_overlay(true);
     d.ui.set_overlay_text("Live · Xin chào · 你好 · مرحبا".into());
-    d.shot().save_png("page-video-text-1280x720-dark");
+    on_screen(&d, "page-video-text-1280x720-dark");
+    let small = Fixture::sized(1, 2, 640, 480);
+    small.ui.set_text_overlay(true);
+    small.ui.set_overlay_text("Live".into());
+    on_screen(&small, "page-video-text-640x480-light");
     slint::select_bundled_translation("fr").unwrap();
-    let fr = Fixture::sized(1, 2, 640, 480);
-    fr.shot().save_png("page-video-text-640x480-light-fr");
+    let fr = Fixture::sized(2, 2, 640, 480);
+    fr.ui.set_text_overlay(true);
+    on_screen(&fr, "page-video-text-640x480-dark-fr");
     slint::select_bundled_translation("").unwrap();
 }

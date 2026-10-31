@@ -2,7 +2,7 @@
 
 use super::Layer;
 use recorder::capture::pixels::{place_corner, premultiply, Canvas};
-use recorder::capture::text::with_clock;
+use recorder::capture::text::{has_rtl, with_clock};
 use recorder::capture::RectPx;
 use recorder::settings::Corner;
 
@@ -20,7 +20,8 @@ pub struct TextLayer {
     scale: f32,
     raster: Raster,
     now: Clock,
-    shown: Option<String>,
+    /// Second of the day last drawn (0 without the clock): the line is rebuilt only when it changes.
+    shown: Option<u32>,
     cache: Option<Canvas>,
 }
 
@@ -33,8 +34,10 @@ impl TextLayer {
         TextLayer { text, clock, corner, bounds, scale: scale.max(0.5), raster, now, shown: None, cache: None }
     }
 
-    fn line(&self) -> String {
-        with_clock(&self.text, (self.now)(), self.clock)
+    /// What the picture depends on besides the text: the whole second with the clock, nothing without.
+    fn key(&self) -> u32 {
+        use chrono::Timelike;
+        if self.clock { (self.now)().num_seconds_from_midnight() } else { 0 }
     }
 }
 
@@ -72,18 +75,20 @@ fn compose(w: u32, h: u32, cov: &[u8]) -> Canvas {
 impl Layer for TextLayer {
     /// Only a changed line (a new second with the clock) or the first draw needs a repaint.
     fn redraw(&self, _now_ms: u64) -> bool {
-        self.shown.as_deref() != Some(self.line().as_str())
+        self.shown != Some(self.key())
     }
 
     fn tick(&mut self, _now_ms: u64) -> Option<(Canvas, i32, i32)> {
-        let line = self.line();
-        if self.shown.as_deref() != Some(line.as_str()) {
+        let now = (self.now)();
+        let key = if self.clock { chrono::Timelike::num_seconds_from_midnight(&now) } else { 0 };
+        if self.shown != Some(key) {
+            let line = with_clock(&self.text, now, self.clock);
             self.cache = if line.is_empty() {
                 None
             } else {
                 (self.raster)(&line, (18.0 * self.scale).round() as u32).map(|(w, h, cov)| compose(w, h, &cov))
             };
-            self.shown = Some(line);
+            self.shown = Some(key);
         }
         let c = self.cache.clone()?;
         let (x, y) = place_corner(self.corner, self.bounds, c.w, c.h, (16.0 * self.scale) as u32);
@@ -100,10 +105,20 @@ pub fn gdi_coverage(text: &str, px: u32) -> Option<(u32, u32, Vec<u8>)> {
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     unsafe {
         let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
         let face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
         let font = CreateFontW(-(px as i32), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, PCWSTR(face.as_ptr()));
+        if font.is_invalid() {
+            let _ = DeleteDC(dc);
+            return None;
+        }
         let old_font = SelectObject(dc, font.into());
-        let flags = DT_NOPREFIX | DT_SINGLELINE;
+        // right-to-left reading order only when the text has RTL letters, so a Latin line keeps its clock order
+        let rtl = if has_rtl(text) { DT_RTLREADING } else { DRAW_TEXT_FORMAT(0) };
+        // a line longer than the 4000 px bitmap ends in an ellipsis instead of being cut silently
+        let flags = DT_NOPREFIX | DT_SINGLELINE | rtl;
         let mut r = RECT::default();
         DrawTextW(dc, &mut wide, &mut r, flags | DT_CALCRECT);
         let (w, h) = ((r.right - r.left).clamp(0, 4000) as u32, (r.bottom - r.top).clamp(0, 400) as u32);
@@ -119,7 +134,7 @@ pub fn gdi_coverage(text: &str, px: u32) -> Option<(u32, u32, Vec<u8>)> {
                 SetBkMode(dc, TRANSPARENT);
                 SetTextColor(dc, COLORREF(0x00ff_ffff));
                 let mut rc = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
-                DrawTextW(dc, &mut wide, &mut rc, flags);
+                DrawTextW(dc, &mut wide, &mut rc, flags | DT_END_ELLIPSIS);
                 let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
                 out = Some((w, h, px.chunks_exact(4).map(|p| p[0]).collect()));
                 SelectObject(dc, old);

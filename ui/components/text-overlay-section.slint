@@ -16,7 +16,9 @@ export component TextOverlaySection inherits VerticalLayout {
     // Enter or focus loss in the field: the only moments the text is saved
     callback committed();
     callback reveal(length, length);
-    out property <int> chars-left: 120 - root.text.character-count;
+    // character-count is Slint's grapheme-cluster count: the same unit as the Rust cap (sanitize_overlay)
+    out property <bool> too-long: root.text.character-count > 120;
+    out property <int> chars-left: root.too-long ? 0 : 120 - root.text.character-count;
     out property <length> field-x: field.absolute-position.x + field.width / 2;
     out property <length> field-y: field.absolute-position.y + field.height / 2;
 
@@ -44,7 +46,7 @@ export component TextOverlaySection inherits VerticalLayout {
             text: root.chars-left;
             vertical-alignment: center;
             font-size: Tokens.typography-body-sm-size;
-            color: root.chars-left < 0 ? Tokens.color-destructive : Tokens.color-muted-foreground;
+            color: root.too-long ? Tokens.color-destructive : Tokens.color-muted-foreground;
         }
     }
     Select {

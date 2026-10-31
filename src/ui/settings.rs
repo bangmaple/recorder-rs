@@ -336,7 +336,7 @@ pub fn wire(ui: &App, display: Option<(u32, u32)>) {
     wire_at(ui, display, Settings::default_path());
 }
 
-fn wire_at(ui: &App, display: Option<(u32, u32)>, path: PathBuf) {
+pub(super) fn wire_at(ui: &App, display: Option<(u32, u32)>, path: PathBuf) {
     refresh_summary(ui, display);
     wire_browse(ui, dialogs::native_folder, dialogs::spawn_thread);
     let weak = ui.as_weak();
@@ -352,6 +352,9 @@ fn wire_at(ui: &App, display: Option<(u32, u32)>, path: PathBuf) {
     let p = path.clone();
     ui.on_overlay_text_committed(move || {
         if let Some(ui) = weak.upgrade() {
+            if ui.get_recording() || ui.get_busy() {
+                return; // locked: the field is disabled, a late focus loss must not touch the saved file
+            }
             let clean = recorder::capture::text::sanitize_overlay(ui.get_overlay_text().as_str());
             ui.set_overlay_text(clean.as_str().into());
             if stash().overlay_text != clean {
