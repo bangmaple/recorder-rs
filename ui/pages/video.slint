@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { MouseSection } from "../components/mouse-section.slint";
 import { WebcamSection } from "../components/webcam-section.slint";
+import { TextOverlaySection } from "../components/text-overlay-section.slint";
 import { Tokens } from "../theme/tokens.slint";
 import { Pt } from "../pt.slint";
 import { Select } from "../components/select.slint";
@@ -28,7 +29,14 @@ export component VideoPage inherits Rectangle {
     in-out property <int> webcam-shape-index;
     in property <bool> camera-present;
     callback webcam-preview();
+    in-out property <bool> text-overlay;
+    in-out property <bool> overlay-clock;
+    in-out property <string> overlay-text;
+    in-out property <int> overlay-corner-index;
     callback changed();
+    callback overlay-text-committed();
+    out property <Pt> text-field-at: { x: textsec.field-x, y: textsec.field-y };
+    out property <int> chars-left: textsec.chars-left;
     out property <bool> highlight-focused: mouse.highlight-focused;
     out property <bool> webcam-preview-focused: webcam.preview-focused;
     out property <Pt> clicks-at: { x: mouse.clicks-x, y: mouse.clicks-y };
@@ -145,6 +153,17 @@ export component VideoPage inherits Rectangle {
                 reveal(t, b) => { root.reveal(t, b); }
             }
             webcam := WebcamSection { webcam <=> root.webcam; mirror <=> root.webcam-mirror; corner-index <=> root.webcam-corner-index; size-index <=> root.webcam-size-index; shape-index <=> root.webcam-shape-index; present: root.camera-present; locked: root.locked; lock-text: root.lock-text; changed => { root.changed(); } preview => { root.webcam-preview(); } reveal(t, b) => { root.reveal(t, b); } }
+            textsec := TextOverlaySection {
+                enabled-on <=> root.text-overlay;
+                clock <=> root.overlay-clock;
+                text <=> root.overlay-text;
+                corner-index <=> root.overlay-corner-index;
+                locked: root.locked;
+                lock-text: root.lock-text;
+                changed => { root.changed(); }
+                committed => { root.overlay-text-committed(); }
+                reveal(t, b) => { root.reveal(t, b); }
+            }
         }
     }
 }

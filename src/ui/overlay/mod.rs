@@ -3,6 +3,7 @@
 
 mod click;
 pub mod webcam;
+mod text;
 
 use recorder::capture::pixels::Canvas;
 use recorder::capture::RectPx;
@@ -154,6 +155,9 @@ fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSo
         if cfg.clicks {
             layers.push(Box::new(click::ClickLayer::new(mouse, cfg.highlight, cfg.bounds, cfg.scale)));
         }
+        if let Some((t, corner, clock)) = &cfg.text {
+            layers.push(Box::new(text::TextLayer::new(t.clone(), *corner, *clock, cfg.bounds, cfg.scale)));
+        }
         // the camera child is killed and reaped when `layers` drops at the end of this thread
         if let Some(w) = &cfg.webcam {
             layers.push(Box::new(webcam::WebcamLayer::open(w, cfg.bounds, cfg.scale, fail, &slot, &flag)));
@@ -168,6 +172,13 @@ fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSo
         }
     };
     OverlayHost { stop, thread, cam }
+}
+
+impl Drop for OverlayHost {
+    /// A host dropped without `stop` (a leaked test, a panic) still ends its worker.
+    fn drop(&mut self) {
+        self.halt(Duration::from_millis(500));
+    }
 }
 
 impl OverlayHost {
@@ -194,12 +205,6 @@ impl OverlayHost {
             return false;
         }
         true
-    }
-}
-
-impl Drop for OverlayHost {
-    fn drop(&mut self) {
-        self.halt(Duration::from_millis(500));
     }
 }
 
@@ -510,6 +515,16 @@ mod tests {
         assert!(running());
         stop_from(&ui, &ctx).unwrap();
         fake::pump_until(|| !ui.get_recording() && !ui.get_busy());
+        assert!(!running());
+    }
+
+    #[test]
+    fn dropping_the_host_stops_its_worker() {
+        let _o = test_support::overlay_lock();
+        let cfg = cfg_for(&on(CaptureSource::Fullscreen), Origin::User, B, 1.0).unwrap();
+        let h = start_with(cfg, Box::new(CountingMouse(Arc::new(std::sync::atomic::AtomicU32::new(0)))));
+        assert!(running());
+        drop(h);
         assert!(!running());
     }
 

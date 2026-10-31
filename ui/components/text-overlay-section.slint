@@ -1,0 +1,67 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Switch } from "switch.slint";
+import { Input } from "input.slint";
+import { Select } from "select.slint";
+import { NotYet } from "not-yet.slint";
+
+// Video page, Text section: a line of text (and optionally the clock) drawn into the recording. Locked while recording.
+export component TextOverlaySection inherits VerticalLayout {
+    in-out property <bool> enabled-on;
+    in-out property <bool> clock;
+    in-out property <string> text;
+    in-out property <int> corner-index;
+    in property <bool> locked;
+    in property <string> lock-text;
+    callback changed();
+    // Enter or focus loss in the field: the only moments the text is saved
+    callback committed();
+    callback reveal(length, length);
+    // character-count is Slint's grapheme-cluster count: the same unit as the Rust cap (sanitize_overlay)
+    out property <bool> too-long: root.text.character-count > 120;
+    out property <int> chars-left: root.too-long ? 0 : 120 - root.text.character-count;
+    out property <length> field-x: field.absolute-position.x + field.width / 2;
+    out property <length> field-y: field.absolute-position.y + field.height / 2;
+
+    spacing: 6px;
+    Text { text: @tr("Text"); font-weight: 600; color: Tokens.color-foreground; }
+    sw := Switch {
+        label: @tr("Show text on the recording");
+        checked <=> root.enabled-on;
+        enabled: !root.locked;
+        toggled(on) => { root.changed(); }
+        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+        NotYet { active: root.locked; text: root.lock-text; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        field := Input {
+            text <=> root.text;
+            placeholder: @tr("Text to show");
+            enabled: !root.locked && root.enabled-on;
+            accepted(t) => { root.committed(); }
+            focus-lost => { root.committed(); }
+            NotYet { active: root.locked; text: root.lock-text; }
+        }
+        Text {
+            text: root.chars-left;
+            vertical-alignment: center;
+            font-size: Tokens.typography-body-sm-size;
+            color: root.too-long ? Tokens.color-destructive : Tokens.color-muted-foreground;
+        }
+    }
+    Select {
+        items: [{ value: "tl", label: @tr("Top left") }, { value: "tr", label: @tr("Top right") }, { value: "bl", label: @tr("Bottom left") }, { value: "br", label: @tr("Bottom right") }];
+        selected-index <=> root.corner-index;
+        enabled: !root.locked && root.enabled-on;
+        changed(i) => { root.changed(); }
+        NotYet { active: root.locked; text: root.lock-text; }
+    }
+    Switch {
+        label: @tr("Show the time");
+        checked <=> root.clock;
+        enabled: !root.locked && root.enabled-on;
+        toggled(on) => { root.changed(); }
+        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+        NotYet { active: root.locked; text: root.lock-text; }
+    }
+}

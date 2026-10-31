@@ -3696,6 +3696,7 @@ dependencies = [
  "slint-build",
  "tokio",
  "trash",
+ "unicode-segmentation",
  "wasapi",
  "windows",
  "windows-core",
