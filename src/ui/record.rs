@@ -560,6 +560,7 @@ fn stop_inner(ui: &App, c: &Ctx, capture_ended: bool) -> Result<(), String> {
     let game = (c.origin() == Some(Origin::Game)).then(|| c.game()).flatten();
     let (ran, path) = lock(&c.session).as_ref().map(|(t, p)| (t.elapsed(), p.clone())).unzip();
     let dropped = rec.dropped_flag();
+    let warning = rec.warning_slot();
     std::thread::spawn(move || {
         let res = rec.stop();
         let dropped = dropped.is_some_and(|d| d.load(SeqCst));
@@ -569,7 +570,8 @@ fn stop_inner(ui: &App, c: &Ctx, capture_ended: bool) -> Result<(), String> {
             drop_empty(path.as_deref());
         }
         c.working.store(false, SeqCst);
-        finish_stop(weak, c, res, next, dropped);
+        let warning = warning.and_then(|w| w.lock().unwrap_or_else(|e| e.into_inner()).take());
+        finish_stop(weak, c, res, next, dropped, warning);
     });
     Ok(())
 }
@@ -657,7 +659,7 @@ fn next_game_part(h: &GameHooks, g: GameStart, ran: Duration) -> Option<GameStar
     }
 }
 
-fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<GameStart>, dropped: bool) {
+fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<GameStart>, dropped: bool, warning: Option<String>) {
     let _ = weak.upgrade_in_event_loop(move |ui| {
         session_hooks::stopped(&ui);
         indicator::hide();
@@ -692,13 +694,20 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<Ga
         let src = SOURCE.with(|x| x.borrow_mut().take());
         let note = src.as_ref().and_then(|src| source::end_note(src, source::target_alive(src)));
         let shown = note.map_or_else(|| status.clone(), String::from);
-        set_status(&ui, source::with_dropped(shown, src.as_ref(), dropped));
+        let shown = source::with_dropped(shown, src.as_ref(), dropped);
+        // a failed join: every part is saved; the editor/player get part 1, a transcript of part 1 alone would mislead
+        let shown = match &warning {
+            Some(w) if read_settings(&ui).auto_transcript => format!("{shown} · {w} · {}", recorder::i18n::tr("Transcript skipped: the recording is in parts")),
+            Some(w) => format!("{shown} · {w}"),
+            None => shown,
+        };
+        set_status(&ui, shown);
         let usable = res.is_ok() || len.is_some_and(|n| n > 0);
         c.answer(if usable { Ok(Response::Stopped { name: file_name_of(&path) }) } else { Err(status) });
         if len.is_some_and(|n| n > 0) {
             refresh_videos(&ui, Some(path.clone()));
         }
-        if res.is_ok() && len.is_some_and(|n| n > 0) && read_settings(&ui).auto_transcript {
+        if res.is_ok() && warning.is_none() && len.is_some_and(|n| n > 0) && read_settings(&ui).auto_transcript {
             super::transcript::enqueue(path.clone());
         }
         // only the last file of a game session opens the editor or plays
@@ -1073,11 +1082,31 @@ mod tests {
             *lock(&ctx.session) = Some((Instant::now(), path));
             SOURCE.with(|x| *x.borrow_mut() = Some(src.clone()));
             ui.set_recording(true);
-            finish_stop(ui.as_weak(), ctx, Ok(()), None, dropped);
+            finish_stop(ui.as_weak(), ctx, Ok(()), None, dropped, None);
             fake::pump_until(|| !ui.get_recording());
             let note = recorder::capture::dshow::DROPPED_NOTE;
             assert_eq!(ui.get_status().contains(note), want, "{src:?} dropped={dropped}: {}", ui.get_status());
         }
+    }
+
+    /// A join that failed saved the parts: the stop is a success with the warning shown, the transcript is skipped.
+    #[test]
+    fn failed_join_warns_and_skips_the_transcript() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, _) = fake::app();
+        ui.set_auto_transcript(true);
+        let dir = fake::TempDir::new("joinwarn");
+        let path = dir.0.join("a.mp4");
+        std::fs::write(&path, "v").unwrap();
+        *lock(&ctx.session) = Some((Instant::now(), path));
+        ui.set_recording(true);
+        let queued = super::super::transcript::queued();
+        finish_stop(ui.as_weak(), ctx, Ok(()), None, false, Some("Saved as 2 parts (joining failed: boom)".into()));
+        fake::pump_until(|| !ui.get_recording());
+        let st = ui.get_status().to_string();
+        assert!(st.contains("Saved as 2 parts (joining failed: boom)"), "{st}");
+        assert!(st.contains("Transcript skipped: the recording is in parts"), "{st}");
+        assert_eq!(super::super::transcript::queued(), queued, "nothing queued");
     }
 
     #[test]
