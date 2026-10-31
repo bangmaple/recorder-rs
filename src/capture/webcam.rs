@@ -60,6 +60,10 @@ impl Reapable for Child {
 /// How long the caller waits for a killed camera to exit before a reaper thread takes over.
 pub const REAP_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The same wait on the UI-thread stop path: the kill (LED off) is sent before the poll, so a short bound costs no
+/// privacy; past it the detached reaper owns the child. Keeps stop + the 500 ms worker join well under a second.
+pub const STOP_REAP_BOUND: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// Kills `c` on the caller's thread (the LED-off request is immediate), waits at most `bound` for it to exit, and if it
 /// has not exited hands it to a detached reaper thread that does the final blocking wait: the caller never hangs on a
 /// driver stuck in kernel I/O. Returns the reaper when one was needed. The kill-on-close job stays the backstop.
@@ -87,6 +91,11 @@ pub fn stopper<C: Reapable>(c: C, bound: std::time::Duration) -> Box<dyn FnMut()
             kill_and_reap(c, bound);
         }
     })
+}
+
+/// The stop closure for the overlay host's UI-thread stop path.
+pub fn stop_path<C: Reapable>(c: C) -> Box<dyn FnMut() + Send> {
+    stopper(c, STOP_REAP_BOUND)
 }
 
 /// Puts a new camera child into the kill-on-close job; on failure it is killed and reaped and an error returned
@@ -252,6 +261,25 @@ mod tests {
         let t = Instant::now();
         assert!(kill_and_reap(c, REAP_BOUND).is_none(), "no reaper needed");
         assert!(t.elapsed() < Duration::from_millis(500));
+        assert_eq!((kills.load(SeqCst), done.load(SeqCst)), (1, true));
+    }
+
+    #[test]
+    fn stop_path_on_a_stuck_child_returns_within_the_ui_budget() {
+        let (c, kills, done, _release) = stuck(false);
+        let mut stop = stop_path(c);
+        let t = Instant::now();
+        stop();
+        assert!(t.elapsed() <= Duration::from_millis(450), "UI thread blocked {:?}", t.elapsed());
+        assert_eq!((kills.load(SeqCst), done.load(SeqCst)), (1, false), "killed at once, reaper owns the wait");
+    }
+
+    #[test]
+    fn stop_path_normal_child_is_killed_and_reaped_promptly() {
+        let (c, kills, done, _release) = stuck(true);
+        let t = Instant::now();
+        stop_path(c)();
+        assert!(t.elapsed() < Duration::from_millis(200));
         assert_eq!((kills.load(SeqCst), done.load(SeqCst)), (1, true));
     }
 

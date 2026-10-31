@@ -54,7 +54,7 @@ fn real_spawn(alt: &str, px: u32) -> Result<Cam, String> {
     Ok(Cam {
         frames,
         err,
-        stop: recorder::capture::webcam::stopper(child, recorder::capture::webcam::REAP_BOUND),
+        stop: recorder::capture::webcam::stop_path(child),
     })
 }
 
@@ -105,7 +105,10 @@ impl WebcamLayer {
                 let err = cam.err.take();
                 let (k, l) = (killed.clone(), latest.clone());
                 let fail2 = fail.clone();
-                let reader = if reader_blocked() { Err(std::io::Error::other("reader thread blocked")) } else { std::thread::Builder::new().name("webcam".into()).spawn(move || {
+                let reader = if reader_blocked() {
+                    Err(std::io::Error::other("reader thread blocked"))
+                } else {
+                    std::thread::Builder::new().name("webcam".into()).spawn(move || {
                     // drain stderr (ffmpeg would block on a full pipe), keep its tail for the failure text
                     let tail = err.map(|mut e| {
                         std::thread::spawn(move || {
@@ -131,7 +134,8 @@ impl WebcamLayer {
                     if !k.load(SeqCst) {
                         fail(reason(&text));
                     }
-                }) };
+                    })
+                };
                 if let Err(e) = reader {
                     (cam.stop)(); // no reader: never leave the camera on unseen
                     fail2(sanitize(&e.to_string(), 120));
@@ -435,7 +439,7 @@ mod tests {
 
     #[test]
     fn camera_child_only_while_recording_or_preview() {
-        let _o = super::super::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _o = test_support::overlay_lock();
         let _g = test_support::pump_lock();
         use_running();
         let (ui, _, _) = rec::app();
@@ -476,7 +480,7 @@ mod tests {
 
     #[test]
     fn preview_child_killed_after_10_s() {
-        let _o = super::super::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _o = test_support::overlay_lock();
         let _g = test_support::pump_lock();
         use_running();
         let (ui, _, _) = rec::app();
@@ -501,7 +505,7 @@ mod tests {
 
     #[test]
     fn camera_failure_keeps_recording() {
-        let _o = super::super::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _o = test_support::overlay_lock();
         let _g = test_support::pump_lock();
         use_exiting();
         let (ui, ctx, _) = rec::app();
@@ -548,7 +552,7 @@ mod tests {
 
     #[test]
     fn lookup_finishing_after_rec_starts_no_preview() {
-        let _o = super::super::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _o = test_support::overlay_lock();
         let _g = test_support::pump_lock();
         use_running();
         set_list(list_cam);
@@ -579,7 +583,7 @@ mod tests {
 
     #[test]
     fn preview_refused_when_device_mode_uses_the_camera() {
-        let _o = super::super::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _o = test_support::overlay_lock();
         let _g = test_support::pump_lock();
         use_running();
         let (ui, _, _) = rec::app();
@@ -601,16 +605,22 @@ mod tests {
 
     #[test]
     fn reader_spawn_failure_kills_the_camera_and_reports() {
-        let _o = super::super::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _o = test_support::overlay_lock();
         use_running();
         let before = LIVE.load(SeqCst);
         let msgs = Arc::new(Mutex::new(Vec::<String>::new()));
         let m = msgs.clone();
+        struct Unblock; // a panicking assert below must not leave the flag set for other tests
+        impl Drop for Unblock {
+            fn drop(&mut self) {
+                NO_READER.store(false, SeqCst);
+            }
+        }
+        let _u = Unblock;
         NO_READER.store(true, SeqCst);
         let c = WebcamCfg { alt: "@device_pnp_cam".into(), corner: recorder::settings::Corner::Br, px: 2, circle: false, mirror: false };
         let slot = CamSlot::default();
         let _l = WebcamLayer::open(&c, RectPx { x: 0, y: 0, w: 100, h: 100 }, 1.0, Arc::new(move |e| m.lock().unwrap().push(e)), &slot, &AtomicBool::new(false));
-        NO_READER.store(false, SeqCst);
         assert_eq!(LIVE.load(SeqCst), before, "camera killed");
         assert_eq!(msgs.lock().unwrap().len(), 1, "failure reported");
         assert!(slot.lock().unwrap().is_none(), "nothing left to stop");
@@ -618,7 +628,7 @@ mod tests {
 
     #[test]
     fn same_frame_counter_no_repaint() {
-        let _o = super::super::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _o = test_support::overlay_lock();
         use_running();
         let c = WebcamCfg { alt: "@device_pnp_cam".into(), corner: recorder::settings::Corner::Br, px: 2, circle: false, mirror: false };
         let slot = CamSlot::default();

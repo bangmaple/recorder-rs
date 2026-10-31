@@ -176,7 +176,8 @@ impl OverlayHost {
         self.halt(Duration::from_millis(500))
     }
 
-    /// Stops the worker and kills the camera (idempotent; also what Drop runs).
+    /// Stops the worker and kills the camera (idempotent; also what Drop runs). `stop()` then `Drop` is safe because
+    /// `webcam::kill` empties the slot (the second call finds nothing) and `thread.take()` is then None.
     fn halt(&mut self, wait: Duration) -> bool {
         self.stop.store(true, SeqCst);
         webcam::kill(&self.cam); // before the bounded join: the camera LED never outlives stop
@@ -439,9 +440,7 @@ mod tests {
     use super::super::session_hooks;
     use super::super::test_support;
     use super::*;
-    use std::sync::Mutex;
 
-    pub(super) static ONE: Mutex<()> = Mutex::new(());
     const B: RectPx = RectPx { x: 0, y: 0, w: 1920, h: 1080 };
 
     fn on(src: CaptureSource) -> Settings {
@@ -493,7 +492,7 @@ mod tests {
 
     #[test]
     fn no_overlay_thread_when_all_off_or_game() {
-        let _o = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _o = test_support::overlay_lock();
         let _g = test_support::pump_lock();
         let (ui, ctx, _) = fake::app();
         for (clicks, origin, want) in [(false, Origin::User, false), (true, Origin::Game, false), (true, Origin::User, true)] {
@@ -516,7 +515,7 @@ mod tests {
 
     #[test]
     fn click_polling_only_while_recording() {
-        let _o = ONE.lock().unwrap_or_else(|e| e.into_inner()); // LIVE is global: keep `running()` tests exact
+        let _o = test_support::overlay_lock(); // LIVE is global: keep `running()` tests exact
         // own counter, no shared state with other overlays; generous caps, no short fixed windows
         let polls = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let cfg = cfg_for(&on(CaptureSource::Fullscreen), Origin::User, B, 1.0).unwrap();
@@ -534,7 +533,7 @@ mod tests {
 
     #[test]
     fn camera_killed_inside_stop_even_when_worker_is_detached() {
-        let _o = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _o = test_support::overlay_lock();
         webcam::fake::use_running();
         let live = || webcam::fake::LIVE.load(SeqCst);
         let before = live();
@@ -578,16 +577,40 @@ mod tests {
         let flag = Arc::new(AtomicBool::new(false));
         let (n2, f2) = (n.clone(), flag.clone());
         let t = std::thread::spawn(move || run(&mut [Box::new(Still(n2))], &mut Null, &f2, false));
-        std::thread::sleep(Duration::from_millis(1050));
+        std::thread::sleep(Duration::from_millis(3000));
         flag.store(true, SeqCst);
         t.join().unwrap();
+        // 100 ms idle: ~30 passes in 3 s; a 16 ms sleep would give ~190. Wide band, load only lowers the count.
         let k = n.load(SeqCst);
-        assert!((5..=12).contains(&k), "100 ms idle sleep: ~10 passes per second, got {k}");
+        assert!((8..=45).contains(&k), "100 ms idle sleep: ~10 passes per second, got {k}");
+    }
+
+    #[test]
+    fn halt_with_a_stuck_camera_does_not_block_the_ui_thread() {
+        use recorder::capture::webcam::{stop_path, Reapable};
+        struct Stuck(std::sync::mpsc::Receiver<()>);
+        impl Reapable for Stuck {
+            fn kill(&mut self) {}
+            fn exited(&mut self) -> bool {
+                false
+            }
+            fn wait(&mut self) {
+                let _ = self.0.recv_timeout(Duration::from_secs(30));
+            }
+        }
+        let _o = test_support::overlay_lock();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let cfg = OverlayCfg { clicks: true, highlight: false, text: None, webcam: None, bounds: B, scale: 1.0 };
+        let h = start_with(cfg, mouse(), Arc::new(|_| {}));
+        *h.cam.lock().unwrap() = Some(stop_path(Stuck(rx)));
+        let t = Instant::now();
+        assert!(h.stop(), "worker joined");
+        assert!(t.elapsed() <= Duration::from_millis(450), "stop blocked the UI thread {:?}", t.elapsed());
     }
 
     #[test]
     fn dropping_the_host_kills_the_camera() {
-        let _o = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _o = test_support::overlay_lock();
         webcam::fake::use_running();
         let live = || webcam::fake::LIVE.load(SeqCst);
         let before = live();

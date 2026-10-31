@@ -143,6 +143,7 @@ pub mod test_support {
     static QUEUE: Mutex<Vec<Job>> = Mutex::new(Vec::new());
     static PUMP: Mutex<()> = Mutex::new(());
     static LANG: Mutex<()> = Mutex::new(());
+    static OVERLAY: Mutex<()> = Mutex::new(());
 
     struct Headless;
     impl Platform for Headless {
@@ -183,6 +184,11 @@ pub mod test_support {
     /// bundled slint translation are process-wide, so two such tests at once see each other's pick.
     pub fn lang_lock() -> MutexGuard<'static, ()> {
         LANG.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Held by tests that can start a real overlay worker: `overlay::running()` reads a process-wide count.
+    pub fn overlay_lock() -> MutexGuard<'static, ()> {
+        OVERLAY.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Runs every queued closure on this thread (the test's UI thread).
