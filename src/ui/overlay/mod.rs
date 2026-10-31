@@ -522,7 +522,7 @@ mod tests {
     fn dropping_the_host_stops_its_worker() {
         let _o = test_support::overlay_lock();
         let cfg = cfg_for(&on(CaptureSource::Fullscreen), Origin::User, B, 1.0).unwrap();
-        let h = start_with(cfg, Box::new(CountingMouse(Arc::new(std::sync::atomic::AtomicU32::new(0)))));
+        let h = start_with(cfg, Box::new(CountingMouse(Arc::new(std::sync::atomic::AtomicU32::new(0)))), Arc::new(|_| {}));
         assert!(running());
         drop(h);
         assert!(!running());
