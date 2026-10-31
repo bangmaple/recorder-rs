@@ -334,12 +334,14 @@ fn wire_at(ui: &App, display: Option<(u32, u32)>, path: PathBuf) {
             settings_changed(&ui, display, &p);
         }
     });
+    super::window_pick::wire(ui);
     // a mode pick is a settings change (record_mode is saved); the mode tasks open their UI here
     let weak = ui.as_weak();
     let p = path.clone();
     ui.on_mode_picked(move |m| {
         if let Some(ui) = weak.upgrade() {
             settings_changed(&ui, display, &p);
+            super::window_pick::on_mode_picked(&ui, m);
             if m == 0 {
                 super::area_select::pick(&ui, None);
             }

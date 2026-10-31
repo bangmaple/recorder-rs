@@ -23,6 +23,7 @@ import { ClipRow } from "components/clip-strip.slint";
 import { Adj } from "pages/editor-adjust.slint";
 import { MediaPage, VideoRow } from "pages/media.slint";
 import { ConfirmDialog } from "components/confirm-dialog.slint";
+import { WindowPicker, PickRow } from "components/window-picker.slint";
 import { MeetingPrompt } from "components/meeting-prompt.slint";
 import { CaptureBanner } from "components/capture-banner.slint";
 import { IndicatorWindow } from "indicator.slint";
@@ -32,6 +33,7 @@ import { AgentsPage } from "pages/agents.slint";
 import { GamesPage, GameRow, GameTile } from "pages/games.slint";
 import { SyncDialog } from "components/sync-dialog.slint";
 
+export { PickRow }
 export { Pt, VideoRow, ClipRow, TimelineSeg, Adj, IndicatorWindow, AreaSelectWindow, AreaOutlineWindow, GameRow, GameTile }
 
 export component App inherits Window {
@@ -314,6 +316,16 @@ export component App inherits Window {
     in-out property <int> last-screen-mode: 1;
     // a tile or segment set `record-mode`; Rust opens the selector, picker, device dialog or Games page
     callback mode-picked(int);
+    // window picker (Window mode): rows are cleaned titles; only the chosen exe name is saved
+    in property <bool> picker-open;
+    in property <[PickRow]> picker-rows;
+    in-out property <string> picker-query;
+    callback picker-choose(int);
+    callback picker-cancel();
+    callback picker-search(string);
+    out property <Pt> picker-first-row-at: picker.first-row-at;
+    out property <bool> picker-hint-shown: picker.hint-shown;
+    out property <Pt> picker-cancel-at: picker.cancel-at;
     // capture extras (declared for the feature tasks; Rust maps them to settings)
     in-out property <bool> clicks;
     in-out property <bool> click-highlight: true;
@@ -1039,6 +1051,8 @@ export component App inherits Window {
         later => { root.game-sync-later(); }
         never => { root.game-sync-never(); }
     }
+
+    picker := WindowPicker { width: parent.width; height: parent.height; open: root.picker-open; rows: root.picker-rows; query <=> root.picker-query; choose(i) => { root.picker-choose(i); } cancel => { root.picker-cancel(); } search(q) => { root.picker-search(q); } }
 
     // an agent's request can arrive at any time, so it covers every other dialog too
     consent := ConsentDialog {

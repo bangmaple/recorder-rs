@@ -297,7 +297,7 @@ pub fn start_from(
                 s.audio = a;
             }
             s.loopback_pid = loopback_pid;
-            Ok((s.output_dir.join(file_name(SystemTime::now())), None))
+            Ok((s.output_dir.join(file_name(SystemTime::now())), source::start_note(&s.source)))
         }),
     )
 }
@@ -367,8 +367,14 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
             // the selector, picker, device dialog and Games page arrive with their tasks. This User branch is reached by
             // `toggle` (REC button, hotkey, tray), which never registers a reply slot (only mcp.rs does, for Agent, which
             // records Fullscreen), so `answer` is a no-op today and keeps a future caller from hanging.
-            Need::OpenSelector | Need::OpenPicker | Need::OpenDevice | Need::OpenGames => {
+            need @ (Need::OpenSelector | Need::OpenPicker | Need::OpenDevice | Need::OpenGames) => {
                 c.busy.store(false, SeqCst);
+                set_status(ui, recorder::i18n::tr("Choose what to record first").as_ref());
+                if need == Need::OpenPicker {
+                    let _ = ui.show(); // hotkey or tray while hidden
+                    super::consent::bring_to_front(ui);
+                    super::window_pick::open(ui);
+                }
                 c.answer(Err("Choose what to record first".into())); // tr
                 set_status(ui, recorder::i18n::tr("Choose what to record first").into_owned());
                 if need == Need::OpenSelector {
@@ -566,7 +572,7 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<Ga
         };
         let len = std::fs::metadata(&path).ok().map(|m| m.len());
         let status = stop_status(&res, &path, len);
-        let note = SOURCE.with(|x| x.borrow_mut().take()).and_then(|src| source::end_note(&src, false));
+        let note = SOURCE.with(|x| x.borrow_mut().take()).and_then(|src| source::end_note(&src, source::target_alive(&src)));
         set_status(&ui, note.map_or_else(|| status.clone(), String::from));
         let usable = res.is_ok() || len.is_some_and(|n| n > 0);
         c.answer(if usable { Ok(Response::Stopped { name: file_name_of(&path) }) } else { Err(status) });
@@ -990,6 +996,54 @@ mod tests {
         assert_eq!(log[1].0.game.map(|g| g.hwnd), Some(9));
         assert!(file_name_of(&log[1].1).ends_with(" (2).mp4"), "{:?}", log[1].1);
         assert!(ui.get_status().to_string().contains("continuing in a new file"), "{}", ui.get_status());
+    }
+
+    fn window_rig(fw: source::FakeWin) -> (App, GameRig, fake::TempDir) {
+        let (ui, dir) = game_app();
+        *source::FAKE.lock().unwrap() = Some(fw);
+        super::super::settings::stash_mut(|s| s.window_exe = Some("notepad.exe".into()));
+        ui.set_record_mode(2);
+        (ui, game_rig(), dir)
+    }
+
+    #[test]
+    fn eof_stops_with_window_closed_status() {
+        let _g = test_support::pump_lock();
+        let (ui, r, _d) = window_rig(source::FakeWin { window: Some(7), alive: false, blocks: false });
+        start_from(&ui, &r.ctx, Origin::User, None, None, None).unwrap();
+        fake::pump_until(|| ui.get_recording());
+        assert_eq!(lock(&r.log)[0].0.source, CaptureSource::Window { hwnd: 7 });
+        r.dead.store(true, SeqCst);
+        tick(&ui, &r.ctx);
+        fake::pump_until(|| idle(&ui));
+        *source::FAKE.lock().unwrap() = None;
+        assert_eq!(ui.get_status().as_str(), recorder::capture::windows::WINDOW_CLOSED);
+        assert_eq!(r.stops.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn protected_window_warns_and_still_starts() {
+        let _g = test_support::pump_lock();
+        let (ui, r, _d) = window_rig(source::FakeWin { window: Some(7), alive: true, blocks: true });
+        start_from(&ui, &r.ctx, Origin::User, None, None, None).unwrap();
+        fake::pump_until(|| ui.get_recording());
+        assert!(ui.get_status().contains(recorder::capture::windows::WINDOW_BLOCKS), "{}", ui.get_status());
+        stop_from(&ui, &r.ctx).unwrap();
+        fake::pump_until(|| idle(&ui));
+        *source::FAKE.lock().unwrap() = None;
+        assert_ne!(ui.get_status().as_str(), recorder::capture::windows::WINDOW_CLOSED, "window still there");
+    }
+
+    #[test]
+    fn window_gone_shows_status_and_records_nothing() {
+        let _g = test_support::pump_lock();
+        let (ui, r, _d) = window_rig(source::FakeWin { window: None, alive: false, blocks: false });
+        start_from(&ui, &r.ctx, Origin::User, None, None, None).unwrap();
+        *source::FAKE.lock().unwrap() = None;
+        assert_eq!(ui.get_status().as_str(), "Choose what to record first");
+        assert!(!ui.get_recording() && !r.ctx.is_busy());
+        assert!(lock(&r.log).is_empty());
+        fake::pump_until(|| ui.get_picker_open());
     }
 
     #[test]
