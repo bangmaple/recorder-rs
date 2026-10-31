@@ -142,6 +142,7 @@ pub mod test_support {
     type Job = Box<dyn FnOnce() + Send>;
     static QUEUE: Mutex<Vec<Job>> = Mutex::new(Vec::new());
     static PUMP: Mutex<()> = Mutex::new(());
+    static LANG: Mutex<()> = Mutex::new(());
 
     struct Headless;
     impl Platform for Headless {
@@ -176,6 +177,12 @@ pub mod test_support {
     /// there (its `Weak` does not upgrade), so two pumping tests at once could eat each other's work.
     pub fn pump_lock() -> MutexGuard<'static, ()> {
         PUMP.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Held by tests that can apply a language (`wire_at`, `settings_changed`, `apply_language`): the language and the
+    /// bundled slint translation are process-wide, so two such tests at once see each other's pick.
+    pub fn lang_lock() -> MutexGuard<'static, ()> {
+        LANG.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Runs every queued closure on this thread (the test's UI thread).

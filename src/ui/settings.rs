@@ -493,6 +493,7 @@ mod tests {
 
     #[test]
     fn language_resolves_only_when_the_pick_changes_and_follows_while_locked() {
+        let _lang = super::super::test_support::lang_lock();
         super::super::test_support::install_platform();
         let ui = App::new().expect("app");
         OS_LANGS.with(|o| o.set(fake_os));
@@ -618,6 +619,7 @@ mod tests {
 
     #[test]
     fn autosave_keeps_what_the_meetings_page_changed() {
+        let _lang = super::super::test_support::lang_lock();
         super::super::test_support::install_platform();
         let ui = App::new().expect("app");
         let path = temp_file("autosave");
@@ -636,6 +638,7 @@ mod tests {
 
     #[test]
     fn update_keys_load_into_read_settings_and_autosave_keeps_them() {
+        let _lang = super::super::test_support::lang_lock();
         super::super::test_support::install_platform();
         let ui = App::new().expect("app");
         let path = temp_file("update-keys");
@@ -683,6 +686,7 @@ mod tests {
 
     #[test]
     fn first_time_notice_opens_once_and_ok_saves_it_seen() {
+        let _lang = super::super::test_support::lang_lock();
         super::super::test_support::install_platform();
         let ui = App::new().expect("app");
         let path = temp_file("notice");
