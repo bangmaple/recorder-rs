@@ -329,12 +329,39 @@ pub fn pause_toggle(ui: &App, c: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
+/// The configured folder and the default Videos folder. shortcut: a recording paused into a folder that is no longer
+/// configured is not swept (its parts stay hidden `.part` files); upgrade to a remembered folder list if that bites.
+fn sweep_dirs(configured: PathBuf) -> Vec<PathBuf> {
+    let mut d = vec![effective_dir(configured)];
+    let def = Settings::default().output_dir;
+    if !d.contains(&def) {
+        d.push(def);
+    }
+    d
+}
+
+/// Takes a named mutex for the life of the process; false when another process (a second instance) holds it.
+fn instance_lock(name: &str) -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    // the handle is never closed: the lock lasts until the process exits
+    match unsafe { CreateMutexW(None, false, &HSTRING::from(name)) } {
+        Ok(_) => (unsafe { GetLastError() }) != ERROR_ALREADY_EXISTS,
+        Err(_) => false,
+    }
+}
+
 /// Startup: parts left by a crash or a kill while paused become visible files (worker thread; one folder, bounded).
+/// Only the first instance sweeps: a second one would rename the parts of the first one's paused recording.
 pub fn sweep_on_start(ui: &App) {
-    let dir = effective_dir(read_settings(ui).output_dir);
+    if !instance_lock("Local\\recorder-rs-parts-sweep") {
+        return;
+    }
+    let dirs = sweep_dirs(read_settings(ui).output_dir);
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let n = engine::segments::sweep_orphans(&dir).len();
+        let n: usize = dirs.iter().map(|d| engine::segments::sweep_orphans(d).len()).sum();
         if n > 0 {
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 set_status(&ui, recorder::i18n::trf("Recovered {0} parts of an interrupted recording", &[&n]));
@@ -1112,6 +1139,21 @@ mod tests {
         assert!(st.contains("Saved as 2 parts (joining failed: boom)"), "{st}");
         assert!(st.contains("Transcript skipped: the recording is in parts"), "{st}");
         assert_eq!(super::super::transcript::queued(), queued, "nothing queued");
+    }
+
+    #[test]
+    fn sweep_dirs_are_the_configured_and_the_default_folder_once() {
+        let def = Settings::default().output_dir;
+        assert_eq!(sweep_dirs(PathBuf::from(r"D:\Clips")), [PathBuf::from(r"D:\Clips"), def.clone()]);
+        assert_eq!(sweep_dirs(def.clone()), [def.clone()]);
+        assert_eq!(sweep_dirs(PathBuf::new()), [def]);
+    }
+
+    #[test]
+    fn only_the_first_instance_owns_the_sweep_lock() {
+        let name = format!("recorder-rs-test-sweep-{}", std::process::id());
+        assert!(instance_lock(&name), "first owner");
+        assert!(!instance_lock(&name), "a second instance must not sweep");
     }
 
     #[test]
