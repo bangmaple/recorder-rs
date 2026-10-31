@@ -173,6 +173,58 @@ pub(super) fn trash_in_background(
     }
 }
 
+/// The Delete action for any kind: re-resolves the row, then moves the file to the Recycle Bin through `trash`.
+fn delete_selected(ui: &App, i: i32, name: &str, trash: impl FnOnce(&std::path::Path) -> Result<(), String> + Send + 'static) {
+    let resolved = VIDEOS.with(|v| {
+        let v = v.borrow();
+        resolve_delete(&v.entries, i, name, v.active.as_deref(), &v.deleting, ui.get_busy())
+    });
+    let e = match resolved {
+        Ok(e) => e,
+        Err(DeleteError::Busy | DeleteError::InFlight) => return,
+        Err(DeleteError::Recording) => {
+            set_status(ui, format!("{name} is being recorded"));
+            return;
+        }
+        Err(DeleteError::Changed) => {
+            set_status(ui, "That file changed — nothing deleted");
+            refresh_videos(ui, None);
+            return;
+        }
+    };
+    trash_in_background(ui, e.name, e.path, trash, |_| {});
+}
+
+/// Largest decoded image (32-bit) put on the clipboard.
+const COPY_MAX_BYTES: u64 = 32 << 20;
+
+/// CF_DIB payload of a PNG (decode, BGRA swap, DIB rows), all on the calling worker; declines above `max_bytes`.
+fn copy_payload(path: &std::path::Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let (w, h, mut px) = videos::decode_preview(path, 4096)?;
+    if w as u64 * h as u64 * 4 > max_bytes {
+        return Err(tr("Image too large to copy").into_owned()); // tr
+    }
+    px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+    Ok(super::clipboard::dib_bytes(w, h, &px))
+}
+
+#[cfg(not(test))]
+fn put_on_clipboard(ui: &App, data: &[u8]) -> Result<(), String> {
+    super::clipboard::set_dib_data(super::dialogs::native_hwnd(ui), data)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: payload sizes "put on the clipboard" (the real clipboard is never touched by tests).
+    static CLIP: RefCell<Vec<usize>> = RefCell::new(Vec::new());
+}
+
+#[cfg(test)]
+fn put_on_clipboard(_: &App, data: &[u8]) -> Result<(), String> {
+    CLIP.with(|c| c.borrow_mut().push(data.len()));
+    Ok(())
+}
+
 /// Hands the page its model (once, at startup).
 fn install_videos_model(ui: &App) {
     ui.set_videos(ModelRc::from(VIDEOS.with(|v| v.borrow().rows.clone())));
@@ -418,24 +470,7 @@ pub fn wire(ui: &App) {
         let weak = ui.as_weak();
         ui.on_delete_video(move |i, name| {
             let Some(ui) = weak.upgrade() else { return };
-            let resolved = VIDEOS.with(|v| {
-                let v = v.borrow();
-                resolve_delete(&v.entries, i, name.as_str(), v.active.as_deref(), &v.deleting, ui.get_busy())
-            });
-            let e = match resolved {
-                Ok(e) => e,
-                Err(DeleteError::Busy | DeleteError::InFlight) => return,
-                Err(DeleteError::Recording) => {
-                    set_status(&ui, format!("{name} is being recorded"));
-                    return;
-                }
-                Err(DeleteError::Changed) => {
-                    set_status(&ui, "That file changed — nothing deleted");
-                    refresh_videos(&ui, None);
-                    return;
-                }
-            };
-            trash_in_background(&ui, e.name, e.path, videos::delete_to_trash, |_| {});
+            delete_selected(&ui, i, name.as_str(), videos::delete_to_trash);
         });
     }
 
@@ -443,6 +478,9 @@ pub fn wire(ui: &App) {
         let weak = ui.as_weak();
         ui.on_copy_image(move |i, name| {
             let Some(ui) = weak.upgrade() else { return };
+            if ui.get_busy() || VIDEOS.with(|v| v.borrow().kind) != MediaKind::Image {
+                return;
+            }
             // same re-resolution as Edit: the row must still be this file, and not be on its way to the Recycle Bin
             let resolved = VIDEOS.with(|v| {
                 let v = v.borrow();
@@ -450,15 +488,9 @@ pub fn wire(ui: &App) {
             });
             let Ok(e) = resolved else { return };
             let weak = ui.as_weak();
-            let started = run_off_thread("copy-image", move || videos::decode_preview(&e.path, 4096), move |res| {
-                let _ = weak.upgrade_in_event_loop(move |ui| match res {
-                    Ok((w, h, mut px)) => {
-                        px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
-                        match super::clipboard::set_dib(super::dialogs::native_hwnd(&ui), w, h, &px) {
-                            Ok(()) => set_status(&ui, tr("Image copied").as_ref()),
-                            Err(e) => set_status(&ui, e),
-                        }
-                    }
+            let started = run_off_thread("copy-image", move || copy_payload(&e.path, COPY_MAX_BYTES), move |res| {
+                let _ = weak.upgrade_in_event_loop(move |ui| match res.and_then(|d| put_on_clipboard(&ui, &d)) {
+                    Ok(()) => set_status(&ui, tr("Image copied").as_ref()),
                     Err(e) => set_status(&ui, e),
                 });
             });
@@ -547,6 +579,19 @@ mod tests {
 
     use super::super::test_support::{install_platform, pump, pump_lock};
     use super::super::visible;
+
+    #[test]
+    fn copy_declines_above_the_cap_and_builds_the_dib_off_the_ui_thread() {
+        let d = std::env::temp_dir().join(format!("recorder-test-{}-copycap", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("a.png");
+        let mut enc = png::Encoder::new(std::fs::File::create(&p).unwrap(), 4, 2);
+        enc.set_color(png::ColorType::Rgba);
+        enc.write_header().unwrap().write_image_data(&[255u8; 32]).unwrap();
+        assert_eq!(copy_payload(&p, 31), Err("Image too large to copy".to_string()));
+        assert_eq!(copy_payload(&p, 32).unwrap().len(), 40 + 32);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn generation() -> u64 {
         VIDEOS.with(|v| v.borrow().generation)
@@ -666,5 +711,81 @@ mod tests {
         ui.set_home_tab(0);
         changes();
         pump();
+    }
+
+    fn png_at(p: &std::path::Path) {
+        let mut enc = png::Encoder::new(std::fs::File::create(p).unwrap(), 4, 2);
+        enc.set_color(png::ColorType::Rgba);
+        enc.write_header().unwrap().write_image_data(&[255u8; 32]).unwrap();
+    }
+
+    fn wait_for(mut f: impl FnMut() -> bool) -> bool {
+        for _ in 0..300 {
+            pump();
+            if f() { return true; }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    fn listed_app(name: &str, tab: i32, file: &str) -> (App, std::sync::MutexGuard<'static, ()>, PathBuf) {
+        let (ui, g) = videos_app(name);
+        wire(&ui);
+        let dir = PathBuf::from(ui.get_out_dir().as_str());
+        if file.ends_with(".png") { png_at(&dir.join(file)); } else { std::fs::write(dir.join(file), b"x").unwrap(); }
+        ui.set_home_tab(tab);
+        changes();
+        assert!(wait_for(|| VIDEOS.with(|v| v.borrow().entries.len()) == 1), "listed");
+        (ui, g, dir)
+    }
+
+    #[test]
+    fn copy_image_acts_only_for_an_idle_image_row() {
+        let (ui, _g, _d) = listed_app("copyok", 2, "a.png");
+        CLIP.with(|c| c.borrow_mut().clear());
+        ui.set_busy(true);
+        ui.invoke_copy_image(0, "a.png".into());
+        std::thread::sleep(Duration::from_millis(200));
+        pump();
+        assert!(CLIP.with(|c| c.borrow().is_empty()), "busy: no-op");
+        ui.set_busy(false);
+        ui.invoke_copy_image(0, "a.png".into());
+        assert!(wait_for(|| !CLIP.with(|c| c.borrow().is_empty())), "idle image: copied");
+        assert_eq!(CLIP.with(|c| c.borrow()[0]), 40 + 32);
+        assert_eq!(ui.get_status().as_str(), "Image copied");
+        ui.set_home_tab(0);
+        changes();
+        pump();
+    }
+
+    #[test]
+    fn copy_image_on_the_wrong_kind_is_a_no_op() {
+        let (ui, _g, _d) = listed_app("copykind", 3, "a.m4a");
+        CLIP.with(|c| c.borrow_mut().clear());
+        ui.invoke_copy_image(0, "a.m4a".into());
+        std::thread::sleep(Duration::from_millis(200));
+        pump();
+        assert!(CLIP.with(|c| c.borrow().is_empty()));
+        ui.set_home_tab(0);
+        changes();
+        pump();
+    }
+
+    #[test]
+    fn delete_flow_per_kind_goes_through_the_injected_deleter() {
+        for (tab, file) in [(2, "a.png"), (3, "a.m4a")] {
+            let (ui, _g, dir) = listed_app(&format!("del{tab}"), tab, file);
+            let (tx, rx) = std::sync::mpsc::channel();
+            delete_selected(&ui, 0, "other.png", {
+                let tx = tx.clone();
+                move |p| { let _ = tx.send(p.to_path_buf()); Ok(()) }
+            });
+            assert!(rx.try_recv().is_err(), "a changed name never reaches the deleter");
+            delete_selected(&ui, 0, file, move |p| { let _ = tx.send(p.to_path_buf()); Ok(()) });
+            assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), dir.join(file), "tab {tab}: the file goes to the deleter");
+            ui.set_home_tab(0);
+            changes();
+            pump();
+        }
     }
 }

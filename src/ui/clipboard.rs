@@ -71,9 +71,10 @@ pub fn dib_bytes(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
     v
 }
 
-/// Puts the image on the clipboard as CF_DIB. Not run by any test (it would replace the user's clipboard).
-pub fn set_dib(owner: Option<HWND>, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
-    let data = dib_bytes(w, h, bgra);
+/// Puts a CF_DIB payload (`dib_bytes`, built on a worker) on the clipboard. Not run by any test (it would replace
+/// the user's clipboard); only the clipboard calls run on the calling (owner) thread.
+#[cfg_attr(test, allow(dead_code))]
+pub fn set_dib_data(owner: Option<HWND>, data: &[u8]) -> Result<(), String> {
     // SAFETY: as in `set_text`: a fresh movable block, owned by the system once SetClipboardData succeeds.
     unsafe {
         let mem: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, data.len()).map_err(|e| format!("clipboard: {e}"))?;

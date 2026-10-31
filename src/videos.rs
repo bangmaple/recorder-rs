@@ -69,31 +69,45 @@ pub fn scan_kind(dir: &Path, k: MediaKind) -> Vec<VideoEntry> {
         .collect()
 }
 
+fn unreadable<E>(_: E) -> String {
+    crate::i18n::tr("cannot read the image").into_owned() // tr
+}
+
 const PREVIEW_MAX_DIM: u32 = 4096;
 const PREVIEW_MAX_BYTES: u64 = 8 << 20;
 
 /// Decodes a PNG to RGBA8, downscaled (nearest) so the longer side is at most `max_side`. Refuses files over 8 MiB
 /// and images over 4096x4096 before any pixel buffer is allocated. Call off the UI thread.
 pub fn decode_preview(path: &Path, max_side: u32) -> Result<(u32, u32, Vec<u8>), String> {
-    let f = fs::File::open(path).map_err(|e| e.to_string())?;
-    if f.metadata().map_err(|e| e.to_string())?.len() > PREVIEW_MAX_BYTES {
-        return Err("image file too large".into());
+    use std::os::windows::fs::OpenOptionsExt;
+    // open the link itself (not its target), then check the handle: a symlink or junction is not a regular file
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+        .open(path)
+        .map_err(unreadable)?;
+    let meta = f.metadata().map_err(unreadable)?;
+    if !meta.is_file() {
+        return Err(crate::i18n::tr("cannot read the image").into_owned()); // tr
+    }
+    if meta.len() > PREVIEW_MAX_BYTES {
+        return Err(crate::i18n::tr("image too large").into_owned()); // tr
     }
     let mut dec = png::Decoder::new(std::io::BufReader::new(f));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut r = dec.read_info().map_err(|e| e.to_string())?;
+    let mut r = dec.read_info().map_err(unreadable)?;
     let (w, h) = (r.info().width, r.info().height);
     if w == 0 || h == 0 || w > PREVIEW_MAX_DIM || h > PREVIEW_MAX_DIM {
-        return Err("image too large".into());
+        return Err(crate::i18n::tr("image too large").into_owned()); // tr
     }
-    let mut buf = vec![0u8; r.output_buffer_size().ok_or("image too large")?];
-    let fr = r.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; r.output_buffer_size().ok_or_else(|| crate::i18n::tr("image too large").into_owned())?]; // tr
+    let fr = r.next_frame(&mut buf).map_err(unreadable)?;
     let n = match fr.color_type {
         png::ColorType::Grayscale => 1,
         png::ColorType::GrayscaleAlpha => 2,
         png::ColorType::Rgb => 3,
         png::ColorType::Rgba => 4,
-        png::ColorType::Indexed => return Err("unsupported PNG".into()),
+        png::ColorType::Indexed => return Err(crate::i18n::tr("cannot read the image").into_owned()), // tr
     };
     let (ow, oh) = if w.max(h) > max_side {
         let sc = max_side.max(1) as f64 / w.max(h) as f64;
@@ -394,5 +408,54 @@ mod tests {
     fn row_strings_come_from_the_formatters() {
         let e = VideoEntry { path: PathBuf::from("C:/v/a.mp4"), name: "a.mp4".into(), size_bytes: 2048, modified: SystemTime::UNIX_EPOCH };
         assert_eq!(row_strings(&e), ("a.mp4".to_string(), "2.0 KB".to_string(), format_date(SystemTime::UNIX_EPOCH)));
+    }
+
+    fn write_png(path: &Path, w: u32, h: u32, color: png::ColorType, depth: png::BitDepth, data: &[u8]) {
+        let mut enc = png::Encoder::new(fs::File::create(path).unwrap(), w, h);
+        enc.set_color(color);
+        enc.set_depth(depth);
+        enc.write_header().unwrap().write_image_data(data).unwrap();
+    }
+
+    #[test]
+    fn scan_kind_per_extension_hides_parts() {
+        let tmp = TempDir::new();
+        let dir = tmp.path();
+        for n in ["a.mp4", "b.png", "C.PNG", "d.m4a", "e.part.png", "f.part.m4a", "g.part.mp4", "h.txt"] {
+            write_file(dir, n, 4, None);
+        }
+        let names = |k| {
+            let mut v: Vec<String> = scan_kind(dir, k).into_iter().map(|e| e.name).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(MediaKind::Video), ["a.mp4"]);
+        assert_eq!(names(MediaKind::Image), ["C.PNG", "b.png"]);
+        assert_eq!(names(MediaKind::Audio), ["d.m4a"]);
+    }
+
+    #[test]
+    fn decode_preview_caps_and_downscale() {
+        use png::{BitDepth::*, ColorType::*};
+        let tmp = TempDir::new();
+        let d = tmp.path();
+        write_png(&d.join("wide.png"), 5000, 10, Grayscale, Eight, &vec![0u8; 50_000]);
+        assert_eq!(decode_preview(&d.join("wide.png"), 480), Err("image too large".to_string()));
+        write_png(&d.join("big.png"), 960, 540, Rgb, Eight, &vec![7u8; 960 * 540 * 3]);
+        let (w, h, px) = decode_preview(&d.join("big.png"), 480).unwrap();
+        assert_eq!((w, h, px.len()), (480, 270, 480 * 270 * 4));
+        // 4096x4097 of flat colour compresses far below 8 MiB: refused by the dimension cap alone
+        write_png(&d.join("tall.png"), 4096, 4097, Grayscale, Eight, &vec![0u8; 4096 * 4097]);
+        assert!(fs::metadata(d.join("tall.png")).unwrap().len() < PREVIEW_MAX_BYTES);
+        assert_eq!(decode_preview(&d.join("tall.png"), 480), Err("image too large".to_string()));
+        // 16-bit RGB keeps the high bytes
+        write_png(&d.join("d16.png"), 1, 1, Rgb, Sixteen, &[0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc]);
+        assert_eq!(decode_preview(&d.join("d16.png"), 480).unwrap(), (1, 1, vec![0x12, 0x56, 0x9a, 255]));
+        write_png(&d.join("g.png"), 1, 1, Grayscale, Eight, &[9]);
+        assert_eq!(decode_preview(&d.join("g.png"), 480).unwrap().2, vec![9, 9, 9, 255]);
+        write_png(&d.join("ga.png"), 1, 1, GrayscaleAlpha, Eight, &[9, 100]);
+        assert_eq!(decode_preview(&d.join("ga.png"), 480).unwrap().2, vec![9, 9, 9, 100]);
+        write_png(&d.join("rgba.png"), 1, 1, Rgba, Eight, &[1, 2, 3, 4]);
+        assert_eq!(decode_preview(&d.join("rgba.png"), 480).unwrap().2, vec![1, 2, 3, 4]);
     }
 }

@@ -10,7 +10,7 @@ thread_local! {
 
 /// Home (page 0) with its Videos / Images / Audios tab (1-3) in a window that is not minimised.
 pub fn videos_visible(page: i32, home_tab: i32, minimized: bool) -> bool {
-    page == 0 && home_tab >= 1 && !minimized
+    page == 0 && (1..=3).contains(&home_tab) && !minimized
 }
 
 pub fn is_minimized() -> bool {
@@ -25,7 +25,7 @@ pub fn set_minimized(ui: &App, m: bool) {
 
 /// Re-evaluates every visibility-gated timer after the page, the Home tab or the minimised state changed.
 pub fn on_change(ui: &App) {
-    if ui.get_home_tab() >= 1 {
+    if (1..=3).contains(&ui.get_home_tab()) {
         super::videos::set_kind(ui, match ui.get_home_tab() {
             2 => recorder::videos::MediaKind::Image,
             3 => recorder::videos::MediaKind::Audio,

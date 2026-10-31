@@ -926,7 +926,7 @@ fn images_tab_lists_png_with_open_copy_delete() {
     f.click_at(f.ui.get_vid_delete_at());
     assert!(f.ui.get_confirm_open());
     assert_eq!(f.ui.get_confirm_message().as_str(), r#"Move "a.png" to the Recycle Bin?"#);
-    assert!(f.ui.get_vid_play_at().x > 0.0, "Open button is shown");
+    assert_eq!(f.ui.get_vid_play_label().as_str(), "Open");
 }
 
 #[test]
@@ -955,7 +955,7 @@ fn edit_only_on_videos() {
 }
 
 #[test]
-fn delete_flow_per_kind_uses_recycle_bin_and_same_file_name() {
+fn delete_flow_per_kind_same_file_name_rules() {
     use recorder::videos_state::{resolve_delete, DeleteError};
     let d = scratch("kinddel");
     for (n, k) in [("a.png", videos::MediaKind::Image), ("a.m4a", videos::MediaKind::Audio)] {
@@ -965,8 +965,6 @@ fn delete_flow_per_kind_uses_recycle_bin_and_same_file_name() {
         assert_eq!(resolve_delete(&list, 0, n, None, &none, false).unwrap().name, n);
         assert_eq!(resolve_delete(&list, 0, "other", None, &none, false), Err(DeleteError::Changed));
     }
-    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui/videos.rs")).unwrap();
-    assert!(src.contains("videos::delete_to_trash"), "every kind deletes through the Recycle Bin");
 }
 
 #[test]

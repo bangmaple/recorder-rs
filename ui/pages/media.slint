@@ -69,6 +69,7 @@ export component MediaPage inherits Rectangle {
     public function focus-delete() { del.focus(); }
     out property <string> empty-text: root.videos.length == 0 ? (root.kind == 1 ? @tr("No images in {}", root.dir) : root.kind == 2 ? @tr("No audio files in {}", root.dir) : "No recordings in " + root.dir) : "";
     out property <bool> edit-shown: root.kind == 0;
+    out property <string> play-label: play.text;
     out property <Pt> copy-at: { x: copy.absolute-position.x + copy.width / 2, y: copy.absolute-position.y + copy.height / 2 };
     // centres and edges in window coordinates, for the offscreen tests
     out property <Pt> play-at: { x: play.absolute-position.x + play.width / 2, y: play.absolute-position.y + play.height / 2 };
