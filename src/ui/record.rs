@@ -106,6 +106,8 @@ pub struct Ctx {
     rec: Arc<Mutex<Option<Rec>>>,
     busy: Arc<AtomicBool>,
     working: Arc<AtomicBool>,
+    /// A pause/resume part switch is in flight (only `pause_toggle` sets it); an indicator Stop is queued meanwhile.
+    switching: Arc<AtomicBool>,
     session: Arc<Mutex<Option<(Instant, PathBuf)>>>,
     /// Who started the running recording and its `max_seconds` deadline; None while idle.
     origin: Arc<Mutex<Option<(Origin, Option<Instant>)>>>,
@@ -139,6 +141,7 @@ impl Ctx {
             rec: Default::default(),
             busy: Default::default(),
             working: Default::default(),
+            switching: Default::default(),
             session: Default::default(),
             origin: Default::default(),
             reply: Default::default(),
@@ -298,7 +301,9 @@ pub fn pause_toggle(ui: &App, c: &Ctx) -> Result<(), String> {
     ui.set_busy(true);
     c.working.store(true, SeqCst);
     let (weak, c) = (ui.as_weak(), c.clone());
+    c.switching.store(true, SeqCst);
     std::thread::spawn(move || {
+        let _clear = ClearOnDrop(c.switching.clone()); // also on a panic
         let r = if resume { rec.resume() } else { rec.pause() };
         *lock(&c.rec) = Some(rec);
         c.working.store(false, SeqCst);
@@ -327,6 +332,14 @@ pub fn pause_toggle(ui: &App, c: &Ctx) -> Result<(), String> {
         });
     });
     Ok(())
+}
+
+/// Clears the flag when dropped (every exit path of a worker, panics included).
+struct ClearOnDrop(Arc<AtomicBool>);
+impl Drop for ClearOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, SeqCst);
+    }
 }
 
 /// The configured folder and the default Videos folder. shortcut: a recording paused into a folder that is no longer
@@ -561,7 +574,7 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
 
 /// Stop from the indicator: a stop that arrives while the start is still in flight is kept and applied when it lands.
 pub fn stop_when_ready(ui: &App, c: &Ctx) {
-    if stop_from(ui, c).is_err_and(|e| e == BUSY) && (!ui.get_recording() || c.working.load(SeqCst)) {
+    if stop_from(ui, c).is_err_and(|e| e == BUSY) && (!ui.get_recording() || c.switching.load(SeqCst)) {
         c.stop_requested.store(true, SeqCst);
         set_status(ui, "Starting… Stop will apply when ready");
     }
@@ -1026,6 +1039,116 @@ mod tests {
         assert_eq!(elapsed_excluding(s(100), (None, s(30)), now), s(70));
         assert_eq!(elapsed_excluding(s(100), (Some(now - s(20)), s(30)), now), s(50));
         assert_eq!(elapsed_excluding(s(10), (None, s(30)), now), Duration::ZERO);
+    }
+
+    /// Recorder whose pause/resume waits for `release`, then fails (`fail`) or panics (`boom`) or succeeds.
+    struct Switchy {
+        stops: Arc<std::sync::atomic::AtomicUsize>,
+        release: Arc<AtomicBool>,
+        fail: bool,
+        boom: bool,
+    }
+    impl Switchy {
+        fn switch(&self) -> Result<(), String> {
+            while !self.release.load(SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(!self.boom, "switch worker panic (expected by the test)");
+            if self.fail { Err("switch failed".into()) } else { Ok(()) }
+        }
+    }
+    impl Recorder for Switchy {
+        fn stop(self: Box<Self>) -> Result<(), String> {
+            self.stops.fetch_add(1, SeqCst);
+            Ok(())
+        }
+        fn alive(&self) -> bool {
+            true
+        }
+        fn info(&self) -> String {
+            "switchy".into()
+        }
+        fn pause(&mut self) -> Result<(), String> {
+            self.switch()
+        }
+        fn resume(&mut self) -> Result<(), String> {
+            self.switch()
+        }
+    }
+
+    fn quiet_persist(_: &App) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    /// A recording whose pause waits for `release`; returns the stop counter.
+    fn switchy(fail: bool, boom: bool) -> (App, Ctx, Arc<AtomicBool>, Arc<std::sync::atomic::AtomicUsize>, fake::TempDir) {
+        test_support::install_platform();
+        let ui = App::new().expect("app");
+        let dir = fake::TempDir::new("switchy");
+        ui.set_out_dir(dir.0.to_string_lossy().as_ref().into());
+        ui.set_after_record_index(2);
+        let (release, stops) = (Arc::new(AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        let (r, st) = (release.clone(), stops.clone());
+        let start: StartFn = Arc::new(move |_, _| Ok(Box::new(Switchy { stops: st.clone(), release: r.clone(), fail, boom }) as Rec));
+        let ctx = Ctx::with_engine(start, quiet_persist);
+        start_from(&ui, &ctx, Origin::User, None, None, None).unwrap();
+        fake::pump_until(|| ui.get_recording() && !ui.get_busy());
+        (ui, ctx, release, stops, dir)
+    }
+
+    #[test]
+    fn stop_during_a_part_switch_is_queued_and_applied_once() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, release, stops, _d) = switchy(false, false);
+        pause_toggle(&ui, &ctx).unwrap();
+        stop_when_ready(&ui, &ctx);
+        assert!(ctx.stop_requested(None), "a Stop during the switch is remembered");
+        release.store(true, SeqCst);
+        fake::pump_until(|| !ui.get_recording() && !ui.get_busy());
+        assert_eq!(stops.load(SeqCst), 1);
+        assert!(!ctx.stop_requested(None));
+        start_from(&ui, &ctx, Origin::User, None, None, None).unwrap();
+        fake::pump_until(|| ui.get_recording() && !ui.get_busy());
+        assert_eq!(stops.load(SeqCst), 1, "the new recording was stopped by the old request");
+    }
+
+    #[test]
+    fn second_stop_during_plain_stop_is_not_remembered_across_next_start() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, _release, stops, _d) = switchy(false, false);
+        stop_when_ready(&ui, &ctx); // plain stop in flight
+        stop_when_ready(&ui, &ctx); // second click: BUSY while the stop worker runs
+        assert!(!ctx.stop_requested(None), "a second Stop during the plain stop was remembered");
+        fake::pump_until(|| !ui.get_recording() && !ui.get_busy());
+        start_from(&ui, &ctx, Origin::User, None, None, None).unwrap();
+        fake::pump_until(|| ui.get_recording() && !ui.get_busy());
+        assert_eq!(stops.load(SeqCst), 1, "a second Stop during the plain stop hit the next recording");
+        assert!(ui.get_recording());
+    }
+
+    #[test]
+    fn switching_is_cleared_when_the_switch_fails() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, release, _stops, _d) = switchy(true, false);
+        pause_toggle(&ui, &ctx).unwrap();
+        assert!(ctx.switching.load(SeqCst));
+        release.store(true, SeqCst);
+        fake::pump_until(|| !ui.get_busy());
+        assert!(!ctx.switching.load(SeqCst));
+    }
+
+    #[test]
+    fn switching_is_cleared_when_the_switch_worker_panics() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, release, _stops, _d) = switchy(false, true);
+        pause_toggle(&ui, &ctx).unwrap();
+        assert!(ctx.switching.load(SeqCst));
+        release.store(true, SeqCst);
+        let end = Instant::now() + Duration::from_secs(5);
+        while ctx.switching.load(SeqCst) {
+            assert!(Instant::now() < end, "switching stayed set after a panic");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     #[test]
