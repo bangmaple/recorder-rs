@@ -268,7 +268,6 @@ fn toggle(ui: &App, c: &Ctx) {
     if lock(&c.rec).is_some() {
         let _ = stop_from(ui, c);
     } else {
-        ui.invoke_overlay_text_committed(); // text typed but not yet committed (no Enter, no focus loss) is part of this recording
         let _ = start_from(ui, c, Origin::User, None, None, None);
     }
 }
@@ -284,6 +283,7 @@ pub fn start_from(
     max_seconds: Option<u32>,
     loopback_pid: Option<u32>,
 ) -> Result<(), String> {
+    ui.invoke_overlay_text_committed(); // text typed but not yet committed (no Enter, no focus loss) is part of this recording, whoever starts it
     if let Some(m) = super::update::start_blocked() {
         set_status(ui, m);
         return Err(m.into());
@@ -1021,6 +1021,7 @@ mod tests {
 
     #[test]
     fn typed_overlay_text_is_used_when_recording_starts_before_enter() {
+        let _o = test_support::overlay_lock();
         let _g = test_support::pump_lock();
         let (ui, dir) = game_app();
         let r = game_rig();
@@ -1032,6 +1033,28 @@ mod tests {
         fake::pump_until(|| ui.get_recording());
         assert_eq!(lock(&r.log)[0].0.overlay_text, "Live");
         assert_eq!(ui.get_overlay_text().as_str(), "Live");
+        assert!(super::super::overlay::running(), "the text overlay runs while recording");
+        stop_from(&ui, &r.ctx).unwrap();
+        fake::pump_until(|| idle(&ui));
+        assert!(!super::super::overlay::running(), "no overlay outlives the test");
+    }
+
+    #[test]
+    fn typed_overlay_text_is_committed_for_agent_starts_too() {
+        let _o = test_support::overlay_lock();
+        let _g = test_support::pump_lock();
+        let (ui, dir) = game_app();
+        let r = game_rig();
+        super::super::settings::stash_mut(|s| *s = Settings::default());
+        super::super::settings::wire_at(&ui, None, dir.0.join("settings.json"));
+        ui.set_text_overlay(true);
+        ui.set_overlay_text("Li\u{202E}ve".into());
+        start_from(&ui, &r.ctx, Origin::Agent, None, None, None).unwrap();
+        fake::pump_until(|| ui.get_recording());
+        assert_eq!(lock(&r.log)[0].0.overlay_text, "Live");
+        stop_from(&ui, &r.ctx).unwrap();
+        fake::pump_until(|| idle(&ui));
+        assert!(!super::super::overlay::running());
     }
 
     #[test]

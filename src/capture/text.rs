@@ -30,7 +30,12 @@ pub fn sanitize_overlay(s: &str) -> String {
             prev = Some(c);
         }
     }
-    out.trim().graphemes(true).take(MAX_OVERLAY_CHARS).collect::<String>().trim().to_string()
+    let mut chars = 0;
+    let kept = out.trim().graphemes(true).take(MAX_OVERLAY_CHARS).take_while(|g| {
+        chars += g.chars().count();
+        chars <= MAX_OVERLAY_CHARS * 4 // zalgo: one cluster can hold unlimited combining marks
+    });
+    kept.collect::<String>().trim().to_string()
 }
 
 /// Characters the user sees (grapheme clusters): the unit of the cap, and of Slint's `character-count`.
@@ -91,6 +96,14 @@ mod tests {
         }
         let e = "e\u{301}".repeat(MAX_OVERLAY_CHARS + 5);
         assert_eq!(sanitize_overlay(&e).chars().count(), 2 * MAX_OVERLAY_CHARS, "decomposed letters count once each");
+    }
+
+    #[test]
+    fn zalgo_text_is_capped_by_total_chars() {
+        let z = format!("ab{}", "\u{301}".repeat(5000));
+        assert_eq!(sanitize_overlay(&z), "a", "a cluster past the char budget is dropped whole");
+        let many = "e\u{301}\u{302}\u{303}".repeat(MAX_OVERLAY_CHARS);
+        assert!(sanitize_overlay(&many).chars().count() <= MAX_OVERLAY_CHARS * 4);
     }
 
     #[test]

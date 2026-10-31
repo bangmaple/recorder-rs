@@ -150,6 +150,13 @@ fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSo
     OverlayHost { stop, thread }
 }
 
+impl Drop for OverlayHost {
+    /// A host dropped without `stop` (a leaked test, a panic) still ends its worker.
+    fn drop(&mut self) {
+        self.halt(Duration::from_millis(500));
+    }
+}
+
 impl OverlayHost {
     /// Stops the worker and waits for it (its windows are destroyed on its own thread). False = the worker was detached.
     pub fn stop(self) -> bool {
@@ -157,6 +164,10 @@ impl OverlayHost {
     }
 
     fn stop_within(mut self, wait: Duration) -> bool {
+        self.halt(wait)
+    }
+
+    fn halt(&mut self, wait: Duration) -> bool {
         self.stop.store(true, SeqCst);
         if let Some(t) = self.thread.take() {
             // never block the UI thread unbounded: a stuck worker is detached (it exits on its own once it sees the flag)
@@ -411,9 +422,7 @@ mod tests {
     use super::super::session_hooks;
     use super::super::test_support;
     use super::*;
-    use std::sync::Mutex;
 
-    static ONE: Mutex<()> = Mutex::new(());
     const B: RectPx = RectPx { x: 0, y: 0, w: 1920, h: 1080 };
 
     fn on(src: CaptureSource) -> Settings {
@@ -465,7 +474,7 @@ mod tests {
 
     #[test]
     fn no_overlay_thread_when_all_off_or_game() {
-        let _o = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _o = test_support::overlay_lock();
         let _g = test_support::pump_lock();
         let (ui, ctx, _) = fake::app();
         for (clicks, origin, want) in [(false, Origin::User, false), (true, Origin::Game, false), (true, Origin::User, true)] {
@@ -487,8 +496,18 @@ mod tests {
     }
 
     #[test]
+    fn dropping_the_host_stops_its_worker() {
+        let _o = test_support::overlay_lock();
+        let cfg = cfg_for(&on(CaptureSource::Fullscreen), Origin::User, B, 1.0).unwrap();
+        let h = start_with(cfg, Box::new(CountingMouse(Arc::new(std::sync::atomic::AtomicU32::new(0)))));
+        assert!(running());
+        drop(h);
+        assert!(!running());
+    }
+
+    #[test]
     fn click_polling_only_while_recording() {
-        let _o = ONE.lock().unwrap_or_else(|e| e.into_inner()); // LIVE is global: keep `running()` tests exact
+        let _o = test_support::overlay_lock(); // LIVE is global: keep `running()` tests exact
         // own counter, no shared state with other overlays; generous caps, no short fixed windows
         let polls = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let cfg = cfg_for(&on(CaptureSource::Fullscreen), Origin::User, B, 1.0).unwrap();

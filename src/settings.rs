@@ -203,6 +203,7 @@ fn lenient_tl<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Corner, D::Error
 
 const MAX_EXE_LEN: usize = 64;
 const MAX_DEVICE_LEN: usize = 512;
+/// Cap on overlay text in grapheme clusters (user-visible characters), not chars or bytes.
 pub const MAX_OVERLAY_CHARS: usize = 120;
 
 fn bad_device(v: &str) -> bool {
