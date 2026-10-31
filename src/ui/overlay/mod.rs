@@ -1,1 +1,522 @@
-//! Click-through topmost overlay host for clicks, text and webcam (T3).
+//! Click-through topmost overlay host for clicks, text and webcam (T3). One worker thread, only while a Screen/Area
+//! recording runs with an overlay on. The windows are NOT excluded from capture: the recording must show them.
+
+mod click;
+
+use recorder::capture::pixels::Canvas;
+use recorder::capture::RectPx;
+use recorder::control::policy::Origin;
+use recorder::engine::CaptureSource;
+use recorder::settings::{Corner, Settings, WebcamShape, WebcamSize};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverlayCfg {
+    pub clicks: bool,
+    pub highlight: bool,
+    pub text: Option<(String, Corner, bool)>,
+    pub webcam: Option<WebcamCfg>,
+    pub bounds: RectPx,
+    pub scale: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebcamCfg {
+    pub alt: String,
+    pub corner: Corner,
+    pub px: u32,
+    pub circle: bool,
+    pub mirror: bool,
+}
+
+/// What the overlays of a recording are; None when nothing is drawn (Window/Device/Audio/Game, or all off).
+pub fn cfg_for(s: &Settings, origin: Origin, bounds: RectPx, scale: f32) -> Option<OverlayCfg> {
+    if origin == Origin::Game || !matches!(s.source, CaptureSource::Fullscreen | CaptureSource::Area { .. }) {
+        return None;
+    }
+    let text = (s.text_overlay && !s.overlay_text.trim().is_empty()).then(|| (s.overlay_text.clone(), s.overlay_corner, s.overlay_clock));
+    let cam_ok = s.webcam && !matches!(origin, Origin::Agent | Origin::Meeting);
+    let webcam = s.webcam_device.clone().filter(|_| cam_ok).map(|alt| WebcamCfg {
+        alt,
+        corner: s.webcam_corner,
+        px: (match s.webcam_size {
+            WebcamSize::S => 160.0,
+            WebcamSize::M => 240.0,
+            WebcamSize::L => 320.0,
+        } * scale) as u32,
+        circle: s.webcam_shape == WebcamShape::Circle,
+        mirror: s.webcam_mirror,
+    });
+    (s.clicks || text.is_some() || webcam.is_some()).then_some(OverlayCfg { clicks: s.clicks, highlight: s.click_highlight, text, webcam, bounds, scale })
+}
+
+/// One overlay picture source; `tick` returns the canvas and its screen position, None = hidden.
+pub(crate) trait Layer: Send {
+    fn tick(&mut self, now_ms: u64) -> Option<(Canvas, i32, i32)>;
+}
+
+/// Where layer pictures go: real layered windows, or nothing in tests.
+trait Sink {
+    fn show(&mut self, slot: usize, c: &Canvas, x: i32, y: i32);
+    fn hide(&mut self, slot: usize);
+}
+
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// An overlay worker is running (tests).
+#[cfg(test)]
+pub fn running() -> bool {
+    LIVE.load(SeqCst) > 0
+}
+
+/// Counts a worker as running until dropped, even when it panics.
+struct Live(&'static AtomicUsize);
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
+    }
+}
+
+pub struct OverlayHost {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+#[cfg(not(test))]
+fn mouse() -> Box<dyn recorder::capture::clicks::MouseSource + Send> {
+    Box::new(click::WinMouse)
+}
+
+#[cfg(not(test))]
+fn sink() -> Box<dyn Sink> {
+    Box::new(win::Windows::default())
+}
+
+pub fn start(cfg: OverlayCfg) -> OverlayHost {
+    start_with(cfg, mouse())
+}
+
+fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSource + Send>) -> OverlayHost {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    LIVE.fetch_add(1, SeqCst);
+    let live = Live(&LIVE); // dropped on panic or when the spawn fails
+    let spawned = std::thread::Builder::new().name("overlay".into()).spawn(move || {
+        let _live = live;
+        let mut layers: Vec<Box<dyn Layer>> = Vec::new();
+        if cfg.clicks {
+            layers.push(Box::new(click::ClickLayer::new(mouse, cfg.highlight, cfg.bounds, cfg.scale)));
+        }
+        let mut out = sink();
+        let t0 = Instant::now();
+        while !flag.load(SeqCst) {
+            let now = t0.elapsed().as_millis() as u64;
+            let mut drawn = false;
+            for (i, l) in layers.iter_mut().enumerate() {
+                match l.tick(now) {
+                    Some((c, x, y)) => {
+                        out.show(i, &c, x, y);
+                        drawn = true;
+                    }
+                    None => out.hide(i),
+                }
+            }
+            // clicks are polled at 16 ms even when nothing shows, or a short press would be missed
+            std::thread::sleep(Duration::from_millis(if drawn || cfg.clicks { 16 } else { 100 }));
+        }
+    });
+    let thread = match spawned {
+        Ok(t) => Some(t),
+        Err(e) => {
+            eprintln!("overlay: cannot start its thread: {e}");
+            None
+        }
+    };
+    OverlayHost { stop, thread }
+}
+
+impl OverlayHost {
+    /// Stops the worker and waits for it (its windows are destroyed on its own thread). False = the worker was detached.
+    pub fn stop(self) -> bool {
+        self.stop_within(Duration::from_millis(500))
+    }
+
+    fn stop_within(mut self, wait: Duration) -> bool {
+        self.stop.store(true, SeqCst);
+        if let Some(t) = self.thread.take() {
+            // never block the UI thread unbounded: a stuck worker is detached (it exits on its own once it sees the flag)
+            let end = Instant::now() + wait;
+            while !t.is_finished() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if t.is_finished() {
+                let _ = t.join();
+                return true;
+            }
+            return false;
+        }
+        true
+    }
+}
+
+/// Physical bounds of a capture source: the primary monitor for Fullscreen, the cropped monitor for Area.
+pub fn bounds_of(src: &CaptureSource) -> Option<RectPx> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
+    let (mon, crop) = match src {
+        CaptureSource::Fullscreen => (unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }, [0; 4]),
+        CaptureSource::Area { hmonitor, crop } => (HMONITOR(*hmonitor as usize as *mut _), *crop),
+        _ => return None,
+    };
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
+        return None;
+    }
+    let r = mi.rcMonitor;
+    Some(crop_rect((r.left, r.top, r.right, r.bottom), crop))
+}
+
+/// Monitor rect (left, top, right, bottom) minus a crop [left, top, right, bottom], in physical px.
+fn crop_rect((ml, mt, mr, mb): (i32, i32, i32, i32), crop: [u32; 4]) -> RectPx {
+    let [l, t, rr, b] = crop.map(|v| v as i32);
+    RectPx { x: ml + l, y: mt + t, w: (mr - ml - l - rr).max(0), h: (mb - mt - t - b).max(0) }
+}
+
+/// UI scale for a monitor DPI; 0 or an absurd value means 1.0.
+pub fn scale_for(dpi: u32) -> f32 {
+    if (48..=960).contains(&dpi) { dpi as f32 / 96.0 } else { 1.0 }
+}
+
+/// Scale of the monitor holding the recording bounds (the process is per-monitor-v2 aware, so positions are physical px).
+/// Falls back to the system DPI when the monitor DPI cannot be read.
+pub fn scale(bounds: RectPx) -> f32 {
+    scale_from(monitor_dpi(bounds), system_dpi)
+}
+
+/// Monitor DPI when readable, else the system DPI (0 when unreadable too, which scale_for maps to 1.0).
+fn scale_from(monitor: Option<u32>, system: impl FnOnce() -> u32) -> f32 {
+    scale_for(monitor.filter(|&d| d > 0).unwrap_or_else(system))
+}
+
+fn monitor_dpi(bounds: RectPx) -> Option<u32> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 }, MONITOR_DEFAULTTONEAREST);
+        let (mut dx, mut dy) = (0u32, 0u32);
+        GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).ok().map(|_| dx)
+    }
+}
+
+fn system_dpi() -> u32 {
+    use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSX};
+    unsafe {
+        let dc = GetDC(None);
+        if dc.is_invalid() {
+            return 0;
+        }
+        let dpi = GetDeviceCaps(Some(dc), LOGPIXELSX);
+        ReleaseDC(None, dc);
+        dpi.max(0) as u32
+    }
+}
+
+#[cfg_attr(test, allow(dead_code))] // tests use a null sink
+mod win {
+    use super::Sink;
+    use recorder::capture::pixels::Canvas;
+    use windows::core::w;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    /// Up to 3 layered click-through windows (clicks, text, webcam), created lazily on the overlay thread.
+    #[derive(Default)]
+    pub struct Windows {
+        slots: [Option<(HWND, bool)>; 3],
+    }
+
+    unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+
+    pub fn create() -> Option<HWND> {
+        unsafe {
+            let inst = GetModuleHandleW(None).ok()?;
+            let wc = WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: inst.into(), lpszClassName: w!("recorder-rs-overlay"), ..Default::default() };
+            RegisterClassW(&wc); // fails harmlessly once registered
+            CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                w!("recorder-rs-overlay"),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                Some(inst.into()),
+                None,
+            )
+            .ok()
+        }
+    }
+
+    pub fn paint(h: HWND, c: &Canvas, x: i32, y: i32) -> bool {
+        unsafe {
+            let screen = GetDC(None);
+            let mem = CreateCompatibleDC(Some(screen));
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: c.w as i32,
+                    biHeight: -(c.h as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let ok = match CreateDIBSection(Some(mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+                Ok(bmp) => {
+                    std::ptr::copy_nonoverlapping(c.px.as_ptr(), bits as *mut u8, c.px.len());
+                    let old = SelectObject(mem, bmp.into());
+                    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+                    let r = UpdateLayeredWindow(
+                        h,
+                        Some(screen),
+                        Some(&POINT { x, y }),
+                        Some(&SIZE { cx: c.w as i32, cy: c.h as i32 }),
+                        Some(mem),
+                        Some(&POINT::default()),
+                        Default::default(),
+                        Some(&blend),
+                        ULW_ALPHA,
+                    );
+                    SelectObject(mem, old);
+                    let _ = DeleteObject(bmp.into());
+                    r.is_ok()
+                }
+                Err(_) => false,
+            };
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, screen);
+            ok
+        }
+    }
+
+    impl Sink for Windows {
+        fn show(&mut self, slot: usize, c: &Canvas, x: i32, y: i32) {
+            if self.slots[slot].is_none() {
+                self.slots[slot] = create().map(|h| (h, false));
+            }
+            if let Some((h, shown)) = &mut self.slots[slot] {
+                if paint(*h, c, x, y) && !*shown {
+                    unsafe {
+                        let _ = ShowWindow(*h, SW_SHOWNOACTIVATE);
+                    }
+                    *shown = true;
+                }
+            }
+            pump();
+        }
+        fn hide(&mut self, slot: usize) {
+            if let Some((h, shown)) = &mut self.slots[slot] {
+                if *shown {
+                    unsafe {
+                        let _ = ShowWindow(*h, SW_HIDE);
+                    }
+                    *shown = false;
+                }
+            }
+            pump();
+        }
+    }
+
+    impl Drop for Windows {
+        fn drop(&mut self) {
+            for (h, _) in self.slots.iter().flatten() {
+                unsafe {
+                    let _ = DestroyWindow(*h);
+                }
+            }
+        }
+    }
+
+    fn pump() {
+        let mut m = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = DispatchMessageW(&m);
+            }
+        }
+    }
+}
+
+/// Tests that go through `start` get a mouse that never polls anything global; polling tests inject their own.
+#[cfg(test)]
+fn mouse() -> Box<dyn recorder::capture::clicks::MouseSource + Send> {
+    Box::new(CountingMouse(Arc::new(std::sync::atomic::AtomicU32::new(0))))
+}
+
+#[cfg(test)]
+struct CountingMouse(Arc<std::sync::atomic::AtomicU32>);
+
+#[cfg(test)]
+impl recorder::capture::clicks::MouseSource for CountingMouse {
+    fn physical(&self) -> (bool, bool) {
+        self.0.fetch_add(1, SeqCst);
+        (false, false)
+    }
+    fn pos(&self) -> (i32, i32) {
+        (0, 0)
+    }
+    fn swapped(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+fn sink() -> Box<dyn Sink> {
+    struct Null;
+    impl Sink for Null {
+        fn show(&mut self, _: usize, _: &Canvas, _: i32, _: i32) {}
+        fn hide(&mut self, _: usize) {}
+    }
+    Box::new(Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::record::{fake, start_from, stop_from};
+    use super::super::session_hooks;
+    use super::super::test_support;
+    use super::*;
+    use std::sync::Mutex;
+
+    static ONE: Mutex<()> = Mutex::new(());
+    const B: RectPx = RectPx { x: 0, y: 0, w: 1920, h: 1080 };
+
+    fn on(src: CaptureSource) -> Settings {
+        Settings { clicks: true, source: src, ..Settings::default() }
+    }
+
+    #[test]
+    fn scale_for_dpi() {
+        for (dpi, want) in [(96, 1.0), (144, 1.5), (192, 2.0), (0, 1.0), (1, 1.0), (u32::MAX, 1.0)] {
+            assert_eq!(scale_for(dpi), want, "{dpi}");
+        }
+    }
+
+    #[test]
+    fn crop_rect_math() {
+        // secondary monitor left of the primary (negative origin)
+        assert_eq!(crop_rect((-1920, -100, 0, 980), [0; 4]), RectPx { x: -1920, y: -100, w: 1920, h: 1080 });
+        assert_eq!(crop_rect((-1920, 0, 0, 1080), [10, 20, 30, 40]), RectPx { x: -1910, y: 20, w: 1880, h: 1020 });
+        assert_eq!(crop_rect((0, 0, 100, 100), [60, 60, 60, 60]), RectPx { x: 60, y: 60, w: 0, h: 0 }, "over-crop clamps to 0");
+    }
+
+    #[test]
+    fn live_guard_drops_on_panic() {
+        static N: AtomicUsize = AtomicUsize::new(1);
+        let r = std::panic::catch_unwind(|| {
+            let _g = Live(&N);
+            panic!("worker");
+        });
+        assert!(r.is_err());
+        assert_eq!(N.load(SeqCst), 0);
+    }
+
+    #[test]
+    fn cfg_for_rules() {
+        let area = CaptureSource::Area { hmonitor: 1, crop: [0; 4] };
+        assert!(cfg_for(&on(CaptureSource::Fullscreen), Origin::User, B, 1.0).is_some());
+        assert!(cfg_for(&on(area), Origin::User, B, 1.0).is_some());
+        for src in [CaptureSource::Window { hwnd: 1 }, CaptureSource::Device { video: "v".into(), audio: None, fmt: None }, CaptureSource::AudioOnly] {
+            assert!(cfg_for(&on(src.clone()), Origin::User, B, 1.0).is_none(), "{src:?}");
+        }
+        assert!(cfg_for(&on(CaptureSource::Fullscreen), Origin::Game, B, 1.0).is_none(), "game");
+        assert!(cfg_for(&Settings::default(), Origin::User, B, 1.0).is_none(), "all off");
+        let cam = Settings { webcam: true, webcam_device: Some("@device_pnp_x".into()), ..on(CaptureSource::Fullscreen) };
+        assert!(cfg_for(&cam, Origin::User, B, 1.0).unwrap().webcam.is_some());
+        for o in [Origin::Agent, Origin::Meeting] {
+            assert_eq!(cfg_for(&cam, o, B, 1.0).unwrap().webcam, None, "{o:?}");
+        }
+    }
+
+    #[test]
+    fn no_overlay_thread_when_all_off_or_game() {
+        let _o = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = test_support::pump_lock();
+        let (ui, ctx, _) = fake::app();
+        for (clicks, origin, want) in [(false, Origin::User, false), (true, Origin::Game, false), (true, Origin::User, true)] {
+            ui.set_clicks(clicks);
+            let s = Settings { clicks, ..Settings::default() };
+            session_hooks::started(&ui, &s, origin);
+            assert_eq!(running(), want, "clicks={clicks} {origin:?}");
+            session_hooks::stopped(&ui);
+            assert!(!running(), "after stop");
+        }
+        // the real start path
+        ui.set_clicks(true);
+        start_from(&ui, &ctx, Origin::User, None, None, None).unwrap();
+        fake::pump_until(|| ui.get_recording());
+        assert!(running());
+        stop_from(&ui, &ctx).unwrap();
+        fake::pump_until(|| !ui.get_recording() && !ui.get_busy());
+        assert!(!running());
+    }
+
+    #[test]
+    fn click_polling_only_while_recording() {
+        let _o = ONE.lock().unwrap_or_else(|e| e.into_inner()); // LIVE is global: keep `running()` tests exact
+        // own counter, no shared state with other overlays; generous caps, no short fixed windows
+        let polls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let cfg = cfg_for(&on(CaptureSource::Fullscreen), Origin::User, B, 1.0).unwrap();
+        let h = start_with(cfg, Box::new(CountingMouse(polls.clone())));
+        let end = Instant::now() + Duration::from_secs(30);
+        while polls.load(SeqCst) == 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(polls.load(SeqCst) > 0, "polled while running");
+        assert!(h.stop_within(Duration::from_secs(30)), "worker joined");
+        let after = polls.load(SeqCst);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(polls.load(SeqCst), after, "stopped: no polling");
+    }
+
+    #[test]
+    fn scale_fallback_chain() {
+        assert_eq!(scale_from(Some(144), || panic!("system DPI not needed")), 1.5);
+        assert_eq!(scale_from(None, || 192), 2.0);
+        assert_eq!(scale_from(Some(0), || 120), 1.25);
+        assert_eq!(scale_from(None, || 0), 1.0);
+    }
+
+    #[test]
+    #[ignore = "queries the real primary monitor (opens no window)"]
+    fn scale_matches_primary_monitor_dpi() {
+        let b = bounds_of(&CaptureSource::Fullscreen).expect("primary monitor");
+        let dpi = monitor_dpi(b).expect("GetDpiForMonitor");
+        assert_eq!(scale(b), scale_for(dpi));
+        println!("primary dpi {dpi} scale {}", scale(b));
+    }
+
+    #[test]
+    #[ignore = "creates a real layered window"]
+    fn overlay_window_smoke() {
+        let h = win::create().expect("window");
+        let mut c = Canvas::new(64, 64);
+        recorder::capture::pixels::draw_disc(&mut c, 32.0, 32.0, 20.0, [0, 0, 255, 200]);
+        assert!(win::paint(h, &c, -10_000, -10_000));
+        unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(h).unwrap() };
+    }
+}

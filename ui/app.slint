@@ -410,6 +410,9 @@ export component App inherits Window {
     out property <Pt> codec-at: video-page.codec-at;
     out property <Pt> quality-at: video-page.quality-at;
     out property <Pt> fps-at: video-page.fps-at;
+    out property <Pt> clicks-toggle-at: { x: clicks-toggle.absolute-position.x + clicks-toggle.width / 2, y: clicks-toggle.absolute-position.y + clicks-toggle.height / 2 };
+    out property <bool> click-highlight-focused: video-page.highlight-focused;
+    out property <length> video-scroll-y: video-page.scroll-y;
     out property <Pt> source-at: audio-page.source-at;
     out property <Pt> games-search-at: games-page.search-at;
     out property <Pt> games-show-hidden-at: games-page.show-hidden-at;
@@ -710,7 +713,7 @@ export component App inherits Window {
                         NotYet { active: root.settings-locked || root.record-mode == 3; text: root.record-mode == 3 ? @tr("Device mode records the device's audio") : root.lock-text; }
                     }
                 }
-                VerticalLayout { alignment: center; IconToggle { icon: Icons.mouse-pointer-click; enabled: false; NotYet { } } }
+                VerticalLayout { alignment: center; clicks-toggle := IconToggle { icon: Icons.mouse-pointer-click; on: root.clicks; enabled: !root.settings-locked; toggled => { root.clicks = !root.clicks; root.settings-changed(); } NotYet { active: root.settings-locked; text: root.lock-text; } } }
                 VerticalLayout { alignment: center; IconToggle { icon: Icons.type; enabled: false; NotYet { } } }
                 Rectangle { horizontal-stretch: 1; }
                 VerticalLayout { alignment: center; Button { variant: ButtonVariant.ghost; size: ButtonSize.icon; icon: Icons.pause; enabled: false; opacity: 0.4; NotYet { } } }
@@ -856,6 +859,8 @@ export component App inherits Window {
                     encoder-line: root.encoder-line;
                     locked: root.settings-locked;
                     lock-text: root.lock-text;
+                    clicks <=> root.clicks;
+                    click-highlight <=> root.click-highlight;
                     changed => { root.settings-changed(); }
                 }
                 audio-page := AudioPage {

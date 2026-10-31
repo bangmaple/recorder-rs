@@ -512,3 +512,56 @@ fn long_output_folder_shows_its_end_and_the_full_path_in_the_tooltip() {
         assert_eq!(short.tip().0, false, "{name}: short path got a tooltip");
     }
 }
+
+#[test]
+fn click_toggle_maps_to_clicks_and_locks_while_recording() {
+    let f = Fixture::new(1, 0);
+    let changed = counter(&f.ui);
+    f.ui.set_clicks(true);
+    f.shot();
+    assert_eq!(changed.get(), 0, "a pushed value does not echo");
+    f.click(|ui| ui.get_clicks_toggle_at());
+    assert_eq!((f.ui.get_clicks(), changed.get()), (false, 1));
+    f.click(|ui| ui.get_clicks_toggle_at());
+    assert_eq!((f.ui.get_clicks(), changed.get()), (true, 2));
+    f.ui.set_recording(true);
+    f.click(|ui| ui.get_clicks_toggle_at());
+    assert_eq!((f.ui.get_clicks(), changed.get()), (true, 2), "locked while recording");
+    f.hover_at(f.ui.get_clicks_toggle_at());
+    assert_eq!(f.tip(), (true, "Locked while recording".to_string()));
+}
+
+#[test]
+fn video_page_scrolls_and_tab_reveals_mouse_section() {
+    let f = Fixture::sized(1, 2, 640, 480);
+    f.ui.set_clicks(true);
+    f.shot();
+    let mut reached = false;
+    for _ in 0..30 {
+        key(&f.win, "\t");
+        f.shot();
+        if f.ui.get_click_highlight_focused() {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab never reached the highlight switch");
+    assert!(f.ui.get_video_scroll_y() < 0.0, "scrolled: {}", f.ui.get_video_scroll_y());
+}
+
+#[test]
+fn video_page_with_the_mouse_section_renders() {
+    for (name, force) in [("light", 1), ("dark", 2)] {
+        for (w, h) in [(640, 480), (1280, 720)] {
+            let f = Fixture::sized(force, 2, w, h);
+            f.ui.set_clicks(true);
+            f.shot();
+            assert!(f.ui.get_page_bottom() <= f.ui.get_content_bottom());
+            f.shot().save_png(&format!("page-video-mouse-{w}x{h}-{name}"));
+        }
+    }
+    slint::select_bundled_translation("fr").unwrap();
+    let f = Fixture::sized(2, 2, 640, 480);
+    f.shot().save_png("page-video-mouse-640x480-dark-fr");
+    slint::select_bundled_translation("").unwrap();
+}

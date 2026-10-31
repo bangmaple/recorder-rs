@@ -1,0 +1,48 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Switch } from "switch.slint";
+import { NotYet } from "not-yet.slint";
+
+// Video page, Mouse section: click ripples and the cursor halo. Locked while recording.
+export component MouseSection inherits VerticalLayout {
+    in-out property <bool> clicks;
+    in-out property <bool> highlight;
+    in property <bool> locked;
+    in property <string> lock-text;
+    callback changed();
+    // keyboard focus reached a switch: the page scrolls it into view
+    callback reveal(length, length);
+    out property <bool> highlight-focused: hl.has-focus;
+    out property <length> clicks-y: cl.absolute-position.y + cl.height / 2;
+    out property <length> clicks-x: cl.absolute-position.x + 18px;
+
+    spacing: 6px;
+    Text { text: @tr("Mouse"); font-weight: 600; color: Tokens.color-foreground; }
+    cl := Switch {
+        label: @tr("Show click ripples");
+        checked <=> root.clicks;
+        enabled: !root.locked;
+        toggled(on) => { root.changed(); }
+        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+        NotYet { active: root.locked; text: root.lock-text; }
+    }
+    hl := Switch {
+        label: @tr("Highlight the cursor");
+        checked <=> root.highlight;
+        enabled: !root.locked && root.clicks;
+        toggled(on) => { root.changed(); }
+        focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+        NotYet { active: root.locked; text: root.lock-text; }
+    }
+    Text {
+        text: @tr("Overlays add a little desktop work; turn them off for games.");
+        wrap: word-wrap;
+        font-size: Tokens.typography-body-sm-size;
+        color: Tokens.color-muted-foreground;
+    }
+    Text {
+        text: @tr("Overlays are recorded in Screen and Area modes");
+        wrap: word-wrap;
+        font-size: Tokens.typography-body-sm-size;
+        color: Tokens.color-muted-foreground;
+    }
+}

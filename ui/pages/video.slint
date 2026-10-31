@@ -1,3 +1,5 @@
+import { ScrollView } from "std-widgets.slint";
+import { MouseSection } from "../components/mouse-section.slint";
 import { Tokens } from "../theme/tokens.slint";
 import { Pt } from "../pt.slint";
 import { Select } from "../components/select.slint";
@@ -15,79 +17,107 @@ export component VideoPage inherits Rectangle {
     in property <string> encoder-line;
     in property <bool> locked;
     in property <string> lock-text: "Locked while recording";
+    in-out property <bool> clicks;
+    in-out property <bool> click-highlight;
     callback changed();
+    out property <bool> highlight-focused: mouse.highlight-focused;
+    out property <Pt> clicks-at: { x: mouse.clicks-x, y: mouse.clicks-y };
+    out property <length> scroll-y: sv.content-y;
+
+    function reveal(top: length, bottom: length) {
+        let view-top = sv.absolute-position.y;
+        let view-bottom = view-top + sv.visible-height;
+        let lowest = -max(0px, sv.content-height - sv.visible-height);
+        if (top < view-top) {
+            sv.content-y = clamp(sv.content-y + (view-top - top) + 4px, lowest, 0px);
+        } else if (bottom > view-bottom) {
+            sv.content-y = clamp(sv.content-y - (bottom - view-bottom) - 4px, lowest, 0px);
+        }
+    }
 
     out property <Pt> engine-at: { x: engine.absolute-position.x + engine.width / 2, y: engine.absolute-position.y + 18px };
     out property <Pt> codec-at: { x: codec.absolute-position.x + codec.width / 2, y: codec.absolute-position.y + 18px };
     out property <Pt> quality-at: { x: quality.absolute-position.x + quality.width / 2, y: quality.absolute-position.y + 18px };
     out property <Pt> fps-at: { x: fps.absolute-position.x + fps.width / 2, y: fps.absolute-position.y + 18px };
 
-    // bottom of the laid-out content in window coordinates, for the minimum-size test
-    out property <length> bottom: col.absolute-position.y + col.preferred-height;
+    // bottom of the page area in window coordinates, for the minimum-size test (the content scrolls inside it)
+    out property <length> bottom: sv.absolute-position.y + sv.height;
 
-    col := VerticalLayout {
-        alignment: start;
-        spacing: 16px;
-        PageTitle { text: "Video"; }
-        SettingRow {
-            label: "Engine";
-            HorizontalLayout {
-                alignment: start;
-                engine := Select {
-                    items: [{ value: "ffmpeg", label: "ffmpeg" }, { value: "native", label: "native" }];
-                    selected-index <=> root.engine-index;
-                    enabled: !root.locked;
-                    changed(i) => { root.changed(); }
-                    NotYet { active: root.locked; text: root.lock-text; }
+    sv := ScrollView {
+        horizontal-scrollbar-policy: always-off;
+        col := VerticalLayout {
+            padding-right: 12px;
+            alignment: start;
+            spacing: 16px;
+            PageTitle { text: "Video"; }
+            SettingRow {
+                label: "Engine";
+                HorizontalLayout {
+                    alignment: start;
+                    engine := Select {
+                        items: [{ value: "ffmpeg", label: "ffmpeg" }, { value: "native", label: "native" }];
+                        selected-index <=> root.engine-index;
+                        enabled: !root.locked;
+                        changed(i) => { root.changed(); }
+                        NotYet { active: root.locked; text: root.lock-text; }
+                    }
                 }
             }
-        }
-        SettingRow {
-            label: "Codec";
-            HorizontalLayout {
-                alignment: start;
-                codec := Select {
-                    items: [{ value: "hevc", label: "HEVC (smaller)" }, { value: "h264", label: "H.264 (compatible)" }];
-                    selected-index <=> root.codec-index;
-                    enabled: !root.locked;
-                    changed(i) => { root.changed(); }
-                    NotYet { active: root.locked; text: root.lock-text; }
+            SettingRow {
+                label: "Codec";
+                HorizontalLayout {
+                    alignment: start;
+                    codec := Select {
+                        items: [{ value: "hevc", label: "HEVC (smaller)" }, { value: "h264", label: "H.264 (compatible)" }];
+                        selected-index <=> root.codec-index;
+                        enabled: !root.locked;
+                        changed(i) => { root.changed(); }
+                        NotYet { active: root.locked; text: root.lock-text; }
+                    }
                 }
             }
-        }
-        SettingRow {
-            label: "Quality";
-            HorizontalLayout {
-                alignment: start;
-                quality := Select {
-                    items: [{ value: "small", label: "Small" }, { value: "balanced", label: "Balanced" }, { value: "high", label: "High" }];
-                    selected-index <=> root.quality-index;
-                    enabled: !root.locked;
-                    changed(i) => { root.changed(); }
-                    NotYet { active: root.locked; text: root.lock-text; }
+            SettingRow {
+                label: "Quality";
+                HorizontalLayout {
+                    alignment: start;
+                    quality := Select {
+                        items: [{ value: "small", label: "Small" }, { value: "balanced", label: "Balanced" }, { value: "high", label: "High" }];
+                        selected-index <=> root.quality-index;
+                        enabled: !root.locked;
+                        changed(i) => { root.changed(); }
+                        NotYet { active: root.locked; text: root.lock-text; }
+                    }
                 }
             }
-        }
-        SettingRow {
-            label: "Frame rate";
-            HorizontalLayout {
-                alignment: start;
-                fps := Select {
-                    items: [{ value: "30", label: "30" }, { value: "60", label: "60" }];
-                    selected-index <=> root.fps-index;
-                    enabled: !root.locked;
-                    changed(i) => { root.changed(); }
-                    NotYet { active: root.locked; text: root.lock-text; }
+            SettingRow {
+                label: "Frame rate";
+                HorizontalLayout {
+                    alignment: start;
+                    fps := Select {
+                        items: [{ value: "30", label: "30" }, { value: "60", label: "60" }];
+                        selected-index <=> root.fps-index;
+                        enabled: !root.locked;
+                        changed(i) => { root.changed(); }
+                        NotYet { active: root.locked; text: root.lock-text; }
+                    }
                 }
             }
-        }
-        SettingRow {
-            label: "Encoder";
-            Text {
-                text: root.encoder-line != "" ? root.encoder-line : "Chosen when recording starts";
-                wrap: word-wrap;
-                font-size: Tokens.typography-body-sm-size;
-                color: Tokens.color-muted-foreground;
+            SettingRow {
+                label: "Encoder";
+                Text {
+                    text: root.encoder-line != "" ? root.encoder-line : "Chosen when recording starts";
+                    wrap: word-wrap;
+                    font-size: Tokens.typography-body-sm-size;
+                    color: Tokens.color-muted-foreground;
+                }
+            }
+            mouse := MouseSection {
+                clicks <=> root.clicks;
+                highlight <=> root.click-highlight;
+                locked: root.locked;
+                lock-text: root.lock-text;
+                changed => { root.changed(); }
+                reveal(t, b) => { root.reveal(t, b); }
             }
         }
     }

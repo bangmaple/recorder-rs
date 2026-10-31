@@ -495,8 +495,8 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>,
                 ui.set_recording(true);
                 set_status(&ui, format!("Recording {} · {info}", path.display()));
                 ui.set_encoder_line(info.into());
+                session_hooks::started(&ui, &Settings { source: src.clone(), ..read_settings(&ui) }, origin);
                 SOURCE.with(|x| *x.borrow_mut() = Some(src));
-                session_hooks::started(&ui, &read_settings(&ui), origin);
                 c.answer(Ok(Response::Started { name }));
                 sync_games(&ui, &c);
                 if c.stop_requested.swap(false, SeqCst) {
