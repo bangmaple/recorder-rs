@@ -32,7 +32,8 @@ pub fn concat_list(parts: &[PathBuf]) -> Result<String, String> {
 
 /// The first concat stderr line that reports an error: ffmpeg can exit 0 after dropping a damaged part.
 pub fn stderr_error(lines: &[String]) -> Option<String> {
-    lines.iter().find(|l| l.contains("Error") || l.contains("error")).cloned()
+    // the concat runs with `-v error`; the banner prefixes are skipped defensively (they echo the user's paths)
+    lines.iter().find(|l| !["Input #", "Output #", "Stream #", "  Metadata", "  Duration"].iter().any(|p| l.starts_with(p)) && (l.contains("Error") || l.contains("error"))).cloned()
 }
 
 /// ffprobe facts of a file with the editor's ffprobe (30 s bound, killed on timeout); Ok(None) when ffprobe is
@@ -50,14 +51,14 @@ pub fn concat_timeout(bytes: u64) -> std::time::Duration {
     std::time::Duration::from_secs(600 + bytes / 20_000_000)
 }
 
-/// Joined file vs its parts: duration at least the parts' sum minus 0.5 s per part and the same streams as part 1.
+/// Joined file vs its parts: duration at least the parts' sum minus min(0.25 + 0.1 s per part, 2 s) and the same streams as part 1.
 /// Without ffprobe (missing or timed out): at least 98 % of the parts' bytes.
 fn verify(out: &Path, parts: &[PathBuf], sum: u64, probe: &dyn Fn(&Path) -> Result<Option<Facts>, String>) -> Result<(), String> {
     let facts: Option<Vec<Facts>> = parts.iter().map(|p| probe(p)).collect::<Result<_, _>>()?;
     match (facts, probe(out)?) {
         (Some(f), Some(j)) => {
             let total: f64 = f.iter().map(|f| f.secs).sum();
-            if j.secs < total - 0.5 * f.len() as f64 {
+            if j.secs < total - (0.25 + 0.1 * f.len() as f64).min(2.0) {
                 return Err(format!("joined file too short ({:.1} of {total:.1} s)", j.secs));
             }
             if j.streams != f[0].streams {
@@ -73,7 +74,7 @@ fn verify(out: &Path, parts: &[PathBuf], sum: u64, probe: &dyn Fn(&Path) -> Resu
 }
 
 pub fn concat_args(list: &Path, out: &Path) -> Vec<String> {
-    let mut a: Vec<String> = ["-hide_banner", "-f", "concat", "-safe", "0", "-i"].map(String::from).into();
+    let mut a: Vec<String> = ["-hide_banner", "-v", "error", "-f", "concat", "-safe", "0", "-i"].map(String::from).into();
     a.push(list.to_string_lossy().into_owned());
     a.extend(["-c", "copy", "-movflags", "+faststart"].map(String::from));
     a.push(out.to_string_lossy().into_owned());
@@ -200,12 +201,21 @@ pub fn join_parts(
             let _ = std::fs::remove_file(&out);
             // a part whose visible name is taken stays hidden (never deleted); the next start's sweep shows it
             let mut shown = 1;
+            let mut hidden = Vec::new();
             for (p, to) in parts[1..].iter().zip(fallback_names(base, parts.len())) {
                 if !to.exists() && std::fs::rename(p, to).is_ok() {
                     shown += 1;
+                } else {
+                    hidden.push(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
                 }
             }
-            Err(crate::i18n::trf("Saved as {0} parts (joining failed: {1})", &[&shown, &e]))
+            let mut msg = crate::i18n::trf("Saved as {0} parts (joining failed: {1})", &[&shown, &e]);
+            if !hidden.is_empty() {
+                let names = hidden.join(", ");
+                let note = if hidden.len() == 1 { crate::i18n::trf("1 part kept as {0}", &[&names]) } else { crate::i18n::trf("{0} parts kept as {1}", &[&hidden.len(), &names]) };
+                msg = format!("{msg}. {note}");
+            }
+            Err(msg)
         }
     }
 }
@@ -322,7 +332,7 @@ mod tests {
     fn concat_args_exact() {
         assert_eq!(
             concat_args(Path::new(r"C:\t\l.txt"), Path::new(r"C:\v\o.mp4")).join(" "),
-            r"-hide_banner -f concat -safe 0 -i C:\t\l.txt -c copy -movflags +faststart C:\v\o.mp4"
+            r"-hide_banner -v error -f concat -safe 0 -i C:\t\l.txt -c copy -movflags +faststart C:\v\o.mp4"
         );
     }
 
@@ -499,8 +509,8 @@ mod tests {
             let d = tmp(tag);
             let parts = three(&d);
             let probe = move |p: &Path| if no_probe { Ok(None) } else { probe_by_len(p) };
-            join_parts(&parts, &write_frac(99), &probe).unwrap();
-            assert_eq!(std::fs::read(&parts[0]).unwrap().len(), 9900);
+            join_parts(&parts, &write_frac(100), &probe).unwrap();
+            assert_eq!(std::fs::read(&parts[0]).unwrap().len(), 10000);
             assert!(!parts[1].exists() && !parts[2].exists());
             let _ = std::fs::remove_dir_all(&d);
         }
@@ -531,6 +541,39 @@ mod tests {
     }
 
     #[test]
+    fn echoed_input_line_with_error_in_the_path_is_not_an_error() {
+        let echo = r"Input #0, concat, from 'C:\Videos\errors\x.concat.part.txt':".to_string();
+        assert_eq!(stderr_error(&[echo, "  Metadata:".into(), "  Duration: N/A, start: 0.0".into(), "  Stream #0:0: Video: h264".into()]), None);
+        assert!(stderr_error(&["[mov,mp4,m4a,3gp,3g2,mj2 @ 0x1] Error reading".into()]).is_some());
+    }
+
+    /// n parts of 10 s each; the joined file lacks `loss` seconds.
+    fn join_loss(n: usize, loss: f64) -> Result<(), String> {
+        let d = tmp("tol");
+        let base = d.join("rec.mp4");
+        let parts: Vec<PathBuf> = (1..=n as u32).map(|k| part_path(&base, k)).collect();
+        for p in &parts {
+            std::fs::write(p, b"x").unwrap();
+        }
+        let out = d.join("rec.joined.part.mp4");
+        let probe = move |p: &Path| {
+            let secs = if p == out { 10.0 * n as f64 - loss } else { 10.0 };
+            Ok(Some(Facts { secs, streams: ("h264".into(), Some("aac".into())) }))
+        };
+        let r = join_parts(&parts, &|_, o, _| std::fs::write(o, b"x").map_err(|e| e.to_string()), &probe);
+        let _ = std::fs::remove_dir_all(&d);
+        r
+    }
+
+    #[test]
+    fn duration_tolerance_is_total_and_capped() {
+        assert!(join_loss(2, 0.4).is_ok() && join_loss(2, 0.5).is_err());
+        assert!(join_loss(20, 1.9).is_ok() && join_loss(20, 2.1).is_err());
+        assert!(join_loss(100, 1.9).is_ok() && join_loss(100, 2.1).is_err());
+        assert!(join_loss(3, 3.0).is_err());
+    }
+
+    #[test]
     fn concat_timeout_scales_with_bytes() {
         assert_eq!(concat_timeout(0).as_secs(), 600);
         assert_eq!(concat_timeout(20_000_000).as_secs(), 601);
@@ -544,6 +587,7 @@ mod tests {
         std::fs::write(d.join("rec (3).mp4"), b"user file").unwrap(); // a name already taken: part 3 stays hidden
         let e = join_parts(&parts, &|_, _, _| Err("boom".into()), &probe_by_len).unwrap_err();
         assert!(e.starts_with("Saved as 2 parts"), "{e}");
+        assert!(e.ends_with("1 part kept as rec.seg3.part.mp4"), "{e}");
         assert_eq!(std::fs::read(d.join("rec (3).mp4")).unwrap(), b"user file");
         assert!(parts[2].exists(), "never deleted");
         let _ = std::fs::remove_dir_all(&d);
