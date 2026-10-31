@@ -600,19 +600,34 @@ fn video_page_tab_reveals_webcam_section() {
     assert!(f.ui.get_video_scroll_y() < 0.0, "scrolled: {}", f.ui.get_video_scroll_y());
 }
 
+/// Tabs to the webcam Preview button so the section is scrolled into view (a no-op scroll when it already shows).
+fn tab_to_webcam(f: &Fixture) {
+    f.shot();
+    for _ in 0..40 {
+        if f.ui.get_webcam_preview_focused() {
+            return;
+        }
+        key(&f.win, "	");
+        f.shot();
+    }
+    panic!("Tab never reached the webcam preview button");
+}
+
 #[test]
 fn video_page_with_the_webcam_section_renders() {
-    for (name, force) in [("light", 1), ("dark", 2)] {
-        for (w, h) in [(640, 480), (1280, 720)] {
-            let f = Fixture::sized(force, 2, w, h);
-            f.ui.set_webcam(true);
-            f.shot();
-            assert!(f.ui.get_page_bottom() <= f.ui.get_content_bottom());
-            f.shot().save_png(&format!("page-video-webcam-{w}x{h}-{name}"));
+    for (lang, langs) in [("", ""), ("fr", "-fr")] {
+        if !lang.is_empty() {
+            slint::select_bundled_translation(lang).unwrap(); // "" before any App exists errs NoTranslationsBundled
+        }
+        for (name, force) in [("light", 1), ("dark", 2)] {
+            for (w, h) in [(640, 480), (1280, 720)] {
+                let f = Fixture::sized(force, 2, w, h);
+                f.ui.set_webcam(true);
+                tab_to_webcam(&f);
+                assert!(f.ui.get_page_bottom() <= f.ui.get_content_bottom());
+                f.shot().save_png(&format!("page-video-webcam-{w}x{h}-{name}{langs}"));
+            }
         }
     }
-    slint::select_bundled_translation("fr").unwrap();
-    let f = Fixture::sized(2, 2, 1280, 720);
-    f.shot().save_png("page-video-webcam-1280x720-dark-fr");
     slint::select_bundled_translation("").unwrap();
 }
