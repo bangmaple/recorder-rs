@@ -599,6 +599,18 @@ fn model_section_under_auto_transcript_shows_size_and_state() {
 }
 
 #[test]
+fn model_status_line_is_drawn() {
+    let f = Fixture::sized(1, 1, 1280, 1000);
+    model_items(&f.ui);
+    f.ui.set_transcript_model_index(3);
+    f.ui.set_transcript_state(2);
+    f.ui.set_transcript_status("".into());
+    let blank = f.shot().rgba;
+    f.ui.set_transcript_status("Ready (465 MiB)".into());
+    assert!(blank != f.shot().rgba, "the size/state line is drawn");
+}
+
+#[test]
 fn download_only_on_click() {
     let f = Fixture::sized(1, 1, 1280, 1000);
     let n = downloads(&f.ui);
