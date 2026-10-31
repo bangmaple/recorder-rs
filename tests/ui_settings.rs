@@ -611,6 +611,22 @@ fn model_status_line_is_drawn() {
 }
 
 #[test]
+fn model_section_renders_in_french() {
+    for (name, force) in [("light", 1), ("dark", 2)] {
+        for (w, h) in [(640, 480), (1280, 720)] {
+            let f = Fixture::sized(force, 1, w, h);
+            slint::select_bundled_translation("fr").unwrap(); // only valid once an App exists
+            model_items(&f.ui);
+            f.ui.set_transcript_model_index(4);
+            f.ui.set_transcript_status("Downloading\u{2026} 42 % \u{b7} not verified yet".into());
+            f.ui.set_transcript_state(1);
+            f.shot().save_png(&format!("page-general-transcript-model-{w}x{h}-{name}-fr"));
+        }
+    }
+    slint::select_bundled_translation("").unwrap();
+}
+
+#[test]
 fn download_only_on_click() {
     let f = Fixture::sized(1, 1, 1280, 1000);
     let n = downloads(&f.ui);
