@@ -362,6 +362,10 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
                 if let Some(n) = source::audio_note(&s, &source::RealSys) {
                     set_status(ui, n.to_string());
                 }
+                // only the ffmpeg engine takes AudioOnly (the native one records Fullscreen only)
+                if src == CaptureSource::AudioOnly {
+                    s.engine = EngineKind::Ffmpeg;
+                }
                 s.source = src
             }
             Need::Refuse(t) => {
@@ -397,6 +401,7 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
         }
     }
     c.stop_requested.store(false, SeqCst);
+    recorder::audio::meter::METER.take(); // a stale peak from the last recording must not show
     // a running art sync must not compete with the recording
     super::games::cancel_sync();
     *lock(&c.game) = game;
@@ -1071,6 +1076,46 @@ mod tests {
         super::super::settings::stash_mut(|s| s.window_exe = Some("notepad.exe".into()));
         ui.set_record_mode(2);
         (ui, game_rig(), dir)
+    }
+
+    #[test]
+    fn audio_mode_uses_audio_only_source_and_m4a_path() {
+        let _g = test_support::pump_lock();
+        let (ui, r, _d) = window_rig(source::FakeWin { window: None, alive: false, blocks: false });
+        for engine in [0, 1] {
+            ui.set_record_mode(5);
+            ui.set_engine_index(engine);
+            ui.set_audio_index(1); // system sound
+            start_from(&ui, &r.ctx, Origin::User, None, None, None).unwrap();
+            fake::pump_until(|| ui.get_recording());
+            stop_from(&ui, &r.ctx).unwrap();
+            fake::pump_until(|| idle(&ui));
+        }
+        *source::FAKE.lock().unwrap() = None;
+        let log = lock(&r.log);
+        assert_eq!(log.len(), 2);
+        for (s, p) in log.iter() {
+            assert_eq!((s.engine, &s.source), (EngineKind::Ffmpeg, &CaptureSource::AudioOnly));
+            assert!(file_name_of(p).starts_with("audio_") && file_name_of(p).ends_with(".m4a"), "{p:?}");
+            let a = recorder::engine::ffmpeg_args::build_args(s, recorder::engine::ffmpeg_args::Encoder::Software, true, p, &Default::default()).unwrap();
+            assert!(!a.iter().any(|x| x == "0:v" || x == "-c:v") && a.iter().any(|x| x == "pipe:0"), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_recording_starts_with_a_zero_meter() {
+        let _g = test_support::pump_lock();
+        let (ui, r, _d) = window_rig(source::FakeWin { window: None, alive: false, blocks: false });
+        recorder::audio::meter::METER.update(0.9, 0.9);
+        ui.set_record_mode(5);
+        ui.set_audio_index(1);
+        start_from(&ui, &r.ctx, Origin::User, None, None, None).unwrap();
+        fake::pump_until(|| ui.get_recording());
+        let peak = recorder::audio::meter::METER.take();
+        *source::FAKE.lock().unwrap() = None;
+        stop_from(&ui, &r.ctx).unwrap();
+        fake::pump_until(|| idle(&ui));
+        assert_eq!(peak, (0.0, 0.0));
     }
 
     #[test]

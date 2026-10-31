@@ -174,6 +174,20 @@ mod tests {
     }
 
     #[test]
+    fn transcript_enqueued_for_m4a() {
+        let _g = test_support::pump_lock();
+        install(&Arc::new(AtomicBool::new(false)));
+        let (ui, _, _) = fake::app();
+        ui.set_auto_transcript(true);
+        ui.set_record_mode(5);
+        ui.set_audio_index(1);
+        record(&ui, &ctx(Some("a"), None), Origin::User);
+        assert_eq!(queued(), 1);
+        let a = recorder::editor::subtitles::whisper_args(Path::new("audio_x.m4a"), Path::new("m.bin"), "auto", false, Path::new("o.srt"));
+        assert!(a.iter().any(|x| x == "-vn") && !a.iter().any(|x| x == "-map" || x == "0:v"), "{a:?}");
+    }
+
+    #[test]
     fn the_tick_starts_only_when_idle_and_reports_the_result_by_bare_name() {
         let hold = Arc::new(AtomicBool::new(false));
         install(&hold);

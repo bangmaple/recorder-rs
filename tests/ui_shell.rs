@@ -493,3 +493,24 @@ fn device_dialog_renders() {
         }
     }
 }
+
+/// PNGs of Home in Audio mode while recording (meter bars beside the summary): audio-home-<lang>-<scheme>-<w>x<h>.png.
+#[test]
+fn audio_mode_meter_renders() {
+    for lang in ["", "fr"] {
+        let _ = slint::select_bundled_translation(lang);
+        for dark in [false, true] {
+            for (w, h) in [(640u32, 480u32), (1280, 720)] {
+                let f = Fixture::sized(if dark { 2 } else { 1 }, w, h);
+                f.ui.set_record_mode(5);
+                f.ui.set_recording(true);
+                f.ui.set_meter_visible(true);
+                f.ui.set_meter_left(0.7);
+                f.ui.set_meter_right(0.4);
+                f.ui.set_summary("System + Mic · audio only".into());
+                f.shot().save_png(&format!("audio-home-{}-{}-{w}x{h}", if lang.is_empty() { "en" } else { lang }, if dark { "dark" } else { "light" }));
+            }
+        }
+    }
+    let _ = slint::select_bundled_translation("");
+}

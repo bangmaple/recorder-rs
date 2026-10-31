@@ -743,7 +743,7 @@ export component App inherits Window {
                 Rectangle { height: 4px; background: Tokens.color-muted; Rectangle { x: 0px; width: parent.width * clamp(root.meter-right, 0, 1); background: Tokens.color-primary; } }
             }
             summary-text := Text {
-                x: 20px;
+                x: root.meter-visible ? 148px : 20px;
                 y: (parent.height - self.height) / 2;
                 text: root.summary;
                 // a very long summary elides instead of squeezing the status text out
