@@ -479,7 +479,11 @@ mod tests {
     }
 
     fn write_frac(pct: usize) -> impl Fn(&Path, &Path, u64) -> Result<(), String> {
-        move |_, out, sum| std::fs::write(out, vec![b'j'; sum as usize * pct / 100]).map_err(|e| e.to_string())
+        write_permille(pct * 10)
+    }
+
+    fn write_permille(pm: usize) -> impl Fn(&Path, &Path, u64) -> Result<(), String> {
+        move |_, out, sum| std::fs::write(out, vec![b'j'; sum as usize * pm / 1000]).map_err(|e| e.to_string())
     }
 
     #[test]
@@ -509,11 +513,24 @@ mod tests {
             let d = tmp(tag);
             let parts = three(&d);
             let probe = move |p: &Path| if no_probe { Ok(None) } else { probe_by_len(p) };
-            join_parts(&parts, &write_frac(100), &probe).unwrap();
-            assert_eq!(std::fs::read(&parts[0]).unwrap().len(), 10000);
+            // a real join is a little smaller than the parts (header-only delta): 99.9 %
+            join_parts(&parts, &write_permille(999), &probe).unwrap();
+            assert_eq!(std::fs::read(&parts[0]).unwrap().len(), 9990);
             assert!(!parts[1].exists() && !parts[2].exists());
             let _ = std::fs::remove_dir_all(&d);
         }
+    }
+
+    #[test]
+    fn join_at_97_percent_without_probe_fails_and_keeps_parts() {
+        let d = tmp("size97");
+        let parts = three(&d);
+        let e = join_parts(&parts, &write_permille(970), &|_| Ok(None)).unwrap_err();
+        assert!(e.starts_with("Saved as 3 parts (joining failed: joined file too small"), "{e}");
+        assert_eq!(std::fs::read(&parts[0]).unwrap().len(), 4600);
+        assert_eq!(std::fs::read(d.join("rec (2).mp4")).unwrap().len(), 4600);
+        assert_eq!(std::fs::read(d.join("rec (3).mp4")).unwrap().len(), 800);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
