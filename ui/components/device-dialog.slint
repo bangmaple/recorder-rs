@@ -3,6 +3,19 @@ import { Pt } from "../pt.slint";
 import { Button, ButtonVariant } from "button.slint";
 import { Select, SelectItem } from "select.slint";
 
+struct DeviceRow { label: string, items: [SelectItem], selected: int, placeholder: string }
+
+// Select writes its own selected-index on a pick, which would drop a binding to the row: keep a local copy and re-sync it.
+component RowSelect inherits Select {
+    in property <DeviceRow> data;
+    in property <int> index: data.selected;
+    items: data.items;
+    placeholder: data.placeholder;
+    enabled: !DeviceState.working;
+    init => { self.selected-index = self.index; }
+    changed index => { self.selected-index = self.index; }
+}
+
 // Device recording dialog state. Rust (src/ui/device.rs) owns every field: it lists devices on a worker when the
 // dialog opens and fills the selects; the callbacks fire from user input only.
 export global DeviceState {
@@ -19,8 +32,8 @@ export global DeviceState {
     // listing / preview progress or an error; empty when idle
     in property <string> status;
     in property <bool> working;
-    callback video-changed(int);
-    callback format-changed(int);
+    // a pick in row `id` (0 video, 1 format, 2 audio) with the new index
+    callback picked(int, int);
     callback refresh();
     callback ok();
     callback cancel();
@@ -32,6 +45,11 @@ export component DeviceDialog inherits Rectangle {
     out property <Pt> ok-at: { x: ok-button.absolute-position.x + ok-button.width / 2, y: ok-button.absolute-position.y + ok-button.height / 2 };
     out property <Pt> cancel-at: { x: cancel-button.absolute-position.x + cancel-button.width / 2, y: cancel-button.absolute-position.y + cancel-button.height / 2 };
     visible: DeviceState.open;
+    property <[DeviceRow]> rows: [
+        { label: @tr("Video device"), items: DeviceState.videos, selected: DeviceState.video-index, placeholder: @tr("No device found") },
+        { label: @tr("Format"), items: DeviceState.formats, selected: DeviceState.format-index, placeholder: @tr("Device default") },
+        { label: @tr("Audio"), items: DeviceState.audios, selected: DeviceState.audio-index, placeholder: "" },
+    ];
 
     Rectangle {
         background: Tokens.color-scrim-2;
@@ -65,32 +83,10 @@ export component DeviceDialog inherits Rectangle {
             padding: 16px;
             spacing: 8px;
             Text { text: @tr("Device recording"); font-size: Tokens.typography-title-size; font-weight: Tokens.typography-weight-semibold; color: Tokens.color-card-foreground; }
-            HorizontalLayout {
+            for row[id] in rows: HorizontalLayout {
                 spacing: 8px;
-                Text { text: @tr("Video device"); width: 120px; vertical-alignment: center; color: Tokens.color-card-foreground; }
-                Select {
-                    items: DeviceState.videos;
-                    selected-index <=> DeviceState.video-index;
-                    placeholder: @tr("No device found");
-                    enabled: !DeviceState.working;
-                    changed(i) => { DeviceState.video-changed(i); }
-                }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: @tr("Format"); width: 120px; vertical-alignment: center; color: Tokens.color-card-foreground; }
-                Select {
-                    items: DeviceState.formats;
-                    selected-index <=> DeviceState.format-index;
-                    placeholder: @tr("Device default");
-                    enabled: !DeviceState.working;
-                    changed(i) => { DeviceState.format-changed(i); }
-                }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: @tr("Audio"); width: 120px; vertical-alignment: center; color: Tokens.color-card-foreground; }
-                Select { items: DeviceState.audios; selected-index <=> DeviceState.audio-index; enabled: !DeviceState.working; }
+                Text { text: row.label; width: 120px; vertical-alignment: center; color: Tokens.color-card-foreground; }
+                RowSelect { data: row; changed(i) => { DeviceState.picked(id, i); } }
             }
             Rectangle {
                 min-height: 90px;

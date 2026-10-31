@@ -93,15 +93,19 @@ pub fn wire(ui: &App, saved: impl Fn(&App) + 'static) {
     SAVED.with(|s| *s.borrow_mut() = Some(Rc::new(saved)));
     let st = ui.global::<DeviceState>();
     let w = ui.as_weak();
-    st.on_video_changed(move |i| {
-        if let Some(ui) = w.upgrade() {
-            load_video(&ui, i, None);
-        }
-    });
-    let w = ui.as_weak();
-    st.on_format_changed(move |i| {
-        if let Some(ui) = w.upgrade() {
-            load_preview(&ui, i);
+    st.on_picked(move |row, i| {
+        let Some(ui) = w.upgrade() else { return };
+        let st = ui.global::<DeviceState>();
+        match row {
+            0 => {
+                st.set_video_index(i);
+                load_video(&ui, i, None);
+            }
+            1 => {
+                st.set_format_index(i);
+                load_preview(&ui, i);
+            }
+            _ => st.set_audio_index(i),
         }
     });
     let w = ui.as_weak();
@@ -378,7 +382,7 @@ mod tests {
         open(&ui);
         fake::pump_until(|| !st.get_working());
         st.set_video_index(1);
-        st.invoke_video_changed(1);
+        st.invoke_picked(0, 1);
         assert!(!st.get_status().is_empty());
         st.invoke_ok();
         assert!(st.get_open(), "refused at selection time");
@@ -386,7 +390,7 @@ mod tests {
         let label = st.get_videos().row_data(1).unwrap().label.to_string();
         assert!(!label.contains('\u{202e}'), "{label}");
         st.set_video_index(0);
-        st.invoke_video_changed(0);
+        st.invoke_picked(0, 0);
         fake::pump_until(|| !st.get_working());
         st.invoke_ok();
         assert!(!st.get_open());
