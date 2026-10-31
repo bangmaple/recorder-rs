@@ -60,7 +60,7 @@ fn cap_px(px: u32, b: RectPx) -> u32 {
 pub(crate) trait Layer: Send {
     fn tick(&mut self, now_ms: u64) -> Option<(Canvas, i32, i32)>;
     /// False = the picture is the same as last tick: no repaint.
-    fn changed(&mut self) -> bool {
+    fn redraw(&self, _now_ms: u64) -> bool {
         true
     }
 }
@@ -114,6 +114,33 @@ pub fn start(cfg: OverlayCfg, fail: webcam::Fail) -> OverlayHost {
     start_with(cfg, mouse(), fail)
 }
 
+/// The worker loop: ticks the layers that changed, then sleeps (16 ms while drawing or polling clicks, else 100 ms).
+fn run(layers: &mut [Box<dyn Layer>], out: &mut dyn Sink, flag: &AtomicBool, clicks: bool) {
+    let t0 = Instant::now();
+    while !flag.load(SeqCst) {
+        #[cfg(test)]
+        while STALL.load(SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let now = t0.elapsed().as_millis() as u64;
+        let mut drawn = false;
+        for (i, l) in layers.iter_mut().enumerate() {
+            if !l.redraw(now) {
+                continue;
+            }
+            match l.tick(now) {
+                Some((c, x, y)) => {
+                    out.show(i, &c, x, y);
+                    drawn = true;
+                }
+                None => out.hide(i),
+            }
+        }
+        // clicks are polled at 16 ms even when nothing shows, or a short press would be missed
+        std::thread::sleep(Duration::from_millis(if drawn || clicks { 16 } else { 100 }));
+    }
+}
+
 fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSource + Send>, fail: webcam::Fail) -> OverlayHost {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
@@ -131,30 +158,7 @@ fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSo
         if let Some(w) = &cfg.webcam {
             layers.push(Box::new(webcam::WebcamLayer::open(w, cfg.bounds, cfg.scale, fail, &slot, &flag)));
         }
-        let mut out = sink();
-        let t0 = Instant::now();
-        while !flag.load(SeqCst) {
-            #[cfg(test)]
-            while STALL.load(SeqCst) {
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            let now = t0.elapsed().as_millis() as u64;
-            let mut drawn = false;
-            for (i, l) in layers.iter_mut().enumerate() {
-                if !l.changed() {
-                    continue;
-                }
-                match l.tick(now) {
-                    Some((c, x, y)) => {
-                        out.show(i, &c, x, y);
-                        drawn = true;
-                    }
-                    None => out.hide(i),
-                }
-            }
-            // clicks are polled at 16 ms even when nothing shows, or a short press would be missed
-            std::thread::sleep(Duration::from_millis(if drawn || cfg.clicks { 16 } else { 100 }));
-        }
+        run(&mut layers, &mut *sink(), &flag, cfg.clicks);
     });
     let thread = match spawned {
         Ok(t) => Some(t),
@@ -168,11 +172,12 @@ fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSo
 
 impl OverlayHost {
     /// Stops the worker and waits for it (its windows are destroyed on its own thread). False = the worker was detached.
-    pub fn stop(self) -> bool {
-        self.stop_within(Duration::from_millis(500))
+    pub fn stop(mut self) -> bool {
+        self.halt(Duration::from_millis(500))
     }
 
-    fn stop_within(mut self, wait: Duration) -> bool {
+    /// Stops the worker and kills the camera (idempotent; also what Drop runs).
+    fn halt(&mut self, wait: Duration) -> bool {
         self.stop.store(true, SeqCst);
         webcam::kill(&self.cam); // before the bounded join: the camera LED never outlives stop
         if let Some(t) = self.thread.take() {
@@ -188,6 +193,12 @@ impl OverlayHost {
             return false;
         }
         true
+    }
+}
+
+impl Drop for OverlayHost {
+    fn drop(&mut self) {
+        self.halt(Duration::from_millis(500));
     }
 }
 
@@ -509,13 +520,13 @@ mod tests {
         // own counter, no shared state with other overlays; generous caps, no short fixed windows
         let polls = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let cfg = cfg_for(&on(CaptureSource::Fullscreen), Origin::User, B, 1.0).unwrap();
-        let h = start_with(cfg, Box::new(CountingMouse(polls.clone())), Arc::new(|_| {}));
+        let mut h = start_with(cfg, Box::new(CountingMouse(polls.clone())), Arc::new(|_| {}));
         let end = Instant::now() + Duration::from_secs(30);
         while polls.load(SeqCst) == 0 && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(polls.load(SeqCst) > 0, "polled while running");
-        assert!(h.stop_within(Duration::from_secs(30)), "worker joined");
+        assert!(h.halt(Duration::from_secs(30)), "worker joined");
         let after = polls.load(SeqCst);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(polls.load(SeqCst), after, "stopped: no polling");
@@ -536,7 +547,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(live(), before + 1, "camera on");
-        assert!(!h.stop_within(Duration::from_millis(50)), "worker detached");
+        assert!(!{ let mut h = h; h.halt(Duration::from_millis(50)) }, "worker detached");
         assert_eq!(live(), before, "camera killed within stop");
         STALL.store(false, SeqCst);
         let end = Instant::now() + Duration::from_secs(10);
@@ -544,6 +555,52 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(live(), before, "no double stop");
+    }
+
+    #[test]
+    fn all_unchanged_loop_sleeps_the_idle_interval() {
+        struct Still(Arc<std::sync::atomic::AtomicU32>);
+        impl Layer for Still {
+            fn redraw(&self, _: u64) -> bool {
+                self.0.fetch_add(1, SeqCst);
+                false
+            }
+            fn tick(&mut self, _: u64) -> Option<(Canvas, i32, i32)> {
+                panic!("unchanged layer must not be ticked")
+            }
+        }
+        struct Null;
+        impl Sink for Null {
+            fn show(&mut self, _: usize, _: &Canvas, _: i32, _: i32) {}
+            fn hide(&mut self, _: usize) {}
+        }
+        let n = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let flag = Arc::new(AtomicBool::new(false));
+        let (n2, f2) = (n.clone(), flag.clone());
+        let t = std::thread::spawn(move || run(&mut [Box::new(Still(n2))], &mut Null, &f2, false));
+        std::thread::sleep(Duration::from_millis(1050));
+        flag.store(true, SeqCst);
+        t.join().unwrap();
+        let k = n.load(SeqCst);
+        assert!((5..=12).contains(&k), "100 ms idle sleep: ~10 passes per second, got {k}");
+    }
+
+    #[test]
+    fn dropping_the_host_kills_the_camera() {
+        let _o = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        webcam::fake::use_running();
+        let live = || webcam::fake::LIVE.load(SeqCst);
+        let before = live();
+        let cam = WebcamCfg { alt: "@device_pnp_cam".into(), corner: Corner::Br, px: 4, circle: true, mirror: false };
+        let cfg = OverlayCfg { clicks: false, highlight: false, text: None, webcam: Some(cam), bounds: B, scale: 1.0 };
+        let h = start_with(cfg, mouse(), Arc::new(|_| {}));
+        let end = Instant::now() + Duration::from_secs(10);
+        while live() == before && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(live(), before + 1);
+        drop(h);
+        assert_eq!(live(), before, "Drop killed the camera");
     }
 
     #[test]

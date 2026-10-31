@@ -54,11 +54,20 @@ fn real_spawn(alt: &str, px: u32) -> Result<Cam, String> {
     Ok(Cam {
         frames,
         err,
-        stop: Box::new(move || {
-            let _ = child.kill();
-            let _ = child.wait();
-        }),
+        stop: recorder::capture::webcam::stopper(child, recorder::capture::webcam::REAP_BOUND),
     })
+}
+
+/// Tests: the reader thread "cannot start".
+#[cfg(test)]
+static NO_READER: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+fn reader_blocked() -> bool {
+    NO_READER.load(SeqCst)
+}
+#[cfg(not(test))]
+fn reader_blocked() -> bool {
+    false
 }
 
 const CAMERA_STOPPED: &str = "Camera stopped"; // tr
@@ -96,7 +105,7 @@ impl WebcamLayer {
                 let err = cam.err.take();
                 let (k, l) = (killed.clone(), latest.clone());
                 let fail2 = fail.clone();
-                let reader = std::thread::Builder::new().name("webcam".into()).spawn(move || {
+                let reader = if reader_blocked() { Err(std::io::Error::other("reader thread blocked")) } else { std::thread::Builder::new().name("webcam".into()).spawn(move || {
                     // drain stderr (ffmpeg would block on a full pipe), keep its tail for the failure text
                     let tail = err.map(|mut e| {
                         std::thread::spawn(move || {
@@ -122,7 +131,7 @@ impl WebcamLayer {
                     if !k.load(SeqCst) {
                         fail(reason(&text));
                     }
-                });
+                }) };
                 if let Err(e) = reader {
                     (cam.stop)(); // no reader: never leave the camera on unseen
                     fail2(sanitize(&e.to_string(), 120));
@@ -160,7 +169,7 @@ impl WebcamLayer {
 }
 
 impl Layer for WebcamLayer {
-    fn changed(&mut self) -> bool {
+    fn redraw(&self, _now_ms: u64) -> bool {
         self.latest.lock().unwrap_or_else(|e| e.into_inner()).0 != self.shown
     }
     fn tick(&mut self, _now_ms: u64) -> Option<(Canvas, i32, i32)> {
@@ -591,19 +600,36 @@ mod tests {
     }
 
     #[test]
+    fn reader_spawn_failure_kills_the_camera_and_reports() {
+        let _o = super::super::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        use_running();
+        let before = LIVE.load(SeqCst);
+        let msgs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let m = msgs.clone();
+        NO_READER.store(true, SeqCst);
+        let c = WebcamCfg { alt: "@device_pnp_cam".into(), corner: recorder::settings::Corner::Br, px: 2, circle: false, mirror: false };
+        let slot = CamSlot::default();
+        let _l = WebcamLayer::open(&c, RectPx { x: 0, y: 0, w: 100, h: 100 }, 1.0, Arc::new(move |e| m.lock().unwrap().push(e)), &slot, &AtomicBool::new(false));
+        NO_READER.store(false, SeqCst);
+        assert_eq!(LIVE.load(SeqCst), before, "camera killed");
+        assert_eq!(msgs.lock().unwrap().len(), 1, "failure reported");
+        assert!(slot.lock().unwrap().is_none(), "nothing left to stop");
+    }
+
+    #[test]
     fn same_frame_counter_no_repaint() {
         let _o = super::super::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
         use_running();
         let c = WebcamCfg { alt: "@device_pnp_cam".into(), corner: recorder::settings::Corner::Br, px: 2, circle: false, mirror: false };
         let slot = CamSlot::default();
         let mut l = WebcamLayer::open(&c, RectPx { x: 0, y: 0, w: 100, h: 100 }, 1.0, Arc::new(|_| {}), &slot, &AtomicBool::new(false));
-        assert!(!l.changed(), "no frame yet");
+        assert!(!l.redraw(0), "no frame yet");
         *l.latest.lock().unwrap() = (1, vec![7; 16]);
-        assert!(l.changed());
+        assert!(l.redraw(0));
         assert!(l.tick(0).is_some());
-        assert!(!l.changed(), "same frame counter: no repaint");
+        assert!(!l.redraw(0), "same frame counter: no repaint");
         l.latest.lock().unwrap().0 = 2;
-        assert!(l.changed(), "new frame");
+        assert!(l.redraw(0), "new frame");
     }
 
     #[test]
