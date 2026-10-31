@@ -170,7 +170,9 @@ pub struct FfmpegRecorder {
     info: String,
 }
 
-/// The ffmpeg every recording and device listing runs (PATH lookup).
+/// The ffmpeg every recording and device listing runs: the bare name `ffmpeg`, resolved on PATH by CreateProcess. The editor
+/// (`export.rs`, `preview.rs`, `probe.rs`, `subtitles.rs`, `project.rs`, `adjust.rs`) passes the same literal "ffmpeg" to
+/// `editor::cmd::command`, so there is one resolver (PATH) and no configured path anywhere.
 pub fn ffmpeg_program() -> &'static str {
     "ffmpeg"
 }
