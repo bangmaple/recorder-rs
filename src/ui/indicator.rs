@@ -16,9 +16,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// (title, elapsed) for the strip; hours are not wrapped.
-pub fn indicator_text(elapsed_secs: u64, app: MeetingApp) -> (String, String) {
+pub fn indicator_text(elapsed_secs: u64, app: MeetingApp, paused: bool) -> (String, String) {
     let s = elapsed_secs;
-    (format!("Recording meeting ({})", app.label()), format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60))
+    let t = if paused { recorder::i18n::tr("Paused").into_owned() } else { format!("Recording meeting ({})", app.label()) };
+    (t, format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60))
 }
 
 /// A shown strip; dropping it hides the window.
@@ -47,7 +48,7 @@ pub fn show(app: MeetingApp, on_stop: Stop) -> Result<bool, String> {
     if !excluded {
         eprintln!("recording indicator: cannot be excluded from capture; it may appear in the video");
     }
-    let (t, e) = indicator_text(0, app);
+    let (t, e) = indicator_text(0, app, false);
     s.set(&t, &e);
     SHOWN.with(|c| *c.borrow_mut() = Some((app, s)));
     Ok(excluded)
@@ -62,7 +63,7 @@ pub fn close_policy() -> CloseRequestResponse {
 fn build(app: MeetingApp, on_stop: Stop) -> Result<IndicatorWindow, String> {
     let w = IndicatorWindow::new().map_err(|e| format!("recording indicator: {e}"))?;
     w.global::<crate::Lang>().set_font(recorder::i18n::font_for(recorder::i18n::lang()).into());
-    let (t, e) = indicator_text(0, app);
+    let (t, e) = indicator_text(0, app, false);
     w.set_text(t.into());
     w.set_elapsed(e.into());
     w.on_stop(move || on_stop());
@@ -92,10 +93,10 @@ pub fn is_shown() -> bool {
 }
 
 /// Refreshes the elapsed time of the shown strip (no-op when none).
-pub fn tick(elapsed_secs: u64) {
+pub fn tick(elapsed_secs: u64, paused: bool) {
     SHOWN.with(|c| {
         if let Some((app, s)) = c.borrow().as_ref() {
-            let (t, e) = indicator_text(elapsed_secs, *app);
+            let (t, e) = indicator_text(elapsed_secs, *app, paused);
             s.set(&t, &e);
         }
     });
@@ -252,10 +253,15 @@ mod tests {
 
     #[test]
     fn text_names_the_app_and_formats_hours() {
-        assert_eq!(indicator_text(0, MeetingApp::Teams), ("Recording meeting (Teams)".into(), "00:00:00".into()));
-        assert_eq!(indicator_text(59, MeetingApp::Zoom).1, "00:00:59");
-        assert_eq!(indicator_text(3_661, MeetingApp::Meet), ("Recording meeting (Google Meet)".into(), "01:01:01".into()));
-        assert_eq!(indicator_text(100 * 3600 + 5, MeetingApp::Zoom).1, "100:00:05");
+        assert_eq!(indicator_text(0, MeetingApp::Teams, false), ("Recording meeting (Teams)".into(), "00:00:00".into()));
+        assert_eq!(indicator_text(59, MeetingApp::Zoom, false).1, "00:00:59");
+        assert_eq!(indicator_text(3_661, MeetingApp::Meet, false), ("Recording meeting (Google Meet)".into(), "01:01:01".into()));
+        assert_eq!(indicator_text(100 * 3600 + 5, MeetingApp::Zoom, false).1, "100:00:05");
+    }
+
+    #[test]
+    fn indicator_text_paused() {
+        assert_eq!(indicator_text(61, MeetingApp::Teams, true), ("Paused".into(), "00:01:01".into()));
     }
 
     #[test]
@@ -265,13 +271,13 @@ mod tests {
         show(MeetingApp::Zoom, Box::new(|| {})).unwrap();
         assert!(is_shown());
         assert_eq!(fake::last_set(), Some(("Recording meeting (Zoom)".into(), "00:00:00".into())));
-        tick(3725);
+        tick(3725, false);
         assert_eq!(fake::last_set(), Some(("Recording meeting (Zoom)".into(), "01:02:05".into())));
         show(MeetingApp::Teams, Box::new(|| {})).unwrap(); // replaces, never two strips
         assert_eq!(fake::log(), ["open Zoom", "hide", "open Teams"]);
         hide();
         hide();
-        tick(9);
+        tick(9, false);
         assert!(!is_shown());
         assert_eq!(fake::log(), ["open Zoom", "hide", "open Teams", "hide"]);
     }

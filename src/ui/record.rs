@@ -106,6 +106,8 @@ pub struct Ctx {
     rec: Arc<Mutex<Option<Rec>>>,
     busy: Arc<AtomicBool>,
     working: Arc<AtomicBool>,
+    /// A pause/resume part switch is in flight (only `pause_toggle` sets it); an indicator Stop is queued meanwhile.
+    switching: Arc<AtomicBool>,
     session: Arc<Mutex<Option<(Instant, PathBuf)>>>,
     /// Who started the running recording and its `max_seconds` deadline; None while idle.
     origin: Arc<Mutex<Option<(Origin, Option<Instant>)>>>,
@@ -121,6 +123,8 @@ pub struct Ctx {
     hooks: Arc<Mutex<GameHooks>>,
     /// Why a recording must not start now (the updater), None when free.
     gate: Arc<Mutex<fn() -> Option<&'static str>>>,
+    /// Pause clock of the running recording: (paused since, total paused before that).
+    pause: Arc<Mutex<(Option<Instant>, Duration)>>,
     start: StartFn,
     persist: fn(&App) -> Result<bool, String>,
 }
@@ -137,6 +141,7 @@ impl Ctx {
             rec: Default::default(),
             busy: Default::default(),
             working: Default::default(),
+            switching: Default::default(),
             session: Default::default(),
             origin: Default::default(),
             reply: Default::default(),
@@ -146,6 +151,7 @@ impl Ctx {
             game: Default::default(),
             hooks: Default::default(),
             gate: Arc::new(Mutex::new(updater_blocks_start)),
+            pause: Default::default(),
             start,
             persist,
         }
@@ -227,6 +233,10 @@ impl Ctx {
         (self.persist)(ui)
     }
 
+    pub fn paused(&self) -> bool {
+        lock(&self.pause).0.is_some()
+    }
+
     pub fn is_busy(&self) -> bool {
         self.busy.load(SeqCst)
     }
@@ -260,6 +270,118 @@ impl Ctx {
             let _ = rec.stop();
         }
     }
+}
+
+/// Recorded time: wall time minus finished pauses minus the pause still running.
+fn elapsed_excluding(wall: Duration, (since, total): (Option<Instant>, Duration), now: Instant) -> Duration {
+    wall.saturating_sub(total).saturating_sub(since.map_or(Duration::ZERO, |t| now.saturating_duration_since(t)))
+}
+
+/// Pause button and Shift+F12: ends the running part (or starts the next) on a worker; refused while busy and for
+/// agent or game recordings. A stop asked for meanwhile is applied when the switch lands.
+pub fn pause_toggle(ui: &App, c: &Ctx) -> Result<(), String> {
+    if !ui.get_recording() {
+        return Err(NOT_RECORDING.into());
+    }
+    // fail closed: a recording whose starter is unknown might be an agent's
+    if let Err(why) = c.origin().map_or(Err(recorder::control::policy::UNKNOWN_NO_PAUSE), recorder::control::policy::can_pause) {
+        let e = recorder::i18n::tr_known(why).into_owned();
+        set_status(ui, e.clone());
+        return Err(e);
+    }
+    if c.busy.swap(true, SeqCst) {
+        return Err(BUSY.into());
+    }
+    // taken out so the 500 ms tick never waits on the lock while a part ends (up to 10 s)
+    let Some(mut rec) = lock(&c.rec).take() else {
+        c.busy.store(false, SeqCst);
+        return Err(NOT_RECORDING.into());
+    };
+    let resume = c.paused();
+    ui.set_busy(true);
+    c.working.store(true, SeqCst);
+    let (weak, c) = (ui.as_weak(), c.clone());
+    c.switching.store(true, SeqCst);
+    std::thread::spawn(move || {
+        let _clear = ClearOnDrop(c.switching.clone()); // also on a panic
+        let r = if resume { rec.resume() } else { rec.pause() };
+        *lock(&c.rec) = Some(rec);
+        c.working.store(false, SeqCst);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            c.busy.store(false, SeqCst);
+            ui.set_busy(false);
+            match r {
+                Ok(()) => {
+                    let now = Instant::now();
+                    let mut p = lock(&c.pause);
+                    *p = match (resume, p.0) {
+                        (true, Some(t)) => (None, p.1 + now.saturating_duration_since(t)),
+                        (false, None) => (Some(now), p.1),
+                        _ => *p,
+                    };
+                    drop(p);
+                    ui.set_paused(!resume);
+                    if resume { session_hooks::resumed(&ui) } else { session_hooks::paused() }
+                    set_status(&ui, if resume { recorder::i18n::tr("Recording resumed") } else { recorder::i18n::tr("Paused") }.into_owned());
+                }
+                Err(e) => set_status(&ui, e),
+            }
+            if c.stop_requested.swap(false, SeqCst) {
+                let _ = stop_from(&ui, &c);
+            }
+        });
+    });
+    Ok(())
+}
+
+/// Clears the flag when dropped (every exit path of a worker, panics included).
+struct ClearOnDrop(Arc<AtomicBool>);
+impl Drop for ClearOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, SeqCst);
+    }
+}
+
+/// The configured folder and the default Videos folder. shortcut: a recording paused into a folder that is no longer
+/// configured is not swept (its parts stay hidden `.part` files); upgrade to a remembered folder list if that bites.
+fn sweep_dirs(configured: PathBuf) -> Vec<PathBuf> {
+    let mut d = vec![effective_dir(configured)];
+    let def = Settings::default().output_dir;
+    if !d.contains(&def) {
+        d.push(def);
+    }
+    d
+}
+
+/// Takes a named mutex for the life of the process; false when another process (a second instance) holds it.
+fn instance_lock(name: &str) -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    // the handle is never closed: the lock lasts until the process exits
+    match unsafe { CreateMutexW(None, false, &HSTRING::from(name)) } {
+        Ok(_) => (unsafe { GetLastError() }) != ERROR_ALREADY_EXISTS,
+        Err(_) => false,
+    }
+}
+
+/// Startup: parts left by a crash or a kill while paused become visible files (worker thread; one folder, bounded).
+/// Only the first instance sweeps: a second one would rename the parts of the first one's paused recording.
+pub fn sweep_on_start(ui: &App) {
+    if !instance_lock("Local\\recorder-rs-parts-sweep") {
+        return;
+    }
+    let dirs = sweep_dirs(read_settings(ui).output_dir);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let n: usize = dirs.iter().map(|d| engine::segments::sweep_orphans(d).len()).sum();
+        if n > 0 {
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                set_status(&ui, recorder::i18n::trf("Recovered {0} parts of an interrupted recording", &[&n]));
+                refresh_videos(&ui, None);
+            });
+        }
+    });
 }
 
 fn file_name_of(p: &Path) -> String {
@@ -452,7 +574,7 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
 
 /// Stop from the indicator: a stop that arrives while the start is still in flight is kept and applied when it lands.
 pub fn stop_when_ready(ui: &App, c: &Ctx) {
-    if stop_from(ui, c).is_err_and(|e| e == BUSY) && !ui.get_recording() {
+    if stop_from(ui, c).is_err_and(|e| e == BUSY) && (!ui.get_recording() || c.switching.load(SeqCst)) {
         c.stop_requested.store(true, SeqCst);
         set_status(ui, "Starting… Stop will apply when ready");
     }
@@ -480,6 +602,7 @@ fn stop_inner(ui: &App, c: &Ctx, capture_ended: bool) -> Result<(), String> {
     let game = (c.origin() == Some(Origin::Game)).then(|| c.game()).flatten();
     let (ran, path) = lock(&c.session).as_ref().map(|(t, p)| (t.elapsed(), p.clone())).unzip();
     let dropped = rec.dropped_flag();
+    let warning = rec.warning_slot();
     std::thread::spawn(move || {
         let res = rec.stop();
         let dropped = dropped.is_some_and(|d| d.load(SeqCst));
@@ -489,7 +612,8 @@ fn stop_inner(ui: &App, c: &Ctx, capture_ended: bool) -> Result<(), String> {
             drop_empty(path.as_deref());
         }
         c.working.store(false, SeqCst);
-        finish_stop(weak, c, res, next, dropped);
+        let warning = warning.and_then(|w| w.lock().unwrap_or_else(|e| e.into_inner()).take());
+        finish_stop(weak, c, res, next, dropped, warning);
     });
     Ok(())
 }
@@ -502,6 +626,8 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>,
             Ok((path, info)) => {
                 let name = file_name_of(&path);
                 *lock(&c.session) = Some((Instant::now(), path.clone()));
+                *lock(&c.pause) = Default::default();
+                ui.set_paused(false);
                 set_active(Some(path.clone()));
                 ui.set_recording_name(name.clone().into());
                 ui.set_elapsed("00:00:00".into());
@@ -575,7 +701,7 @@ fn next_game_part(h: &GameHooks, g: GameStart, ran: Duration) -> Option<GameStar
     }
 }
 
-fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<GameStart>, dropped: bool) {
+fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<GameStart>, dropped: bool, warning: Option<String>) {
     let _ = weak.upgrade_in_event_loop(move |ui| {
         session_hooks::stopped(&ui);
         indicator::hide();
@@ -584,6 +710,8 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<Ga
         c.busy.store(false, SeqCst);
         ui.set_busy(false);
         ui.set_recording(false);
+        ui.set_paused(false);
+        *lock(&c.pause) = Default::default();
         ui.set_recording_name("".into());
         set_active(None);
         let origin = c.origin();
@@ -608,13 +736,20 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<Ga
         let src = SOURCE.with(|x| x.borrow_mut().take());
         let note = src.as_ref().and_then(|src| source::end_note(src, source::target_alive(src)));
         let shown = note.map_or_else(|| status.clone(), String::from);
-        set_status(&ui, source::with_dropped(shown, src.as_ref(), dropped));
+        let shown = source::with_dropped(shown, src.as_ref(), dropped);
+        // a failed join: every part is saved; the editor/player get part 1, a transcript of part 1 alone would mislead
+        let shown = match &warning {
+            Some(w) if read_settings(&ui).auto_transcript => format!("{shown} · {w} · {}", recorder::i18n::tr("Transcript skipped: the recording is in parts")),
+            Some(w) => format!("{shown} · {w}"),
+            None => shown,
+        };
+        set_status(&ui, shown);
         let usable = res.is_ok() || len.is_some_and(|n| n > 0);
         c.answer(if usable { Ok(Response::Stopped { name: file_name_of(&path) }) } else { Err(status) });
         if len.is_some_and(|n| n > 0) {
             refresh_videos(&ui, Some(path.clone()));
         }
-        if res.is_ok() && len.is_some_and(|n| n > 0) && read_settings(&ui).auto_transcript {
+        if res.is_ok() && warning.is_none() && len.is_some_and(|n| n > 0) && read_settings(&ui).auto_transcript {
             super::transcript::enqueue(path.clone());
         }
         // only the last file of a game session opens the editor or plays
@@ -690,10 +825,11 @@ pub(super) fn tick(ui: &App, c: &Ctx) {
         ui.set_meter_left(ml);
         ui.set_meter_right(mr);
     }
+    let pause = *lock(&c.pause);
     if let Some((start, path)) = lock(&c.session).as_ref() {
-        let s = start.elapsed().as_secs();
+        let s = elapsed_excluding(start.elapsed(), pause, Instant::now()).as_secs();
         ui.set_elapsed(format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60).into());
-        indicator::tick(s);
+        indicator::tick(s, pause.0.is_some());
         let mb = std::fs::metadata(path).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0);
         ui.set_file_size(format!("{mb:.1}").into());
     }
@@ -707,6 +843,16 @@ pub fn wire(ui: &App, ctx: &Ctx) -> [Timer; 2] {
         ui.on_toggle_record(move || {
             if let Some(ui) = weak.upgrade() {
                 toggle(&ui, &ctx);
+            }
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
+        let ctx = ctx.clone();
+        ui.on_toggle_pause(move || {
+            if let Some(ui) = weak.upgrade() {
+                let _ = pause_toggle(&ui, &ctx);
             }
         });
     }
@@ -736,7 +882,9 @@ pub fn wire(ui: &App, ctx: &Ctx) -> [Timer; 2] {
                 match super::hotkey::dispatch(a) {
                     super::hotkey::Do::Toggle => toggle(&ui, &ctx),
                     super::hotkey::Do::Take { region } => super::screenshot::take(&ui, region),
-                    super::hotkey::Do::Nothing => {}
+                    super::hotkey::Do::Pause => {
+                        let _ = pause_toggle(&ui, &ctx);
+                    }
                 }
             }
             was_down.set(down);
@@ -799,6 +947,12 @@ pub(in crate::ui) mod fake {
         }
         fn info(&self) -> String {
             "fake".into()
+        }
+        fn pause(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn resume(&mut self) -> Result<(), String> {
+            Ok(())
         }
     }
 
@@ -879,6 +1033,158 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn elapsed_excludes_pauses() {
+        let now = Instant::now();
+        let s = Duration::from_secs;
+        assert_eq!(elapsed_excluding(s(100), (None, s(30)), now), s(70));
+        assert_eq!(elapsed_excluding(s(100), (Some(now - s(20)), s(30)), now), s(50));
+        assert_eq!(elapsed_excluding(s(10), (None, s(30)), now), Duration::ZERO);
+    }
+
+    /// Recorder whose pause/resume waits for `release`, then fails (`fail`) or panics (`boom`) or succeeds.
+    struct Switchy {
+        stops: Arc<std::sync::atomic::AtomicUsize>,
+        release: Arc<AtomicBool>,
+        fail: bool,
+        boom: bool,
+    }
+    impl Switchy {
+        fn switch(&self) -> Result<(), String> {
+            while !self.release.load(SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(!self.boom, "switch worker panic (expected by the test)");
+            if self.fail { Err("switch failed".into()) } else { Ok(()) }
+        }
+    }
+    impl Recorder for Switchy {
+        fn stop(self: Box<Self>) -> Result<(), String> {
+            self.stops.fetch_add(1, SeqCst);
+            Ok(())
+        }
+        fn alive(&self) -> bool {
+            true
+        }
+        fn info(&self) -> String {
+            "switchy".into()
+        }
+        fn pause(&mut self) -> Result<(), String> {
+            self.switch()
+        }
+        fn resume(&mut self) -> Result<(), String> {
+            self.switch()
+        }
+    }
+
+    fn quiet_persist(_: &App) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    /// A recording whose pause waits for `release`; returns the stop counter.
+    fn switchy(fail: bool, boom: bool) -> (App, Ctx, Arc<AtomicBool>, Arc<std::sync::atomic::AtomicUsize>, fake::TempDir) {
+        test_support::install_platform();
+        let ui = App::new().expect("app");
+        let dir = fake::TempDir::new("switchy");
+        ui.set_out_dir(dir.0.to_string_lossy().as_ref().into());
+        ui.set_after_record_index(2);
+        let (release, stops) = (Arc::new(AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        let (r, st) = (release.clone(), stops.clone());
+        let start: StartFn = Arc::new(move |_, _| Ok(Box::new(Switchy { stops: st.clone(), release: r.clone(), fail, boom }) as Rec));
+        let ctx = Ctx::with_engine(start, quiet_persist);
+        start_from(&ui, &ctx, Origin::User, None, None, None).unwrap();
+        fake::pump_until(|| ui.get_recording() && !ui.get_busy());
+        (ui, ctx, release, stops, dir)
+    }
+
+    #[test]
+    fn stop_during_a_part_switch_is_queued_and_applied_once() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, release, stops, _d) = switchy(false, false);
+        pause_toggle(&ui, &ctx).unwrap();
+        stop_when_ready(&ui, &ctx);
+        assert!(ctx.stop_requested(None), "a Stop during the switch is remembered");
+        release.store(true, SeqCst);
+        fake::pump_until(|| !ui.get_recording() && !ui.get_busy());
+        assert_eq!(stops.load(SeqCst), 1);
+        assert!(!ctx.stop_requested(None));
+        start_from(&ui, &ctx, Origin::User, None, None, None).unwrap();
+        fake::pump_until(|| ui.get_recording() && !ui.get_busy());
+        assert_eq!(stops.load(SeqCst), 1, "the new recording was stopped by the old request");
+    }
+
+    #[test]
+    fn second_stop_during_plain_stop_is_not_remembered_across_next_start() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, _release, stops, _d) = switchy(false, false);
+        stop_when_ready(&ui, &ctx); // plain stop in flight
+        stop_when_ready(&ui, &ctx); // second click: BUSY while the stop worker runs
+        assert!(!ctx.stop_requested(None), "a second Stop during the plain stop was remembered");
+        fake::pump_until(|| !ui.get_recording() && !ui.get_busy());
+        start_from(&ui, &ctx, Origin::User, None, None, None).unwrap();
+        fake::pump_until(|| ui.get_recording() && !ui.get_busy());
+        assert_eq!(stops.load(SeqCst), 1, "a second Stop during the plain stop hit the next recording");
+        assert!(ui.get_recording());
+    }
+
+    #[test]
+    fn switching_is_cleared_when_the_switch_fails() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, release, _stops, _d) = switchy(true, false);
+        pause_toggle(&ui, &ctx).unwrap();
+        assert!(ctx.switching.load(SeqCst));
+        release.store(true, SeqCst);
+        fake::pump_until(|| !ui.get_busy());
+        assert!(!ctx.switching.load(SeqCst));
+    }
+
+    #[test]
+    fn switching_is_cleared_when_the_switch_worker_panics() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, release, _stops, _d) = switchy(false, true);
+        pause_toggle(&ui, &ctx).unwrap();
+        assert!(ctx.switching.load(SeqCst));
+        release.store(true, SeqCst);
+        let end = Instant::now() + Duration::from_secs(5);
+        while ctx.switching.load(SeqCst) {
+            assert!(Instant::now() < end, "switching stayed set after a panic");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn pause_toggle_flips_and_is_refused_for_agents_games_and_while_busy() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, _c) = fake::app();
+        assert_eq!(pause_toggle(&ui, &ctx), Err(NOT_RECORDING.into()));
+        start_from(&ui, &ctx, Origin::User, None, None, None).unwrap();
+        fake::pump_until(|| ui.get_recording() && !ui.get_busy());
+        pause_toggle(&ui, &ctx).unwrap();
+        assert_eq!(pause_toggle(&ui, &ctx), Err(BUSY.into()), "a second press while the part switches is refused");
+        fake::pump_until(|| ui.get_paused() && !ui.get_busy());
+        assert!(ctx.paused());
+        assert_eq!(ui.get_status().as_str(), "Paused");
+        pause_toggle(&ui, &ctx).unwrap();
+        fake::pump_until(|| !ui.get_paused() && !ui.get_busy());
+        assert!(!ctx.paused());
+        pause_toggle(&ui, &ctx).unwrap();
+        fake::pump_until(|| ui.get_paused() && !ui.get_busy());
+        stop_from(&ui, &ctx).unwrap();
+        fake::pump_until(|| !ui.get_recording() && !ui.get_busy());
+        assert!(!ui.get_paused() && !ctx.paused(), "stop while paused clears the pause");
+
+        let (ui, ctx, _c) = fake::app();
+        ui.set_recording(true);
+        ctx.set_origin(Origin::Agent, Some(60), Instant::now());
+        assert_eq!(pause_toggle(&ui, &ctx), Err("Recordings started by an agent cannot be paused".into()));
+        ctx.set_origin(Origin::Game, None, Instant::now());
+        assert_eq!(pause_toggle(&ui, &ctx), Err("Game recordings cannot be paused".into()));
+        assert!(!ui.get_busy());
+        ctx.clear_origin();
+        assert_eq!(pause_toggle(&ui, &ctx), Err("Who started this recording is unknown; it cannot be paused".into()), "fails closed");
+        assert!(!ui.get_busy());
+    }
+
+    #[test]
     fn after_record_routes_to_exactly_one_opener() {
         super::super::test_support::install_platform();
         let ui = App::new().expect("app");
@@ -931,11 +1237,46 @@ mod tests {
             *lock(&ctx.session) = Some((Instant::now(), path));
             SOURCE.with(|x| *x.borrow_mut() = Some(src.clone()));
             ui.set_recording(true);
-            finish_stop(ui.as_weak(), ctx, Ok(()), None, dropped);
+            finish_stop(ui.as_weak(), ctx, Ok(()), None, dropped, None);
             fake::pump_until(|| !ui.get_recording());
             let note = recorder::capture::dshow::DROPPED_NOTE;
             assert_eq!(ui.get_status().contains(note), want, "{src:?} dropped={dropped}: {}", ui.get_status());
         }
+    }
+
+    /// A join that failed saved the parts: the stop is a success with the warning shown, the transcript is skipped.
+    #[test]
+    fn failed_join_warns_and_skips_the_transcript() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, _) = fake::app();
+        ui.set_auto_transcript(true);
+        let dir = fake::TempDir::new("joinwarn");
+        let path = dir.0.join("a.mp4");
+        std::fs::write(&path, "v").unwrap();
+        *lock(&ctx.session) = Some((Instant::now(), path));
+        ui.set_recording(true);
+        let queued = super::super::transcript::queued();
+        finish_stop(ui.as_weak(), ctx, Ok(()), None, false, Some("Saved as 2 parts (joining failed: boom)".into()));
+        fake::pump_until(|| !ui.get_recording());
+        let st = ui.get_status().to_string();
+        assert!(st.contains("Saved as 2 parts (joining failed: boom)"), "{st}");
+        assert!(st.contains("Transcript skipped: the recording is in parts"), "{st}");
+        assert_eq!(super::super::transcript::queued(), queued, "nothing queued");
+    }
+
+    #[test]
+    fn sweep_dirs_are_the_configured_and_the_default_folder_once() {
+        let def = Settings::default().output_dir;
+        assert_eq!(sweep_dirs(PathBuf::from(r"D:\Clips")), [PathBuf::from(r"D:\Clips"), def.clone()]);
+        assert_eq!(sweep_dirs(def.clone()), [def.clone()]);
+        assert_eq!(sweep_dirs(PathBuf::new()), [def]);
+    }
+
+    #[test]
+    fn only_the_first_instance_owns_the_sweep_lock() {
+        let name = format!("recorder-rs-test-sweep-{}", std::process::id());
+        assert!(instance_lock(&name), "first owner");
+        assert!(!instance_lock(&name), "a second instance must not sweep");
     }
 
     #[test]

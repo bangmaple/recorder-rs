@@ -67,6 +67,19 @@ pub fn is_mutating(req: &Request) -> bool {
     }
 }
 
+pub const AGENT_NO_PAUSE: &str = "Recordings started by an agent cannot be paused"; // tr
+pub const GAME_NO_PAUSE: &str = "Game recordings cannot be paused"; // tr
+pub const UNKNOWN_NO_PAUSE: &str = "Who started this recording is unknown; it cannot be paused"; // tr
+
+/// Agents asked for a continuous recording (`max_seconds` is wall clock); game continuation files would collide with parts.
+pub fn can_pause(origin: Origin) -> Result<(), &'static str> {
+    match origin {
+        Origin::Agent => Err(AGENT_NO_PAUSE),
+        Origin::Game => Err(GAME_NO_PAUSE),
+        Origin::User | Origin::Meeting => Ok(()),
+    }
+}
+
 pub fn decide(req: &Request, s: &GuiState) -> Decision {
     let locked = s.recording || s.busy;
     match req {
@@ -144,6 +157,15 @@ impl RateLimit {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn can_pause_by_origin() {
+        use super::*;
+        assert_eq!(can_pause(Origin::User), Ok(()));
+        assert_eq!(can_pause(Origin::Meeting), Ok(()));
+        assert_eq!(can_pause(Origin::Agent), Err("Recordings started by an agent cannot be paused"));
+        assert_eq!(can_pause(Origin::Game), Err("Game recordings cannot be paused"));
+    }
+
     use super::*;
     use crate::control::{AudioArg, Cut, ExportArgs};
 

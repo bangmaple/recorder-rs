@@ -503,3 +503,39 @@ fn audio_mode_meter_renders() {
     }
     let _ = slint::select_bundled_translation("");
 }
+
+#[test]
+fn pause_button_enabled_only_while_recording() {
+    let f = Fixture::new(1);
+    let n = Rc::new(Cell::new(0));
+    let n2 = n.clone();
+    f.ui.on_toggle_pause(move || n2.set(n2.get() + 1));
+    f.click(|ui| ui.get_pause_at());
+    assert_eq!(n.get(), 0, "idle: disabled");
+    f.ui.set_recording(true);
+    f.ui.set_busy(true);
+    f.click(|ui| ui.get_pause_at());
+    assert_eq!(n.get(), 0, "busy: disabled");
+    f.ui.set_busy(false);
+    f.click(|ui| ui.get_pause_at());
+    assert_eq!(n.get(), 1, "recording: enabled");
+    f.ui.set_paused(true);
+    f.click(|ui| ui.get_pause_at());
+    assert_eq!(n.get(), 2, "paused: Resume enabled");
+    for lang in ["en", "fr"] {
+    for (name, force) in [("light", 1), ("dark", 2)] {
+        for (w, h) in [(640, 480), (1280, 720)] {
+            let f = Fixture::sized(force, w, h);
+            let _ = slint::select_bundled_translation(if lang == "en" { "" } else { lang });
+            f.ui.set_recording(true);
+            f.ui.set_paused(true);
+            f.ui.set_status("Paused".into());
+            let shot = f.shot();
+            let p = f.ui.get_pause_at();
+            assert!(p.x > 0.0 && p.x < w as f32 && p.y < h as f32, "{name} {w}x{h}: pause button off screen at {},{}", p.x, p.y);
+            shot.save_png(&format!("shell-paused-{lang}-{w}x{h}-{name}"));
+        }
+    }
+    }
+    let _ = slint::select_bundled_translation("");
+}

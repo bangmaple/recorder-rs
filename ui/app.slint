@@ -367,6 +367,7 @@ export component App inherits Window {
     out property <bool> webcam-preview-focused: video-page.webcam-preview-focused;
     out property <Pt> webcam-toggle-at: { x: webcam-toggle.absolute-position.x + webcam-toggle.width / 2, y: webcam-toggle.absolute-position.y + webcam-toggle.height / 2 };
     in property <bool> paused;
+    out property <Pt> pause-at: { x: pause-btn.absolute-position.x + pause-btn.width / 2, y: pause-btn.absolute-position.y + pause-btn.height / 2 };
     callback toggle-pause();
     callback take-screenshot(bool /* region */);
     callback change-area();
@@ -687,11 +688,12 @@ export component App inherits Window {
         Rectangle {
             height: 64px;
             HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
+                // tight: the toolbar (segments, 5 toggles, pause, REC, screenshot) must fit the 640 px minimum width
+                padding-left: 6px;
+                padding-right: 6px;
                 padding-top: 8px;
                 padding-bottom: 8px;
-                spacing: 6px;
+                spacing: 1px;
                 VerticalLayout {
                     alignment: center;
                     Rectangle {
@@ -743,7 +745,7 @@ export component App inherits Window {
                 VerticalLayout { alignment: center; clicks-toggle := IconToggle { icon: Icons.mouse-pointer-click; on: root.clicks; enabled: !root.settings-locked; toggled => { root.clicks = !root.clicks; root.settings-changed(); } NotYet { active: root.settings-locked; text: root.lock-text; } } }
                 VerticalLayout { alignment: center; IconToggle { icon: Icons.type; on: root.text-overlay; enabled: !root.settings-locked; toggled => { root.text-overlay = !root.text-overlay; root.settings-changed(); } NotYet { active: root.settings-locked; text: root.lock-text; } } }
                 Rectangle { horizontal-stretch: 1; }
-                VerticalLayout { alignment: center; Button { variant: ButtonVariant.ghost; size: ButtonSize.icon; icon: Icons.pause; enabled: false; opacity: 0.4; NotYet { } } }
+                VerticalLayout { alignment: center; pause-btn := Button { variant: ButtonVariant.ghost; size: ButtonSize.icon; icon: root.paused ? Icons.play : Icons.pause; enabled: root.recording && !root.busy; clicked => { root.toggle-pause(); } } }
                 VerticalLayout {
                     alignment: center;
                     rec := RecButton {

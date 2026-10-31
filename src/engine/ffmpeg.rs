@@ -364,6 +364,40 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
     Ok(FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, dropped, info })
 }
 
+/// `concat -c copy` of the listed parts into `out` (runs on the stop worker; bounded like a stop).
+pub fn concat(list: &Path, out: &Path, bytes: u64) -> Result<(), String> {
+    let child = command(ffmpeg_program())
+        .args(super::segments::concat_args(list, out))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(spawn_err)?;
+    assign_to_kill_on_close_job(&child);
+    let child = Arc::new(Mutex::new(child));
+    let err = child.lock().ok().and_then(|mut c| c.stderr.take());
+    let tail = std::thread::spawn(move || {
+        // the last line plus the first error line (bounded: one line each)
+        let (mut last, mut first_err) = (String::new(), None);
+        if let Some(e) = err {
+            for l in BufReader::new(e).lines().map_while(Result::ok) {
+                if first_err.is_none() {
+                    first_err = super::segments::stderr_error(std::slice::from_ref(&l));
+                }
+                last = l;
+            }
+        }
+        (last, first_err)
+    });
+    let status = finish(&child, super::segments::concat_timeout(bytes), || {})?;
+    let (last, first_err) = tail.join().unwrap_or_default();
+    match (status.success(), first_err) {
+        (true, None) => Ok(()),
+        (true, Some(e)) => Err(e),
+        (false, _) => Err(format!("ffmpeg exited with {status}: {last}")),
+    }
+}
+
 const AUDIO_GATE_FALLBACK: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
