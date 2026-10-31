@@ -72,7 +72,10 @@ fn reason(stderr: &str) -> String {
 pub(crate) struct WebcamLayer {
     cam: CamSlot,
     killed: Arc<AtomicBool>,
-    latest: Arc<Mutex<Option<Vec<u8>>>>,
+    /// (frame counter, frame); 0 = no frame yet
+    latest: Arc<Mutex<(u64, Vec<u8>)>>,
+    /// counter of the frame last painted
+    shown: u64,
     px: u32,
     mask: Option<Vec<u8>>,
     mirror: bool,
@@ -85,14 +88,15 @@ impl WebcamLayer {
     pub fn open(c: &WebcamCfg, bounds: RectPx, scale: f32, fail: Fail, slot: &CamSlot, halt: &AtomicBool) -> WebcamLayer {
         let px = c.px.max(2);
         let killed = Arc::new(AtomicBool::new(false));
-        let latest = Arc::new(Mutex::new(None));
+        let latest = Arc::new(Mutex::new((0, Vec::new())));
         let spawn = *SPAWN.lock().unwrap_or_else(|e| e.into_inner());
         match spawn(&c.alt, px) {
             Ok(mut cam) => {
                 let frames = std::mem::replace(&mut cam.frames, Box::new(std::io::empty()));
                 let err = cam.err.take();
                 let (k, l) = (killed.clone(), latest.clone());
-                let _ = std::thread::Builder::new().name("webcam".into()).spawn(move || {
+                let fail2 = fail.clone();
+                let reader = std::thread::Builder::new().name("webcam".into()).spawn(move || {
                     // drain stderr (ffmpeg would block on a full pipe), keep its tail for the failure text
                     let tail = err.map(|mut e| {
                         std::thread::spawn(move || {
@@ -107,14 +111,23 @@ impl WebcamLayer {
                         })
                     });
                     let mut r = FrameReader::new(frames, px);
-                    while let Ok(Some(f)) = r.next_frame() {
-                        *l.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+                    let mut buf = Vec::new();
+                    // two buffers swapped per frame: no allocation per frame
+                    while let Ok(true) = r.read_into(&mut buf) {
+                        let mut g = l.lock().unwrap_or_else(|e| e.into_inner());
+                        g.0 += 1;
+                        std::mem::swap(&mut g.1, &mut buf);
                     }
                     let text = tail.and_then(|t| t.join().ok()).unwrap_or_default();
                     if !k.load(SeqCst) {
                         fail(reason(&text));
                     }
                 });
+                if let Err(e) = reader {
+                    (cam.stop)(); // no reader: never leave the camera on unseen
+                    fail2(sanitize(&e.to_string(), 120));
+                    return WebcamLayer::idle(c, bounds, scale, slot, killed, latest, px);
+                }
                 let (k, mut stop) = (killed.clone(), cam.stop);
                 let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
                 *g = Some(Box::new(move || {
@@ -128,11 +141,16 @@ impl WebcamLayer {
             }
             Err(e) => fail(sanitize(&e, 120)),
         };
+        WebcamLayer::idle(c, bounds, scale, slot, killed, latest, px)
+    }
+
+    fn idle(c: &WebcamCfg, bounds: RectPx, scale: f32, slot: &CamSlot, killed: Arc<AtomicBool>, latest: Arc<Mutex<(u64, Vec<u8>)>>, px: u32) -> WebcamLayer {
         let margin = (24.0 * scale.max(0.5)) as u32;
         WebcamLayer {
             cam: slot.clone(),
             killed,
             latest,
+            shown: 0,
             px,
             mask: c.circle.then(|| circle_mask(px)),
             mirror: c.mirror,
@@ -142,10 +160,17 @@ impl WebcamLayer {
 }
 
 impl Layer for WebcamLayer {
+    fn changed(&mut self) -> bool {
+        self.latest.lock().unwrap_or_else(|e| e.into_inner()).0 != self.shown
+    }
     fn tick(&mut self, _now_ms: u64) -> Option<(Canvas, i32, i32)> {
-        let f = self.latest.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let g = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        if g.0 == 0 {
+            return None;
+        }
+        self.shown = g.0;
         let mut c = Canvas::new(self.px, self.px);
-        blit_mask(&mut c, &f, self.px, self.px, self.mask.as_deref(), 0, 0, self.mirror);
+        blit_mask(&mut c, &g.1, self.px, self.px, self.mask.as_deref(), 0, 0, self.mirror);
         Some((c, self.at.0, self.at.1))
     }
 }
@@ -237,6 +262,9 @@ pub fn stop_preview() {
 
 // ---- camera lookup (C29) ----
 
+/// Set once at app exit: a running camera lookup kills its ffmpeg at once.
+pub static EXITING: AtomicBool = AtomicBool::new(false);
+
 type List = fn(&str, &AtomicBool) -> Result<Vec<DevEntry>, String>;
 
 thread_local! {
@@ -270,7 +298,7 @@ fn ensure_camera(ui: &App, then_preview: bool) {
     let list = LIST.with(Cell::get);
     let w = ui.as_weak();
     let spawned = std::thread::Builder::new().name("webcam-list".into()).spawn(move || {
-        let r = list(ffmpeg_program(), &AtomicBool::new(false));
+        let r = list(ffmpeg_program(), &EXITING);
         let _ = w.upgrade_in_event_loop(move |ui| listed(&ui, r, then_preview));
     });
     if spawned.is_err() {
@@ -356,6 +384,17 @@ pub(crate) mod fake {
         LISTS.fetch_add(1, SeqCst);
         Ok(vec![DevEntry { name: "Cam".into(), alt: "@device_pnp_cam".into(), kind: DevKind::Video }])
     }
+    pub static LIST_RUNNING: AtomicBool = AtomicBool::new(false);
+    /// Runs until its kill flag is set (at most 10 s).
+    pub fn list_waits_for_cancel(_: &str, kill: &AtomicBool) -> Result<Vec<DevEntry>, String> {
+        LIST_RUNNING.store(true, SeqCst);
+        let end = Instant::now() + Duration::from_secs(10);
+        while !kill.load(SeqCst) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        LIST_RUNNING.store(false, SeqCst);
+        Err("cancelled".into())
+    }
     pub fn set_list(f: List) {
         LIST.with(|l| l.set(f));
     }
@@ -417,6 +456,7 @@ mod tests {
         assert_eq!(SPAWNS.load(SeqCst), before, "never spawned");
         // preview: 10 s, ends by itself; a recording start ends it too
         stash_mut(|s| s.webcam_device = Some("@device_pnp_cam".into()));
+        assert!(!ui.get_webcam(), "the preview does not need the toggle (spec F6: its own button)");
         preview(&ui);
         wait(|| LIVE.load(SeqCst) == 1);
         session_hooks::started(&ui, &Settings::default(), Origin::User);
@@ -548,6 +588,35 @@ mod tests {
         on_settings(&ui); // the toggle path tells too
         assert_eq!(ui.get_status(), recorder::capture::webcam::CAMERA_IN_USE_AS_SOURCE);
         stash_mut(|s| *s = Settings::default());
+    }
+
+    #[test]
+    fn same_frame_counter_no_repaint() {
+        let _o = super::super::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        use_running();
+        let c = WebcamCfg { alt: "@device_pnp_cam".into(), corner: recorder::settings::Corner::Br, px: 2, circle: false, mirror: false };
+        let slot = CamSlot::default();
+        let mut l = WebcamLayer::open(&c, RectPx { x: 0, y: 0, w: 100, h: 100 }, 1.0, Arc::new(|_| {}), &slot, &AtomicBool::new(false));
+        assert!(!l.changed(), "no frame yet");
+        *l.latest.lock().unwrap() = (1, vec![7; 16]);
+        assert!(l.changed());
+        assert!(l.tick(0).is_some());
+        assert!(!l.changed(), "same frame counter: no repaint");
+        l.latest.lock().unwrap().0 = 2;
+        assert!(l.changed(), "new frame");
+    }
+
+    #[test]
+    fn app_exit_cancels_the_lookup() {
+        let _g = test_support::pump_lock();
+        set_list(list_waits_for_cancel);
+        let (ui, _, _) = rec::app();
+        stash_mut(|s| *s = Settings::default());
+        ui.set_webcam(true);
+        on_settings(&ui);
+        wait(|| LIST_RUNNING.load(SeqCst));
+        session_hooks::exit();
+        wait(|| !LIST_RUNNING.load(SeqCst));
     }
 
     #[test]

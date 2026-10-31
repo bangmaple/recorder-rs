@@ -72,11 +72,9 @@ fn kill_on_close_job() -> Option<&'static Job> {
 
 /// Puts `child` in the process-wide kill-on-close job, so it dies with us even if we are killed.
 /// Call right after `spawn()`; also used by the editor for its ffmpeg and curl children.
-pub(crate) fn assign_to_kill_on_close_job(child: &Child) {
-    // shortcut: best effort; if the job cannot be set up the child still runs, only crash-orphan protection is lost.
-    if let Some(job) = kill_on_close_job() {
-        let _ = unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) };
-    }
+/// True = the child is in the job. Callers that ignore it: best effort, only crash-orphan protection is lost.
+pub(crate) fn assign_to_kill_on_close_job(child: &Child) -> bool {
+    kill_on_close_job().is_some_and(|job| unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) }.is_ok())
 }
 
 fn spawn_err(e: std::io::Error) -> String {

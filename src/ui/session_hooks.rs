@@ -34,6 +34,13 @@ pub fn stopped(_ui: &App) {
     stop_overlay();
 }
 
+/// App exit (UI thread, after the event loop): the camera goes off and a running camera lookup is cancelled.
+pub fn exit() {
+    overlay::webcam::EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
+    overlay::webcam::stop_preview();
+    stop_overlay();
+}
+
 fn stop_overlay() {
     if let Some(h) = HOST.with(|h| h.borrow_mut().take()) {
         h.stop();

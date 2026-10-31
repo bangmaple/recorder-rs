@@ -39,8 +39,13 @@ pub fn conflicts(s: &Settings) -> bool {
 pub fn spawn(program: &str, alt: &str, px: u32) -> Result<Child, String> {
     let mut c = command(program);
     c.args(webcam_args(alt, px)?).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let child = c.spawn().map_err(|e| e.to_string())?;
-    assign_to_kill_on_close_job(&child);
+    let mut child = c.spawn().map_err(|e| e.to_string())?;
+    if !assign_to_kill_on_close_job(&child) {
+        // a camera outside the job could outlive a crash of the app: never run it
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("camera not started: no kill-on-close job".into());
+    }
     Ok(child)
 }
 
@@ -57,17 +62,23 @@ impl<R: Read> FrameReader<R> {
 
     /// The next whole frame; None at end of stream (a partial tail is dropped).
     pub fn next_frame(&mut self) -> std::io::Result<Option<Vec<u8>>> {
-        let mut buf = vec![0u8; self.len];
+        let mut buf = Vec::new();
+        Ok(self.read_into(&mut buf)?.then_some(buf))
+    }
+
+    /// Fills `buf` (resized to one frame) with the next whole frame, reusing its allocation; false at end of stream.
+    pub fn read_into(&mut self, buf: &mut Vec<u8>) -> std::io::Result<bool> {
+        buf.resize(self.len, 0);
         let mut got = 0;
         while got < self.len {
             match self.r.read(&mut buf[got..]) {
-                Ok(0) => return Ok(None),
+                Ok(0) => return Ok(false),
                 Ok(n) => got += n,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
             }
         }
-        Ok(Some(buf))
+        Ok(true)
     }
 }
 

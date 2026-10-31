@@ -43,16 +43,26 @@ pub fn cfg_for(s: &Settings, origin: Origin, bounds: RectPx, scale: f32) -> Opti
     let webcam = s.webcam_device.clone().filter(|_| cam_ok).map(|alt| WebcamCfg {
         alt,
         corner: s.webcam_corner,
-        px: recorder::capture::webcam::bubble_px(s.webcam_size, scale),
+        px: cap_px(recorder::capture::webcam::bubble_px(s.webcam_size, scale), bounds),
         circle: s.webcam_shape == WebcamShape::Circle,
         mirror: s.webcam_mirror,
     });
     (s.clicks || text.is_some() || webcam.is_some()).then_some(OverlayCfg { clicks: s.clicks, highlight: s.click_highlight, text, webcam, bounds, scale })
 }
 
+/// The bubble never covers more than a third of the shorter side of the captured bounds (unknown bounds: uncapped).
+fn cap_px(px: u32, b: RectPx) -> u32 {
+    let cap = (b.w.min(b.h).max(0) as u32 / 3) & !1;
+    if cap >= 2 { px.min(cap) } else { px }
+}
+
 /// One overlay picture source; `tick` returns the canvas and its screen position, None = hidden.
 pub(crate) trait Layer: Send {
     fn tick(&mut self, now_ms: u64) -> Option<(Canvas, i32, i32)>;
+    /// False = the picture is the same as last tick: no repaint.
+    fn changed(&mut self) -> bool {
+        true
+    }
 }
 
 /// Where layer pictures go: real layered windows, or nothing in tests.
@@ -131,6 +141,9 @@ fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSo
             let now = t0.elapsed().as_millis() as u64;
             let mut drawn = false;
             for (i, l) in layers.iter_mut().enumerate() {
+                if !l.changed() {
+                    continue;
+                }
                 match l.tick(now) {
                     Some((c, x, y)) => {
                         out.show(i, &c, x, y);
@@ -531,6 +544,17 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(live(), before, "no double stop");
+    }
+
+    #[test]
+    fn bubble_capped_to_a_third_of_a_small_area() {
+        let small = RectPx { x: 100, y: 100, w: 400, h: 300 };
+        let s = Settings { webcam: true, webcam_device: Some("@device_pnp_x".into()), webcam_size: recorder::settings::WebcamSize::L, source: CaptureSource::Area { hmonitor: 1, crop: [0; 4] }, ..Settings::default() };
+        let px = cfg_for(&s, Origin::User, small, 2.0).unwrap().webcam.unwrap().px;
+        assert_eq!(px, 100, "640 wanted, 300/3 allowed");
+        let (x, y) = recorder::capture::pixels::place_corner(Corner::Br, small, px, px, 48);
+        assert!(x >= small.x && y >= small.y && x + px as i32 <= small.x + small.w && y + px as i32 <= small.y + small.h, "({x},{y}) inside");
+        assert_eq!(cfg_for(&s, Origin::User, B, 1.0).unwrap().webcam.unwrap().px, 320, "big screen: uncapped");
     }
 
     #[test]

@@ -17,6 +17,7 @@ export component WebcamSection inherits VerticalLayout {
     callback changed();
     callback preview();
     callback reveal(length, length);
+    out property <bool> preview-focused: pv.has-focus;
     property <bool> can: !root.locked && root.present;
 
     spacing: 6px;
@@ -69,7 +70,7 @@ export component WebcamSection inherits VerticalLayout {
     }
     HorizontalLayout {
         alignment: start;
-        Button {
+        pv := Button {
             variant: ButtonVariant.outline;
             text: @tr("Preview 10 s");
             enabled: root.can;

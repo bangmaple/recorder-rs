@@ -584,6 +584,23 @@ fn webcam_toggle_maps_and_locks_without_camera_or_while_recording() {
 }
 
 #[test]
+fn video_page_tab_reveals_webcam_section() {
+    let f = Fixture::sized(1, 2, 640, 480);
+    f.shot();
+    let mut reached = false;
+    for _ in 0..40 {
+        key(&f.win, "	");
+        f.shot();
+        if f.ui.get_webcam_preview_focused() {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab never reached the webcam preview button");
+    assert!(f.ui.get_video_scroll_y() < 0.0, "scrolled: {}", f.ui.get_video_scroll_y());
+}
+
+#[test]
 fn video_page_with_the_webcam_section_renders() {
     for (name, force) in [("light", 1), ("dark", 2)] {
         for (w, h) in [(640, 480), (1280, 720)] {

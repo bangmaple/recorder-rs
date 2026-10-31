@@ -343,6 +343,7 @@ export component App inherits Window {
     in-out property <int> webcam-shape-index;
     in property <bool> camera-present: true;
     callback webcam-preview();
+    out property <bool> webcam-preview-focused: video-page.webcam-preview-focused;
     out property <Pt> webcam-toggle-at: { x: webcam-toggle.absolute-position.x + webcam-toggle.width / 2, y: webcam-toggle.absolute-position.y + webcam-toggle.height / 2 };
     in property <bool> paused;
     callback toggle-pause();
