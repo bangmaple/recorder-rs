@@ -13,7 +13,7 @@ use recorder::engine::{self, CaptureSource, Recorder};
 use recorder::games::record::{cap_size, game_file_name, on_capture_ended, Ended, FULLSCREEN_WARNING};
 use recorder::games::run::{any_alive, live_window, GameWin, Stamp, WinRunSources};
 use recorder::games::GameKey;
-use recorder::settings::{ensure_output_dir, file_name, AfterRecord, AudioSource, Codec, Engine as EngineKind, GameCapture, Settings};
+use recorder::settings::{ensure_output_dir, file_name_for, AfterRecord, AudioSource, Codec, Engine as EngineKind, GameCapture, Settings};
 use slint::{ComponentHandle, Timer, TimerMode, Weak};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -297,7 +297,7 @@ pub fn start_from(
                 s.audio = a;
             }
             s.loopback_pid = loopback_pid;
-            Ok((s.output_dir.join(file_name(SystemTime::now())), source::start_note(&s.source)))
+            Ok((s.output_dir.join(file_name_for(s.record_mode, SystemTime::now())), source::start_note(&s.source)))
         }),
     )
 }
@@ -642,6 +642,8 @@ fn route_after_record(
     editor: impl FnOnce(&App, Vec<PathBuf>),
     play: impl FnOnce(&App, PathBuf, String),
 ) {
+    // the editor opens video only: audio goes to the player
+    let action = if action == AfterRecord::Editor && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("m4a")) { AfterRecord::Play } else { action };
     match action {
         AfterRecord::Editor => editor(ui, vec![path]),
         AfterRecord::Play => play(ui, path, saved),
@@ -661,6 +663,13 @@ pub(super) fn tick(ui: &App, c: &Ctx) {
     if ui.get_recording() && c.max_reached(Instant::now()) {
         let _ = stop_from(ui, c);
         return;
+    }
+    let (ml, mr) = recorder::audio::meter::METER.take();
+    let vis = ui.get_recording() && ui.get_record_mode() == 5;
+    ui.set_meter_visible(vis);
+    if vis {
+        ui.set_meter_left(ml);
+        ui.set_meter_right(mr);
     }
     if let Some((start, path)) = lock(&c.session).as_ref() {
         let s = start.elapsed().as_secs();
@@ -855,6 +864,28 @@ mod tests {
                 |_, p, s| calls.borrow_mut().push(format!("play:{}:{s}", p.display())),
             );
             assert_eq!(calls.borrow().join(","), want, "{action:?}");
+        }
+    }
+
+    #[test]
+    fn editor_after_record_plays_audio() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        let calls = std::cell::RefCell::new(Vec::new());
+        route_after_record(&ui, AfterRecord::Editor, PathBuf::from("a.m4a"), "s".into(), |_, _| calls.borrow_mut().push("editor"), |_, _, _| calls.borrow_mut().push("play"));
+        assert_eq!(calls.borrow().join(","), "play");
+    }
+
+    #[test]
+    fn meter_bars_visible_only_while_recording_audio_only() {
+        super::super::test_support::install_platform();
+        let ui = App::new().expect("app");
+        let c = Ctx::default();
+        for (rec, mode, want) in [(true, 5, true), (true, 1, false), (false, 5, false)] {
+            ui.set_recording(rec);
+            ui.set_record_mode(mode);
+            tick(&ui, &c);
+            assert_eq!(ui.get_meter_visible(), want, "{rec} {mode}");
         }
     }
 

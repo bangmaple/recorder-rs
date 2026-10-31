@@ -669,7 +669,7 @@ export component App inherits Window {
                 VerticalLayout {
                     alignment: center;
                     Rectangle {
-                        width: 210px;
+                        width: 262px;
                         height: 42px;
                         border-radius: Tokens.radius-lg;
                         border-width: 1px;
@@ -679,6 +679,7 @@ export component App inherits Window {
                             screen := SegItem { icon: Icons.monitor; text: @tr("Screen"); selected: root.record-mode <= 2; horizontal-stretch: 2; clicked => { root.record-mode = root.last-screen-mode; root.mode-picked(root.record-mode); } }
                             hdmi := SegItem { icon: Icons.hdmi-port; selected: root.record-mode == 3; horizontal-stretch: 1; clicked => { root.record-mode = 3; root.mode-picked(3); } }
                             game := SegItem { icon: Icons.gamepad-2; selected: root.record-mode == 4; enabled: false; horizontal-stretch: 1; clicked => { root.record-mode = 4; root.mode-picked(4); } NotYet { } }
+                            audio := SegItem { icon: Icons.audio-lines; selected: root.record-mode == 5; horizontal-stretch: 1; clicked => { root.record-mode = 5; root.mode-picked(5); } }
                         }
                     }
                 }
@@ -732,6 +733,15 @@ export component App inherits Window {
         // status line: up to 3 lines (row grows to 72px), hover shows the complete text when it does not fit
         status-area := Rectangle {
             height: min(max(40px, status-text.preferred-height + 16px), 72px);
+            if root.meter-visible : VerticalLayout {
+                x: 20px;
+                y: 2px;
+                width: 120px;
+                height: 10px;
+                spacing: 2px;
+                Rectangle { height: 4px; background: Tokens.color-muted; Rectangle { x: 0px; width: parent.width * clamp(root.meter-left, 0, 1); background: Tokens.color-primary; } }
+                Rectangle { height: 4px; background: Tokens.color-muted; Rectangle { x: 0px; width: parent.width * clamp(root.meter-right, 0, 1); background: Tokens.color-primary; } }
+            }
             summary-text := Text {
                 x: 20px;
                 y: (parent.height - self.height) / 2;

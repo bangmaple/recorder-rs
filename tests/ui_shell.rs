@@ -110,11 +110,16 @@ fn faded_items_do_not_click() {
     assert_eq!(f.ui.get_record_mode(), 1);
     f.click(|ui| ui.get_game_at());
     assert_eq!(f.ui.get_record_mode(), 1);
-    for tile in [4, 5] {
-        f.click(move |ui| ui.get_tile_at().row_data(tile).expect("tile"));
-        assert_eq!(f.ui.get_record_mode(), 1, "faded tile {tile} changed the mode");
-    }
+    f.click(move |ui| ui.get_tile_at().row_data(4).expect("tile"));
+    assert_eq!(f.ui.get_record_mode(), 1, "faded tile 4 changed the mode");
     assert_eq!((changed.get(), toggles.get()), (0, 0));
+}
+
+#[test]
+fn audio_tile_picks_audio_mode() {
+    let f = Fixture::new(1);
+    f.click(|ui| ui.get_tile_at().row_data(5).expect("tile"));
+    assert_eq!(f.ui.get_record_mode(), 5);
 }
 
 #[test]
