@@ -62,6 +62,10 @@ impl ModelChoice {
     pub fn sha256(self) -> &'static str {
         self.pin().3
     }
+    /// Whether ffmpeg's whisper filter is not known to load the model (the quantised one: manual check M-15).
+    pub fn unverified(self) -> bool {
+        self == ModelChoice::TurboQ5
+    }
     pub fn english_only(self) -> bool {
         matches!(self, ModelChoice::TinyEn | ModelChoice::BaseEn)
     }
@@ -94,9 +98,14 @@ pub const CHECKSUM_MISMATCH: &str = "Download failed: checksum mismatch"; // tr
 
 /// Whether `program` (ffmpeg) has the whisper filter: `-h filter=whisper` lists its options only when it does.
 pub fn whisper_available(program: &str) -> Result<(), &'static str> {
-    let out = command(program).args(["-hide_banner", "-h", "filter=whisper"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
-    match out {
-        Ok(o) if String::from_utf8_lossy(&o.stdout).contains("destination") => Ok(()),
+    let mut c = command(program);
+    c.args(["-hide_banner", "-h", "filter=whisper"]);
+    whisper_probe(c, Duration::from_secs(5))
+}
+
+fn whisper_probe(c: Command, timeout: Duration) -> Result<(), &'static str> {
+    match super::cmd::run_captured(c, None, timeout, "timed out") {
+        Ok((_, out, _)) if String::from_utf8_lossy(&out).contains("destination") => Ok(()),
         _ => Err(NO_WHISPER),
     }
 }
@@ -107,7 +116,7 @@ pub fn whisper_ready() -> Result<(), &'static str> {
     *ONCE.get_or_init(|| whisper_available("ffmpeg"))
 }
 
-/// Model downloads go only to `https://huggingface.co` and its CDN (`*.cdn.hf.co`, legacy `cdn-lfs*.hf.co`):
+/// Model downloads go only to `https://huggingface.co` and its CDN (`*.cdn.hf.co`, legacy `cdn-lfs.hf.co` / `cdn-lfs-<alnum labels>.hf.co`):
 /// lowercase https, no userinfo, port absent or 443.
 pub fn host_allowed(url: &str) -> bool {
     if !url.bytes().all(|b| b.is_ascii_graphic()) || url.contains('\\') {
@@ -124,7 +133,9 @@ pub fn host_allowed(url: &str) -> bool {
     };
     let labels_ok = |h: &str| h.split('.').all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
     let cdn = host.strip_suffix(".cdn.hf.co").is_some_and(labels_ok);
-    let lfs = host.strip_suffix(".hf.co").is_some_and(|p| p.starts_with("cdn-lfs") && !p.contains('.') && labels_ok(p));
+    let lfs = host.strip_suffix(".hf.co").is_some_and(|p| {
+        p == "cdn-lfs" || p.strip_prefix("cdn-lfs-").is_some_and(|r| r.split('-').all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())))
+    });
     port.is_none_or(|p| p == "443") && (host == "huggingface.co" || cdn || lfs)
 }
 
@@ -392,6 +403,10 @@ pub fn download_with(dir: &Path, m: ModelChoice, cancel: &AtomicBool, progress: 
         return Err("not enough free disk space".into()); // tr
     }
     let part = dir.join(format!("{}.part", m.file()));
+    // curl truncates and follows links: never let it write through a planted link (same-user hardening)
+    if is_link(dir) || dir.parent().is_some_and(is_link) || is_link(&part) {
+        return Err("the model folder is a link; not downloading".into()); // tr
+    }
     let r = fetch(m, &part, cancel, progress, hop).and_then(|()| {
         if !std::fs::metadata(&part).is_ok_and(|f| f.len() == m.bytes()) {
             return Err(CHECKSUM_MISMATCH.to_string());
@@ -440,11 +455,28 @@ fn fetch(m: ModelChoice, part: &Path, cancel: &AtomicBool, progress: &dyn Fn(u64
 }
 
 /// Deletes the model file (a missing file is fine).
+/// Also removes a leftover `.part` and a wrong-size partial file of that model (only ever on this user click).
 pub fn delete_model(dir: &Path, m: ModelChoice) -> Result<(), String> {
-    match std::fs::remove_file(dir.join(m.file())) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("cannot delete the model: {e}")),
-        _ => Ok(()),
+    for f in [m.file().to_string(), format!("{}.part", m.file())] {
+        match std::fs::remove_file(dir.join(f)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("cannot delete the model: {e}")),
+            _ => {}
+        }
     }
+    Ok(())
+}
+
+/// A symlink or junction (Windows reparse point): `curl -o` would write through it.
+fn is_link(p: &Path) -> bool {
+    let Ok(m) = std::fs::symlink_metadata(p) else { return false };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    m.file_type().is_symlink()
 }
 
 #[cfg(test)]
@@ -493,7 +525,7 @@ mod tests {
         for bad in [
             "https://evil.com/x", "https://huggingface.co.evil.com/x", "http://huggingface.co/x", "https://user@huggingface.co/x",
             "https://cdn.hf.co.evil.com/x", "https://evilcdn.hf.co/x", "https://.cdn.hf.co/x", "https://huggingface.co:8443/x", "https://hf.co/x",
-            "https://cdn-lfs.evil.hf.co/x", "HTTPS://huggingface.co/x", "https://huggingface.co\\@evil.com/",
+            "https://cdn-lfs.evil.hf.co/x", "https://cdn-lfsanything.hf.co/x", "https://evilhf.co/x", "https://cdn.hf.co.evil.com/x", "https://cdn-lfs-evil.com/x", "https://user@cdn.hf.co/x", "https://cdn.hf.co./x", "https://cdn-lfs.hf.co:444/x", "https://cdn-lfs-.hf.co/x", "https://cdn-lfs-a--b.hf.co/x", "https://cdn-lfs-A.hf.co/x", "HTTPS://huggingface.co/x", "https://huggingface.co\\@evil.com/",
         ] {
             assert!(!host_allowed(bad), "{bad}");
         }
@@ -598,6 +630,62 @@ mod tests {
         assert!(!d.join("ggml-small.bin").exists());
         assert_eq!(delete_model(&d, ModelChoice::Small), Ok(()));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn delete_model_also_removes_a_partial_download() {
+        let d = tmpd("delpart");
+        // wrong-size leftover of an old partial download, and the .part
+        std::fs::write(d.join("ggml-small.bin"), b"half").unwrap();
+        std::fs::write(d.join("ggml-small.bin.part"), b"x").unwrap();
+        std::fs::write(d.join("ggml-base.bin.part"), b"other model").unwrap();
+        assert_eq!(delete_model(&d, ModelChoice::Small), Ok(()));
+        assert!(!d.join("ggml-small.bin").exists() && !d.join("ggml-small.bin.part").exists());
+        assert!(d.join("ggml-base.bin.part").exists(), "another model is left alone");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_successful_download_replaces_a_wrong_size_leftover() {
+        let d = tmpd("leftover");
+        let m = ModelChoice::TinyEn;
+        std::fs::write(d.join(m.file()), b"old partial").unwrap();
+        // the sha cannot match a fake file: the leftover must survive a FAILED download untouched (only success replaces it)
+        let hop = |_: &str, part: &Path, _: &AtomicBool, _: &dyn Fn(u64)| {
+            std::fs::File::create(part).and_then(|f| f.set_len(m.bytes())).unwrap();
+            Ok(Hop { status: 200, location: None })
+        };
+        assert!(download_with(&d, m, &AtomicBool::new(false), &no_progress, &plenty, &hop).is_err());
+        assert_eq!(std::fs::read(d.join(m.file())).unwrap(), b"old partial");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_linked_model_folder_is_refused_before_curl_runs() {
+        let base = tmpd("junction");
+        let (real, link) = (base.join("real"), base.join("link"));
+        std::fs::create_dir_all(&real).unwrap();
+        let made = Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(&link).arg(&real).output().is_ok_and(|o| o.status.success());
+        if !made {
+            eprintln!("junction creation denied: test skipped");
+            return;
+        }
+        let calls = std::cell::Cell::new(0);
+        let hop = |_: &str, _: &Path, _: &AtomicBool, _: &dyn Fn(u64)| {
+            calls.set(calls.get() + 1);
+            Ok(Hop { status: 404, location: None })
+        };
+        let r = download_with(&link, ModelChoice::TinyEn, &AtomicBool::new(false), &no_progress, &plenty, &hop);
+        assert!(r.is_err() && calls.get() == 0, "{r:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_hanging_whisper_probe_is_killed_after_the_timeout() {
+        let t = std::time::Instant::now();
+        assert_eq!(whisper_probe(sleeper(), Duration::from_millis(300)), Err(NO_WHISPER));
+        assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
     }
 
     #[test]

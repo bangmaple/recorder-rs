@@ -37,10 +37,12 @@ struct State {
     error: Option<(ModelChoice, String)>,
     /// Both models on disk as last looked at (`recheck`): a stat on every editor refresh would be needless disk work.
     status: [ModelStatus; 5],
+    /// Bytes of the running download so far (`None` until the first report).
+    progress: Option<u64>,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { running: None, error: None, status: [ModelStatus::Missing; 5] }) };
+    static STATE: RefCell<State> = const { RefCell::new(State { running: None, error: None, status: [ModelStatus::Missing; 5], progress: None }) };
     /// Tests look at their own folder, never at the real model folder.
     #[cfg(test)]
     static TEST_DIR: RefCell<PathBuf> = RefCell::new(std::env::temp_dir().join("recorder-rs-test-no-models"));
@@ -185,6 +187,7 @@ pub fn start_download(
         }
         s.running = Some(Running { choice, cancel: cancel.clone(), working: working.clone() });
         s.error = None;
+        s.progress = None;
         true
     });
     if !begun {
@@ -213,6 +216,7 @@ pub fn finish(ui: &App, done: Finished) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.running = None;
+        s.progress = None;
         s.error = match done.result {
             Err(e) if !done.cancelled => Some((done.choice, e)),
             _ => None,
@@ -243,7 +247,14 @@ pub fn push_settings(ui: &App) {
         let error = s.error.as_ref().filter(|(e, _)| *e == m).map(|(_, e)| e.as_str());
         let st = s.status[slot(m)];
         let state = if downloading { 1 } else if st != ModelStatus::Missing { 2 } else if error.is_some() { 3 } else { 0 };
-        (state, output_ui::status_text(st, downloading, error))
+        let mut text = match (downloading, s.progress) {
+            (true, Some(b)) => recorder::i18n::trf("Downloading\u{2026} {0} %", &[&(b.saturating_mul(100) / m.bytes().max(1)).min(99)]), // tr
+            _ => output_ui::status_text(st, downloading, error),
+        };
+        if m.unverified() {
+            text = format!("{text} \u{b7} {}", recorder::i18n::tr("not verified yet")); // tr
+        }
+        (state, text)
     });
     ui.set_transcript_state(state);
     ui.set_transcript_status(text.into());
@@ -284,11 +295,52 @@ pub fn cancel_download(ui: &App) {
     });
 }
 
+/// The running download reported `bytes` (UI thread): the settings status shows the percentage.
+pub fn set_progress(ui: &App, bytes: u64) {
+    if STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.progress = Some(bytes);
+        s.running.is_some()
+    }) {
+        push_settings(ui);
+    }
+}
+
+/// Passes at most one report per `every` on to `apply` (the first one always); worker side.
+fn throttled(apply: impl Fn(u64) + Send + Sync, every: std::time::Duration) -> impl Fn(u64) + Send + Sync {
+    let last = std::sync::Mutex::new(None::<std::time::Instant>);
+    move |b| {
+        let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
+        if l.is_none_or(|t| t.elapsed() >= every) {
+            *l = Some(std::time::Instant::now());
+            apply(b);
+        }
+    }
+}
+
+type Downloader = fn(ModelChoice, &AtomicBool, &dyn Fn(u64)) -> Result<PathBuf, String>;
+
+/// `start_download` with progress: the downloader's reports are throttled (5 per second) before `apply` gets them.
+fn download_via(ui: &App, choice: ModelChoice, dl: Downloader, apply: impl Fn(u64) + Send + Sync + 'static, spawn: Spawner, deliver: impl FnOnce(Finished) + Send + 'static) {
+    let sink = throttled(apply, std::time::Duration::from_millis(200));
+    start_download(ui, choice, move |m, c| dl(m, c, &sink), spawn, deliver);
+}
+
 /// A Download click (editor or settings): the only way a model download starts.
 fn download_clicked(ui: &App, choice: ModelChoice, weak: slint::Weak<App>) {
-    start_download(ui, choice, |m, c| subtitles::download_model(m, c, &|_| {}), spawn_thread, move |done| {
-        let _ = weak.upgrade_in_event_loop(move |ui| finish(&ui, done));
-    });
+    let w = weak.clone();
+    download_via(
+        ui,
+        choice,
+        subtitles::download_model,
+        move |b| {
+            let _ = w.upgrade_in_event_loop(move |ui| set_progress(&ui, b));
+        },
+        spawn_thread,
+        move |done| {
+            let _ = weak.upgrade_in_event_loop(move |ui| finish(&ui, done));
+        },
+    );
 }
 
 pub fn wire(ui: &App) {
@@ -587,6 +639,49 @@ mod tests {
         assert_eq!(ui.get_sub_model_status().as_str(), "Not downloaded", "a cancel is not an error");
         // cancelling with nothing running does nothing
         cancel_download(&ui);
+    }
+
+    fn emitting(_: ModelChoice, _: &AtomicBool, p: &dyn Fn(u64)) -> Outcome {
+        for b in 0..1000 {
+            p(b);
+        }
+        Err("boom".into())
+    }
+
+    #[test]
+    fn progress_is_throttled_shown_and_cleared() {
+        let (ui, _dir) = page_with_session("progress");
+        ui.set_transcript_model_index(3); // small
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let (tx, rx) = mpsc::channel();
+        download_via(&ui, ModelChoice::Small, emitting, move |b| s.lock().unwrap().push(b), defer, move |f| {
+            let _ = tx.send(f);
+        });
+        assert_eq!(run_deferred(), 1);
+        assert_eq!(seen.lock().unwrap().len(), 1, "1000 reports in a tight loop: one passes the 200 ms throttle");
+        // the worker is done but `finish` has not run yet: the guard still holds, so a report shows
+        set_progress(&ui, ModelChoice::Small.bytes() / 2);
+        assert_eq!(ui.get_transcript_status().as_str(), "Downloading\u{2026} 49 %");
+        done(&ui, &rx);
+        assert_eq!(ui.get_transcript_status().as_str(), "Download failed: boom", "the percentage clears on failure");
+        // cancel clears it too
+        let rx = start(&ui, fail, defer);
+        set_progress(&ui, 1);
+        cancel_download(&ui);
+        run_deferred();
+        done(&ui, &rx);
+        assert!(!ui.get_transcript_status().contains('%'));
+    }
+
+    #[test]
+    fn only_the_quantised_model_says_it_is_not_verified() {
+        let (ui, _dir) = page_with_session("unverified");
+        for m in subtitles::ALL {
+            ui.set_transcript_model_index(output_ui::model_to_index(m));
+            push_settings(&ui);
+            assert_eq!(ui.get_transcript_status().contains("not verified yet"), m == ModelChoice::TurboQ5, "{m:?}: {}", ui.get_transcript_status());
+        }
     }
 
     #[test]
