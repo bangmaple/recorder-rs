@@ -25,7 +25,7 @@ fn pause_real_concat_three_parts() {
             "-t", &secs, "-c:v", "libx264", "-c:a", "aac", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", p.to_str().unwrap()]));
     }
     let sum: f64 = parts.iter().map(|p| duration(p)).sum();
-    join_parts(&parts, &|l, o| recorder::engine::ffmpeg::concat(l, o)).unwrap();
+    join_parts(&parts, &|l, o, n| recorder::engine::ffmpeg::concat(l, o, n), &recorder::engine::segments::probe_facts).unwrap();
     let got = duration(&base);
     println!("joined {got:.3} s, parts sum {sum:.3} s");
     assert!((got - sum).abs() <= 0.1, "joined {got} vs {sum}");

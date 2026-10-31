@@ -68,6 +68,10 @@ pub trait Recorder: Send {
     fn dropped_flag(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
         None
     }
+    /// Filled at stop with a note the user must see although the recording saved (a join that failed).
+    fn warning_slot(&self) -> Option<Warning> {
+        None
+    }
     fn pause(&mut self) -> Result<(), String> {
         Err(CANNOT_PAUSE.into())
     }
@@ -75,6 +79,8 @@ pub trait Recorder: Send {
         Err(CANNOT_PAUSE.into())
     }
 }
+
+pub type Warning = std::sync::Arc<std::sync::Mutex<Option<String>>>;
 
 pub const CANNOT_PAUSE: &str = "This recording cannot be paused"; // tr
 
