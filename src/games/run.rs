@@ -90,7 +90,7 @@ pub fn exe_index(sys: &dyn Sys, dir: &Path, ds: &Dataset) -> Vec<String> {
     v
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Detector {
     /// pid -> game it was confirmed to belong to, with its creation time (None: confirmed not to). Forgotten when the
     /// pid leaves the snapshot.

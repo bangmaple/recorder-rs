@@ -66,7 +66,8 @@ pub fn resolve(mode: RecordMode, s: &Settings, sys: &dyn SourceSys) -> Need {
             }),
             _ => Need::OpenDevice,
         },
-        RecordMode::Game | RecordMode::Audio => Need::Refuse("This record mode is not available yet".into()), // tr
+        RecordMode::Game => Need::OpenGames,
+        RecordMode::Audio => Need::Refuse("This record mode is not available yet".into()), // tr
     }
 }
 
@@ -156,7 +157,7 @@ mod tests {
 
     #[test]
     fn unbuilt_modes_refuse_with_a_message() {
-        for m in [RecordMode::Game, RecordMode::Audio] {
+        for m in [RecordMode::Audio] {
             assert!(matches!(resolve(m, &Settings::default(), &RealSys), Need::Refuse(t) if !t.is_empty()), "{m:?}");
         }
     }

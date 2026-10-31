@@ -1581,3 +1581,118 @@ fn a_visible_hint_steps_aside_when_a_game_recording_starts() {
     assert!(!p.ui.get_game_hint_visible());
     let _ = std::fs::remove_dir_all(&rig.dir);
 }
+
+fn running(v: &[(&str, &[u32])]) -> Vec<(String, Vec<u32>)> {
+    v.iter().map(|(k, p)| (k.to_string(), p.to_vec())).collect()
+}
+
+#[test]
+fn pick_game_zero_one_two_and_foreground() {
+    assert_eq!(pick_game(&[], Some(1)), None);
+    assert_eq!(pick_game(&running(&[("steam:1", &[7])]), None).as_deref(), Some("steam:1"));
+    let two = running(&[("steam:1", &[7]), ("steam:2", &[9])]);
+    assert_eq!(pick_game(&two, None), None, "two games, none in front");
+    assert_eq!(pick_game(&two, Some(5)), None, "foreground is not a game");
+    assert_eq!(pick_game(&two, Some(9)).as_deref(), Some("steam:2"));
+}
+
+#[test]
+fn rec_in_game_mode_starts_game_recording() {
+    let (p, _rig, _fake, _out) = live_page("recgame");
+    p.ctx.set_game_hooks(window_hooks(Some(5), false));
+    p.ui.set_record_mode(4);
+    p.ui.set_clicks(true);
+    super::super::record::start_from(&p.ui, &p.ctx, super::super::record::Origin::User, None, None, None).unwrap();
+    super::super::record::fake::pump_until(|| p.ui.get_recording());
+    assert_eq!(p.ctx.origin(), Some(super::super::record::Origin::Game));
+    assert_eq!(p.ctx.game().map(|g| (g.key, g.pids)), Some(("steam:1".into(), vec![(7, 1)])));
+    let s = p.counts.last_settings().expect("settings of the start");
+    assert!(!s.clicks && !s.text_overlay && !s.webcam, "game recordings get no overlays");
+}
+
+#[test]
+fn rec_in_game_mode_with_no_game_shows_hint() {
+    let (p, _rig, fake, _out) = live_page("recnogame");
+    fake.set(&[]);
+    tick(&p.ui);
+    p.settle();
+    p.ui.set_page(0);
+    p.ui.set_record_mode(4);
+    super::super::record::start_from(&p.ui, &p.ctx, super::super::record::Origin::User, None, None, None).unwrap();
+    super::super::record::fake::pump_until(|| p.ui.get_page() == PAGE);
+    assert_eq!(p.ui.get_status().to_string(), GAME_HINT);
+    assert!(!p.ui.get_recording());
+}
+
+#[test]
+fn no_detection_poll_added() {
+    let (p, _rig, fake, clock) = run_page("nopoll");
+    p.open();
+    fake.set(&[(7, "a.exe")]);
+    p.ui.set_page(0);
+    p.ui.set_record_mode(4);
+    super::super::visible::set_minimized(&p.ui, true);
+    changes();
+    p.settle();
+    let n = fake.snapshots.load(Ordering::SeqCst);
+    for _ in 0..5 {
+        *clock.lock().unwrap() += Duration::from_secs(1);
+        tick(&p.ui);
+        p.settle();
+    }
+    super::super::visible::set_minimized(&p.ui, false);
+    assert_eq!(fake.snapshots.load(Ordering::SeqCst), n, "game mode alone never polls");
+}
+
+fn say_of(p: &Page) -> (String, String) {
+    (p.ui.get_status().to_string(), p.ui.get_games_status().to_string())
+}
+
+#[test]
+fn rec_in_game_mode_says_so_when_the_games_state_is_gone() {
+    let (p, _rig, _fake, _out) = live_page("recnostate");
+    STATE.with(|s| *s.borrow_mut() = None);
+    record_running(&p.ui);
+    assert_eq!(say_of(&p).0, REC_NOT_READY);
+}
+
+#[test]
+fn rec_in_game_mode_says_so_when_the_games_state_is_borrowed() {
+    let (p, _rig, _fake, _out) = live_page("recborrowed");
+    let _held = p.h.st.borrow_mut();
+    record_running(&p.ui);
+    assert_eq!(say_of(&p).0, REC_NOT_READY);
+}
+
+#[test]
+fn record_says_why_when_the_game_is_gone_or_a_start_is_in_flight() {
+    let (p, _rig, _fake, _out) = live_page("recwhy");
+    p.ui.invoke_games_record("steam:99".into());
+    assert_eq!(say_of(&p).1, GAME_GONE, "not a running game");
+    p.ui.set_games_status("".into());
+    p.h.st.borrow().record_busy.store(true, Ordering::SeqCst);
+    p.ui.invoke_games_record("steam:1".into());
+    assert_eq!(say_of(&p).1, REC_BUSY);
+    p.h.st.borrow().record_busy.store(false, Ordering::SeqCst);
+}
+
+#[test]
+fn a_rec_snapshot_does_not_change_what_the_next_page_poll_reports() {
+    let (p, _rig, fake, _clock) = run_page("recsnap");
+    p.open();
+    p.settle();
+    assert!(live_keys(&p).is_empty());
+    fake.set(&[(7, "a.exe")]);
+    p.ctx.set_game_hooks(window_hooks(None, false));
+    p.ui.set_page(0);
+    p.ui.set_record_mode(4);
+    super::super::record::start_from(&p.ui, &p.ctx, super::super::record::Origin::User, None, None, None).unwrap();
+    super::super::record::fake::pump_until(|| p.ui.get_games_status().as_str() == NO_WINDOW);
+    p.settle();
+    assert!(p.h.st.borrow().running.is_empty(), "the REC snapshot is not the page's state");
+    p.ui.set_page(PAGE);
+    changes();
+    tick(&p.ui);
+    p.settle();
+    assert_eq!(live_keys(&p), ["steam:1"], "the page still sees the game start");
+}

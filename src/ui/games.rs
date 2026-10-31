@@ -20,7 +20,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const PAGE: i32 = 8;
+pub const PAGE: i32 = 8;
 const DEBOUNCE: Duration = Duration::from_millis(150);
 /// A window drag reports a new column count many times; the rows are cut once, this long after the last report.
 const COLS_DEBOUNCE: Duration = Duration::from_millis(100);
@@ -1147,17 +1147,24 @@ fn mark(recording: &Option<GameKey>, running: &BTreeMap<GameKey, Vec<u32>>, key:
 
 /// The Record button: stops the recording of this game, else records its window (only while it is live).
 fn record(ui: &App, st: &mut State, key: &str) {
-    let Some(k) = GameKey::parse(key) else { return };
+    let Some(k) = GameKey::parse(key) else { return ui.set_games_status(recorder::i18n::tr(GAME_GONE).into_owned().into()) };
     if st.recording.as_ref() == Some(&k) {
         let _ = super::record::stop_from(ui, &st.ctx);
         return;
     }
-    let (Some(pids), Some(g)) = (st.running.get(&k).cloned(), st.games.iter().find(|g| g.key == k)) else { return };
+    let Some(pids) = st.running.get(&k).cloned() else { return ui.set_games_status(recorder::i18n::tr(GAME_GONE).into_owned().into()) };
+    let det = st.detector.clone();
+    start_record(ui, st, k, pids, det);
+}
+
+/// Records the window of a live game; `det` holds the creation times of `pids`. Every early return says why.
+fn start_record(ui: &App, st: &mut State, k: GameKey, pids: Vec<u32>, det: Arc<Mutex<Detector>>) {
+    let Some(g) = st.games.iter().find(|g| g.key == k) else { return ui.set_games_status(recorder::i18n::tr(GAME_GONE).into_owned().into()) };
     if st.record_busy.swap(true, Ordering::SeqCst) {
-        return;
+        return ui.set_games_status(recorder::i18n::tr(REC_BUSY).into_owned().into());
     }
     // the process list and the window enumeration run on a worker; the result is posted back
-    let (det, ctx, title, weak, busy, pending) = (st.detector.clone(), st.ctx.clone(), g.title.clone(), ui.as_weak(), st.record_busy.clone(), st.job_pending.clone());
+    let (ctx, title, weak, busy, pending) = (st.ctx.clone(), g.title.clone(), ui.as_weak(), st.record_busy.clone(), st.job_pending.clone());
     pending.fetch_add(1, Ordering::SeqCst);
     let (busy2, pending2) = (busy.clone(), pending.clone());
     let started = std::thread::Builder::new().name("game-record".into()).spawn(move || {
@@ -1181,7 +1188,58 @@ fn record(ui: &App, st: &mut State, key: &str) {
     if started.is_err() {
         busy2.store(false, Ordering::SeqCst);
         pending2.fetch_sub(1, Ordering::SeqCst);
+        ui.set_games_status(recorder::i18n::tr(REC_FAILED).into_owned().into());
     }
+}
+
+/// REC in Game mode: the game to record among those running (UI thread, pure). The one in front wins, else the only one.
+pub fn pick_game(running: &[(String, Vec<u32>)], fg_pid: Option<u32>) -> Option<String> {
+    let fg = fg_pid.and_then(|p| running.iter().find(|(_, pids)| pids.contains(&p)));
+    match (fg, running) {
+        (Some((k, _)), _) => Some(k.clone()),
+        (None, [(k, _)]) => Some(k.clone()),
+        _ => None,
+    }
+}
+
+const REC_NOT_READY: &str = "The game list is busy. Try again in a moment."; // tr
+const GAME_GONE: &str = "That game is no longer running."; // tr
+const REC_BUSY: &str = "A game recording is already starting."; // tr
+const REC_FAILED: &str = "Could not check for running games."; // tr
+const GAME_HINT: &str = "Start a game from Games, or press F12 while the game is in front"; // tr
+
+/// REC in Game mode: one process snapshot on a worker (no polling), then the Record path of the Games page.
+pub fn record_running(ui: &App) {
+    let hint = |ui: &App| {
+        super::set_status(ui, recorder::i18n::tr(GAME_HINT).into_owned());
+        ui.set_page(PAGE);
+    };
+    let not_ready = |ui: &App| super::set_status(ui, recorder::i18n::tr(REC_NOT_READY).into_owned());
+    let Some((det, src, games, ctx, weak)) = with_state(ui, |st| (st.detector.clone(), st.deps.run.clone(), st.poll_games.clone(), st.ctx.clone(), ui.as_weak())) else { return not_ready(ui) };
+    let started = std::thread::Builder::new().name("game-rec".into()).spawn(move || {
+        // a copy: the page's own detector keeps what it saw, so its next poll still reports a game that just started
+        let mut snap = det.lock().map(|d| d.clone()).unwrap_or_default();
+        let found = snap.poll(&games, &*src);
+        let fg = (ctx.hooks().foreground_pid)();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let list: Vec<(String, Vec<u32>)> = found.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+            let picked = pick_game(&list, fg).and_then(|k| GameKey::parse(&k)).and_then(|k| found.get(&k).cloned().map(|p| (k, p)));
+            let Some((k, pids)) = picked else { return hint(&ui) };
+            ui.set_page(PAGE);
+            let snap = Arc::new(Mutex::new(snap));
+            match state().as_ref().and_then(|s| s.try_borrow_mut().ok()) {
+                Some(mut st) => start_record(&ui, &mut st, k, pids, snap),
+                None => not_ready(&ui),
+            }
+        });
+    });
+    if started.is_err() {
+        super::set_status(ui, recorder::i18n::tr(REC_FAILED).into_owned());
+    }
+}
+
+fn with_state<R>(_ui: &App, f: impl FnOnce(&State) -> R) -> Option<R> {
+    state()?.try_borrow().ok().map(|s| f(&s))
 }
 
 /// A game recording started or ended: the badge and the hero button follow, and the poll stops or resumes.

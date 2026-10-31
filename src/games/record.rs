@@ -106,6 +106,20 @@ pub fn window_facts(hwnd: isize) -> Option<(i32, i32, u32)> {
     }
 }
 
+/// Process id of the foreground window, None when there is none.
+pub fn foreground_pid() -> Option<u32> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        (pid != 0).then_some(pid)
+    }
+}
+
 /// True when one of `game_pids` owns the foreground window and it covers its whole monitor while Windows reports a
 /// D3D fullscreen app (exclusive fullscreen: window capture may freeze).
 pub fn fullscreen_now(game_pids: &[u32]) -> bool {

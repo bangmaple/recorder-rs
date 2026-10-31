@@ -347,6 +347,9 @@ fn wire_at(ui: &App, display: Option<(u32, u32)>, path: PathBuf) {
             settings_changed(&ui, display, &p);
             super::window_pick::on_mode_picked(&ui, m);
             super::device::on_mode(&ui, m);
+            if m == 4 {
+                ui.set_page(super::games::PAGE);
+            }
             if m == 0 {
                 super::area_select::pick(&ui, None);
             }

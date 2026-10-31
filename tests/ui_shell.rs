@@ -108,12 +108,8 @@ fn faded_items_do_not_click() {
     let f = Fixture::new(1);
     let (changed, toggles) = counter(&f.ui);
     assert_eq!(f.ui.get_record_mode(), 1);
-    f.click(|ui| ui.get_game_at());
-    assert_eq!(f.ui.get_record_mode(), 1);
-    for tile in [4, 5] {
-        f.click(move |ui| ui.get_tile_at().row_data(tile).expect("tile"));
-        assert_eq!(f.ui.get_record_mode(), 1, "faded tile {tile} changed the mode");
-    }
+    f.click(|ui| ui.get_tile_at().row_data(5).expect("tile"));
+    assert_eq!(f.ui.get_record_mode(), 1, "faded tile 5 changed the mode");
     assert_eq!((changed.get(), toggles.get()), (0, 0));
 }
 
@@ -222,7 +218,7 @@ fn locked_toggles_have_a_tooltip_and_unbuilt_ones_keep_theirs() {
     f.ui.set_busy(false);
     hover(&f.win, 1.0, 1.0);
     f.shot();
-    hover_at(f.ui.get_game_at());
+    hover_at(f.ui.get_tile_at().row_data(5).expect("tile"));
     assert_eq!(tip(), (true, "Not available yet".to_string()));
     hover(&f.win, 1.0, 1.0);
     f.ui.set_record_mode(3);
@@ -310,6 +306,20 @@ fn mode_tiles_report_mode_picked() {
     f.ui.set_last_screen_mode(0);
     f.click(|ui| ui.get_tile_at().row_data(1).expect("tile"));
     assert_eq!((f.ui.get_record_mode(), picked.get(), f.ui.get_last_screen_mode()), (1, 1, 1));
+}
+
+#[test]
+fn game_tile_and_segment_open_games_page() {
+    let f = Fixture::new(1);
+    let picked = Rc::new(Cell::new(-1));
+    let p = picked.clone();
+    f.ui.on_mode_picked(move |m| p.set(m));
+    f.click(|ui| ui.get_tile_at().row_data(4).expect("tile"));
+    assert_eq!((f.ui.get_record_mode(), picked.get()), (4, 4));
+    f.ui.set_record_mode(1);
+    picked.set(-1);
+    f.click(|ui| ui.get_game_at());
+    assert_eq!((f.ui.get_record_mode(), picked.get()), (4, 4));
 }
 
 #[test]
