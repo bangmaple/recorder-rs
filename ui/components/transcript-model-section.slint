@@ -1,0 +1,115 @@
+import { Tokens } from "../theme/tokens.slint";
+import { Icons } from "../icons.slint";
+import { Button, ButtonVariant, ButtonSize } from "./button.slint";
+import { Select, SelectItem } from "./select.slint";
+
+// Settings > General: the transcript model (shared by the editor, the auto transcript and MCP) and its language.
+// Nothing downloads until the user clicks Download. Rust pushes every value; a pick is announced once with `changed()`.
+// `state`: 0 missing, 1 downloading, 2 ready, 3 failed.
+export component TranscriptModelSection inherits VerticalLayout {
+    in-out property <int> model-index;
+    in-out property <int> language-index;
+    // one label per model in subtitles::ALL order: "<name> · <tier> · <size>"
+    in property <[SelectItem]> model-items;
+    in property <int> state;
+    in property <string> status;
+    // the ffmpeg build has no whisper filter: everything is greyed with this reason
+    in property <string> model-lock-reason;
+    // English-only model: the language row is locked with this reason
+    in property <string> language-lock-reason;
+    in property <bool> locked;
+    in property <length> bounds-top;
+    in property <length> bounds-bottom;
+    callback changed();
+    callback download(int);
+    callback cancel();
+    callback delete(int);
+    callback focus-at(length, length);
+
+    out property <bool> download-enabled: dl.enabled;
+    out property <bool> model-enabled: pick.enabled;
+    out property <bool> language-enabled: lang.enabled;
+    out property <length> download-x: dl.absolute-position.x + dl.width / 2;
+    out property <length> download-y: dl.absolute-position.y + dl.height / 2;
+    out property <length> delete-x: del.absolute-position.x + del.width / 2;
+    out property <length> delete-y: del.absolute-position.y + del.height / 2;
+
+    property <bool> usable: !root.locked && root.model-lock-reason == "";
+    spacing: 6px;
+
+    Text {
+        text: @tr("Transcript model");
+        font-size: Tokens.typography-label-size;
+        color: Tokens.color-muted-foreground;
+    }
+    pick := Select {
+        items: root.model-items;
+        selected-index <=> root.model-index;
+        enabled: root.usable && root.state != 1;
+        bounds-top: root.bounds-top;
+        bounds-bottom: root.bounds-bottom;
+        focus-gained => { root.focus-at(self.absolute-position.y, self.absolute-position.y + self.height); }
+        changed(i) => { root.changed(); }
+    }
+    Text {
+        text: root.model-lock-reason != "" ? root.model-lock-reason : root.status;
+        wrap: word-wrap;
+        font-size: Tokens.typography-body-sm-size;
+        color: root.state == 3 ? Tokens.color-destructive-text : Tokens.color-muted-foreground;
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        dl := Button {
+            variant: ButtonVariant.outline;
+            size: ButtonSize.sm;
+            icon: root.state == 1 ? Icons.x : Icons.download;
+            text: root.state == 1 ? @tr("Cancel") : @tr("Download");
+            enabled: root.usable && root.state != 2;
+            clicked => {
+                if (root.state == 1) { root.cancel(); } else { root.download(root.model-index); }
+            }
+            focus-gained => { root.focus-at(self.absolute-position.y, self.absolute-position.y + self.height); }
+        }
+        del := Button {
+            variant: ButtonVariant.outline;
+            size: ButtonSize.sm;
+            text: @tr("Delete");
+            enabled: !root.locked && root.state == 2;
+            clicked => { root.delete(root.model-index); }
+            focus-gained => { root.focus-at(self.absolute-position.y, self.absolute-position.y + self.height); }
+        }
+    }
+    Text {
+        text: @tr("Transcript language");
+        font-size: Tokens.typography-label-size;
+        color: Tokens.color-muted-foreground;
+    }
+    lang := Select {
+        items: [
+            { value: "auto", label: @tr("Auto-detect") },
+            { value: "en", label: "English" },
+            { value: "vi", label: "Tiếng Việt" },
+            { value: "ja", label: "日本語" },
+            { value: "ko", label: "한국어" },
+            { value: "zh", label: "中文" },
+            { value: "es", label: "Español" },
+            { value: "fr", label: "Français" },
+            { value: "de", label: "Deutsch" },
+        ];
+        selected-index <=> root.language-index;
+        enabled: root.usable && root.language-lock-reason == "";
+        bounds-top: root.bounds-top;
+        bounds-bottom: root.bounds-bottom;
+        focus-gained => { root.focus-at(self.absolute-position.y, self.absolute-position.y + self.height); }
+        changed(i) => { root.changed(); }
+    }
+    Text {
+        text: root.language-lock-reason;
+        visible: root.language-lock-reason != "";
+        height: root.language-lock-reason != "" ? self.preferred-height : 0px;
+        wrap: word-wrap;
+        font-size: Tokens.typography-body-sm-size;
+        color: Tokens.color-muted-foreground;
+    }
+}

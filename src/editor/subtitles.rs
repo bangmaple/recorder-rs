@@ -6,37 +6,126 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::cmd::{command, export_command};
+use serde::{Deserialize, Serialize};
 use super::project::escape_filter_path;
 use crate::engine::ffmpeg::assign_to_kill_on_close_job;
 
 const CANCEL_POLL: Duration = Duration::from_millis(100);
 const MODEL_URL_BASE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ModelChoice {
+    #[default]
+    #[serde(rename = "tiny.en")]
     TinyEn,
+    #[serde(rename = "base.en")]
     BaseEn,
+    #[serde(rename = "base")]
+    Base,
+    #[serde(rename = "small")]
+    Small,
+    #[serde(rename = "large-v3-turbo-q5_0")]
+    TurboQ5,
 }
 
+pub const ALL: [ModelChoice; 5] = [ModelChoice::TinyEn, ModelChoice::BaseEn, ModelChoice::Base, ModelChoice::Small, ModelChoice::TurboQ5];
+
+/// Pinned from huggingface.co/ggerganov/whisper.cpp at commit 5359861c (LFS sha256 per file), in `ALL` order.
+const PINS: [(&str, &str, u64, &str); 5] = [
+    ("tiny.en", "ggml-tiny.en.bin", 77_704_715, "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f"),
+    ("base.en", "ggml-base.en.bin", 147_964_211, "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"),
+    ("base", "ggml-base.bin", 147_951_465, "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"),
+    ("small", "ggml-small.bin", 487_601_967, "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"),
+    // quantised: whether ffmpeg's whisper filter loads it is UNVERIFIED until the manual check M-15
+    ("large-v3-turbo-q5_0", "ggml-large-v3-turbo-q5_0.bin", 574_041_195, "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"),
+];
+
 impl ModelChoice {
+    fn pin(self) -> (&'static str, &'static str, u64, &'static str) {
+        PINS[self as usize]
+    }
+    /// The model's name as shown (never translated); also its settings value.
+    pub fn name(self) -> &'static str {
+        self.pin().0
+    }
+    pub fn file(self) -> &'static str {
+        self.pin().1
+    }
+    /// Old name of `file`, kept for existing callers.
     pub fn file_name(self) -> &'static str {
+        self.file()
+    }
+    /// The exact size of the file.
+    pub fn bytes(self) -> u64 {
+        self.pin().2
+    }
+    pub fn sha256(self) -> &'static str {
+        self.pin().3
+    }
+    pub fn english_only(self) -> bool {
+        matches!(self, ModelChoice::TinyEn | ModelChoice::BaseEn)
+    }
+    pub fn tier(self) -> &'static str {
         match self {
-            ModelChoice::TinyEn => "ggml-tiny.en.bin",
-            ModelChoice::BaseEn => "ggml-base.en.bin",
+            ModelChoice::TinyEn | ModelChoice::Base => "Fast", // tr
+            ModelChoice::BaseEn | ModelChoice::Small => "Balanced", // tr
+            ModelChoice::TurboQ5 => "Accurate", // tr
         }
     }
-
     pub fn url(self) -> String {
-        format!("{MODEL_URL_BASE}/{}", self.file_name())
+        format!("{MODEL_URL_BASE}/{}", self.file())
     }
+}
 
-    /// Nominal download size (the real files are a little larger); used only for the completeness check.
-    pub fn approx_bytes(self) -> u64 {
-        match self {
-            ModelChoice::TinyEn => 75_000_000,
-            ModelChoice::BaseEn => 142_000_000,
-        }
+/// The language the whisper filter gets: English-only models always `en`; `auto` detects once (`lock`: the filter's
+/// own `auto` re-detects every chunk).
+pub fn effective_language(m: ModelChoice, stored: &str) -> &str {
+    if m.english_only() {
+        "en"
+    } else if stored == "auto" {
+        "lock"
+    } else {
+        stored
     }
+}
+
+pub const NO_WHISPER: &str = "This ffmpeg build has no whisper filter (needs ffmpeg 8.0 or newer built with whisper)"; // tr
+pub const CHECKSUM_MISMATCH: &str = "Download failed: checksum mismatch"; // tr
+
+/// Whether `program` (ffmpeg) has the whisper filter: `-h filter=whisper` lists its options only when it does.
+pub fn whisper_available(program: &str) -> Result<(), &'static str> {
+    let out = command(program).args(["-hide_banner", "-h", "filter=whisper"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    match out {
+        Ok(o) if String::from_utf8_lossy(&o.stdout).contains("destination") => Ok(()),
+        _ => Err(NO_WHISPER),
+    }
+}
+
+/// `whisper_available("ffmpeg")`, asked once per run (call it on a worker: it starts ffmpeg).
+pub fn whisper_ready() -> Result<(), &'static str> {
+    static ONCE: std::sync::OnceLock<Result<(), &'static str>> = std::sync::OnceLock::new();
+    *ONCE.get_or_init(|| whisper_available("ffmpeg"))
+}
+
+/// Model downloads go only to `https://huggingface.co` and its CDN (`*.cdn.hf.co`, legacy `cdn-lfs*.hf.co`):
+/// lowercase https, no userinfo, port absent or 443.
+pub fn host_allowed(url: &str) -> bool {
+    if !url.bytes().all(|b| b.is_ascii_graphic()) || url.contains('\\') {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let auth = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    if auth.contains('@') {
+        return false;
+    }
+    let (host, port) = match auth.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (auth, None),
+    };
+    let labels_ok = |h: &str| h.split('.').all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+    let cdn = host.strip_suffix(".cdn.hf.co").is_some_and(labels_ok);
+    let lfs = host.strip_suffix(".hf.co").is_some_and(|p| p.starts_with("cdn-lfs") && !p.contains('.') && labels_ok(p));
+    port.is_none_or(|p| p == "443") && (host == "huggingface.co" || cdn || lfs)
 }
 
 /// Where downloaded models live; falls back to a relative `recorder-rs/models` when the needed env var is missing.
@@ -186,53 +275,169 @@ pub fn transcribe(
     }
 }
 
-/// curl arguments (no program name); HTTPS only, including after redirects, and a stalled transfer (under 1 KiB/s for
-/// 30 s) is aborted by curl itself instead of hanging until the user cancels.
-fn curl_args(part: &Path, url: &str) -> Vec<OsString> {
-    ["-L", "--fail", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https", "--speed-limit", "1024", "--speed-time", "30", "-o"]
-        .map(OsString::from)
-        .into_iter()
-        .chain([part.as_os_str().to_owned(), OsString::from(url)])
-        .collect()
+const MAX_HOPS: usize = 5;
+
+/// One response of a hop: its status and `location`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hop {
+    pub status: u16,
+    pub location: Option<String>,
 }
 
-/// Downloads `choice` into `model_dir()` (or returns the complete file already there).
-pub fn download_model(choice: ModelChoice, cancel: &AtomicBool) -> Result<PathBuf, String> {
-    download_model_to(&model_dir(), choice, cancel)
+/// One request of `url` into `part`, redirects not followed; the callback gets the bytes so far.
+pub type HopFn<'a> = dyn Fn(&str, &Path, &AtomicBool, &dyn Fn(u64)) -> Result<Hop, String> + 'a;
+
+/// curl arguments for one hop: https only, no redirect following (`--max-redirs 0`, no `-L`), at most `max` bytes, a
+/// stalled transfer (under 1 KiB/s for 30 s) aborted by curl.
+pub fn curl_args(url: &str, max: u64, hdr: &Path, part: &Path) -> Vec<OsString> {
+    let mut a: Vec<OsString> = [
+        "-q", "-sS", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0", "--tlsv1.2", "--connect-timeout", "15", "--speed-limit", "1024", "--speed-time", "30", "--max-filesize",
+    ]
+    .map(OsString::from)
+    .into();
+    a.push(max.to_string().into());
+    a.extend(["-D".into(), hdr.into(), "-o".into(), part.into(), "-H".into(), format!("User-Agent: recorder-rs/{}", env!("CARGO_PKG_VERSION")).into(), url.into()]);
+    a
 }
 
-fn download_model_to(dir: &Path, choice: ModelChoice, cancel: &AtomicBool) -> Result<PathBuf, String> {
-    let complete = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.len() >= choice.approx_bytes() / 10 * 9);
-    let dest = dir.join(choice.file_name());
-    if complete(&dest) {
+/// The real hop: System32 curl.exe (never one from PATH or the app folder), proxy/CA variables removed, killed with
+/// the app, cancel polled every 100 ms, a body past `max` killed.
+fn curl_hop(max: u64) -> impl Fn(&str, &Path, &AtomicBool, &dyn Fn(u64)) -> Result<Hop, String> {
+    move |url, part, cancel, progress| {
+        let hdr = part.with_extension("hdr");
+        let _ = std::fs::remove_file(&hdr);
+        let mut c = command(&crate::update::source::default_curl().to_string_lossy());
+        for k in crate::games::net::SCRUBBED_ENV {
+            c.env_remove(k);
+        }
+        let mut child = c
+            .args(curl_args(url, max, &hdr, part))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "cannot start curl.exe".to_string())?;
+        assign_to_kill_on_close_job(&child);
+        let code = loop {
+            let len = std::fs::metadata(part).map_or(0, |m| m.len());
+            if cancel.load(Ordering::SeqCst) || len > max {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&hdr);
+                return Err(if len > max { "file too large".into() } else { "download cancelled".into() });
+            }
+            progress(len);
+            match child.try_wait() {
+                Ok(Some(st)) => break st.code().unwrap_or(-1),
+                Ok(None) => std::thread::sleep(CANCEL_POLL),
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("waiting for curl.exe failed".into());
+                }
+            }
+        };
+        let mut dump = String::new();
+        let read = std::fs::File::open(&hdr).and_then(|f| f.take(64 * 1024).read_to_string(&mut dump));
+        let _ = std::fs::remove_file(&hdr);
+        if code != 0 {
+            return Err(match code {
+                6 | 7 | 28 => "no connection".into(),
+                63 => "file too large".into(),
+                c => format!("curl exit {c}"),
+            });
+        }
+        read.map_err(|_| "no headers".to_string())?;
+        let h = crate::games::net::parse_head(&dump).ok_or_else(|| "bad headers".to_string())?;
+        Ok(Hop { status: h.status, location: h.location })
+    }
+}
+
+/// Downloads `m` into `model_dir()` (or returns the complete file already there). Called only after a user click.
+pub fn download_model(m: ModelChoice, cancel: &AtomicBool, progress: &dyn Fn(u64)) -> Result<PathBuf, String> {
+    download_model_to(&model_dir(), m, cancel, progress)
+}
+
+pub fn download_model_to(dir: &Path, m: ModelChoice, cancel: &AtomicBool, progress: &dyn Fn(u64)) -> Result<PathBuf, String> {
+    download_with(dir, m, cancel, progress, &crate::control::volume::free_bytes, &curl_hop(m.bytes()))
+}
+
+fn remove_retrying(p: &Path) {
+    // a killed child may hold the file a moment
+    for _ in 0..10 {
+        if std::fs::remove_file(p).is_ok() || !p.exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The download with its seams: `free` answers the free bytes of a folder, `hop` makes one request. Every hop's URL
+/// passes `host_allowed` first; the finished `.part` must have the exact size and the pinned sha256 before it is
+/// renamed into place; on any failure the `.part` is deleted.
+pub fn download_with(dir: &Path, m: ModelChoice, cancel: &AtomicBool, progress: &dyn Fn(u64), free: &dyn Fn(&Path) -> Option<u64>, hop: &HopFn) -> Result<PathBuf, String> {
+    let dest = dir.join(m.file());
+    if std::fs::metadata(&dest).is_ok_and(|f| f.is_file() && f.len() == m.bytes()) {
         return Ok(dest);
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let part = dir.join(format!("{}.part", choice.file_name()));
-    // shortcut: shells out to curl (present on Windows 10+, macOS, most Linux); swap for an HTTP crate if curl is missing
-    let mut cmd = command("curl");
-    cmd.args(curl_args(&part, &choice.url()));
-    match run_polled(cmd, "curl", cancel) {
-        Ok(Outcome::Finished(status, _)) if status.success() => {}
-        Ok(Outcome::Finished(status, err)) => {
-            let _ = std::fs::remove_file(&part);
-            return Err(format!("download failed ({status}): {}", tail(&err)));
+    if free(dir).is_some_and(|f| f < m.bytes() + m.bytes() / 10) {
+        return Err("not enough free disk space".into()); // tr
+    }
+    let part = dir.join(format!("{}.part", m.file()));
+    let r = fetch(m, &part, cancel, progress, hop).and_then(|()| {
+        if !std::fs::metadata(&part).is_ok_and(|f| f.len() == m.bytes()) {
+            return Err(CHECKSUM_MISMATCH.to_string());
         }
-        Ok(Outcome::Cancelled) => {
-            let _ = std::fs::remove_file(&part);
+        let got = crate::update::verify::sha256_file(&part).map_err(|_| CHECKSUM_MISMATCH.to_string())?;
+        if !crate::update::verify::hex_eq(&got, m.sha256()) {
+            return Err(CHECKSUM_MISMATCH.to_string());
+        }
+        std::fs::rename(&part, &dest).map_err(|e| format!("cannot move model into place: {e}"))
+    });
+    match r {
+        Ok(()) => Ok(dest),
+        Err(e) => {
+            remove_retrying(&part);
+            Err(e)
+        }
+    }
+}
+
+fn fetch(m: ModelChoice, part: &Path, cancel: &AtomicBool, progress: &dyn Fn(u64), hop: &HopFn) -> Result<(), String> {
+    let mut url = m.url();
+    for _ in 0..=MAX_HOPS {
+        if !host_allowed(&url) {
+            return Err("redirect to an unexpected host".into());
+        }
+        let _ = std::fs::remove_file(part);
+        let h = hop(&url, part, cancel, progress)?;
+        if cancel.load(Ordering::SeqCst) {
             return Err("download cancelled".into());
         }
-        Err(e) => {
-            let _ = std::fs::remove_file(&part);
-            return Err(e);
+        match h.status {
+            200 => return Ok(()),
+            301 | 302 | 303 | 307 | 308 => {
+                let loc = h.location.filter(|l| !l.is_empty()).ok_or_else(|| "redirect without location".to_string())?;
+                url = if loc.starts_with('/') && !loc.starts_with("//") {
+                    let rest = &url[8..];
+                    format!("{}{loc}", &url[..8 + rest.find(['/', '?', '#']).unwrap_or(rest.len())])
+                } else {
+                    loc
+                };
+            }
+            s => return Err(format!("HTTP {s}")),
         }
     }
-    if !complete(&part) {
-        let _ = std::fs::remove_file(&part);
-        return Err("download incomplete".into());
+    Err("too many redirects".into())
+}
+
+/// Deletes the model file (a missing file is fine).
+pub fn delete_model(dir: &Path, m: ModelChoice) -> Result<(), String> {
+    match std::fs::remove_file(dir.join(m.file())) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("cannot delete the model: {e}")),
+        _ => Ok(()),
     }
-    std::fs::rename(&part, &dest).map_err(|e| format!("cannot move model into place: {e}"))?;
-    Ok(dest)
 }
 
 #[cfg(test)]
@@ -241,6 +446,171 @@ mod tests {
 
     fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    fn tmpd(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("c18a_sub_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn each_model_has_file_url_size_hash() {
+        let want = [
+            (ModelChoice::TinyEn, "ggml-tiny.en.bin", 77_704_715, "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f", true),
+            (ModelChoice::BaseEn, "ggml-base.en.bin", 147_964_211, "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002", true),
+            (ModelChoice::Base, "ggml-base.bin", 147_951_465, "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe", false),
+            (ModelChoice::Small, "ggml-small.bin", 487_601_967, "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b", false),
+            (ModelChoice::TurboQ5, "ggml-large-v3-turbo-q5_0.bin", 574_041_195, "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", false),
+        ];
+        assert_eq!(ALL.len(), want.len());
+        for (i, (m, f, b, h, en)) in want.into_iter().enumerate() {
+            assert_eq!(ALL[i], m);
+            assert_eq!((m.file(), m.bytes(), m.sha256(), m.english_only()), (f, b, h, en));
+            assert!(h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()));
+            assert_eq!(m.url(), format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{f}"));
+            assert!(["Fast", "Balanced", "Accurate"].contains(&m.tier()));
+            let json = serde_json::to_string(&m).unwrap();
+            assert_eq!(json, format!("\"{}\"", m.name()));
+            assert_eq!(serde_json::from_str::<ModelChoice>(&json).unwrap(), m);
+        }
+        assert_eq!(ModelChoice::default(), ModelChoice::TinyEn);
+    }
+
+    #[test]
+    fn host_allow_list() {
+        for ok in ["https://huggingface.co/x", "https://us.aws.cdn.hf.co/a?b", "https://cdn-lfs-us-1.hf.co/x", "https://cdn-lfs.hf.co/x", "https://huggingface.co:443/x"] {
+            assert!(host_allowed(ok), "{ok}");
+        }
+        for bad in [
+            "https://evil.com/x", "https://huggingface.co.evil.com/x", "http://huggingface.co/x", "https://user@huggingface.co/x",
+            "https://cdn.hf.co.evil.com/x", "https://evilcdn.hf.co/x", "https://.cdn.hf.co/x", "https://huggingface.co:8443/x", "https://hf.co/x",
+            "https://cdn-lfs.evil.hf.co/x", "HTTPS://huggingface.co/x", "https://huggingface.co\\@evil.com/",
+        ] {
+            assert!(!host_allowed(bad), "{bad}");
+        }
+    }
+
+    fn no_progress(_: u64) {}
+
+    fn plenty(_: &Path) -> Option<u64> {
+        Some(u64::MAX)
+    }
+
+    #[test]
+    fn curl_hop_args_pin() {
+        let a = curl_args("https://huggingface.co/m", 5, Path::new("h"), Path::new("p"));
+        let a: Vec<&str> = a.iter().filter_map(|x| x.to_str()).collect();
+        assert!(a.windows(2).any(|w| w == ["--proto", "=https"]) && a.windows(2).any(|w| w == ["--proto-redir", "=https"]), "{a:?}");
+        assert!(a.windows(2).any(|w| w == ["--max-redirs", "0"]) && a.windows(2).any(|w| w == ["--max-filesize", "5"]), "{a:?}");
+        assert!(a[0] == "-q" && !a.contains(&"-L"), "{a:?}");
+        assert_eq!(a.last(), Some(&"https://huggingface.co/m"));
+    }
+
+    #[test]
+    fn redirect_to_foreign_host_aborts() {
+        let d = tmpd("foreign");
+        let seen = std::cell::RefCell::new(Vec::new());
+        let hop = |u: &str, part: &Path, _: &AtomicBool, _: &dyn Fn(u64)| {
+            seen.borrow_mut().push(u.to_string());
+            std::fs::write(part, b"x").unwrap();
+            Ok(Hop { status: 302, location: Some("https://evil.com/x".into()) })
+        };
+        let r = download_with(&d, ModelChoice::TinyEn, &AtomicBool::new(false), &no_progress, &plenty, &hop);
+        assert!(r.is_err());
+        assert_eq!(seen.borrow().len(), 1, "evil.com never requested");
+        assert!(!d.join("ggml-tiny.en.bin.part").exists() && !d.join("ggml-tiny.en.bin").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn redirect_to_cdn_is_followed() {
+        let d = tmpd("cdn");
+        let seen = std::cell::RefCell::new(Vec::new());
+        let hop = |u: &str, _: &Path, _: &AtomicBool, _: &dyn Fn(u64)| {
+            seen.borrow_mut().push(u.to_string());
+            Ok(if u.contains("cdn") { Hop { status: 404, location: None } } else { Hop { status: 302, location: Some("https://us.aws.cdn.hf.co/x".into()) } })
+        };
+        let r = download_with(&d, ModelChoice::TinyEn, &AtomicBool::new(false), &no_progress, &plenty, &hop);
+        assert_eq!(r, Err("HTTP 404".into()));
+        assert_eq!(seen.borrow().as_slice(), ["https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin", "https://us.aws.cdn.hf.co/x"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn checksum_mismatch_deletes_part() {
+        let d = tmpd("sum");
+        let m = ModelChoice::TinyEn;
+        let hop = |_: &str, part: &Path, _: &AtomicBool, _: &dyn Fn(u64)| {
+            std::fs::File::create(part).and_then(|f| f.set_len(m.bytes())).unwrap();
+            Ok(Hop { status: 200, location: None })
+        };
+        let r = download_with(&d, m, &AtomicBool::new(false), &no_progress, &plenty, &hop);
+        assert_eq!(r, Err(CHECKSUM_MISMATCH.to_string()));
+        assert!(!d.join("ggml-tiny.en.bin.part").exists() && !d.join("ggml-tiny.en.bin").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn size_mismatch_deletes_part() {
+        let d = tmpd("size");
+        let hop = |_: &str, part: &Path, _: &AtomicBool, _: &dyn Fn(u64)| {
+            std::fs::write(part, b"short").unwrap();
+            Ok(Hop { status: 200, location: None })
+        };
+        let r = download_with(&d, ModelChoice::TinyEn, &AtomicBool::new(false), &no_progress, &plenty, &hop);
+        assert!(r.is_err());
+        assert!(!d.join("ggml-tiny.en.bin.part").exists() && !d.join("ggml-tiny.en.bin").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn low_disk_refuses_before_spawn() {
+        let d = tmpd("disk");
+        let m = ModelChoice::Small;
+        let calls = std::cell::Cell::new(0);
+        let hop = |_: &str, _: &Path, _: &AtomicBool, _: &dyn Fn(u64)| {
+            calls.set(calls.get() + 1);
+            Ok(Hop { status: 404, location: None })
+        };
+        let low = move |_: &Path| Some(m.bytes() + m.bytes() / 10 - 1);
+        assert!(download_with(&d, m, &AtomicBool::new(false), &no_progress, &low, &hop).is_err());
+        assert_eq!(calls.get(), 0);
+        let ok = move |_: &Path| Some(m.bytes() + m.bytes() / 10);
+        let _ = download_with(&d, m, &AtomicBool::new(false), &no_progress, &ok, &hop);
+        assert_eq!(calls.get(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn delete_model_removes_the_file() {
+        let d = tmpd("del");
+        std::fs::write(d.join("ggml-small.bin"), b"x").unwrap();
+        assert_eq!(delete_model(&d, ModelChoice::Small), Ok(()));
+        assert!(!d.join("ggml-small.bin").exists());
+        assert_eq!(delete_model(&d, ModelChoice::Small), Ok(()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn en_model_forces_en_language() {
+        assert_eq!(effective_language(ModelChoice::TinyEn, "vi"), "en");
+        assert_eq!(effective_language(ModelChoice::BaseEn, "auto"), "en");
+        assert_eq!(effective_language(ModelChoice::Small, "vi"), "vi");
+    }
+
+    #[test]
+    fn auto_maps_to_lock() {
+        assert_eq!(effective_language(ModelChoice::Base, "auto"), "lock");
+        assert_eq!(effective_language(ModelChoice::TurboQ5, "auto"), "lock");
+    }
+
+    #[test]
+    fn whisper_missing_reason() {
+        // `cmd` exists everywhere on Windows and has no whisper filter
+        assert_eq!(whisper_available("cmd"), Err(NO_WHISPER));
+        assert_eq!(whisper_available("no-such-ffmpeg-xyz"), Err(NO_WHISPER));
     }
 
     #[test]
@@ -260,16 +630,6 @@ mod tests {
     fn language_injection_is_rejected_before_anything_runs() {
         let e = transcribe(Path::new("in.mp4"), Path::new("m.bin"), "en:destination=x", false, Path::new("o.srt"), &AtomicBool::new(false));
         assert_eq!(e, Err("invalid language code".to_string()));
-    }
-
-    #[test]
-    fn curl_is_https_only() {
-        let a = curl_args(Path::new("m.part"), "https://example.com/m.bin");
-        let a: Vec<&str> = a.iter().filter_map(|x| x.to_str()).collect();
-        assert!(a.windows(2).any(|w| w == ["--proto", "=https"]), "{a:?}");
-        assert!(a.windows(2).any(|w| w == ["--proto-redir", "=https"]), "{a:?}");
-        assert!(a.windows(2).any(|w| w == ["--speed-limit", "1024"]) && a.windows(2).any(|w| w == ["--speed-time", "30"]), "{a:?}");
-        assert_eq!(&a[a.len() - 3..], ["-o", "m.part", "https://example.com/m.bin"]);
     }
 
     #[test]
@@ -366,22 +726,6 @@ mod tests {
     }
 
     #[test]
-    fn model_choice_names_and_urls() {
-        assert_eq!(ModelChoice::TinyEn.file_name(), "ggml-tiny.en.bin");
-        assert_eq!(ModelChoice::BaseEn.file_name(), "ggml-base.en.bin");
-        assert_eq!(
-            ModelChoice::BaseEn.url(),
-            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin"
-        );
-        assert_eq!(
-            ModelChoice::TinyEn.url(),
-            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin"
-        );
-        assert_eq!(ModelChoice::TinyEn.approx_bytes(), 75_000_000);
-        assert_eq!(ModelChoice::BaseEn.approx_bytes(), 142_000_000);
-    }
-
-    #[test]
     fn missing_model_is_clear_error() {
         let cancel = AtomicBool::new(false);
         let m = Path::new("no_such_dir/ggml-none.bin");
@@ -428,9 +772,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         assert!(std::fs::create_dir_all(&d).is_ok());
         let f = d.join(ModelChoice::TinyEn.file_name());
-        let ok = std::fs::File::create(&f).and_then(|h| h.set_len(ModelChoice::TinyEn.approx_bytes()));
+        let ok = std::fs::File::create(&f).and_then(|h| h.set_len(ModelChoice::TinyEn.bytes()));
         assert!(ok.is_ok());
-        let got = download_model_to(&d, ModelChoice::TinyEn, &AtomicBool::new(true));
+        let got = download_model_to(&d, ModelChoice::TinyEn, &AtomicBool::new(true), &|_| {});
         assert_eq!(got, Ok(f));
         let _ = std::fs::remove_dir_all(&d);
     }

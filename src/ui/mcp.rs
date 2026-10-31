@@ -17,7 +17,7 @@ use recorder::control::policy::{decide, is_mutating, Decision, GuiState, RateLim
 use recorder::control::{names, wire, RecInfo, Reply, Request, Response, Status, BAD_NAME, BUSY, DENIED, NOT_RUNNING, RATE, TIMED_OUT};
 use recorder::editor::flow::{Real, Steps};
 use recorder::editor::output_ui::model_present_in;
-use recorder::editor::subtitles::{model_dir, ModelChoice};
+use recorder::editor::subtitles::model_dir;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -343,11 +343,11 @@ fn act(ui: &App, d: &Disp, req: Request, rt: ReplyTx, consented: bool) {
             rt.send(r)
         }
         Request::TranscribeToSrt { name, language } => {
-            let (dir, models, steps) = (dir(), (d.models)(), d.steps.clone());
+            let (dir, models, steps, model) = (dir(), (d.models)(), d.steps.clone(), read_settings(ui).transcript_model);
             let r = jobs::check_transcribe(&name, &language)
-                .and_then(|()| model_present_in(&models, ModelChoice::TinyEn).map(drop).ok_or_else(|| MODEL_MISSING.to_string()))
+                .and_then(|()| model_present_in(&models, model).map(drop).ok_or_else(|| MODEL_MISSING.to_string()))
                 .and_then(|()| {
-                    start_job(ui, d, JobKind::Transcribe, move |c, p| jobs::run_transcribe(&dir, &models, &name, &language, &*steps, c, p))
+                    start_job(ui, d, JobKind::Transcribe, move |c, p| jobs::run_transcribe(&dir, &models, model, &name, &language, &*steps, c, p))
                 });
             rt.send(r)
         }
@@ -1818,8 +1818,8 @@ mod tests {
         *MODELS.lock().unwrap() = Some(models.0.clone());
         assert_eq!(direct(&h.ui, tr("a.mp4", "en")), Err(MODEL_MISSING.into()), "an empty model folder");
         assert!(steps.names().is_empty() && !h.agent_job.load(SeqCst), "no job and no ffmpeg without the model");
-        let c = ModelChoice::TinyEn;
-        std::fs::File::create(models.0.join(c.file_name())).unwrap().set_len(c.approx_bytes()).unwrap();
+        let c = recorder::editor::subtitles::ModelChoice::TinyEn;
+        std::fs::File::create(models.0.join(c.file_name())).unwrap().set_len(c.bytes()).unwrap();
         assert_eq!(direct(&h.ui, tr("a.mp4", "en:x")), Err(BAD_LANGUAGE.into()));
         assert_eq!(direct(&h.ui, tr("../a.mp4", "en")), Err(BAD_NAME.into()));
         let mut replies = vec![];

@@ -124,6 +124,12 @@ pub struct Settings {
     pub overlay_clock: bool,
     #[serde(deserialize_with = "lenient_true")]
     pub screenshot_copy: bool,
+    /// The whisper model the editor, the auto transcript and MCP use; an unknown value reads as tiny.en.
+    #[serde(deserialize_with = "lenient_model")]
+    pub transcript_model: crate::editor::subtitles::ModelChoice,
+    /// `auto` or one of the offered language codes; anything else reads as `auto`.
+    #[serde(deserialize_with = "lenient_language_code")]
+    pub transcript_language: String,
     /// Set on the per-recording clone only, never saved: what this recording captures.
     #[serde(skip)]
     pub source: crate::engine::CaptureSource,
@@ -341,6 +347,16 @@ fn lenient_choice<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GameDbChoice
     Ok(serde_json::from_value(v).unwrap_or_default())
 }
 
+fn lenient_model<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::editor::subtitles::ModelChoice, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
+}
+
+fn lenient_language_code<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_str().filter(|l| crate::editor::output_ui::LANGUAGES.contains(l)).unwrap_or("auto").to_string())
+}
+
 fn lenient_after<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AfterRecord, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value(v).unwrap_or(AfterRecord::Nothing))
@@ -394,6 +410,8 @@ impl Default for Settings {
             overlay_corner: Corner::Tl,
             overlay_clock: false,
             screenshot_copy: true,
+            transcript_model: crate::editor::subtitles::ModelChoice::TinyEn,
+            transcript_language: "auto".into(),
             source: crate::engine::CaptureSource::Fullscreen,
         }
     }
@@ -549,6 +567,35 @@ pub fn ensure_output_dir(dir: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn settings_transcript_keys_round_trip() {
+        use crate::editor::subtitles::ModelChoice;
+        let s = Settings { transcript_model: ModelChoice::Small, transcript_language: "vi".into(), ..Settings::default() };
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!((v["transcript_model"].as_str(), v["transcript_language"].as_str()), (Some("small"), Some("vi")));
+        assert_eq!(json(v), s);
+    }
+
+    #[test]
+    fn unknown_transcript_model_falls_back() {
+        let s = json(serde_json::json!({ "transcript_model": "hologram", "transcript_language": "ja" }));
+        assert_eq!((s.transcript_model, s.transcript_language.as_str()), (crate::editor::subtitles::ModelChoice::TinyEn, "ja"));
+        assert_eq!(json(serde_json::json!({ "transcript_model": 7 })).transcript_model, crate::editor::subtitles::ModelChoice::TinyEn);
+    }
+
+    #[test]
+    fn invalid_language_falls_back() {
+        for bad in [serde_json::json!("xx-evil"), serde_json::json!("en:destination=x"), serde_json::json!(3), serde_json::json!("")] {
+            assert_eq!(json(serde_json::json!({ "transcript_language": bad })).transcript_language, "auto", "{bad}");
+        }
+    }
+
+    #[test]
+    fn old_file_without_transcript_keys_loads_tiny_en_auto() {
+        let s = json(serde_json::json!({ "auto_transcript": true }));
+        assert_eq!((s.transcript_model, s.transcript_language.as_str()), (crate::editor::subtitles::ModelChoice::TinyEn, "auto"));
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("recorder-test-{}-{name}", std::process::id()));
@@ -766,6 +813,8 @@ mod tests {
             overlay_corner: Corner::Br,
             overlay_clock: true,
             screenshot_copy: false,
+            transcript_model: crate::editor::subtitles::ModelChoice::TurboQ5,
+            transcript_language: "fr".into(),
             source: crate::engine::CaptureSource::Fullscreen,
         };
         s.save(&path).unwrap();

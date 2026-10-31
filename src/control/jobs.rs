@@ -231,6 +231,7 @@ pub fn run_export(
 pub fn run_transcribe(
     dir: &Path,
     models: &Path,
+    model: ModelChoice,
     name: &str,
     language: &str,
     steps: &dyn Steps,
@@ -238,7 +239,9 @@ pub fn run_transcribe(
     progress: &mut dyn FnMut(f64),
 ) -> Result<PathBuf, String> {
     check_transcribe(name, language)?;
-    let model = model_present_in(models, ModelChoice::TinyEn).ok_or_else(|| MODEL_MISSING.to_string())?;
+    // the user's chosen model only; a missing one is refused, never downloaded and never swapped for another
+    let language = crate::editor::subtitles::effective_language(model, language);
+    let model = model_present_in(models, model).ok_or_else(|| MODEL_MISSING.to_string())?;
     let video = plain(names::resolve(dir, name)?);
     if cancel.load(SeqCst) {
         return Err(CANCELLED.into());
@@ -676,8 +679,13 @@ mod tests {
         threads: Mutex<Vec<std::thread::ThreadId>>,
         fail_gpu: bool,
         fail_all: Option<String>,
+        seen: Mutex<Vec<String>>,
     }
     impl Fake {
+        /// `<model file> <language>` of each GPU attempt.
+        fn models(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
         fn note(&self, s: String) {
             self.calls.lock().unwrap().push(s);
             self.threads.lock().unwrap().push(std::thread::current().id());
@@ -705,8 +713,11 @@ mod tests {
         fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
             crate::editor::flow::claim_srt(video)
         }
-        fn transcribe(&self, _: &Path, _: &Path, _: &str, gpu: bool, srt: &Path, cancel: &AtomicBool) -> Result<(), String> {
+        fn transcribe(&self, _: &Path, model: &Path, lang: &str, gpu: bool, srt: &Path, cancel: &AtomicBool) -> Result<(), String> {
             self.note(format!("transcribe gpu={gpu}"));
+            if gpu {
+                self.seen.lock().unwrap().push(format!("{} {lang}", model.file_name().unwrap().to_string_lossy()));
+            }
             if let Some(e) = &self.fail_all {
                 return Err(e.clone());
             }
@@ -780,7 +791,7 @@ mod tests {
         let t = tmp(&[]);
         if present {
             let c = ModelChoice::TinyEn;
-            std::fs::File::create(t.0.join(c.file_name())).unwrap().set_len(c.approx_bytes()).unwrap();
+            std::fs::File::create(t.0.join(c.file_name())).unwrap().set_len(c.bytes()).unwrap();
         }
         t
     }
@@ -789,19 +800,19 @@ mod tests {
     fn run_transcribe_needs_the_model_and_claims_a_free_srt_name() {
         let t = tmp(&["a.mp4", "a.srt"]);
         let steps = Fake::default();
-        let e = run_transcribe(&t.0, &models(false).0, "a.mp4", "en", &steps, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
+        let e = run_transcribe(&t.0, &models(false).0, ModelChoice::TinyEn, "a.mp4", "en", &steps, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
         assert_eq!(e, MODEL_MISSING);
         assert!(steps.calls().is_empty(), "no ffmpeg before the model check");
         let m = models(true);
         let mut seen = vec![];
-        let out = run_transcribe(&t.0, &m.0, "a.mp4", "en", &steps, &AtomicBool::new(false), &mut |f| seen.push(f)).unwrap();
+        let out = run_transcribe(&t.0, &m.0, ModelChoice::TinyEn, "a.mp4", "en", &steps, &AtomicBool::new(false), &mut |f| seen.push(f)).unwrap();
         assert_eq!(out.file_name().unwrap(), "a_2.srt", "a.srt exists: claim_srt picks the next name");
         assert_eq!(std::fs::read(t.0.join("a.srt")).unwrap(), b"x", "the user's srt is untouched");
         assert_eq!(seen.last(), Some(&1.0));
         assert!(std::fs::read(&out).unwrap().len() > 10);
         // GPU fails, the CPU retry works
         let steps = Fake { fail_gpu: true, ..Fake::default() };
-        run_transcribe(&t.0, &m.0, "a.mp4", "en", &steps, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        run_transcribe(&t.0, &m.0, ModelChoice::TinyEn, "a.mp4", "en", &steps, &AtomicBool::new(false), &mut |_| {}).unwrap();
         assert_eq!(steps.calls(), ["transcribe gpu=true", "transcribe gpu=false"]);
     }
 
@@ -810,16 +821,31 @@ mod tests {
         let t = tmp(&["a.mp4"]);
         let m = models(true);
         let steps = Fake { fail_all: Some(r"whisper C:\x\model.bin broke".into()), ..Fake::default() };
-        let e = run_transcribe(&t.0, &m.0, "a.mp4", "en", &steps, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
+        let e = run_transcribe(&t.0, &m.0, ModelChoice::TinyEn, "a.mp4", "en", &steps, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
         assert_eq!(e, TRANSCRIBE_FAILED);
         assert_eq!(names_in(&t.0), ["a.mp4"], "the empty claimed .srt is removed");
         let idle = Fake::default();
-        let e = run_transcribe(&t.0, &m.0, "a.mp4", "en", &idle, &AtomicBool::new(true), &mut |_| {}).unwrap_err();
+        let e = run_transcribe(&t.0, &m.0, ModelChoice::TinyEn, "a.mp4", "en", &idle, &AtomicBool::new(true), &mut |_| {}).unwrap_err();
         assert_eq!(e, CANCELLED);
         assert_eq!(names_in(&t.0), ["a.mp4"], "cancelled before anything was claimed");
         assert!(idle.calls().is_empty(), "a cancelled job must not start whisper");
-        let e = run_transcribe(&t.0, &m.0, "a.mp4", "en:x", &Fake::default(), &AtomicBool::new(false), &mut |_| {}).unwrap_err();
+        let e = run_transcribe(&t.0, &m.0, ModelChoice::TinyEn, "a.mp4", "en:x", &Fake::default(), &AtomicBool::new(false), &mut |_| {}).unwrap_err();
         assert_eq!(e, BAD_LANGUAGE);
+    }
+
+    #[test]
+    fn mcp_transcribe_uses_settings_model_and_never_downloads() {
+        let t = tmp(&["a.mp4"]);
+        let m = models(true); // tiny.en only
+        let steps = Fake::default();
+        let e = run_transcribe(&t.0, &m.0, ModelChoice::Small, "a.mp4", "vi", &steps, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
+        assert_eq!(e, MODEL_MISSING, "no silent fallback to tiny.en");
+        assert!(steps.calls().is_empty());
+        assert_eq!(std::fs::read_dir(&m.0).unwrap().count(), 1, "nothing was downloaded into the model folder");
+        let c = ModelChoice::Small;
+        std::fs::File::create(m.0.join(c.file())).unwrap().set_len(c.bytes()).unwrap();
+        run_transcribe(&t.0, &m.0, ModelChoice::Small, "a.mp4", "vi", &steps, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!(steps.models(), ["ggml-small.bin vi"]);
     }
 
     fn wait_done(j: &Jobs, id: u64) -> JobState {

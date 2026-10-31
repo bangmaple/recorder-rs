@@ -68,8 +68,8 @@ mod tests {
 
     struct Quick(Arc<AtomicBool>);
     impl Deps for Quick {
-        fn model(&self) -> Option<PathBuf> {
-            Some(PathBuf::from("m.bin"))
+        fn model(&self) -> Option<(PathBuf, String)> {
+            Some((PathBuf::from("m.bin"), "auto".to_string()))
         }
         fn probe(&self, _: &Path) -> Result<MediaInfo, String> {
             Ok(MediaInfo {

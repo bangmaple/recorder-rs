@@ -54,6 +54,10 @@ fn apply_settings(ui: &App, s: &Settings) {
     ui.set_language_index(index_of(&LANGUAGES, &s.language));
     ui.set_after_record_agent_index(index_of(&AFTER_AGENT, &s.after_record_agent));
     ui.set_auto_transcript(s.auto_transcript);
+    ui.set_transcript_model_index(index_of(&recorder::editor::subtitles::ALL, &s.transcript_model));
+    ui.set_transcript_language_index(recorder::editor::output_ui::lang_to_index(&s.transcript_language));
+    recorder::transcript::set_choice(s.transcript_model, &s.transcript_language);
+    super::output::push_settings(ui);
     ui.set_clicks(s.clicks);
     ui.set_click_highlight(s.click_highlight);
     ui.set_meeting_detect(s.meeting_detect);
@@ -81,6 +85,8 @@ pub fn read_settings(ui: &App) -> Settings {
         language: pick(&LANGUAGES, ui.get_language_index()),
         after_record_agent: pick(&AFTER_AGENT, ui.get_after_record_agent_index()),
         auto_transcript: ui.get_auto_transcript(),
+        transcript_model: pick(&recorder::editor::subtitles::ALL, ui.get_transcript_model_index()),
+        transcript_language: recorder::editor::output_ui::lang_from_index(ui.get_transcript_language_index()).to_string(),
         clicks: ui.get_clicks(),
         click_highlight: ui.get_click_highlight(),
         meeting_detect: ui.get_meeting_detect(),
@@ -263,6 +269,9 @@ fn settings_changed(ui: &App, display: Option<(u32, u32)>, path: &Path) {
         apply_language(ui);
     }
     refresh_summary(ui, display);
+    let s = read_settings(ui);
+    recorder::transcript::set_choice(s.transcript_model, &s.transcript_language);
+    super::output::push_settings(ui);
     if let Err(e) = persist_to(ui, path) {
         set_status(ui, e);
     }

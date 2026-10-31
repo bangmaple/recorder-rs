@@ -423,7 +423,7 @@ mod tests {
         assert!(std::fs::create_dir_all(&d).is_ok());
         if let Some(c) = with {
             let f = std::fs::File::create(d.join(c.file_name())).unwrap_or_else(|e| panic!("{e}"));
-            f.set_len(c.approx_bytes()).unwrap_or_else(|e| panic!("{e}"));
+            f.set_len(c.bytes()).unwrap_or_else(|e| panic!("{e}"));
         }
         d
     }
@@ -491,7 +491,7 @@ mod tests {
         refresh(&ui);
         assert!(!ui.get_sub_model_present());
         let f = std::fs::File::create(dir.join(ModelChoice::TinyEn.file_name())).unwrap_or_else(|e| panic!("{e}"));
-        assert!(f.set_len(ModelChoice::TinyEn.approx_bytes()).is_ok());
+        assert!(f.set_len(ModelChoice::TinyEn.bytes()).is_ok());
         start(&ui, &mail, Arc::new(Recording::default()));
         assert!(ui.get_exporting(), "a model that is there must not be refused: {}", ui.get_export_result());
         assert_eq!(run_deferred(), 1);
@@ -863,6 +863,7 @@ mod tests {
         let r = ran.clone();
         output::start_download(
             &ui,
+            ModelChoice::TinyEn,
             move |_, cancel| {
                 r.store(cancel.load(Ordering::SeqCst), Ordering::SeqCst);
                 Err("cancelled".into())
@@ -886,7 +887,7 @@ mod tests {
         let (ui, mail) = fresh();
         let dir = model_dir("download_during_export", None);
         output::use_model_folder(dir.clone());
-        output::start_download(&ui, |_, _| Err("never finishes in this test".into()), defer, |_| {});
+        output::start_download(&ui, recorder::editor::subtitles::ModelChoice::TinyEn, |_, _| Err("never finishes in this test".into()), defer, |_| {});
         let (download_cancel, _) = output::download_job().unwrap_or_else(|| panic!("no download started"));
         start(&ui, &mail, Arc::new(Recording::default()));
         assert!(ui.get_exporting());
