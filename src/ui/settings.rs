@@ -13,7 +13,6 @@ const CORNERS: [Corner; 4] = [Corner::Tl, Corner::Tr, Corner::Bl, Corner::Br];
 const ENGINES: [Engine; 2] = [Engine::Ffmpeg, Engine::Native];
 const AUDIOS: [AudioSource; 4] = [AudioSource::None, AudioSource::System, AudioSource::Mic, AudioSource::Both];
 const CODECS: [Codec; 2] = [Codec::Hevc, Codec::H264];
-const CORNERS: [recorder::settings::Corner; 4] = { use recorder::settings::Corner::*; [Tl, Tr, Bl, Br] };
 const CAM_SIZES: [recorder::settings::WebcamSize; 3] = { use recorder::settings::WebcamSize::*; [S, M, L] };
 const CAM_SHAPES: [recorder::settings::WebcamShape; 2] = { use recorder::settings::WebcamShape::*; [Circle, Rect] };
 const LANGUAGES: [LanguagePref; 6] =
