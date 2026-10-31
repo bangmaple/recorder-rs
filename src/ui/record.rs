@@ -121,6 +121,8 @@ pub struct Ctx {
     hooks: Arc<Mutex<GameHooks>>,
     /// Why a recording must not start now (the updater), None when free.
     gate: Arc<Mutex<fn() -> Option<&'static str>>>,
+    /// Pause clock of the running recording: (paused since, total paused before that).
+    pause: Arc<Mutex<(Option<Instant>, Duration)>>,
     start: StartFn,
     persist: fn(&App) -> Result<bool, String>,
 }
@@ -146,6 +148,7 @@ impl Ctx {
             game: Default::default(),
             hooks: Default::default(),
             gate: Arc::new(Mutex::new(updater_blocks_start)),
+            pause: Default::default(),
             start,
             persist,
         }
@@ -227,6 +230,10 @@ impl Ctx {
         (self.persist)(ui)
     }
 
+    pub fn paused(&self) -> bool {
+        lock(&self.pause).0.is_some()
+    }
+
     pub fn is_busy(&self) -> bool {
         self.busy.load(SeqCst)
     }
@@ -260,6 +267,79 @@ impl Ctx {
             let _ = rec.stop();
         }
     }
+}
+
+/// Recorded time: wall time minus finished pauses minus the pause still running.
+fn elapsed_excluding(wall: Duration, (since, total): (Option<Instant>, Duration), now: Instant) -> Duration {
+    wall.saturating_sub(total).saturating_sub(since.map_or(Duration::ZERO, |t| now.saturating_duration_since(t)))
+}
+
+/// Pause button and Shift+F12: ends the running part (or starts the next) on a worker; refused while busy and for
+/// agent or game recordings. A stop asked for meanwhile is applied when the switch lands.
+pub fn pause_toggle(ui: &App, c: &Ctx) -> Result<(), String> {
+    if !ui.get_recording() {
+        return Err(NOT_RECORDING.into());
+    }
+    if let Some(Err(why)) = c.origin().map(recorder::control::policy::can_pause) {
+        let e = recorder::i18n::tr_known(why).into_owned();
+        set_status(ui, e.clone());
+        return Err(e);
+    }
+    if c.busy.swap(true, SeqCst) {
+        return Err(BUSY.into());
+    }
+    // taken out so the 500 ms tick never waits on the lock while a part ends (up to 10 s)
+    let Some(mut rec) = lock(&c.rec).take() else {
+        c.busy.store(false, SeqCst);
+        return Err(NOT_RECORDING.into());
+    };
+    let resume = c.paused();
+    ui.set_busy(true);
+    c.working.store(true, SeqCst);
+    let (weak, c) = (ui.as_weak(), c.clone());
+    std::thread::spawn(move || {
+        let r = if resume { rec.resume() } else { rec.pause() };
+        *lock(&c.rec) = Some(rec);
+        c.working.store(false, SeqCst);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            c.busy.store(false, SeqCst);
+            ui.set_busy(false);
+            match r {
+                Ok(()) => {
+                    let now = Instant::now();
+                    let mut p = lock(&c.pause);
+                    *p = match (resume, p.0) {
+                        (true, Some(t)) => (None, p.1 + now.saturating_duration_since(t)),
+                        (false, None) => (Some(now), p.1),
+                        _ => *p,
+                    };
+                    drop(p);
+                    ui.set_paused(!resume);
+                    set_status(&ui, if resume { recorder::i18n::tr("Recording resumed") } else { recorder::i18n::tr("Paused") }.into_owned());
+                }
+                Err(e) => set_status(&ui, e),
+            }
+            if c.stop_requested.swap(false, SeqCst) {
+                let _ = stop_from(&ui, &c);
+            }
+        });
+    });
+    Ok(())
+}
+
+/// Startup: parts left by a crash or a kill while paused become visible files (worker thread; one folder, bounded).
+pub fn sweep_on_start(ui: &App) {
+    let dir = effective_dir(read_settings(ui).output_dir);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let n = engine::segments::sweep_orphans(&dir).len();
+        if n > 0 {
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                set_status(&ui, recorder::i18n::trf("Recovered {0} parts of an interrupted recording", &[&n]));
+                refresh_videos(&ui, None);
+            });
+        }
+    });
 }
 
 fn file_name_of(p: &Path) -> String {
@@ -452,7 +532,7 @@ fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game:
 
 /// Stop from the indicator: a stop that arrives while the start is still in flight is kept and applied when it lands.
 pub fn stop_when_ready(ui: &App, c: &Ctx) {
-    if stop_from(ui, c).is_err_and(|e| e == BUSY) && !ui.get_recording() {
+    if stop_from(ui, c).is_err_and(|e| e == BUSY) && (!ui.get_recording() || c.working.load(SeqCst)) {
         c.stop_requested.store(true, SeqCst);
         set_status(ui, "Starting… Stop will apply when ready");
     }
@@ -502,6 +582,8 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>,
             Ok((path, info)) => {
                 let name = file_name_of(&path);
                 *lock(&c.session) = Some((Instant::now(), path.clone()));
+                *lock(&c.pause) = Default::default();
+                ui.set_paused(false);
                 set_active(Some(path.clone()));
                 ui.set_recording_name(name.clone().into());
                 ui.set_elapsed("00:00:00".into());
@@ -584,6 +666,8 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<Ga
         c.busy.store(false, SeqCst);
         ui.set_busy(false);
         ui.set_recording(false);
+        ui.set_paused(false);
+        *lock(&c.pause) = Default::default();
         ui.set_recording_name("".into());
         set_active(None);
         let origin = c.origin();
@@ -690,10 +774,11 @@ pub(super) fn tick(ui: &App, c: &Ctx) {
         ui.set_meter_left(ml);
         ui.set_meter_right(mr);
     }
+    let pause = *lock(&c.pause);
     if let Some((start, path)) = lock(&c.session).as_ref() {
-        let s = start.elapsed().as_secs();
+        let s = elapsed_excluding(start.elapsed(), pause, Instant::now()).as_secs();
         ui.set_elapsed(format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60).into());
-        indicator::tick(s);
+        indicator::tick(s, pause.0.is_some());
         let mb = std::fs::metadata(path).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0);
         ui.set_file_size(format!("{mb:.1}").into());
     }
@@ -707,6 +792,16 @@ pub fn wire(ui: &App, ctx: &Ctx) -> [Timer; 2] {
         ui.on_toggle_record(move || {
             if let Some(ui) = weak.upgrade() {
                 toggle(&ui, &ctx);
+            }
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
+        let ctx = ctx.clone();
+        ui.on_toggle_pause(move || {
+            if let Some(ui) = weak.upgrade() {
+                let _ = pause_toggle(&ui, &ctx);
             }
         });
     }
@@ -736,7 +831,9 @@ pub fn wire(ui: &App, ctx: &Ctx) -> [Timer; 2] {
                 match super::hotkey::dispatch(a) {
                     super::hotkey::Do::Toggle => toggle(&ui, &ctx),
                     super::hotkey::Do::Take { region } => super::screenshot::take(&ui, region),
-                    super::hotkey::Do::Nothing => {}
+                    super::hotkey::Do::Pause => {
+                        let _ = pause_toggle(&ui, &ctx);
+                    }
                 }
             }
             was_down.set(down);
@@ -799,6 +896,12 @@ pub(in crate::ui) mod fake {
         }
         fn info(&self) -> String {
             "fake".into()
+        }
+        fn pause(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn resume(&mut self) -> Result<(), String> {
+            Ok(())
         }
     }
 
@@ -877,6 +980,45 @@ mod tests {
     use super::super::test_support;
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn elapsed_excludes_pauses() {
+        let now = Instant::now();
+        let s = Duration::from_secs;
+        assert_eq!(elapsed_excluding(s(100), (None, s(30)), now), s(70));
+        assert_eq!(elapsed_excluding(s(100), (Some(now - s(20)), s(30)), now), s(50));
+        assert_eq!(elapsed_excluding(s(10), (None, s(30)), now), Duration::ZERO);
+    }
+
+    #[test]
+    fn pause_toggle_flips_and_is_refused_for_agents_games_and_while_busy() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, _c) = fake::app();
+        assert_eq!(pause_toggle(&ui, &ctx), Err(NOT_RECORDING.into()));
+        start_from(&ui, &ctx, Origin::User, None, None, None).unwrap();
+        fake::pump_until(|| ui.get_recording() && !ui.get_busy());
+        pause_toggle(&ui, &ctx).unwrap();
+        assert_eq!(pause_toggle(&ui, &ctx), Err(BUSY.into()), "a second press while the part switches is refused");
+        fake::pump_until(|| ui.get_paused() && !ui.get_busy());
+        assert!(ctx.paused());
+        assert_eq!(ui.get_status().as_str(), "Paused");
+        pause_toggle(&ui, &ctx).unwrap();
+        fake::pump_until(|| !ui.get_paused() && !ui.get_busy());
+        assert!(!ctx.paused());
+        pause_toggle(&ui, &ctx).unwrap();
+        fake::pump_until(|| ui.get_paused() && !ui.get_busy());
+        stop_from(&ui, &ctx).unwrap();
+        fake::pump_until(|| !ui.get_recording() && !ui.get_busy());
+        assert!(!ui.get_paused() && !ctx.paused(), "stop while paused clears the pause");
+
+        let (ui, ctx, _c) = fake::app();
+        ui.set_recording(true);
+        ctx.set_origin(Origin::Agent, Some(60), Instant::now());
+        assert_eq!(pause_toggle(&ui, &ctx), Err("Recordings started by an agent cannot be paused".into()));
+        ctx.set_origin(Origin::Game, None, Instant::now());
+        assert_eq!(pause_toggle(&ui, &ctx), Err("Game recordings cannot be paused".into()));
+        assert!(!ui.get_busy());
+    }
 
     #[test]
     fn after_record_routes_to_exactly_one_opener() {

@@ -1,6 +1,7 @@
 pub mod ffmpeg;
 pub mod ffmpeg_args;
 pub mod native;
+pub mod segments;
 
 use crate::settings::{DevFmt, Engine, EncoderPref, Settings};
 use ffmpeg_args::Encoder;
@@ -67,7 +68,15 @@ pub trait Recorder: Send {
     fn dropped_flag(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
         None
     }
+    fn pause(&mut self) -> Result<(), String> {
+        Err(CANNOT_PAUSE.into())
+    }
+    fn resume(&mut self) -> Result<(), String> {
+        Err(CANNOT_PAUSE.into())
+    }
 }
+
+pub const CANNOT_PAUSE: &str = "This recording cannot be paused"; // tr
 
 pub fn start(s: &Settings, out: &Path) -> Result<Box<dyn Recorder>, String> {
     // a game, window, area, device or audio-only recording needs the ffmpeg engine
@@ -75,7 +84,9 @@ pub fn start(s: &Settings, out: &Path) -> Result<Box<dyn Recorder>, String> {
     let r = match engine {
         Engine::Ffmpeg => ffmpeg::start(s, out).map(|mut r| {
             r.add_note(note);
-            Box::new(r) as Box<dyn Recorder>
+            let s2 = s.clone();
+            let next: segments::StartPart = Box::new(move |p| ffmpeg::start(&s2, p).map(|r| Box::new(r) as Box<dyn Recorder>));
+            Box::new(segments::Segmented::new(Box::new(r), out, next, Box::new(ffmpeg::concat))) as Box<dyn Recorder>
         }),
         Engine::Native => native::start_native(s, out).map(|r| Box::new(r) as Box<dyn Recorder>),
     };

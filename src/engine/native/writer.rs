@@ -92,6 +92,8 @@ pub struct Writer {
     frame_hns: i64,
     audio_frames: i64,
     audio_offset: Option<i64>,
+    /// Total time spent paused; video timestamps subtract it (audio is counted in samples, so a pause drops none).
+    pub paused: Duration,
     pub error: Option<String>,
 }
 
@@ -132,7 +134,7 @@ impl Writer {
         let audio = if f.audio { Some(Self::add_audio(&sw)?) } else { None };
         Self::set_rate_control(&sw, video, f)?;
         unsafe { sw.BeginWriting() }.map_err(e("BeginWriting"))?;
-        Ok(Writer { sw, video, audio, start, frame_hns: HNS / f.fps as i64, audio_frames: 0, audio_offset: None, error: None })
+        Ok(Writer { sw, video, audio, start, frame_hns: HNS / f.fps as i64, audio_frames: 0, audio_offset: None, paused: Duration::ZERO, error: None })
     }
 
     fn add_video(sw: &IMFSinkWriter, f: &Format) -> Result<u32, String> {
@@ -251,7 +253,7 @@ impl Writer {
             tracked.SetAllocator(&cb, None::<&IUnknown>).map_err(e("SetAllocator"))?;
             let s: IMFSample = tracked.cast().map_err(e("IMFSample"))?;
             s.AddBuffer(&buf).map_err(e("add buffer"))?;
-            s.SetSampleTime(hns(at.saturating_duration_since(self.start))).map_err(e("sample time"))?;
+            s.SetSampleTime(hns(shifted(at, self.start, self.paused))).map_err(e("sample time"))?;
             s.SetSampleDuration(self.frame_hns).map_err(e("sample duration"))?;
             self.sw.WriteSample(self.video, &s).map_err(e("write video sample"))
         }
@@ -296,6 +298,11 @@ impl Writer {
             None => fin,
         }
     }
+}
+
+/// Media time of a frame captured at `at`: wall time since start minus time paused.
+pub(crate) fn shifted(at: Instant, start: Instant, paused: Duration) -> Duration {
+    at.saturating_duration_since(start).saturating_sub(paused)
 }
 
 fn hns(d: Duration) -> i64 {

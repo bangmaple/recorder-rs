@@ -364,6 +364,32 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
     Ok(FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, dropped, info })
 }
 
+/// `concat -c copy` of the listed parts into `out` (runs on the stop worker; bounded like a stop).
+pub fn concat(list: &Path, out: &Path) -> Result<(), String> {
+    let child = command(ffmpeg_program())
+        .args(super::segments::concat_args(list, out))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(spawn_err)?;
+    assign_to_kill_on_close_job(&child);
+    let child = Arc::new(Mutex::new(child));
+    let err = child.lock().ok().and_then(|mut c| c.stderr.take());
+    let tail = std::thread::spawn(move || {
+        let mut t = String::new();
+        if let Some(e) = err {
+            for l in BufReader::new(e).lines().map_while(Result::ok) {
+                t = l;
+            }
+        }
+        t
+    });
+    let status = finish(&child, Duration::from_secs(600), || {})?;
+    let last = tail.join().unwrap_or_default();
+    if status.success() { Ok(()) } else { Err(format!("ffmpeg exited with {status}: {last}")) }
+}
+
 const AUDIO_GATE_FALLBACK: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 

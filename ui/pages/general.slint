@@ -256,6 +256,10 @@ export component GeneralPage inherits Rectangle {
                 }
             }
             SettingRow {
+                label: "";
+                Text { text: @tr("Shift+F12 pauses and resumes"); wrap: word-wrap; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
+            }
+            SettingRow {
                 label: @tr("Screenshots");
                 VerticalLayout {
                     spacing: 6px;

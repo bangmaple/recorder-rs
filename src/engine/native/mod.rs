@@ -20,6 +20,7 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct NativeRecorder {
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     done: mpsc::Receiver<Result<(), String>>,
     thread: JoinHandle<()>,
     info: String,
@@ -38,11 +39,12 @@ pub fn start_native(s: &Settings, out: &Path) -> Result<NativeRecorder, String> 
     let (ready_tx, ready_rx) = mpsc::channel();
     let (done_tx, done) = mpsc::channel();
     let info = info_text(s.codec, s.fps);
-    let (s, out, flag) = (s.clone(), out.to_path_buf(), stop.clone());
+    let paused = Arc::new(AtomicBool::new(false));
+    let (s, out, flag, p2) = (s.clone(), out.to_path_buf(), stop.clone(), paused.clone());
     let thread = std::thread::Builder::new()
         .name("native-recorder".into())
         .spawn(move || {
-            let r = run(&s, &out, &flag, &ready_tx);
+            let r = run(&s, &out, &flag, &p2, &ready_tx);
             if let Err(e) = &r {
                 let _ = ready_tx.send(Err(e.clone()));
             }
@@ -50,7 +52,7 @@ pub fn start_native(s: &Settings, out: &Path) -> Result<NativeRecorder, String> 
         })
         .map_err(|e| format!("cannot spawn native recorder thread: {e}"))?;
     match ready_rx.recv() {
-        Ok(Ok(note)) => Ok(NativeRecorder { stop, done, thread, info: crate::engine::ffmpeg::with_note(info, note) }),
+        Ok(Ok(note)) => Ok(NativeRecorder { stop, paused, done, thread, info: crate::engine::ffmpeg::with_note(info, note) }),
         Ok(Err(e)) => {
             let _ = thread.join();
             Err(e)
@@ -66,6 +68,16 @@ impl Recorder for NativeRecorder {
 
     fn info(&self) -> String {
         self.info.clone()
+    }
+
+    fn pause(&mut self) -> Result<(), String> {
+        self.paused.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn resume(&mut self) -> Result<(), String> {
+        self.paused.store(false, Ordering::SeqCst);
+        Ok(())
     }
 
     fn stop(self: Box<Self>) -> Result<(), String> {
@@ -101,7 +113,7 @@ impl Drop for Platform {
     }
 }
 
-fn run(s: &Settings, out: &Path, stop: &AtomicBool, ready: &mpsc::Sender<Result<Option<&'static str>, String>>) -> Result<(), String> {
+fn run(s: &Settings, out: &Path, stop: &AtomicBool, paused: &Arc<AtomicBool>, ready: &mpsc::Sender<Result<Option<&'static str>, String>>) -> Result<(), String> {
     let _platform = Platform::init()?;
     let mut cap = Capture::new()?;
     writer::has_hardware_encoder(s.codec, cap.luid)?;
@@ -111,8 +123,12 @@ fn run(s: &Settings, out: &Path, stop: &AtomicBool, ready: &mpsc::Sender<Result<
     let w = Arc::new(Mutex::new(Writer::new(&cap.device, &fmt, out, start)?));
 
     let audio = if with_audio {
-        let w = w.clone();
+        let (w, paused) = (w.clone(), paused.clone());
         let sink = Box::new(move |samples: &[f32]| {
+            // paused sound is dropped; audio time counts samples, so it resumes with no gap
+            if paused.load(Ordering::SeqCst) {
+                return;
+            }
             if let Ok(mut w) = w.lock() {
                 w.write_audio(samples);
             }
@@ -123,7 +139,7 @@ fn run(s: &Settings, out: &Path, stop: &AtomicBool, ready: &mpsc::Sender<Result<
     };
     let _ = ready.send(Ok(audio.as_ref().and_then(AudioPipeline::note)));
 
-    let result = capture_loop(&mut cap, &w, s.fps, start, stop);
+    let result = capture_loop(&mut cap, &w, s.fps, start, stop, paused);
     if let Some(a) = audio {
         a.stop();
     }
@@ -131,8 +147,31 @@ fn run(s: &Settings, out: &Path, stop: &AtomicBool, ready: &mpsc::Sender<Result<
     result.and(fin)
 }
 
-fn capture_loop(cap: &mut Capture, w: &Mutex<Writer>, fps: u32, start: Instant, stop: &AtomicBool) -> Result<(), String> {
+/// Time spent paused: `update` is called every frame tick with the flag.
+#[derive(Default)]
+struct PauseClock {
+    since: Option<Instant>,
+    total: Duration,
+}
+
+impl PauseClock {
+    /// True while paused; the total grows when a pause ends.
+    fn update(&mut self, paused: bool, now: Instant) -> bool {
+        match (paused, self.since) {
+            (true, None) => self.since = Some(now),
+            (false, Some(t)) => {
+                self.total += now.saturating_duration_since(t);
+                self.since = None;
+            }
+            _ => {}
+        }
+        paused
+    }
+}
+
+fn capture_loop(cap: &mut Capture, w: &Mutex<Writer>, fps: u32, start: Instant, stop: &AtomicBool, paused: &AtomicBool) -> Result<(), String> {
     let t0 = Instant::now();
+    let mut clock = PauseClock::default();
     let at = |n: u64| t0 + Duration::from_nanos(n * 1_000_000_000 / fps as u64);
     let mut n = 0u64;
     while !stop.load(Ordering::SeqCst) {
@@ -141,9 +180,10 @@ fn capture_loop(cap: &mut Capture, w: &Mutex<Writer>, fps: u32, start: Instant, 
         if stop.load(Ordering::SeqCst) {
             break;
         }
-        if cap.have_frame {
+        if !clock.update(paused.load(Ordering::SeqCst), deadline) && cap.have_frame {
             if let Some((tex, slot)) = cap.snapshot()? {
                 let mut g = w.lock().map_err(|_| "writer poisoned".to_string())?;
+                g.paused = clock.total;
                 g.write_video(&tex, &slot, deadline.max(start));
                 if let Some(e) = g.error.clone() {
                     return Err(e);
@@ -162,6 +202,24 @@ fn capture_loop(cap: &mut Capture, w: &Mutex<Writer>, fps: u32, start: Instant, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_pause_shifts_timestamps() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut c = PauseClock::default();
+        assert!(!c.update(false, at(0)));
+        assert!(c.update(true, at(1000)));
+        assert!(c.update(true, at(2000)));
+        assert!(!c.update(false, at(3500)));
+        assert_eq!(c.total, Duration::from_millis(2500));
+        // a frame right after resume lands right after the last frame before the pause: no gap, no overlap
+        assert_eq!(writer::shifted(at(3500), t0, c.total), Duration::from_millis(1000));
+        assert_eq!(writer::shifted(at(4000), t0, c.total), Duration::from_millis(1500));
+        c.update(true, at(5000));
+        c.update(false, at(5100));
+        assert_eq!(writer::shifted(at(5100), t0, c.total), Duration::from_millis(2500));
+    }
 
     #[test]
     fn hevc_info_warns_not_crash_safe_h264_does_not() {

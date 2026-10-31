@@ -26,6 +26,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // (and so is an exit-save that failed last time)
     ui::set_status(&ui, ui::startup_status(load_report, ui::take_exit_failure()));
     // after the startup status: an agent-access failure (off by default) replaces it
+    ui::record::sweep_on_start(&ui); // parts of a recording interrupted while paused become visible files
     let mcp = ui::mcp::wire(&ui, &ctx);
     let _meeting_timer = ui::meeting::wire(&ui, &ctx);
     // after settings load (the update keys) and the recording/export wiring the busy gate reads
