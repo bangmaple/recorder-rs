@@ -478,6 +478,27 @@ mod tests {
         stash_mut(|s| *s = Settings::default());
     }
 
+    /// Privacy: no camera while paused; it comes back on resume and goes at the final stop.
+    #[test]
+    fn pause_stops_the_camera_and_resume_restarts_it() {
+        let _o = test_support::overlay_lock();
+        let _g = test_support::pump_lock();
+        use_running();
+        let (ui, _, _) = rec::app();
+        session_hooks::started(&ui, &cam(CaptureSource::Fullscreen), Origin::User);
+        wait(|| LIVE.load(SeqCst) == 1);
+        session_hooks::paused();
+        assert_eq!(LIVE.load(SeqCst), 0, "camera off while paused");
+        session_hooks::resumed(&ui);
+        wait(|| LIVE.load(SeqCst) == 1);
+        session_hooks::paused();
+        session_hooks::stopped(&ui);
+        assert_eq!(LIVE.load(SeqCst), 0);
+        session_hooks::resumed(&ui); // after the stop: nothing to restart
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(LIVE.load(SeqCst), 0, "no camera after the final stop");
+    }
+
     #[test]
     fn preview_child_killed_after_10_s() {
         let _o = test_support::overlay_lock();

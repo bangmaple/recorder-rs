@@ -316,6 +316,7 @@ pub fn pause_toggle(ui: &App, c: &Ctx) -> Result<(), String> {
                     };
                     drop(p);
                     ui.set_paused(!resume);
+                    if resume { session_hooks::resumed(&ui) } else { session_hooks::paused() }
                     set_status(&ui, if resume { recorder::i18n::tr("Recording resumed") } else { recorder::i18n::tr("Paused") }.into_owned());
                 }
                 Err(e) => set_status(&ui, e),
