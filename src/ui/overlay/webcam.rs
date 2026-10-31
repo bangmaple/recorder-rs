@@ -50,10 +50,12 @@ fn real_spawn(alt: &str, px: u32) -> Result<Cam, String> {
     })
 }
 
-/// Short user text for a camera child that ended: the known dshow cause, else its last stderr line.
+const CAMERA_STOPPED: &str = "Camera stopped"; // tr
+
+/// Short user text for a camera child that ended: the known dshow cause, else one fixed text.
+/// Raw stderr is never shown: it carries device names and paths.
 fn reason(stderr: &str) -> String {
-    let r = dshow::map_error(stderr).map(|m| tr(m).into_owned()).unwrap_or_else(|| stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ended").to_string());
-    sanitize(r.trim(), 120)
+    tr(dshow::map_error(stderr).unwrap_or(CAMERA_STOPPED)).into_owned()
 }
 
 pub(crate) struct WebcamLayer {
@@ -158,7 +160,7 @@ thread_local! {
 
 /// Shows the bubble for 10 s on the primary monitor; a second click restarts the 10 s. Never while recording.
 pub fn preview(ui: &App) {
-    if ui.get_recording() {
+    if ui.get_recording() || refused(ui) {
         return;
     }
     if super::super::settings::stash().webcam_device.is_none() {
@@ -168,7 +170,19 @@ pub fn preview(ui: &App) {
     start_preview(ui, Instant::now());
 }
 
+/// Device mode already records this camera: it cannot be opened twice (status note).
+fn refused(ui: &App) -> bool {
+    let c = recorder::capture::webcam::conflicts(&super::super::settings::read_settings(ui));
+    if c {
+        super::super::set_status(ui, tr(recorder::capture::webcam::CAMERA_IN_USE_AS_SOURCE).into_owned());
+    }
+    c
+}
+
 fn start_preview(ui: &App, now: Instant) {
+    if ui.get_recording() {
+        return; // the recording owns the camera (a lookup may finish after REC)
+    }
     let restarted = PREVIEW.with(|p| p.borrow_mut().as_mut().map(|(_, t)| *t = now).is_some());
     if !restarted {
         let s = recorder::settings::Settings {
@@ -228,7 +242,7 @@ pub fn wire(ui: &App, saved: impl Fn(&App) + 'static) {
 
 /// After a user settings change: the webcam was switched on with no camera known yet, look for one.
 pub fn on_settings(ui: &App) {
-    if ui.get_webcam() && super::super::settings::stash().webcam_device.is_none() {
+    if ui.get_webcam() && !refused(ui) && super::super::settings::stash().webcam_device.is_none() {
         ensure_camera(ui, false);
     }
 }
@@ -256,7 +270,7 @@ fn listed(ui: &App, r: Result<Vec<DevEntry>, String>, then_preview: bool) {
         Some(c) => {
             super::super::settings::stash_mut(|s| s.webcam_device = Some(c.alt));
             ui.set_camera_present(true);
-            if then_preview {
+            if then_preview && !ui.get_recording() {
                 start_preview(ui, Instant::now());
             }
         }
@@ -406,8 +420,9 @@ mod tests {
         start_preview(&ui, t0);
         wait(|| LIVE.load(SeqCst) == 1);
         assert!(!preview_expire(t0 + Duration::from_secs(9)));
+        let spawns = SPAWNS.load(SeqCst);
         start_preview(&ui, t0 + Duration::from_secs(9)); // second click restarts the 10 s
-        assert_eq!(SPAWNS.load(SeqCst) > 0, true);
+        assert_eq!(SPAWNS.load(SeqCst), spawns, "the second click spawns no new child");
         assert!(!preview_expire(t0 + Duration::from_secs(18)), "restarted");
         assert_eq!(LIVE.load(SeqCst), 1);
         assert!(preview_expire(t0 + Duration::from_secs(19)));
@@ -464,6 +479,59 @@ mod tests {
         assert_eq!(Settings::load_with_report(&path).0.webcam_device.as_deref(), Some("@device_pnp_cam"), "saved");
         stash_mut(|s| *s = Settings::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lookup_finishing_after_rec_starts_no_preview() {
+        let _o = super::super::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = test_support::pump_lock();
+        use_running();
+        set_list(list_cam);
+        let (ui, _, _) = rec::app();
+        stash_mut(|s| *s = Settings::default());
+        let spawns = SPAWNS.load(SeqCst);
+        preview(&ui); // no camera known: lookup on a worker, preview on its result
+        ui.set_recording(true); // REC pressed before the result reaches the UI thread
+        wait(|| read_settings(&ui).webcam_device.is_some());
+        std::thread::sleep(Duration::from_millis(50));
+        test_support::pump();
+        assert_eq!(SPAWNS.load(SeqCst), spawns, "no camera child while recording");
+        assert_eq!(LIVE.load(SeqCst), 0);
+        start_preview(&ui, Instant::now()); // the guard sits in start_preview too
+        assert_eq!(SPAWNS.load(SeqCst), spawns);
+        stop_preview();
+        stash_mut(|s| *s = Settings::default());
+    }
+
+    #[test]
+    fn reason_never_shows_raw_stderr() {
+        let r = reason("[dshow @ 0x1] Could not find video device with name [video=@device_pnp_\\\\?\\usb#vid_046d&pid_0825] among source devices\n");
+        assert!(!r.contains("usb#vid_046d") && !r.contains("device_pnp"), "{r}");
+        assert_eq!(r, "Camera stopped");
+        assert_eq!(reason(""), "Camera stopped");
+        assert_eq!(reason("Could not run graph"), tr(recorder::capture::dshow::BLOCKED));
+    }
+
+    #[test]
+    fn preview_refused_when_device_mode_uses_the_camera() {
+        let _o = super::super::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = test_support::pump_lock();
+        use_running();
+        let (ui, _, _) = rec::app();
+        stash_mut(|s| {
+            s.webcam_device = Some("@device_pnp_cam".into());
+            s.device_video = Some("@device_pnp_cam".into());
+        });
+        ui.set_record_mode(3); // Device
+        let spawns = SPAWNS.load(SeqCst);
+        preview(&ui);
+        assert_eq!(ui.get_status(), recorder::capture::webcam::CAMERA_IN_USE_AS_SOURCE);
+        assert_eq!(SPAWNS.load(SeqCst), spawns, "not opened twice");
+        ui.set_status("".into());
+        ui.set_webcam(true);
+        on_settings(&ui); // the toggle path tells too
+        assert_eq!(ui.get_status(), recorder::capture::webcam::CAMERA_IN_USE_AS_SOURCE);
+        stash_mut(|s| *s = Settings::default());
     }
 
     #[test]
