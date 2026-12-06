@@ -76,3 +76,7 @@ msgstr "更新由包管理器提供"
 msgid "No sound capture backend on this system"
 msgstr "此系统没有声音捕获后端"
 
+msgctxt "rs"
+msgid "Agent access is not available on this system"
+msgstr "此系统不支持 AI 代理访问"
+

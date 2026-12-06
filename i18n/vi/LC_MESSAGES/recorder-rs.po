@@ -76,3 +76,7 @@ msgstr "Bản cập nhật được cung cấp qua trình quản lý gói của 
 msgid "No sound capture backend on this system"
 msgstr "Hệ thống này không có chương trình ghi âm thanh"
 
+msgctxt "rs"
+msgid "Agent access is not available on this system"
+msgstr "Truy cập của tác nhân AI không khả dụng trên hệ thống này"
+

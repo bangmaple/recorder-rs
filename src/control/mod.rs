@@ -4,10 +4,12 @@ use crate::settings::AudioSource;
 use serde::{Deserialize, Serialize};
 
 pub mod activity;
+mod ipc;
 pub mod jobs;
 pub mod names;
 pub mod pipe;
 pub mod policy;
+mod token;
 pub mod volume;
 pub mod wire;
 

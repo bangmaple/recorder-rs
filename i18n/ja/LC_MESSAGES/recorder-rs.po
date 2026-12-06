@@ -76,3 +76,7 @@ msgstr "アップデートはお使いのパッケージマネージャーから
 msgid "No sound capture backend on this system"
 msgstr "このシステムにはサウンドキャプチャのバックエンドがありません"
 
+msgctxt "rs"
+msgid "Agent access is not available on this system"
+msgstr "このシステムでは AI エージェントのアクセスを利用できません"
+
