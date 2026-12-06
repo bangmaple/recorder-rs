@@ -73,3 +73,6 @@ msgstr "ウェブカメラのバブルは Windows でのみ利用できます"
 msgctxt "rs"
 msgid "Updates come from your package manager"
 msgstr "アップデートはお使いのパッケージマネージャーから提供されます"
+msgid "No sound capture backend on this system"
+msgstr "このシステムにはサウンドキャプチャのバックエンドがありません"
+

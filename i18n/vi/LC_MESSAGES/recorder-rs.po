@@ -73,3 +73,6 @@ msgstr "Bong bóng webcam chỉ khả dụng trên Windows"
 msgctxt "rs"
 msgid "Updates come from your package manager"
 msgstr "Bản cập nhật được cung cấp qua trình quản lý gói của bạn"
+msgid "No sound capture backend on this system"
+msgstr "Hệ thống này không có chương trình ghi âm thanh"
+
