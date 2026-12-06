@@ -6,6 +6,7 @@
 use super::dataset::Dataset;
 use super::sys::Sys;
 use super::{exe_name_ok, safe_dir, Game, GameKey};
+#[cfg(windows)]
 use crate::meeting::win::exe_from_wide;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -188,6 +189,7 @@ pub fn should_poll(page_visible: bool, minimized: bool, last_launch: Option<Inst
 
 pub struct WinRunSources;
 
+#[cfg(windows)]
 impl RunSources for WinRunSources {
     fn processes(&self) -> Vec<ProcInfo> {
         use windows::Win32::Foundation::CloseHandle;
@@ -261,6 +263,22 @@ impl RunSources for WinRunSources {
             let _ = EnumWindows(Some(each), LPARAM(&mut out as *mut Vec<GameWin> as isize));
         }
         out
+    }
+}
+
+/// No process or window enumeration off Windows: nothing is ever detected as running.
+#[cfg(not(windows))]
+impl RunSources for WinRunSources {
+    fn processes(&self) -> Vec<ProcInfo> {
+        Vec::new()
+    }
+
+    fn identity(&self, _pid: u32) -> Option<Identity> {
+        None
+    }
+
+    fn windows(&self) -> Vec<GameWin> {
+        Vec::new()
     }
 }
 

@@ -155,6 +155,7 @@ pub fn drive_type_is_remote(t: u32) -> bool {
     t == 4
 }
 
+#[cfg(windows)]
 fn drive_remote(path: &str) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::GetDriveTypeW;
@@ -167,6 +168,7 @@ fn drive_remote(path: &str) -> bool {
 }
 
 /// Final path of an open handle, `\\?\` prefix removed. None for UNC or anything unreadable.
+#[cfg(windows)]
 fn final_path(h: windows::Win32::Foundation::HANDLE) -> Option<String> {
     use windows::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED};
     let mut buf = vec![0u16; 2048];
@@ -179,6 +181,7 @@ fn final_path(h: windows::Win32::Foundation::HANDLE) -> Option<String> {
     (!s.starts_with("UNC\\")).then(|| s.to_string())
 }
 
+#[cfg(windows)]
 fn canonical_dir(dir: &Path) -> Option<String> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
@@ -188,6 +191,7 @@ fn canonical_dir(dir: &Path) -> Option<String> {
     (!drive_remote(&p)).then_some(p)
 }
 
+#[cfg(windows)]
 fn inside(path: &str, root: &str) -> bool {
     let (p, r) = (path.to_lowercase(), root.trim_end_matches('\\').to_lowercase());
     p.len() > r.len() + 1 && p.starts_with(&r) && p.as_bytes()[r.len()] == b'\\'
@@ -198,6 +202,7 @@ fn inside(path: &str, root: &str) -> bool {
 /// and anything whose final path is elsewhere (a planted junction or symlinked folder). Returns the checked handle
 /// and its final path; `share` is the sharing mode it was opened with (1 = others may only read, so the file and its
 /// folders cannot be renamed or replaced while the handle lives).
+#[cfg(windows)]
 fn open_confined(path: &Path, roots: &[PathBuf], max: u64, share: u32) -> Option<(std::fs::File, PathBuf)> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
@@ -221,6 +226,12 @@ fn open_confined(path: &Path, roots: &[PathBuf], max: u64, share: u32) -> Option
         return None;
     }
     Some((f, PathBuf::from(fin)))
+}
+/// Off Windows nothing is ever confined-readable: the game library is Windows-only and its paths are drive paths,
+/// so every open is refused (never a fall back to a plain open).
+#[cfg(not(windows))]
+fn open_confined(_path: &Path, _roots: &[PathBuf], _max: u64, _share: u32) -> Option<(std::fs::File, PathBuf)> {
+    None
 }
 
 /// Reads an image file confined like `open_confined`, from the same handle that was checked, capped at `max` bytes.
@@ -324,6 +335,7 @@ impl<K: PartialEq, V> ByteLru<K, V> {
 /// Icon of an exe as RGBA8, `size x size` when Windows can supply that size. The exe (a plain file below `roots`,
 /// see `open_confined`) is only parsed for its icon resource, never run. It stays open without write/delete sharing
 /// while the icon is extracted from its resolved path, so it cannot be swapped between the check and the extraction.
+#[cfg(windows)]
 pub fn exe_icon_rgba(exe: &Path, roots: &[PathBuf], size: u32) -> Option<(u32, u32, Vec<u8>)> {
     use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO};
@@ -372,6 +384,11 @@ pub fn exe_icon_rgba(exe: &Path, roots: &[PathBuf], size: u32) -> Option<(u32, u
         result
     };
     out
+}
+/// No icon extraction off Windows.
+#[cfg(not(windows))]
+pub fn exe_icon_rgba(_exe: &Path, _roots: &[PathBuf], _size: u32) -> Option<(u32, u32, Vec<u8>)> {
+    None
 }
 
 #[cfg(test)]

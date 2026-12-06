@@ -73,6 +73,7 @@ pub fn exclusive_fullscreen(quns: i32, fg_pid: Option<u32>, game_pids: &[u32], f
 
 /// Client size of the window and the DXGI output index of its monitor (searched on every adapter; ddagrab only
 /// addresses the output index, so this is exact on one adapter and unverified on several), 0 when none matches.
+#[cfg(windows)]
 pub fn window_facts(hwnd: isize) -> Option<(i32, i32, u32)> {
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
@@ -105,8 +106,13 @@ pub fn window_facts(hwnd: isize) -> Option<(i32, i32, u32)> {
         Some((r.right - r.left, r.bottom - r.top, idx))
     }
 }
+#[cfg(not(windows))]
+pub fn window_facts(_hwnd: isize) -> Option<(i32, i32, u32)> {
+    None
+}
 
 /// Process id of the foreground window, None when there is none.
+#[cfg(windows)]
 pub fn foreground_pid() -> Option<u32> {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     unsafe {
@@ -119,9 +125,14 @@ pub fn foreground_pid() -> Option<u32> {
         (pid != 0).then_some(pid)
     }
 }
+#[cfg(not(windows))]
+pub fn foreground_pid() -> Option<u32> {
+    None
+}
 
 /// True when one of `game_pids` owns the foreground window and it covers its whole monitor while Windows reports a
 /// D3D fullscreen app (exclusive fullscreen: window capture may freeze).
+#[cfg(windows)]
 pub fn fullscreen_now(game_pids: &[u32]) -> bool {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
@@ -143,6 +154,10 @@ pub fn fullscreen_now(game_pids: &[u32]) -> bool {
         let rect = |r: RECT| Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
         exclusive_fullscreen(quns.0, Some(pid), game_pids, rect(wr), rect(mi.rcMonitor))
     }
+}
+#[cfg(not(windows))]
+pub fn fullscreen_now(_game_pids: &[u32]) -> bool {
+    false
 }
 
 #[cfg(test)]

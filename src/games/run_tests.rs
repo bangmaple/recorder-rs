@@ -235,6 +235,7 @@ fn should_poll_table() {
     assert!(!should_poll(false, false, ago(60), now, true), "recording, recent launch");
 }
 
+#[cfg(windows)]
 #[test]
 fn real_sources_see_this_process_and_close_their_handle() {
     let me = std::process::id();
@@ -245,4 +246,12 @@ fn real_sources_see_this_process_and_close_their_handle() {
     assert_eq!(WinRunSources.identity(me), Some(id), "creation time is stable");
     assert_eq!(WinRunSources.identity(0xFFFF_FFF0), None);
     let _ = WinRunSources.windows();
+}
+
+#[cfg(not(windows))]
+#[test]
+fn real_sources_are_empty_off_windows() {
+    assert!(WinRunSources.processes().is_empty());
+    assert_eq!(WinRunSources.identity(std::process::id()), None);
+    assert!(WinRunSources.windows().is_empty());
 }

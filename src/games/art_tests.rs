@@ -220,6 +220,7 @@ fn roots(d: &Path) -> Vec<PathBuf> {
     vec![d.to_path_buf()]
 }
 
+#[cfg(windows)]
 #[test]
 fn confined_read_reads_a_plain_file_under_the_root() {
     let d = tmp("ok");
@@ -276,14 +277,21 @@ fn remote_drive_type_is_refused() {
     for t in [0, 1, 2, 3, 5, 6] {
         assert!(!drive_type_is_remote(t), "{t}");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn drive_paths_are_checked_by_drive_type() {
     assert!(drive_remote("\\\\srv\\share"), "not a drive path");
     assert!(!drive_remote(&std::env::temp_dir().to_string_lossy()), "the local temp drive");
 }
 
+#[cfg(windows)]
 fn junction(link: &Path, target: &Path) -> bool {
     std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().map(|o| o.status.success()).unwrap_or(false)
 }
 
+#[cfg(windows)]
 #[test]
 fn confined_read_refuses_a_junction_planted_in_the_art_dir() {
     let d = tmp("junction");
@@ -309,6 +317,7 @@ fn confined_read_refuses_a_junction_planted_in_the_art_dir() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+#[cfg(windows)]
 #[test]
 fn confined_read_refuses_a_symlink_even_to_a_file_inside_the_root() {
     let d = tmp("symlink");
@@ -328,6 +337,7 @@ fn confined_read_refuses_a_symlink_even_to_a_file_inside_the_root() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+#[cfg(windows)]
 #[test]
 fn confined_sys_lists_but_never_follows_links_for_reads() {
     let d = tmp("confsys");
@@ -347,6 +357,7 @@ fn confined_sys_lists_but_never_follows_links_for_reads() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+#[cfg(windows)]
 #[test]
 fn exe_icon_comes_from_a_real_exe_and_refuses_bad_paths() {
     let d = tmp("icon");
@@ -367,6 +378,7 @@ fn exe_icon_comes_from_a_real_exe_and_refuses_bad_paths() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+#[cfg(windows)]
 #[test]
 fn exe_icon_is_confined_to_the_install_folder() {
     let d = tmp("iconconf");
@@ -396,6 +408,49 @@ fn exe_icon_is_confined_to_the_install_folder() {
     let _ = std::fs::remove_dir(inst.join("sl"));
     let _ = std::process::Command::new("cmd").args(["/C", "rmdir"]).arg(inst.join("jn")).output();
     assert!(out.join("x.exe").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_confined_read_refuses_symlinks_and_everything_else() {
+    let d = tmp("unix-symlink");
+    let art = d.join("art");
+    std::fs::create_dir_all(&art).unwrap();
+    std::fs::write(art.join("real.png"), b"ok").unwrap();
+    std::fs::write(d.join("secret.png"), b"secret").unwrap();
+    std::os::unix::fs::symlink(d.join("secret.png"), art.join("evil.png")).unwrap();
+    std::os::unix::fs::symlink(art.join("real.png"), art.join("alias.png")).unwrap();
+    std::os::unix::fs::symlink(&d, art.join("up")).unwrap();
+    assert_eq!(read_confined(&art.join("evil.png"), &roots(&art), 100), None, "link to outside");
+    assert_eq!(read_confined(&art.join("alias.png"), &roots(&art), 100), None, "link to a file inside");
+    assert_eq!(read_confined(&art.join("up").join("secret.png"), &roots(&art), 100), None, "symlinked folder");
+    // the game library is Windows-only: even a plain file below the root is not opened here
+    assert_eq!(read_confined(&art.join("real.png"), &roots(&art), 100), None);
+    assert_eq!(read_head_confined(&art.join("real.png"), &roots(&art), 2), None);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_confined_sys_never_follows_a_symlinked_art_file() {
+    let d = tmp("unix-confsys");
+    let steam = d.join("steam");
+    let dir = steam.join("appcache").join("librarycache").join("620");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(d.join("secret.png"), png(600, 900)).unwrap();
+    std::os::unix::fs::symlink(d.join("secret.png"), dir.join(format!("{H1}.png"))).unwrap();
+    let sys = ConfinedSys { roots: vec![steam.join("appcache").join("librarycache")] };
+    assert_eq!(local_steam_art(&sys, &steam, "620"), (None, None));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn exe_icon_is_none_off_windows() {
+    let d = tmp("icon-none");
+    std::fs::write(d.join("g.exe"), b"MZ").unwrap();
+    assert!(exe_icon_rgba(&d.join("g.exe"), &roots(&d), 64).is_none());
     let _ = std::fs::remove_dir_all(&d);
 }
 
