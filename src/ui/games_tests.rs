@@ -121,6 +121,7 @@ impl Page {
 }
 
 #[test]
+#[cfg(windows)]
 fn workers_run_at_background_priority_in_the_app() {
     use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
     assert!(GamesDeps::real().background, "the app's workers drop to background priority");
@@ -523,6 +524,7 @@ fn texture_cache_stays_within_the_budget_while_scrolling_a_big_library() {
 }
 
 #[test]
+#[cfg(windows)]
 fn run_job_refuses_everything_that_is_not_a_plain_image_inside_the_art_folders() {
     let dir = tmp("jobs");
     let art_dir = dir.join("art");
@@ -767,6 +769,7 @@ fn a_cancelled_worker_does_not_even_scan() {
 }
 
 #[test]
+#[cfg(windows)]
 fn the_library_worker_really_runs_at_background_priority() {
     use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
     let (tx, rx) = channel();
@@ -800,6 +803,7 @@ fn a_picture_that_failed_is_tried_again_after_a_rescan() {
 }
 
 #[test]
+#[cfg(windows)]
 fn the_picture_workers_run_at_background_priority_and_stop_when_the_page_goes() {
     use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
     let (tx, rx) = channel();

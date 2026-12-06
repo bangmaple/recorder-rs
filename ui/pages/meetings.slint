@@ -5,6 +5,8 @@ import { Select, SelectItem } from "../components/select.slint";
 import { Switch } from "../components/switch.slint";
 import { SettingRow } from "../components/setting-row.slint";
 import { PageTitle } from "page-title.slint";
+import { Caps } from "../caps.slint";
+import { NotYet } from "../components/not-yet.slint";
 
 // Meetings: opt-in detection, one choice per app (0 Ask me, 1 Start automatically, 2 Never) and the audio scope.
 // Rust pushes the values; a user's edit is stored here first and announced once with `changed()` (never for pushes).
@@ -64,10 +66,25 @@ export component MeetingsPage inherits Rectangle {
                     detect-switch := Switch {
                         label: "Detect meetings";
                         checked <=> root.detect;
+                        enabled: Caps.meeting-capture-reason == "";
                         toggled(on) => { root.changed(); }
                         focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                        NotYet { active: Caps.meeting-capture-reason != ""; text: Caps.meeting-capture-reason; }
                     }
                 }
+            }
+            if Caps.meeting-capture-reason != "": Text {
+                text: Caps.meeting-capture-reason;
+                wrap: word-wrap;
+                font-size: Tokens.typography-body-sm-size;
+                color: Tokens.color-muted-foreground;
+            }
+            // capture works but the always-visible strip cannot be drawn on this OS
+            if Caps.meeting-capture-reason == "" && Caps.rec-indicator-reason != "": Text {
+                text: Caps.rec-indicator-reason;
+                wrap: word-wrap;
+                font-size: Tokens.typography-body-sm-size;
+                color: Tokens.color-muted-foreground;
             }
             Text {
                 text: "Off by default. When on, the app only asks you; it never records on its own unless you choose Start automatically for an app below.";
@@ -133,9 +150,10 @@ export component MeetingsPage inherits Rectangle {
                     audio-switch := Switch {
                         label: "Record only the meeting app's audio";
                         checked <=> root.audio-only;
-                        enabled: root.detect;
+                        enabled: root.detect && Caps.per-app-audio-reason == "";
                         toggled(on) => { root.changed(); }
                         focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                        NotYet { active: Caps.per-app-audio-reason != ""; text: Caps.per-app-audio-reason; }
                     }
                 }
             }

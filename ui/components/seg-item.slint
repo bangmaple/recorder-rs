@@ -1,4 +1,5 @@
 import { Tokens } from "../theme/tokens.slint";
+import { NotYet } from "not-yet.slint";
 
 // One cell of the icon segmented control (mode switch). Selection is owned by the parent.
 export component SegItem inherits Rectangle {
@@ -6,11 +7,14 @@ export component SegItem inherits Rectangle {
     in property <string> text;
     in property <bool> selected;
     in property <bool> enabled: true;
+    // Not empty: the mode does not work on this OS; the cell is dimmed and the hover hint is this text.
+    in property <string> reason;
+    property <bool> usable: root.enabled && root.reason == "";
     callback clicked();
 
     border-radius: Tokens.radius-md;
-    background: root.selected ? Tokens.color-foreground : (touch.has-hover && root.enabled ? Tokens.color-surface-2 : transparent);
-    opacity: root.enabled ? 1.0 : 0.4;
+    background: root.selected ? Tokens.color-foreground : (touch.has-hover && root.usable ? Tokens.color-surface-2 : transparent);
+    opacity: root.usable ? 1.0 : 0.4;
     animate background { duration: Tokens.motion-fast; }
 
     HorizontalLayout {
@@ -37,8 +41,10 @@ export component SegItem inherits Rectangle {
     }
 
     touch := TouchArea {
-        enabled: root.enabled;
+        enabled: root.usable;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+
+    if root.reason != "": NotYet { text: root.reason; }
 }

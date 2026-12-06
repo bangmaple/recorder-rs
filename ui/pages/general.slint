@@ -2,6 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "../theme/tokens.slint";
 import { Pt } from "../pt.slint";
 import { Icons } from "../icons.slint";
+import { Caps } from "../caps.slint";
 import { Button, ButtonVariant } from "../components/button.slint";
 import { Input } from "../components/input.slint";
 import { Select } from "../components/select.slint";
@@ -265,6 +266,7 @@ export component GeneralPage inherits Rectangle {
                     spacing: 6px;
                     Switch { label: @tr("Copy screenshots to the clipboard"); checked <=> root.screenshot-copy; enabled: !root.locked; toggled(on) => { root.changed(); } }
                     Text { text: @tr("Ctrl+F12 takes a screenshot, Ctrl+Shift+F12 a region"); wrap: word-wrap; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
+                    if Caps.region-screenshot-reason != "": Text { text: Caps.region-screenshot-reason; wrap: word-wrap; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
                 }
             }
             // Updates. Release notes are untrusted text from the network: drawn as plain text, wrapped and elided, never as markup.
@@ -285,7 +287,7 @@ export component GeneralPage inherits Rectangle {
                         y: 0px;
                         width: parent.width;
                         height: self.preferred-height;
-                        text: root.update-text;
+                        text: Caps.self-update-reason != "" ? Caps.self-update-reason : root.update-text;
                         wrap: word-wrap;
                         font-size: Tokens.typography-body-size;
                         color: Tokens.color-foreground;
