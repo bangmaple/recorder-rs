@@ -8,18 +8,19 @@ use std::os::windows::process::CommandExt;
 use crate::engine::ffmpeg::assign_to_kill_on_close_job;
 
 /// Windows creation flag: the child runs below normal priority, so it does not slow a recording that runs meanwhile.
+#[cfg(windows)]
 pub(crate) const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 /// Creation flags of every helper child (ffprobe, whisper, curl, the encoder probe): no console window, normal priority.
+#[cfg(windows)]
 pub(crate) const NO_WINDOW_FLAGS: u32 = crate::engine::CREATE_NO_WINDOW;
 /// Creation flags of the export ffmpeg children only (the preview sets the same pair itself).
+#[cfg(windows)]
 pub(crate) const EXPORT_FLAGS: u32 = NO_WINDOW_FLAGS | BELOW_NORMAL_PRIORITY_CLASS;
 
 /// `Command::new(program)` that opens no console window on Windows.
 pub(crate) fn command(program: &str) -> Command {
-    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut c = Command::new(program);
-    #[cfg(windows)]
-    c.creation_flags(NO_WINDOW_FLAGS);
+    crate::platform::process::no_window(&mut c);
     c
 }
 
@@ -160,6 +161,7 @@ mod tests {
         class
     }
 
+    #[cfg(windows)]
     #[test]
     fn flag_constants() {
         assert_eq!(BELOW_NORMAL_PRIORITY_CLASS, 0x0000_4000);
