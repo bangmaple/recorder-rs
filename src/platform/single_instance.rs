@@ -25,12 +25,12 @@ mod imp {
 mod imp {
     use std::fs::File;
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     use std::path::Path;
     use std::sync::Mutex;
 
     /// The held lock files: dropping one would release its lock, so they live until the process exits.
-    static HELD: Mutex<Vec<File>> = Mutex::new(Vec::new());
+    pub(super) static HELD: Mutex<Vec<File>> = Mutex::new(Vec::new());
 
     pub fn lock(name: &str) -> bool {
         // the runtime dir is per login session and private; the state dir is the fallback for a missing one
@@ -38,16 +38,37 @@ mod imp {
         lock_in(&dir, name)
     }
 
-    /// `flock` on `<dir>/<name>.lock` (dir created 0700, file 0600). The kernel drops the lock when the process dies,
+    /// `flock` on `<dir>/<name>.lock` (dir created 0700, file 0600; both must belong to this user, carry no group/other bits and not be symlinks, else no lock). The kernel drops the lock when the process dies,
     /// so a crash never leaves a stale lock. The name is reduced to `[A-Za-z0-9_-]` so it cannot leave `dir`.
     pub(super) fn lock_in(dir: &Path, name: &str) -> bool {
         let file_name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
         if std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).is_err() {
             return false;
         }
-        let Ok(f) = File::options().read(true).write(true).create(true).truncate(false).mode(0o600).open(dir.join(format!("{file_name}.lock"))) else {
+        // SAFETY: geteuid has no arguments and no failure mode.
+        let euid = unsafe { libc::geteuid() };
+        // a real directory (not a symlink to somewhere else) that only this user can enter
+        let private = |m: &std::fs::Metadata| m.uid() == euid && m.mode() & 0o077 == 0;
+        match std::fs::symlink_metadata(dir) {
+            Ok(m) if m.is_dir() && private(&m) => {}
+            _ => return false,
+        }
+        // O_NOFOLLOW: a symlink planted at the lock path is an error (ELOOP), not a file elsewhere to lock
+        let Ok(f) = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(dir.join(format!("{file_name}.lock")))
+        else {
             return false;
         };
+        // checked on the open descriptor, so the file cannot be swapped between check and use
+        if !f.metadata().is_ok_and(|m| m.is_file() && private(&m)) {
+            return false;
+        }
         // SAFETY: `f` owns a valid open descriptor for the duration of the call.
         if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return false;
@@ -110,6 +131,68 @@ mod tests {
         let file = d.join("file");
         std::fs::write(&file, b"x").unwrap();
         assert!(!imp::lock_in(&file.join("sub"), "x"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_lock_file_is_refused() {
+        use std::os::unix::fs::symlink;
+        let d = scratch("symfile");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let target = d.join("target");
+        std::fs::write(&target, b"x").unwrap();
+        symlink(&target, d.join("evil.lock")).unwrap();
+        assert!(!imp::lock_in(&d, "evil"), "a planted symlink must not be followed");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_lock_dir_is_refused() {
+        let d = scratch("symdir");
+        let real = d.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::set_permissions(&real, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&real, d.join("link")).unwrap();
+        assert!(!imp::lock_in(&d.join("link"), "x"), "the lock dir itself must not be a symlink");
+        assert!(imp::lock_in(&real, "x"), "control: the real directory works");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dir_or_file_that_others_can_use_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("loose");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!imp::lock_in(&d, "x"), "0755 dir");
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(d.join("y.lock"), b"").unwrap();
+        std::fs::set_permissions(d.join("y.lock"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!imp::lock_in(&d, "y"), "0644 lock file");
+        assert!(imp::lock_in(&d, "z"), "control: private dir and file");
+        // a directory owned by another user cannot be made in a test without privileges: the uid check is
+        // `st_uid == geteuid()` on the same metadata
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_lock_fd_is_close_on_exec() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+        let d = scratch("cloexec");
+        assert!(imp::lock_in(&d, "c"));
+        let ino = std::fs::metadata(d.join("c.lock")).unwrap().ino();
+        let held = imp::HELD.lock().unwrap_or_else(|e| e.into_inner());
+        let f = held.iter().find(|f| f.metadata().map(|m| m.ino()).ok() == Some(ino)).expect("the lock file is held");
+        // SAFETY: fcntl(F_GETFD) on a descriptor `f` owns
+        let flags = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0, "a child process must not inherit (and so keep) the lock: {flags}");
+        drop(held);
         let _ = std::fs::remove_dir_all(d);
     }
 }
