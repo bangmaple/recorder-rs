@@ -2,7 +2,9 @@
 
 use super::Layer;
 use recorder::capture::pixels::{place_corner, premultiply, Canvas};
-use recorder::capture::text::{has_rtl, with_clock};
+#[cfg(windows)]
+use recorder::capture::text::has_rtl;
+use recorder::capture::text::with_clock;
 use recorder::capture::RectPx;
 use recorder::settings::Corner;
 
@@ -27,7 +29,7 @@ pub struct TextLayer {
 
 impl TextLayer {
     pub fn new(text: String, corner: Corner, clock: bool, bounds: RectPx, scale: f32) -> TextLayer {
-        TextLayer::with(text, corner, clock, bounds, scale, Box::new(gdi_coverage), Box::new(|| chrono::Local::now().time()))
+        TextLayer::with(text, corner, clock, bounds, scale, Box::new(coverage), Box::new(|| chrono::Local::now().time()))
     }
 
     fn with(text: String, corner: Corner, clock: bool, bounds: RectPx, scale: f32, raster: Raster, now: Clock) -> TextLayer {
@@ -96,8 +98,18 @@ impl Layer for TextLayer {
     }
 }
 
+/// Off Windows the text overlay is disabled by `caps`; an empty raster draws nothing.
+#[cfg(not(windows))]
+fn coverage(_text: &str, _px: u32) -> Option<(u32, u32, Vec<u8>)> {
+    None
+}
+
+#[cfg(windows)]
+use gdi_coverage as coverage;
+
 /// GDI `DrawTextW` of white text into a 32-bit DIB; the blue channel is the coverage. Segoe UI, system font fallback
 /// covers Vietnamese, CJK, Arabic and emoji.
+#[cfg(windows)]
 pub fn gdi_coverage(text: &str, px: u32) -> Option<(u32, u32, Vec<u8>)> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{COLORREF, RECT};
@@ -197,6 +209,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     #[ignore = "uses real GDI (opens no window)"]
     fn gdi_text_smoke() {
         for s in ["Live 14:03:09", "Xin chào thế giới", "你好，世界", "مرحبا بالعالم", "🙂 ok"] {

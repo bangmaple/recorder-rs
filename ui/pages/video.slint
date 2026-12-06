@@ -4,6 +4,7 @@ import { WebcamSection } from "../components/webcam-section.slint";
 import { TextOverlaySection } from "../components/text-overlay-section.slint";
 import { Tokens } from "../theme/tokens.slint";
 import { Pt } from "../pt.slint";
+import { Caps } from "../caps.slint";
 import { Select } from "../components/select.slint";
 import { SettingRow } from "../components/setting-row.slint";
 import { NotYet } from "../components/not-yet.slint";
@@ -81,6 +82,13 @@ export component VideoPage inherits Rectangle {
                         changed(i) => { root.changed(); }
                         NotYet { active: root.locked; text: root.lock-text; }
                     }
+                    if Caps.native-engine-reason != "": Text {
+                        text: Caps.native-engine-reason;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        font-size: Tokens.typography-body-sm-size;
+                        color: Tokens.color-muted-foreground;
+                    }
                 }
             }
             SettingRow {
@@ -147,19 +155,19 @@ export component VideoPage inherits Rectangle {
             mouse := MouseSection {
                 clicks <=> root.clicks;
                 highlight <=> root.click-highlight;
-                locked: root.locked;
-                lock-text: root.lock-text;
+                locked: root.locked || Caps.mouse-overlay-reason != "";
+                lock-text: Caps.mouse-overlay-reason != "" ? Caps.mouse-overlay-reason : root.lock-text;
                 changed => { root.changed(); }
                 reveal(t, b) => { root.reveal(t, b); }
             }
-            webcam := WebcamSection { webcam <=> root.webcam; mirror <=> root.webcam-mirror; corner-index <=> root.webcam-corner-index; size-index <=> root.webcam-size-index; shape-index <=> root.webcam-shape-index; present: root.camera-present; locked: root.locked; lock-text: root.lock-text; changed => { root.changed(); } preview => { root.webcam-preview(); } reveal(t, b) => { root.reveal(t, b); } }
+            webcam := WebcamSection { webcam <=> root.webcam; mirror <=> root.webcam-mirror; corner-index <=> root.webcam-corner-index; size-index <=> root.webcam-size-index; shape-index <=> root.webcam-shape-index; present: root.camera-present; locked: root.locked || Caps.webcam-bubble-reason != ""; lock-text: Caps.webcam-bubble-reason != "" ? Caps.webcam-bubble-reason : root.lock-text; changed => { root.changed(); } preview => { root.webcam-preview(); } reveal(t, b) => { root.reveal(t, b); } }
             textsec := TextOverlaySection {
                 enabled-on <=> root.text-overlay;
                 clock <=> root.overlay-clock;
                 text <=> root.overlay-text;
                 corner-index <=> root.overlay-corner-index;
-                locked: root.locked;
-                lock-text: root.lock-text;
+                locked: root.locked || Caps.text-overlay-reason != "";
+                lock-text: Caps.text-overlay-reason != "" ? Caps.text-overlay-reason : root.lock-text;
                 changed => { root.changed(); }
                 committed => { root.overlay-text-committed(); }
                 reveal(t, b) => { root.reveal(t, b); }

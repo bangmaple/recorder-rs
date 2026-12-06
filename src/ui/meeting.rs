@@ -10,7 +10,7 @@ use super::record::{start_from, stop_from, stop_when_ready, Ctx, Origin};
 use super::set_status;
 use super::settings::read_settings;
 use crate::App;
-#[cfg(not(test))]
+#[cfg(all(not(test), windows))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use recorder::meeting::tracker::{Event, Tracker};
 use recorder::meeting::win::{looks_blocked, mean_luma_of_window_excluding, Rect, WinSources};
@@ -20,9 +20,9 @@ use slint::{ComponentHandle, Timer, TimerMode};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-#[cfg(not(test))]
+#[cfg(all(not(test), windows))]
 use windows::Win32::Foundation::HWND;
-#[cfg(not(test))]
+#[cfg(all(not(test), windows))]
 use windows::Win32::UI::WindowsAndMessaging::{FlashWindowEx, FLASHWINFO, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY};
 
 const POLL: Duration = Duration::from_secs(2);
@@ -118,7 +118,7 @@ fn flash(_: &App, on: bool) {
 
 /// `on`: taskbar flash until the window is in front, never taking the focus; off: stop it. Nothing for a window
 /// without a Win32 handle.
-#[cfg(not(test))]
+#[cfg(all(not(test), windows))]
 fn flash(ui: &App, on: bool) {
     let Ok(h) = ui.window().window_handle().window_handle().map(|h| h.as_raw()) else { return };
     if let RawWindowHandle::Win32(w) = h {
@@ -134,6 +134,10 @@ fn flash(ui: &App, on: bool) {
         }
     }
 }
+
+/// Off Windows there is no taskbar flash (the meeting prompt itself is the notice).
+#[cfg(all(not(test), not(windows)))]
+fn flash(_: &App, _on: bool) {}
 
 /// Whether the poll runs: detection may run, or a meeting recording (or our stop of it) still needs the Ended event.
 fn should_poll(ui: &App, ctx: &Ctx, st: &State) -> bool {

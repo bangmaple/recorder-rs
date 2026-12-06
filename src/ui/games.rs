@@ -90,6 +90,7 @@ impl GamesDeps {
 
 /// `ShellExecuteW` wants COM on the calling thread and the handler may run on it after the call returns (the Videos
 /// page lingers the same way); this runs on the launch worker, never the UI thread.
+#[cfg(windows)]
 fn real_shell(uri: &str) -> Result<(), String> {
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
@@ -103,13 +104,17 @@ fn real_shell(uri: &str) -> Result<(), String> {
     r
 }
 
+/// Off Windows there is no COM and nothing lingers: the (disabled) game library only gets the allow-list answer.
+#[cfg(not(windows))]
+fn real_shell(uri: &str) -> Result<(), String> {
+    launch::shell_open_uri(uri)
+}
+
 /// Below-normal CPU, I/O and memory priority for the calling worker thread.
 fn background_priority(on: bool) {
-    if !on {
-        return;
+    if on {
+        recorder::platform::thread::background_priority();
     }
-    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
-    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
 }
 
 // ---------------------------------------------------------------- library worker

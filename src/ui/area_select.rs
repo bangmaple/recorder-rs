@@ -2,8 +2,10 @@
 //! While an Area recording runs, a thin outline sits just outside the recorded area (also excluded from capture,
 //! never shown when the OS refuses the exclusion). No hooks: the selector windows get the mouse and keys themselves.
 
+#[cfg(any(windows, test))]
 use super::indicator;
 use crate::{App, AreaSelectWindow};
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use recorder::capture::area::{self, Key, Monitor, SelOutcome, SelState};
 use recorder::capture::RectPx;
@@ -11,7 +13,9 @@ use recorder::settings::AreaSel;
 use slint::ComponentHandle;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+#[cfg(windows)]
 use windows::Win32::Foundation::HWND;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, SetWindowDisplayAffinity, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE,
     SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
@@ -112,10 +116,12 @@ pub fn outline_shown() -> bool {
 
 /// The outline's extended style: never activated, topmost, no taskbar button, and click-through (TRANSPARENT needs
 /// LAYERED) so the mouse reaches the recorded area underneath. Real click-through is manual check M-1.
+#[cfg(windows)]
 pub(crate) fn outline_ex_style(ex: isize) -> isize {
     ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0 | WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize
 }
 
+#[cfg(windows)]
 fn hwnd_of(w: &slint::Window) -> Option<HWND> {
     match w.window_handle().window_handle().map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => Some(HWND(h.hwnd.get() as _)),
@@ -128,9 +134,9 @@ fn place(w: &slint::Window, r: RectPx) {
     w.set_size(slint::PhysicalSize::new(r.w.max(1) as u32, r.h.max(1) as u32));
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), windows))]
 struct Outline(crate::AreaOutlineWindow);
-#[cfg(not(test))]
+#[cfg(all(not(test), windows))]
 impl Drop for Outline {
     fn drop(&mut self) {
         let _ = self.0.hide();
@@ -144,7 +150,13 @@ fn outline_real(r: RectPx) -> Option<(Box<dyn std::any::Any>, bool)> {
     outline_win(r)
 }
 
-#[cfg(not(test))]
+/// Off Windows there is no capture-excluded outline (`caps::Capability::AreaCapture`): none is shown.
+#[cfg(all(not(test), not(windows)))]
+fn outline_win(_r: RectPx) -> Option<(Box<dyn std::any::Any>, bool)> {
+    None
+}
+
+#[cfg(all(not(test), windows))]
 fn outline_win(r: RectPx) -> Option<(Box<dyn std::any::Any>, bool)> {
     let w = crate::AreaOutlineWindow::new().ok()?;
     // 2 px band just outside the area: the recorded pixels stay untouched
@@ -222,6 +234,7 @@ fn bring_up_all(n: usize, op: &mut dyn FnMut(usize, Op) -> bool) -> bool {
     (0..n).all(|i| op(i, Op::Create) && op(i, Op::Exclude)) && (0..n).all(|i| op(i, Op::Show))
 }
 
+#[cfg(windows)]
 fn real_op(w: &AreaSelectWindow, op: Op) -> bool {
     match op {
         Op::Create => {
@@ -238,6 +251,13 @@ fn real_op(w: &AreaSelectWindow, op: Op) -> bool {
     }
 }
 
+/// Off Windows no selector window can be left out of the recording, so none is ever shown (the caller cancels).
+#[cfg(not(windows))]
+fn real_op(_w: &AreaSelectWindow, _op: Op) -> bool {
+    false
+}
+
+#[cfg(windows)]
 fn exclude(h: HWND) -> bool {
     unsafe { SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE).is_ok() }
 }
@@ -413,6 +433,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn outline_is_click_through_and_stays_a_tool_window() {
         let ex = outline_ex_style(0);
         for (f, n) in [(WS_EX_TRANSPARENT, "TRANSPARENT"), (WS_EX_LAYERED, "LAYERED"), (WS_EX_TOOLWINDOW, "TOOLWINDOW"), (WS_EX_NOACTIVATE, "NOACTIVATE"), (WS_EX_TOPMOST, "TOPMOST")] {
@@ -469,6 +490,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     #[ignore = "creates the real winit backend; run alone with --exact"]
     fn dpi_awareness_after_real_app_new() {
         #[link(name = "user32")]

@@ -4,6 +4,7 @@ import { Icons } from "../icons.slint";
 import { Tabs } from "../components/tabs.slint";
 import { Tile } from "../components/tile.slint";
 import { NotYet } from "../components/not-yet.slint";
+import { Caps } from "../caps.slint";
 
 // Home: Get Started / Videos / Images / Audios. The Videos page is drawn by the app below the tabs.
 export component HomePage inherits Rectangle {
@@ -52,13 +53,13 @@ export component HomePage inherits Rectangle {
             grid := GridLayout {
                 spacing: 10px;
                 Row {
-                    t0 := Tile { icon: Icons.square-dashed; text: "Rectangle area"; index: 1; active: root.record-mode == 0; clicked => { root.record-mode = 0; root.mode-picked(0); } }
+                    t0 := Tile { icon: Icons.square-dashed; text: "Rectangle area"; index: 1; reason: Caps.area-capture-reason; active: root.record-mode == 0; clicked => { root.record-mode = 0; root.mode-picked(0); } }
                     t1 := Tile { icon: Icons.monitor; text: "Fullscreen"; index: 2; active: root.record-mode == 1; clicked => { root.record-mode = 1; root.mode-picked(1); } }
-                    t2 := Tile { icon: Icons.app-window; text: "Specific window"; index: 3; active: root.record-mode == 2; clicked => { root.record-mode = 2; root.mode-picked(2); } }
+                    t2 := Tile { icon: Icons.app-window; text: "Specific window"; index: 3; reason: Caps.window-capture-reason; active: root.record-mode == 2; clicked => { root.record-mode = 2; root.mode-picked(2); } }
                 }
                 Row {
-                    t3 := Tile { icon: Icons.hdmi-port; text: "Device recording"; index: 4; active: root.record-mode == 3; clicked => { root.record-mode = 3; root.mode-picked(3); } }
-                    t4 := Tile { icon: Icons.gamepad-2; text: "Game recording"; index: 5; active: root.record-mode == 4; clicked => { root.record-mode = 4; root.mode-picked(4); } }
+                    t3 := Tile { icon: Icons.hdmi-port; text: "Device recording"; index: 4; reason: Caps.device-capture-reason; active: root.record-mode == 3; clicked => { root.record-mode = 3; root.mode-picked(3); } }
+                    t4 := Tile { icon: Icons.gamepad-2; text: "Game recording"; index: 5; reason: Caps.game-library-reason; active: root.record-mode == 4; clicked => { root.record-mode = 4; root.mode-picked(4); } }
                     t5 := Tile { icon: Icons.audio-lines; text: "Audio only"; index: 6; active: root.record-mode == 5; clicked => { root.record-mode = 5; root.mode-picked(5); } }
                 }
             }

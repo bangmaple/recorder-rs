@@ -10,8 +10,9 @@ slint::slint! {
     import { Palette } from "std-widgets.slint";
     import { App, Pt, PickRow, DeviceState, SelectItem } from "../ui/app.slint";
     import { NotYetState } from "../ui/components/not-yet.slint";
+    import { Caps } from "../ui/caps.slint";
     import { AreaSelectWindow, AreaOutlineWindow } from "../ui/area-select.slint";
-    export { App, Pt, PickRow, Palette, NotYetState, AreaSelectWindow, AreaOutlineWindow, DeviceState, SelectItem }
+    export { App, Pt, PickRow, Palette, NotYetState, Caps, AreaSelectWindow, AreaOutlineWindow, DeviceState, SelectItem }
 }
 
 const W: u32 = 720;
@@ -314,6 +315,25 @@ fn area_tile_sets_mode_and_opens_selector() {
     f.ui.on_mode_picked(move |m| p.set(m));
     f.click(|ui| ui.get_tile_at().row_data(0).expect("tile"));
     assert_eq!((f.ui.get_record_mode(), picked.get(), f.ui.get_last_screen_mode()), (0, 0, 0));
+}
+
+/// A mode the OS cannot do: its tile and toolbar segment ignore clicks and the hover hint is the reason; clearing the
+/// reason brings the control back.
+#[test]
+fn a_mode_with_a_reason_cannot_be_picked() {
+    let f = Fixture::new(1);
+    let picked = Rc::new(Cell::new(-1));
+    let p = picked.clone();
+    f.ui.on_mode_picked(move |m| p.set(m));
+    f.ui.global::<Caps>().set_device_capture_reason("Camera and HDMI capture is only available on Windows".into());
+    f.ui.global::<Caps>().set_game_library_reason("The game library is only available on Windows".into());
+    f.click(|ui| ui.get_tile_at().row_data(3).expect("tile"));
+    f.click(|ui| ui.get_tile_at().row_data(4).expect("tile"));
+    f.click(|ui| ui.get_game_at());
+    assert_eq!((f.ui.get_record_mode(), picked.get()), (1, -1), "disabled tiles and segments do nothing");
+    f.ui.global::<Caps>().set_device_capture_reason("".into());
+    f.click(|ui| ui.get_tile_at().row_data(3).expect("tile"));
+    assert_eq!((f.ui.get_record_mode(), picked.get()), (3, 3), "no reason: the tile works again");
 }
 
 /// PNGs of the selector window: target/tmp/ui-renders/area-select-<lang>-<scheme>-<w>x<h>.png.

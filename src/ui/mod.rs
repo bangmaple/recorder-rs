@@ -24,6 +24,7 @@ pub mod settings;
 pub mod source;
 pub mod update;
 mod transcript;
+pub mod ui_caps;
 pub mod videos;
 pub mod visible;
 mod window_pick;

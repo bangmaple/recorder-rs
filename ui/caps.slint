@@ -1,0 +1,18 @@
+// Why a feature is unavailable on this OS: one string per capability in `recorder::platform::caps`, empty when it
+// works. Rust fills them once at wiring (src/ui/ui_caps.rs, already translated); a control that depends on a
+// capability is disabled while its string is non-empty and shows the string as its hover hint.
+export global Caps {
+    in-out property <string> native-engine-reason;
+    in-out property <string> device-capture-reason;
+    in-out property <string> webcam-bubble-reason;
+    in-out property <string> mouse-overlay-reason;
+    in-out property <string> text-overlay-reason;
+    in-out property <string> area-capture-reason;
+    in-out property <string> window-capture-reason;
+    in-out property <string> region-screenshot-reason;
+    in-out property <string> meeting-capture-reason;
+    in-out property <string> per-app-audio-reason;
+    in-out property <string> game-library-reason;
+    in-out property <string> self-update-reason;
+    in-out property <string> rec-indicator-reason;
+}

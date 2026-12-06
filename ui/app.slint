@@ -1,7 +1,8 @@
 import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "theme/tokens.slint";
 import { Lang } from "i18n.slint";
-export { Lang }
+import { Caps } from "caps.slint";
+export { Lang, Caps }
 import { Icons } from "icons.slint";
 import { Pt } from "pt.slint";
 import { Button, ButtonVariant, ButtonSize } from "components/button.slint";
@@ -705,8 +706,8 @@ export component App inherits Window {
                         HorizontalLayout {
                             padding: 2px;
                             screen := SegItem { icon: Icons.monitor; text: @tr("Screen"); selected: root.record-mode <= 2; horizontal-stretch: 2; clicked => { root.record-mode = root.last-screen-mode; root.mode-picked(root.record-mode); } }
-                            hdmi := SegItem { icon: Icons.hdmi-port; selected: root.record-mode == 3; horizontal-stretch: 1; clicked => { root.record-mode = 3; root.mode-picked(3); } }
-                            game := SegItem { icon: Icons.gamepad-2; selected: root.record-mode == 4; horizontal-stretch: 1; clicked => { root.record-mode = 4; root.mode-picked(4); } }
+                            hdmi := SegItem { icon: Icons.hdmi-port; reason: Caps.device-capture-reason; selected: root.record-mode == 3; horizontal-stretch: 1; clicked => { root.record-mode = 3; root.mode-picked(3); } }
+                            game := SegItem { icon: Icons.gamepad-2; reason: Caps.game-library-reason; selected: root.record-mode == 4; horizontal-stretch: 1; clicked => { root.record-mode = 4; root.mode-picked(4); } }
                             audio := SegItem { icon: Icons.audio-lines; selected: root.record-mode == 5; horizontal-stretch: 1; clicked => { root.record-mode = 5; root.mode-picked(5); } }
                         }
                     }
@@ -715,7 +716,7 @@ export component App inherits Window {
                     alignment: center;
                     Separator { orientation: SeparatorOrientation.vertical; min-height: 24px; max-height: 24px; }
                 }
-                VerticalLayout { alignment: center; webcam-toggle := IconToggle { icon: Icons.webcam; on: root.webcam; enabled: root.camera-present && !root.settings-locked; toggled => { root.webcam = !root.webcam; root.settings-changed(); } NotYet { active: !root.camera-present || root.settings-locked; text: root.settings-locked ? root.lock-text : @tr("No camera found"); } } }
+                VerticalLayout { alignment: center; webcam-toggle := IconToggle { icon: Icons.webcam; on: root.webcam; enabled: root.camera-present && !root.settings-locked && Caps.webcam-bubble-reason == ""; toggled => { root.webcam = !root.webcam; root.settings-changed(); } NotYet { active: !root.camera-present || root.settings-locked || Caps.webcam-bubble-reason != ""; text: Caps.webcam-bubble-reason != "" ? Caps.webcam-bubble-reason : (root.settings-locked ? root.lock-text : @tr("No camera found")); } } }
                 VerticalLayout {
                     alignment: center;
                     speaker := IconToggle {
@@ -742,8 +743,8 @@ export component App inherits Window {
                         NotYet { active: root.settings-locked || root.record-mode == 3; text: root.record-mode == 3 ? @tr("Device mode records the device's audio") : root.lock-text; }
                     }
                 }
-                VerticalLayout { alignment: center; clicks-toggle := IconToggle { icon: Icons.mouse-pointer-click; on: root.clicks; enabled: !root.settings-locked; toggled => { root.clicks = !root.clicks; root.settings-changed(); } NotYet { active: root.settings-locked; text: root.lock-text; } } }
-                VerticalLayout { alignment: center; IconToggle { icon: Icons.type; on: root.text-overlay; enabled: !root.settings-locked; toggled => { root.text-overlay = !root.text-overlay; root.settings-changed(); } NotYet { active: root.settings-locked; text: root.lock-text; } } }
+                VerticalLayout { alignment: center; clicks-toggle := IconToggle { icon: Icons.mouse-pointer-click; on: root.clicks; enabled: !root.settings-locked && Caps.mouse-overlay-reason == ""; toggled => { root.clicks = !root.clicks; root.settings-changed(); } NotYet { active: root.settings-locked || Caps.mouse-overlay-reason != ""; text: Caps.mouse-overlay-reason != "" ? Caps.mouse-overlay-reason : root.lock-text; } } }
+                VerticalLayout { alignment: center; IconToggle { icon: Icons.type; on: root.text-overlay; enabled: !root.settings-locked && Caps.text-overlay-reason == ""; toggled => { root.text-overlay = !root.text-overlay; root.settings-changed(); } NotYet { active: root.settings-locked || Caps.text-overlay-reason != ""; text: Caps.text-overlay-reason != "" ? Caps.text-overlay-reason : root.lock-text; } } }
                 Rectangle { horizontal-stretch: 1; }
                 VerticalLayout { alignment: center; pause-btn := Button { variant: ButtonVariant.ghost; size: ButtonSize.icon; icon: root.paused ? Icons.play : Icons.pause; enabled: root.recording && !root.busy; clicked => { root.toggle-pause(); } } }
                 VerticalLayout {

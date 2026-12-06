@@ -9,10 +9,30 @@ const LEFT: [u8; 3] = [235, 140, 40]; // BGR blue
 const RIGHT: [u8; 3] = [40, 140, 245]; // BGR orange
 const HALO: [u8; 3] = [40, 220, 250]; // BGR yellow
 
+/// Off Windows nothing is polled (the click overlay is disabled by `caps`): no button is ever down.
+#[cfg(not(windows))]
+#[cfg_attr(test, allow(dead_code))] // tests use a fake mouse
+pub struct NoMouse;
+
+#[cfg(not(windows))]
+impl MouseSource for NoMouse {
+    fn physical(&self) -> (bool, bool) {
+        (false, false)
+    }
+    fn pos(&self) -> (i32, i32) {
+        (0, 0)
+    }
+    fn swapped(&self) -> bool {
+        false
+    }
+}
+
 /// The real mouse: polled with GetAsyncKeyState/GetCursorPos/GetSystemMetrics, no hook.
+#[cfg(windows)]
 #[cfg_attr(test, allow(dead_code))] // tests use a fake mouse
 pub struct WinMouse;
 
+#[cfg(windows)]
 impl MouseSource for WinMouse {
     fn physical(&self) -> (bool, bool) {
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};

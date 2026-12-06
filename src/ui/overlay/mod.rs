@@ -100,14 +100,35 @@ pub struct OverlayHost {
     cam: webcam::CamSlot,
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), windows))]
 fn mouse() -> Box<dyn recorder::capture::clicks::MouseSource + Send> {
     Box::new(click::WinMouse)
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), windows))]
 fn sink() -> Box<dyn Sink> {
     Box::new(win::Windows::default())
+}
+
+/// Off Windows the overlay capabilities are disabled (`caps`), so the host is never started; these keep the type
+/// complete: a mouse that never reports a button and a sink that draws nothing.
+#[cfg(all(not(test), not(windows)))]
+fn mouse() -> Box<dyn recorder::capture::clicks::MouseSource + Send> {
+    Box::new(click::NoMouse)
+}
+
+#[cfg(all(not(test), not(windows)))]
+fn sink() -> Box<dyn Sink> {
+    Box::new(NullSink)
+}
+
+#[cfg(all(not(test), not(windows)))]
+struct NullSink;
+
+#[cfg(all(not(test), not(windows)))]
+impl Sink for NullSink {
+    fn show(&mut self, _: usize, _: &Canvas, _: i32, _: i32) {}
+    fn hide(&mut self, _: usize) {}
 }
 
 /// `fail` reports a camera failure; the overlay (and the recording) go on without the bubble.
@@ -209,6 +230,7 @@ impl OverlayHost {
 }
 
 /// Physical bounds of a capture source: the primary monitor for Fullscreen, the cropped monitor for Area.
+#[cfg(windows)]
 pub fn bounds_of(src: &CaptureSource) -> Option<RectPx> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
@@ -225,7 +247,14 @@ pub fn bounds_of(src: &CaptureSource) -> Option<RectPx> {
     Some(crop_rect((r.left, r.top, r.right, r.bottom), crop))
 }
 
+/// Off Windows no overlay is drawn (`caps`), so there are no bounds to report.
+#[cfg(not(windows))]
+pub fn bounds_of(_src: &CaptureSource) -> Option<RectPx> {
+    None
+}
+
 /// Monitor rect (left, top, right, bottom) minus a crop [left, top, right, bottom], in physical px.
+#[cfg_attr(not(windows), allow(dead_code))] // only `bounds_of` (Windows) and its test use it
 fn crop_rect((ml, mt, mr, mb): (i32, i32, i32, i32), crop: [u32; 4]) -> RectPx {
     let [l, t, rr, b] = crop.map(|v| v as i32);
     RectPx { x: ml + l, y: mt + t, w: (mr - ml - l - rr).max(0), h: (mb - mt - t - b).max(0) }
@@ -247,6 +276,7 @@ fn scale_from(monitor: Option<u32>, system: impl FnOnce() -> u32) -> f32 {
     scale_for(monitor.filter(|&d| d > 0).unwrap_or_else(system))
 }
 
+#[cfg(windows)]
 fn monitor_dpi(bounds: RectPx) -> Option<u32> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
@@ -258,6 +288,12 @@ fn monitor_dpi(bounds: RectPx) -> Option<u32> {
     }
 }
 
+#[cfg(not(windows))]
+fn monitor_dpi(_bounds: RectPx) -> Option<u32> {
+    None
+}
+
+#[cfg(windows)]
 fn system_dpi() -> u32 {
     use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSX};
     unsafe {
@@ -271,6 +307,12 @@ fn system_dpi() -> u32 {
     }
 }
 
+#[cfg(not(windows))]
+fn system_dpi() -> u32 {
+    0
+}
+
+#[cfg(windows)]
 #[cfg_attr(test, allow(dead_code))] // tests use a null sink
 mod win {
     use super::Sink;
@@ -661,6 +703,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     #[ignore = "queries the real primary monitor (opens no window)"]
     fn scale_matches_primary_monitor_dpi() {
         let b = bounds_of(&CaptureSource::Fullscreen).expect("primary monitor");
@@ -670,6 +713,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     #[ignore = "creates a real layered window"]
     fn overlay_window_smoke() {
         let h = win::create().expect("window");

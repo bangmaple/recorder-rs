@@ -2,13 +2,19 @@
 //! (auto-started or prompted) and hidden on every stop path (`record::finish_stop`, a failed start, shutdown).
 //! The window itself sits behind `Surface`/`Open`, so tests never create a real one.
 
+#[cfg(windows)]
 use crate::IndicatorWindow;
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use recorder::meeting::win::Rect;
 use recorder::meeting::MeetingApp;
-use slint::{CloseRequestResponse, ComponentHandle};
+use slint::CloseRequestResponse;
+#[cfg(windows)]
+use slint::ComponentHandle;
 use std::cell::{Cell, RefCell};
+#[cfg(windows)]
 use windows::Win32::Foundation::HWND;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -55,11 +61,13 @@ pub fn show(app: MeetingApp, on_stop: Stop) -> Result<bool, String> {
 }
 
 /// The strip cannot be closed by the user while a meeting is being recorded: Stop is the way out.
+#[cfg_attr(not(windows), allow(dead_code))] // the window that uses it is Windows-only
 pub fn close_policy() -> CloseRequestResponse {
     CloseRequestResponse::KeepWindowShown
 }
 
 /// The Slint side of the strip, not yet shown.
+#[cfg(windows)]
 fn build(app: MeetingApp, on_stop: Stop) -> Result<IndicatorWindow, String> {
     let w = IndicatorWindow::new().map_err(|e| format!("recording indicator: {e}"))?;
     w.global::<crate::Lang>().set_font(recorder::i18n::font_for(recorder::i18n::lang()).into());
@@ -107,8 +115,10 @@ pub fn use_opener(o: Open) {
     OPEN.with(|c| c.set(o));
 }
 
+#[cfg(windows)]
 struct Real(IndicatorWindow);
 
+#[cfg(windows)]
 impl Surface for Real {
     fn set_font(&self, font: &str) {
         self.0.global::<crate::Lang>().set_font(font.into());
@@ -123,12 +133,14 @@ impl Surface for Real {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Real {
     fn drop(&mut self) {
         let _ = self.0.hide();
     }
 }
 
+#[cfg(windows)]
 fn open_real(app: MeetingApp, on_stop: Stop) -> Result<(Box<dyn Surface>, bool), String> {
     let w = build(app, on_stop)?;
     let before = unsafe { GetForegroundWindow() };
@@ -149,11 +161,13 @@ fn open_real(app: MeetingApp, on_stop: Stop) -> Result<(Box<dyn Surface>, bool),
 
 /// Hide, restyle (no taskbar button, never activated, topmost, left out of the recording), show without activating.
 /// Excluding from capture needs Windows 10 2004+; returns false when it fails (the strip is then visible in the video).
+#[cfg(windows)]
 pub(crate) fn harden(hwnd: HWND) -> bool {
     harden_with(hwnd, |ex| ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) as isize)
 }
 
 /// `harden` with the extended style computed by `style` (the outline adds click-through).
+#[cfg(windows)]
 pub(crate) fn harden_with(hwnd: HWND, style: fn(isize) -> isize) -> bool {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
@@ -163,6 +177,16 @@ pub(crate) fn harden_with(hwnd: HWND, style: fn(isize) -> isize) -> bool {
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         excluded
+    }
+}
+
+/// Off Windows the strip is a capability that is turned off (`caps::Capability::RecIndicator`): the reason is the error.
+#[cfg(not(windows))]
+fn open_real(_app: MeetingApp, _on_stop: Stop) -> Result<(Box<dyn Surface>, bool), String> {
+    use recorder::platform::caps::{support, Capability, Support};
+    match support(Capability::RecIndicator) {
+        Support::Yes => Err("recording indicator: no native window".into()),
+        Support::No(why) => Err(recorder::i18n::tr_known(why).into_owned()),
     }
 }
 
@@ -293,6 +317,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // builds the real strip window
     fn the_user_cannot_close_the_strip_and_stop_still_works() {
         use slint::platform::WindowEvent;
         crate::ui::test_support::install_platform();
