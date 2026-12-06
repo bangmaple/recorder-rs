@@ -2,38 +2,33 @@ use super::ffmpeg_args::{build_args, encoder_name, Encoder, InputCaps};
 use super::CaptureSource;
 use super::Recorder;
 use crate::audio::capture::AudioPipeline;
+use crate::platform::process::no_window;
 use crate::settings::{AudioSource, Codec, Settings};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::windows::io::AsRawHandle;
-use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-};
 
-use super::CREATE_NO_WINDOW;
 const NOT_FOUND: &str = "ffmpeg not found on PATH";
 
 fn command(program: &str) -> Command {
     let mut c = Command::new(program);
-    c.creation_flags(CREATE_NO_WINDOW);
+    no_window(&mut c);
+    // kill-on-parent-exit comes from platform::process::spawn (spawner thread), see the Linux port ledger
     c
 }
 
+#[cfg(windows)]
 fn has_gfxcapture(help: &str) -> bool {
     help.contains("Filter gfxcapture")
 }
 
 /// Whether this ffmpeg can capture a window (`gfxcapture`, ffmpeg 8+). Only `true` is cached: a failed probe may be transient.
+#[cfg(windows)]
 pub fn gfxcapture_available() -> bool {
     static OK: OnceLock<bool> = OnceLock::new();
     if OK.get().is_some() {
@@ -47,34 +42,57 @@ pub fn gfxcapture_available() -> bool {
     ok
 }
 
-struct Job(HANDLE);
-// A job handle is a plain kernel handle, usable from any thread.
-unsafe impl Send for Job {}
-unsafe impl Sync for Job {}
+/// The kill-on-close job object (Windows). Off Windows the children are tied to us by `platform::process::spawn`.
+#[cfg(windows)]
+mod job {
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+    use std::sync::OnceLock;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
 
-/// One job for the whole process, never closed: Windows closes it when we die (even killed), and that kills
-/// every ffmpeg in it. Without this a hidden ffmpeg started with no audio pipe (stops only on `q`) records forever.
-fn kill_on_close_job() -> Option<&'static Job> {
-    static JOB: OnceLock<Option<Job>> = OnceLock::new();
-    JOB.get_or_init(|| unsafe {
-        let h = CreateJobObjectW(None, PCWSTR::null()).ok()?;
-        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let size = std::mem::size_of_val(&info) as u32;
-        if SetInformationJobObject(h, JobObjectExtendedLimitInformation, std::ptr::from_ref(&info).cast(), size).is_err() {
-            let _ = CloseHandle(h);
-            return None;
-        }
-        Some(Job(h))
-    })
-    .as_ref()
+    struct Job(HANDLE);
+    // A job handle is a plain kernel handle, usable from any thread.
+    unsafe impl Send for Job {}
+    unsafe impl Sync for Job {}
+
+    /// One job for the whole process, never closed: Windows closes it when we die (even killed), and that kills
+    /// every ffmpeg in it. Without this a hidden ffmpeg started with no audio pipe (stops only on `q`) records forever.
+    fn kill_on_close_job() -> Option<&'static Job> {
+        static JOB: OnceLock<Option<Job>> = OnceLock::new();
+        JOB.get_or_init(|| unsafe {
+            let h = CreateJobObjectW(None, PCWSTR::null()).ok()?;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let size = std::mem::size_of_val(&info) as u32;
+            if SetInformationJobObject(h, JobObjectExtendedLimitInformation, std::ptr::from_ref(&info).cast(), size).is_err() {
+                let _ = CloseHandle(h);
+                return None;
+            }
+            Some(Job(h))
+        })
+        .as_ref()
+    }
+
+    /// Puts `child` in the process-wide kill-on-close job, so it dies with us even if we are killed.
+    /// Call right after `spawn()`; also used by the editor for its ffmpeg and curl children.
+    /// True = the child is in the job. Callers that ignore it: best effort, only crash-orphan protection is lost.
+    pub(crate) fn assign_to_kill_on_close_job(child: &Child) -> bool {
+        kill_on_close_job().is_some_and(|job| unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) }.is_ok())
+    }
 }
 
-/// Puts `child` in the process-wide kill-on-close job, so it dies with us even if we are killed.
-/// Call right after `spawn()`; also used by the editor for its ffmpeg and curl children.
-/// True = the child is in the job. Callers that ignore it: best effort, only crash-orphan protection is lost.
-pub(crate) fn assign_to_kill_on_close_job(child: &Child) -> bool {
-    kill_on_close_job().is_some_and(|job| unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) }.is_ok())
+#[cfg(windows)]
+pub(crate) use job::assign_to_kill_on_close_job;
+
+/// No job object off Windows: children are tied to us by `platform::process::spawn`; callers ignore the result.
+#[cfg(not(windows))]
+pub(crate) fn assign_to_kill_on_close_job(_child: &Child) -> bool {
+    false
 }
 
 fn spawn_err(e: std::io::Error) -> String {
@@ -251,6 +269,7 @@ impl FfmpegRecorder {
 /// per-monitor DPI aware (no manifest or build.rs setting; only winit's runtime default, unverified); upgrade: convert
 /// with the monitor DPI if the fallback is offset on scaled displays.
 /// The window rect relative to the primary monitor when `hwnd` sits on it (for the ddagrab window fallback).
+#[cfg(windows)]
 fn window_on_primary(hwnd: u64) -> Option<(i32, i32, u32, u32)> {
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
@@ -271,6 +290,13 @@ fn window_on_primary(hwnd: u64) -> Option<(i32, i32, u32, u32)> {
     }
 }
 
+/// No window capture off Windows yet: the capture backends of L1/L2 bring their own caps.
+#[cfg(not(windows))]
+fn input_caps(_s: &Settings) -> InputCaps {
+    InputCaps::default()
+}
+
+#[cfg(windows)]
 fn input_caps(s: &Settings) -> InputCaps {
     let hwnd = match (&s.source, &s.game) {
         (_, Some(g)) => Some(g.hwnd as u64),
@@ -484,6 +510,8 @@ impl Recorder for FfmpegRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    use std::os::windows::io::AsRawHandle;
 
     #[test]
     fn dropped_line_detection() {
@@ -542,6 +570,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn gfxcapture_probe_parses_help_text() {
         assert!(has_gfxcapture("Filter gfxcapture
@@ -553,6 +582,7 @@ mod tests {
 
     /// A game recording keeps normal priority: below normal can starve the capture and mux threads when the game
     /// saturates the CPU (dropped frames, stalled audio). The game's share is protected by the fastest encoder preset.
+    #[cfg(windows)]
     #[test]
     fn game_child_keeps_normal_priority() {
         #[link(name = "kernel32")]

@@ -80,3 +80,7 @@ msgctxt "rs"
 msgid "Agent access is not available on this system"
 msgstr "L'accès des agents IA n'est pas disponible sur ce système"
 
+msgctxt "rs"
+msgid "No screen capture backend on this system"
+msgstr "Aucun moteur de capture d'écran sur ce système"
+

@@ -1,14 +1,18 @@
 pub mod ffmpeg;
 pub mod ffmpeg_args;
+#[cfg(windows)]
 pub mod native;
 pub mod segments;
+pub mod video_input;
 
 use crate::settings::{DevFmt, Engine, EncoderPref, Settings};
 use ffmpeg_args::Encoder;
 use std::path::Path;
 
-/// Process creation flag: a spawned console program opens no window. The one definition for the whole crate and the binary.
-pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Process creation flag: a spawned console program opens no window. The one definition for the whole crate and the binary
+/// (`platform::process`, which also owns the non-Windows no-op).
+#[cfg(windows)]
+pub use crate::platform::process::CREATE_NO_WINDOW;
 
 /// What one recording captures. Set on the per-recording `Settings` clone (never saved), like `loopback_pid`.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -29,6 +33,14 @@ pub const NATIVE_OWN_ENCODER: &str = "ffmpeg engine (native picks its own encode
 
 /// The engine that records `s`, plus a status note when the user's engine choice was overridden.
 pub fn route(s: &Settings) -> (Engine, Option<&'static str>) {
+    route_on(cfg!(windows), s)
+}
+
+/// `route` for a chosen OS family: off Windows there is no native engine, so its choice runs on ffmpeg.
+fn route_on(windows: bool, s: &Settings) -> (Engine, Option<&'static str>) {
+    if !windows && s.engine == Engine::Native {
+        return (Engine::Ffmpeg, Some(NATIVE_FULLSCREEN_ONLY));
+    }
     match s.engine {
         // native drives the Media Foundation hardware MFT itself, so a forced encoder can only be honoured by ffmpeg
         Engine::Native if s.encoder != EncoderPref::Auto && s.game.is_none() && s.source == CaptureSource::Fullscreen => (Engine::Ffmpeg, Some(NATIVE_OWN_ENCODER)),
@@ -94,7 +106,11 @@ pub fn start(s: &Settings, out: &Path) -> Result<Box<dyn Recorder>, String> {
             let next: segments::StartPart = Box::new(move |p| ffmpeg::start(&s2, p).map(|r| Box::new(r) as Box<dyn Recorder>));
             Box::new(segments::Segmented::new(Box::new(r), out, next, Box::new(ffmpeg::concat))) as Box<dyn Recorder>
         }),
+        #[cfg(windows)]
         Engine::Native => native::start_native(s, out).map(|r| Box::new(r) as Box<dyn Recorder>),
+        // `route` never returns Native here; the arm only keeps the match exhaustive
+        #[cfg(not(windows))]
+        Engine::Native => Err(video_input::NO_CAPTURE_BACKEND.to_string()),
     };
     if r.is_err() {
         // A failed start must not leave a junk (empty or header-only) file behind.
@@ -133,6 +149,7 @@ mod tests {
         assert_eq!(choose(EncoderPref::Software, &|_| panic!("software is never probed")), (Software, None));
     }
 
+    #[cfg(windows)]
     #[test]
     fn native_with_a_forced_encoder_routes_to_ffmpeg_with_a_note() {
         let native = |encoder| Settings { engine: Engine::Native, encoder, ..Settings::default() };
@@ -144,6 +161,7 @@ mod tests {
         assert_eq!(route(&ffmpeg), (Engine::Ffmpeg, None));
     }
 
+    #[cfg(windows)]
     #[test]
     fn native_routes_non_fullscreen_to_ffmpeg() {
         let native = |source| Settings { engine: Engine::Native, source, ..Settings::default() };
@@ -159,5 +177,27 @@ mod tests {
         }
         let g = Settings { game: Some(GameCapture { hwnd: 1, window: true, monitor_idx: 0, out_size: None }), ..native(CaptureSource::Fullscreen) };
         assert_eq!(route(&g).0, Engine::Ffmpeg);
+    }
+
+    #[test]
+    fn route_on_linux_never_picks_native() {
+        let native = |encoder, source, game| Settings { engine: Engine::Native, encoder, source, game, ..Settings::default() };
+        let g = GameCapture { hwnd: 1, window: true, monitor_idx: 0, out_size: None };
+        for encoder in [EncoderPref::Auto, EncoderPref::Nvenc, EncoderPref::Amf, EncoderPref::Software] {
+            for source in [CaptureSource::Fullscreen, CaptureSource::AudioOnly, CaptureSource::Window { hwnd: 2 }] {
+                for game in [None, Some(g)] {
+                    let s = native(encoder, source.clone(), game);
+                    assert_eq!(route_on(false, &s), (Engine::Ffmpeg, Some(NATIVE_FULLSCREEN_ONLY)), "{encoder:?} {source:?} {game:?}");
+                }
+            }
+        }
+        // a plain ffmpeg choice is untouched, and Windows keeps its table
+        assert_eq!(route_on(false, &Settings::default()), (Engine::Ffmpeg, None));
+        assert_eq!(route_on(true, &native(EncoderPref::Auto, CaptureSource::Fullscreen, None)), (Engine::Native, None));
+        assert_eq!(route_on(true, &native(EncoderPref::Nvenc, CaptureSource::Fullscreen, None)), (Engine::Ffmpeg, Some(NATIVE_OWN_ENCODER)));
+        assert_eq!(route_on(true, &native(EncoderPref::Auto, CaptureSource::AudioOnly, None)), (Engine::Ffmpeg, Some(NATIVE_FULLSCREEN_ONLY)));
+        if !cfg!(windows) {
+            assert_eq!(route(&native(EncoderPref::Auto, CaptureSource::Fullscreen, None)).0, Engine::Ffmpeg);
+        }
     }
 }

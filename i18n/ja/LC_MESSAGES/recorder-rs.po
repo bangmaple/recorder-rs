@@ -80,3 +80,7 @@ msgctxt "rs"
 msgid "Agent access is not available on this system"
 msgstr "このシステムでは AI エージェントのアクセスを利用できません"
 
+msgctxt "rs"
+msgid "No screen capture backend on this system"
+msgstr "このシステムには利用できる画面キャプチャのバックエンドがありません"
+
