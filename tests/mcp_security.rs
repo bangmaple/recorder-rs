@@ -5,10 +5,13 @@
 mod common;
 use common::scratch;
 use recorder::control::activity::sanitize;
-use recorder::control::pipe::{current_sid, pipe_name, serve_with, Config, Server};
+#[cfg(windows)]
+use recorder::control::pipe::current_sid;
+use recorder::control::pipe::{pipe_name, serve_with, Config, Server};
 use recorder::control::wire::{self, Envelope, MAX_FRAME};
 use recorder::control::{jobs, names, ExportArgs, RecInfo, Reply, Request, Response, Status, BAD_NAME};
 use std::io::{Read, Write};
+#[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -182,6 +185,7 @@ fn json_nested_ten_thousand_deep_is_an_error_not_a_stack_overflow() {
     assert!(rig.alive());
 }
 
+#[cfg(windows)]
 mod acl {
     use super::*;
     use windows::core::{HSTRING, PCWSTR};
@@ -244,6 +248,7 @@ mod acl {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn pipe_dacl_read_back_has_exactly_one_ace_for_the_current_sid() {
     let rig = Rig::new();
@@ -251,6 +256,7 @@ fn pipe_dacl_read_back_has_exactly_one_ace_for_the_current_sid() {
     acl::assert_only_me(&acl::of_handle(windows::Win32::Foundation::HANDLE(f.as_raw_handle())), "pipe");
 }
 
+#[cfg(windows)]
 #[test]
 fn token_file_dacl_is_protected_and_current_user_only_after_every_write() {
     let d = scratch("sec-token-acl");
@@ -269,6 +275,29 @@ fn token_file_dacl_is_protected_and_current_user_only_after_every_write() {
     let cur = Mutex::new(TOKEN.to_string());
     wire::regenerate_token(&p, &cur).unwrap();
     acl::assert_only_me(&acl::of_path(&p), "regenerate");
+    assert_eq!(wire::read_token(&p).unwrap(), *cur.lock().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn token_file_is_mode_0600_after_every_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let d = scratch("sec-token-mode");
+    let p = d.join("mcp.token");
+    wire::write_token(&p, TOKEN).unwrap();
+    assert_eq!(mode(&p), 0o600, "first write");
+    assert_eq!(wire::read_token(&p).unwrap(), TOKEN);
+    wire::write_token(&p, &"f".repeat(64)).unwrap();
+    assert_eq!(mode(&p), 0o600, "overwrite");
+    // a stale temp file left by a crash cannot weaken the next write
+    std::fs::write(p.with_extension("token.tmp"), "stale").unwrap();
+    wire::write_token(&p, TOKEN).unwrap();
+    assert_eq!(mode(&p), 0o600, "after a stale temp file");
+    assert!(!p.with_extension("token.tmp").exists());
+    let cur = Mutex::new(TOKEN.to_string());
+    wire::regenerate_token(&p, &cur).unwrap();
+    assert_eq!(mode(&p), 0o600, "regenerate");
     assert_eq!(wire::read_token(&p).unwrap(), *cur.lock().unwrap());
 }
 

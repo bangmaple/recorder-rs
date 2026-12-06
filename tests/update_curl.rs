@@ -18,6 +18,7 @@ fn fixture(name: &str) -> String {
 
 fn fake() {
     use std::io::Write;
+    #[cfg(windows)]
     use windows::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass};
     let env = |k: &str| std::env::var(k).ok();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,7 +36,10 @@ fn fake() {
     if let Some(dir) = env("RS_FAKE_DIR") {
         let dir = PathBuf::from(dir);
         let _ = std::fs::write(dir.join("argv.txt"), args.join("\n"));
+        #[cfg(windows)]
         let _ = std::fs::write(dir.join("prio.txt"), unsafe { GetPriorityClass(GetCurrentProcess()) }.to_string());
+        #[cfg(not(windows))]
+        let _ = std::fs::write(dir.join("prio.txt"), unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) }.to_string());
     }
     if let Some(h) = after("-D") {
         match (env(&format!("RS_FAKE_H{n}")), env("RS_FAKE_HDR")) {
@@ -146,6 +150,8 @@ fn download_ok_writes_only_the_part_file_with_the_pinned_argv_and_low_priority()
     assert_eq!(a[pos("--max-filesize") + 1], MAX_EXE.to_string());
     assert_eq!(a[pos("-o") + 1], e.part().to_string_lossy());
     assert_eq!(a[pos("-w") + 1], "%{url_effective}");
+    // Windows lowers the fake curl to BELOW_NORMAL_PRIORITY_CLASS; the Linux spawn sets no priority yet (no assertion).
+    #[cfg(windows)]
     assert_eq!(std::fs::read_to_string(e.dir.join("prio.txt")).unwrap(), "16384", "BELOW_NORMAL_PRIORITY_CLASS");
 }
 
@@ -261,6 +267,7 @@ fn api_success_sends_the_pinned_argv_and_leaves_no_temp_files() {
     assert_eq!(a.last().unwrap(), "https://api.github.com/repos/o/r/releases/latest");
     assert!(a.contains(&"Accept: application/vnd.github+json".to_string()) && a.contains(&"X-GitHub-Api-Version: 2022-11-28".to_string()));
     assert!(a.iter().any(|x| x.starts_with("User-Agent: recorder-rs/")));
+    #[cfg(windows)]
     assert_eq!(std::fs::read_to_string(e.dir.join("prio.txt")).unwrap(), "16384");
     assert_eq!(std::fs::read_dir(e.dir.join("tmp")).unwrap().count(), 0);
 }

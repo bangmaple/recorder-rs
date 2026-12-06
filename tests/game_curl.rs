@@ -6,10 +6,19 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn GetCurrentProcess() -> *mut std::ffi::c_void;
     fn GetPriorityClass(process: *mut std::ffi::c_void) -> u32;
+}
+
+/// The Windows priority class; on Unix the nice value (recorded for the record, asserted only on Windows).
+fn priority_class() -> u32 {
+    #[cfg(windows)]
+    return unsafe { GetPriorityClass(GetCurrentProcess()) };
+    #[cfg(not(windows))]
+    return unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) } as u32;
 }
 
 const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/games/http/");
@@ -19,7 +28,7 @@ fn fake_curl(dir: &Path) {
     let n = (0..).find(|i| !dir.join(format!("argv-{i}")).exists()).unwrap();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     std::fs::write(dir.join(format!("argv-{n}")), argv.join("\n")).unwrap();
-    let class = unsafe { GetPriorityClass(GetCurrentProcess()) };
+    let class = priority_class();
     let proxy = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY"].iter().any(|k| std::env::var_os(k).is_some());
     std::fs::write(dir.join(format!("env-{n}")), format!("{class:#x}\n{proxy}")).unwrap();
     if dir.join("sleep").exists() {
@@ -94,6 +103,7 @@ fn curl_child_gets_pinned_argv_and_runs_below_normal() {
     let want: Vec<String> = curl_args(URL, 1000, &s.dir.join("out.jpg.hdr"), &s.dir.join("out.jpg.part")).iter().map(|a| a.to_string_lossy().into_owned()).collect();
     assert_eq!(s.argv(0), want);
     let env = std::fs::read_to_string(s.dir.join("env-0")).unwrap();
+    #[cfg(windows)]
     assert_eq!(env.lines().next(), Some("0x4000"), "below normal priority");
     assert_eq!(env.lines().nth(1), Some("false"), "proxy variables are not passed on");
     s.nothing_left_but_out();

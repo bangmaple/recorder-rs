@@ -149,6 +149,11 @@ fn part_path_of(dest: &Path) -> PathBuf {
     p.into()
 }
 
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file;
+#[cfg(unix)]
+use std::os::unix::fs::symlink as symlink_file;
+
 #[test]
 fn happy_path_end_to_end_with_real_signature() {
     let (d, exe) = env("happy");
@@ -367,7 +372,7 @@ fn part_that_is_a_symlink_is_not_trusted() {
     impl Downloader for Link {
         fn fetch(&self, url: &str, _: u64, dest: &Path, _: &AtomicBool, _: &(dyn Fn(u64) + Sync)) -> Result<String, UpdateError> {
             if url.ends_with(".exe") {
-                std::os::windows::fs::symlink_file(&self.0, part_path_of(dest)).map_err(|_| UpdateError::Network("no symlink".into()))?;
+                symlink_file(&self.0, part_path_of(dest)).map_err(|_| UpdateError::Network("no symlink".into()))?;
             } else {
                 std::fs::write(part_path_of(dest), &self.1[url]).unwrap();
             }
@@ -385,6 +390,7 @@ fn part_that_is_a_symlink_is_not_trusted() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+#[cfg(windows)] // a sharing violation (share_mode) has no Unix equivalent
 #[test]
 fn cancel_raised_during_the_final_rename_still_discards_the_file() {
     use std::os::windows::fs::OpenOptionsExt;
@@ -738,7 +744,7 @@ fn symlinked_new_file_is_refused_by_the_real_installer() {
     let target = d.join("elsewhere.exe");
     std::fs::write(&target, EXE_BYTES).unwrap();
     std::fs::remove_file(new_path(&exe)).unwrap();
-    if std::os::windows::fs::symlink_file(&target, new_path(&exe)).is_err() {
+    if symlink_file(&target, new_path(&exe)).is_err() {
         skip_symlink();
         return;
     }
@@ -779,6 +785,7 @@ fn only_one_worker_at_a_time() {
     assert!(matches!(h.state(), UpdateState::Available { .. }));
 }
 
+#[cfg(windows)] // a sharing violation (share_mode) has no Unix equivalent
 #[test]
 fn rename_retries_a_transiently_locked_download() {
     use std::os::windows::fs::OpenOptionsExt;

@@ -1,5 +1,6 @@
 //! Helpers for the editor behavior suite: generated media, export, and signalstats / pixel measurements.
 #![allow(dead_code)]
+#[cfg(windows)]
 pub mod rawpipe;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
