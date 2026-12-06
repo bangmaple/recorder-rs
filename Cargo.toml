@@ -34,9 +34,16 @@ raw-window-handle = "0.6"
 png = "0.18"
 # decodes local game art (JPEG/PNG only; already in the lock file through Slint)
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-wasapi = "0.26"
 # signature check for the updater, zero deps
 minisign-verify = "0.3.0"
+
+rmcp = { version = "~3.6", optional = true, default-features = false, features = ["server", "macros", "transport-io"] }
+tokio = { version = "1", optional = true, features = ["rt", "macros", "io-std", "sync", "time"] }
+schemars = { version = "1", optional = true }
+
+# Windows-only: audio capture, Win32 and WinRT bindings (other targets use the platform seams)
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.26"
 windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
@@ -69,10 +76,6 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-rmcp = { version = "~3.6", optional = true, default-features = false, features = ["server", "macros", "transport-io"] }
-tokio = { version = "1", optional = true, features = ["rt", "macros", "io-std", "sync", "time"] }
-schemars = { version = "1", optional = true }
 
 [build-dependencies]
 slint-build = "1"

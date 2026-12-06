@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Portability gates for the Linux port. Usage: scripts/lp-gate.sh {win|linux|mac|tree|all}
+#   win    Gate W: check --all-targets for x86_64-pc-windows-gnu, default features then --features mcp.
+#   linux  Gate L: until L0.9 only `cargo check --lib`; LP_LINUX_MODE=all runs `cargo check --all-targets`
+#          (default `lib`; switch the default once L0.9 lands).
+#   mac    Gate M: check --lib --bins for both Apple targets. Expected to fail until M0.1; exits non-zero
+#          only when LP_MAC_STRICT=1.
+#   tree   Gate T: no tokio|rmcp|schemars in the default-feature normal dependency tree.
+# Every cargo run is logged to /home/claude-tmp/recorder-rs-linux/gate-<name>-<timestamp>.log and fails the gate
+# on a non-zero exit, a `warning:` line or an `error` line.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+LOGDIR=/home/claude-tmp/recorder-rs-linux
+export CARGO_TARGET_DIR="$LOGDIR/target" CARGO_INCREMENTAL=0
+STAMP=$(date +%Y%m%d-%H%M%S)
+FAILED=0
+
+# run_cargo <name> <cargo args...>: logs, scans for warnings/errors, prints wall time and the last line.
+run_cargo() {
+    local name=$1; shift
+    local log="$LOGDIR/gate-$name-$STAMP.log" start rc=0 bad
+    start=$(date +%s)
+    echo ">> [$name] cargo $*"
+    nice -n 10 cargo "$@" >"$log" 2>&1 || rc=$?
+    bad=$(grep -cE 'warning:|^error|error(\[E[0-9]+\])?:' "$log" || true)
+    echo "   wall: $(( $(date +%s) - start )) s, exit: $rc, warning/error lines: $bad"
+    echo "   last: $(tail -n 1 "$log")"
+    echo "   log:  $log"
+    if [ "$rc" -ne 0 ] || [ "$bad" -ne 0 ]; then
+        FAILED=1
+        return 1
+    fi
+}
+
+gate_win() {
+    run_cargo win-default check --all-targets --target x86_64-pc-windows-gnu --locked || true
+    run_cargo win-mcp check --all-targets --target x86_64-pc-windows-gnu --locked --features mcp || true
+}
+
+gate_linux() {
+    # Before L0.9 the binary and tests cannot compile on Linux, so the default is the library only.
+    if [ "${LP_LINUX_MODE:-lib}" = all ]; then
+        run_cargo linux-all check --all-targets --locked || true
+    else
+        run_cargo linux-lib check --lib --locked || true
+    fi
+}
+
+gate_mac() {
+    echo "NOTE: gate mac is expected to fail until M0.1 (set LP_MAC_STRICT=1 to make it fail the script)"
+    local before=$FAILED
+    run_cargo mac-arm check --lib --bins --target aarch64-apple-darwin --locked || true
+    run_cargo mac-x86 check --lib --bins --target x86_64-apple-darwin --locked || true
+    if [ "${LP_MAC_STRICT:-0}" != 1 ]; then
+        FAILED=$before
+    fi
+}
+
+gate_tree() {
+    local n out
+    out=$(cargo tree -e normal 2>&1) || { echo "cargo tree failed"; echo "$out" | tail -n 5; FAILED=1; return; }
+    n=$(echo "$out" | grep -cE 'tokio|rmcp|schemars' || true)
+    echo ">> [tree] tokio|rmcp|schemars count in default-feature normal tree: $n"
+    [ "$n" -eq 0 ] || FAILED=1
+}
+
+START=$(date +%s)
+case "${1:-}" in
+    win) gate_win ;;
+    linux) gate_linux ;;
+    mac) gate_mac ;;
+    tree) gate_tree ;;
+    all) gate_win; gate_linux; gate_mac; gate_tree ;;
+    *) echo "usage: $0 {win|linux|mac|tree|all}" >&2; exit 2 ;;
+esac
+echo "total wall: $(( $(date +%s) - START )) s, result: $([ "$FAILED" -eq 0 ] && echo PASS || echo FAIL)"
+exit "$FAILED"
