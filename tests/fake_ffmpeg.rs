@@ -1,6 +1,7 @@
 //! dshow listing and still preview through a fake ffmpeg: this test exe re-runs itself with `RS_FAKE_DSHOW` set to
 //! `list`, `raw`, `hang` or `spew`. No real ffmpeg or capture device is involved. harness=false: honours `--list`,
 //! `--help` and a name filter like the libtest harness.
+#![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 use recorder::capture::dshow::{list_devices, list_options, preview_rgba, DevKind, PREVIEW_H, PREVIEW_W};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -86,6 +87,7 @@ fn output_is_bounded_and_drained() {
     assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
 }
 
+#[cfg(windows)]
 fn main() {
     if let Ok(m) = std::env::var("RS_FAKE_DSHOW") {
         return fake(&m);
@@ -114,4 +116,10 @@ fn main() {
             println!("test {n} ... ok");
         }
     }
+}
+
+/// the DirectShow (dshow) capture-device listing and preview exists only on Windows: nothing to run elsewhere.
+#[cfg(not(windows))]
+fn main() {
+    println!("skipped: Windows-only feature");
 }

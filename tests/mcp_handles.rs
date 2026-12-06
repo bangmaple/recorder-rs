@@ -1,3 +1,4 @@
+#![cfg(windows)]
 //! Own test binary (own process): the handle count is process-wide, so parallel tests would make it flaky.
 use recorder::control::pipe::{call, pipe_name, serve, Server};
 use recorder::control::{Request, Response};

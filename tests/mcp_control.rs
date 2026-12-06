@@ -37,6 +37,8 @@ fn info_error_does_not_leak_probe_output() {
     assert_eq!(e, "could not read recording info");
 }
 
+// The control transport is the Windows named pipe; Linux/macOS have only the unavailable stub until L3.1.
+#[cfg(windows)]
 mod pipe {
     use recorder::control::pipe::{call, current_sid, pipe_flags, pipe_name, sddl_for, serve_with, Config, Server};
     use recorder::control::wire::Envelope;
@@ -326,6 +328,7 @@ mod pipe {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn cancelling_a_call_returns_fast_and_closes_the_pipe() {
     use recorder::control::pipe::{call_cancellable, pipe_name};

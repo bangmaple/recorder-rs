@@ -39,6 +39,7 @@ fn survives(kib: usize) -> bool {
     st.status.success()
 }
 
+#[cfg(windows)]
 /// SizeOfStackReserve from the PE optional header (the main-thread stack the exe gets).
 fn stack_reserve(exe: &str) -> usize {
     let b = std::fs::read(exe).unwrap();
@@ -50,11 +51,20 @@ fn stack_reserve(exe: &str) -> usize {
 
 /// The generated `App` is built by value on the stack (~360 KiB, copied several times), so the
 /// exe must reserve a main-thread stack with headroom; `App::new` must survive on exactly that.
+#[cfg(windows)]
 #[test]
 fn app_constructs_on_the_exe_main_stack() {
     let reserve = stack_reserve(env!("CARGO_BIN_EXE_recorder-rs"));
     assert!(reserve >= 8 << 20, "recorder-rs reserves only {reserve} bytes of main stack");
     assert!(survives(reserve / 1024), "App::new overflows the {reserve}-byte main stack");
+}
+
+/// Linux/macOS: the main thread's stack is the OS limit (ulimit -s, typically 8 MiB), not a PE reserve, so the
+/// check is that `App::new` survives on a 16 MiB thread (the size the Windows exe reserves).
+#[cfg(not(windows))]
+#[test]
+fn app_constructs_on_a_16_mib_stack() {
+    assert!(survives(16 * 1024), "App::new overflows a 16 MiB stack");
 }
 
 /// `cargo test --test startup_stack -- --ignored --nocapture` prints the smallest stack that survives.
