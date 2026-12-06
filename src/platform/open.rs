@@ -9,11 +9,26 @@ pub fn open_path(p: &Path) -> Result<(), String> {
     imp::open_path(p)
 }
 
-/// Opens a URL in the default handler. Refuses an empty string, control characters and anything that starts with `-`
-/// (it could become an option of the opener program).
+/// The schemes `open_url` accepts: web pages and the two game launchers (`steam://`, `epic://`).
+pub const URL_SCHEMES: &[&str] = &["http", "https", "steam", "epic"];
+
+/// True when `url` starts with `scheme:` for one of `allowed` (ASCII case-insensitive, nothing before the scheme).
+pub fn scheme_allowed(url: &str, allowed: &[&str]) -> bool {
+    let Some((scheme, rest)) = url.split_once(':') else { return false };
+    let mut chars = scheme.chars();
+    let shaped = chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
+    shaped && !rest.is_empty() && allowed.iter().any(|a| a.eq_ignore_ascii_case(scheme))
+}
+
+/// Opens a URL in the default handler. Callers pass trusted addresses; this still refuses an empty string, control
+/// characters, a leading `-` (it could become an option of the opener) and every scheme outside `URL_SCHEMES`
+/// (`file:`, `mailto:`, `javascript:` ... would hand the address to some other handler).
 pub fn open_url(u: &str) -> Result<(), String> {
     if u.trim().is_empty() || u.trim_start().starts_with('-') || u.chars().any(char::is_control) {
         return Err("cannot open an empty or malformed address".into());
+    }
+    if !scheme_allowed(u, URL_SCHEMES) {
+        return Err("cannot open an address with this scheme".into());
     }
     imp::open_url(u)
 }
@@ -54,17 +69,27 @@ mod imp {
 
     const OPENER: &str = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
 
-    /// A relative path starting with `-` would be read as an option: anchor it to `./`.
-    pub(super) fn safe_arg(p: &Path) -> PathBuf {
-        if p.is_relative() && p.as_os_str().as_encoded_bytes().first() == Some(&b'-') {
-            Path::new(".").join(p)
-        } else {
-            p.to_path_buf()
+    /// The one argument passed to the opener for `p`. `xdg-open` takes anything shaped like `scheme:` as a URL (`a:b.mp4`,
+    /// `mailto:x`, `file://x`) and has no `--`, so a relative path is first resolved against `base` (the working
+    /// directory): the argument then starts with `/` and can never read as an option or a URL. A relative path that does
+    /// not exist is refused instead of guessed at, as is a name with a control character (newline).
+    pub(super) fn path_arg(p: &Path, base: &Path) -> Result<PathBuf, String> {
+        if p.as_os_str().as_encoded_bytes().iter().any(|b| b.is_ascii_control()) {
+            return Err("cannot open a path with a control character".into());
         }
+        if p.is_absolute() {
+            return Ok(p.to_path_buf());
+        }
+        let abs = base.join(p);
+        if std::fs::symlink_metadata(&abs).is_err() {
+            return Err(format!("cannot open {}: no such file or folder", p.display()));
+        }
+        Ok(abs)
     }
 
     pub fn open_path(p: &Path) -> Result<(), String> {
-        spawn_detached(OPENER, &[safe_arg(p).as_os_str()])
+        let base = std::env::current_dir().map_err(|e| format!("cannot resolve {}: {e}", p.display()))?;
+        spawn_detached(OPENER, &[path_arg(p, &base)?.as_os_str()])
     }
 
     pub fn open_url(u: &str) -> Result<(), String> {
@@ -109,11 +134,65 @@ mod tests {
         }
     }
 
+    /// What xdg-open 1.2.1 treats as a URL: `^[[:alpha:]][[:alnum:]+.-]*:`.
+    fn looks_like_a_scheme(a: &Path) -> bool {
+        let s = a.to_string_lossy();
+        let Some((head, _)) = s.split_once(':') else { return false };
+        head.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && head.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    }
+
+    fn base_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("rs-open-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
     #[test]
-    fn a_leading_dash_in_a_relative_path_cannot_become_an_option() {
-        assert_eq!(imp::safe_arg(Path::new("-rf")), Path::new("./-rf"));
-        assert_eq!(imp::safe_arg(Path::new("/tmp/-rf")), Path::new("/tmp/-rf"));
-        assert_eq!(imp::safe_arg(Path::new("a.mp4")), Path::new("a.mp4"));
+    fn an_existing_relative_path_becomes_absolute_so_it_is_never_a_scheme_or_an_option() {
+        let base = base_dir("rel");
+        for name in ["a:b.mp4", "mailto:x", "-x", " -x", "file:x", "my video.mp4"] {
+            std::fs::write(base.join(name), b"x").unwrap();
+            let arg = imp::path_arg(Path::new(name), &base).unwrap();
+            assert!(arg.is_absolute() && arg.as_os_str().as_encoded_bytes()[0] == b'/', "{name:?} -> {arg:?}");
+            assert!(!looks_like_a_scheme(&arg), "{name:?} -> {arg:?}");
+            assert_eq!(arg, base.join(name));
+        }
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_relative_path_that_does_not_exist_is_refused() {
+        let base = base_dir("missing");
+        for name in ["a:b.mp4", "mailto:x", "file:///etc/passwd", "-x", " -x", "nope.mp4"] {
+            let e = imp::path_arg(Path::new(name), &base).unwrap_err();
+            assert!(e.contains("no such file"), "{name:?}: {e}");
+        }
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn an_absolute_path_passes_unchanged_and_a_control_character_is_refused() {
+        let base = base_dir("abs");
+        assert_eq!(imp::path_arg(Path::new("/tmp/my video.mp4"), &base).unwrap(), Path::new("/tmp/my video.mp4"));
+        assert!(imp::path_arg(Path::new("/tmp/a\nb.mp4"), &base).is_err());
+        std::fs::write(base.join("a\nb"), b"x").unwrap();
+        assert!(imp::path_arg(Path::new("a\nb"), &base).is_err(), "newline refused even when the file exists");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn urls_are_limited_to_the_allowed_schemes() {
+        for ok in ["http://a", "https://example.com/x?y=1", "HTTPS://A", "steam://rungameid/1", "epic://store"] {
+            assert!(scheme_allowed(ok, URL_SCHEMES), "{ok}");
+        }
+        for bad in ["file:///etc/passwd", "mailto:x", "javascript:alert(1)", "ftp://a", "x-scheme:y", "a:b.mp4", "//a", "https", "https:", " https://a", "xhttps://a", "/tmp/a", "-x"] {
+            assert!(!scheme_allowed(bad, URL_SCHEMES), "{bad}");
+        }
+        assert!(scheme_allowed("gopher://a", &["gopher"]) && !scheme_allowed("http://a", &["gopher"]));
+        for bad in ["file:///etc/passwd", "mailto:x", "a:b.mp4", "ftp://a"] {
+            assert!(open_url(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
