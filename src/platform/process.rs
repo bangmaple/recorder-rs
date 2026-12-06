@@ -1,16 +1,25 @@
 //! Child-process hygiene shared by every `Command` the app builds.
-use std::process::Command;
+use std::process::{Child, Command};
 
 /// No console window for a child (Windows `CREATE_NO_WINDOW`); a no-op elsewhere.
 pub fn no_window(c: &mut Command) -> &mut Command {
     imp::no_window(c)
 }
 
-/// The child dies with this process. Linux: `PR_SET_PDEATHSIG(SIGTERM)` in the child between fork and exec. The kernel
-/// ties the signal to the *thread* that spawned the child, so spawn from a thread that lives as long as the child
-/// (the main or a long-lived worker thread). Windows: no-op here (the engine uses a job object); macOS: no-op for now.
+/// WARNING: on Linux the child dies when the *thread* that spawns it exits, not when the process does
+/// (`PR_SET_PDEATHSIG(SIGTERM)`, see prctl(2)). Spawning from a short-lived `std::thread::spawn` (as the recording start
+/// does) kills the child as soon as that thread returns. Do not call this and then `Command::spawn` on such a thread:
+/// use `spawn`, which starts the child from a thread that never exits. Windows: no-op here (the engine uses a job
+/// object); macOS: no-op for now.
 pub fn kill_with_parent(c: &mut Command) -> &mut Command {
     imp::kill_with_parent(c)
+}
+
+/// Starts `cmd` so that it dies with this *process* (not with the calling thread). Windows and macOS: plain
+/// `cmd.spawn()`. Linux: the command is handed to one detached thread that lives until the process exits; it applies
+/// `kill_with_parent` and spawns, so the signal fires only at process exit, whichever thread asked.
+pub fn spawn(cmd: Command) -> std::io::Result<Child> {
+    imp::spawn(cmd)
 }
 
 #[cfg(windows)]
@@ -26,6 +35,10 @@ mod imp {
 
     pub fn kill_with_parent(c: &mut Command) -> &mut Command {
         c
+    }
+
+    pub fn spawn(mut cmd: Command) -> std::io::Result<std::process::Child> {
+        cmd.spawn()
     }
 }
 
@@ -61,6 +74,47 @@ mod imp {
     #[cfg(not(target_os = "linux"))]
     pub fn kill_with_parent(c: &mut Command) -> &mut Command {
         c
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn spawn(mut cmd: Command) -> std::io::Result<std::process::Child> {
+        cmd.spawn()
+    }
+
+    #[cfg(target_os = "linux")]
+    type Job = (Command, std::sync::mpsc::Sender<std::io::Result<std::process::Child>>);
+
+    /// The queue of the spawner thread, started on first use. The thread never exits: PR_SET_PDEATHSIG is tied to the
+    /// thread that forked, so only a thread that lives as long as the process keeps the children alive until it ends.
+    #[cfg(target_os = "linux")]
+    static SPAWNER: std::sync::OnceLock<Result<std::sync::mpsc::Sender<Job>, String>> = std::sync::OnceLock::new();
+
+    #[cfg(target_os = "linux")]
+    fn spawner() -> std::io::Result<&'static std::sync::mpsc::Sender<Job>> {
+        SPAWNER
+            .get_or_init(|| {
+                let (tx, rx) = std::sync::mpsc::channel::<Job>();
+                std::thread::Builder::new()
+                    .name("child-spawner".into())
+                    .spawn(move || {
+                        for (mut cmd, reply) in rx {
+                            kill_with_parent(&mut cmd);
+                            let _ = reply.send(cmd.spawn());
+                        }
+                    })
+                    .map(|_| tx)
+                    .map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .map_err(|e| std::io::Error::other(format!("cannot start the child spawner thread: {e}")))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn spawn(cmd: Command) -> std::io::Result<std::process::Child> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        let gone = || std::io::Error::other("the child spawner thread has stopped");
+        spawner()?.send((cmd, reply)).map_err(|_| gone())?;
+        answer.recv().map_err(|_| gone())?
     }
 }
 
@@ -122,5 +176,38 @@ mod tests {
         assert!(child.try_wait().unwrap().is_none(), "control: plain spawn keeps running");
         child.kill().unwrap();
         child.wait().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn child_outlives_a_short_lived_caller_thread() {
+        let mut child = std::thread::spawn(|| {
+            let mut c = Command::new("sleep");
+            c.arg("5");
+            spawn(c).unwrap()
+        })
+        .join()
+        .unwrap();
+        // the calling thread is gone; had the signal been tied to it the child would be dead well within this time
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let alive = child.try_wait().unwrap().is_none();
+        child.kill().ok();
+        child.wait().ok();
+        assert!(alive, "the child must outlive the thread that asked for it");
+        // Not testable in-process: that the child dies when the *process* exits (the spawner thread ends with it); the
+        // control for the signal itself is `child_gets_sigterm_when_its_spawning_thread_dies` above.
+    }
+
+    #[test]
+    fn spawn_error_is_returned() {
+        let e = spawn(Command::new("/definitely/not/a/program-rs")).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
+    }
+
+    #[test]
+    fn spawn_runs_the_command_as_built() {
+        let mut c = Command::new("sh");
+        c.args(["-c", "exit 3"]);
+        assert_eq!(spawn(c).unwrap().wait().unwrap().code(), Some(3));
     }
 }
