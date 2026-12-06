@@ -111,50 +111,80 @@ pub fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String
     Err(tr("too many files with this name").into_owned()) // tr
 }
 
-/// Renames `from` to `to` and fails with `AlreadyExists` when `to` exists (MoveFileExW without REPLACE_EXISTING).
-fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    let w = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
-    let (a, b) = (w(from), w(to));
-    // SAFETY: both buffers are NUL-terminated and outlive the call.
-    unsafe { windows::Win32::Storage::FileSystem::MoveFileExW(windows::core::PCWSTR(a.as_ptr()), windows::core::PCWSTR(b.as_ptr()), windows::Win32::Storage::FileSystem::MOVE_FILE_FLAGS(0)) }
-        .map_err(|e| if e.code() == windows::core::HRESULT::from_win32(183) { std::io::ErrorKind::AlreadyExists.into() } else { std::io::Error::from_raw_os_error((e.code().0 & 0xFFFF) as i32) })
+#[cfg(windows)]
+mod real {
+    use super::{size_ok, RectPx, TOO_BIG};
+    use crate::i18n::tr;
+    use std::path::Path;
+
+    /// Renames `from` to `to` and fails with `AlreadyExists` when `to` exists (MoveFileExW without REPLACE_EXISTING).
+    pub(super) fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        let w = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let (a, b) = (w(from), w(to));
+        // SAFETY: both buffers are NUL-terminated and outlive the call.
+        unsafe { windows::Win32::Storage::FileSystem::MoveFileExW(windows::core::PCWSTR(a.as_ptr()), windows::core::PCWSTR(b.as_ptr()), windows::Win32::Storage::FileSystem::MOVE_FILE_FLAGS(0)) }
+            .map_err(|e| if e.code() == windows::core::HRESULT::from_win32(183) { std::io::ErrorKind::AlreadyExists.into() } else { std::io::Error::from_raw_os_error((e.code().0 & 0xFFFF) as i32) })
+    }
+
+    /// Blits desktop rect `r` from the screen DC (BGRA, top-down). `CAPTUREBLT` includes layered windows.
+    pub fn capture_rect(r: RectPx) -> Result<Vec<u8>, String> {
+        use windows::Win32::Graphics::Gdi::*;
+        if !size_ok(r.w, r.h) {
+            return Err(tr(if r.w > 0 && r.h > 0 { TOO_BIG } else { "bad screenshot size" }).into_owned()); // tr
+        }
+        let n = r.w as usize * r.h as usize * 4;
+        // SAFETY: every GDI object created here is released on every path; the DIB memory is copied while its bitmap is alive.
+        unsafe {
+            let screen = GetDC(None);
+            if screen.is_invalid() {
+                return Err(tr("cannot read the screen").into_owned()) // tr;
+            }
+            let mem = CreateCompatibleDC(Some(screen));
+            let mut bi = BITMAPINFO::default();
+            bi.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: r.w, biHeight: -r.h, biPlanes: 1, biBitCount: 32, ..Default::default() };
+            let mut bits = std::ptr::null_mut();
+            let res = match CreateDIBSection(Some(screen), &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+                Ok(bmp) if !bits.is_null() => {
+                    let old = SelectObject(mem, bmp.into());
+                    let blt = BitBlt(mem, 0, 0, r.w, r.h, Some(screen), r.x, r.y, SRCCOPY | CAPTUREBLT);
+                    let _ = GdiFlush();
+                    let out = blt.map(|_| std::slice::from_raw_parts(bits as *const u8, n).to_vec()).map_err(|_| tr("screen capture failed").into_owned()); // tr
+                    SelectObject(mem, old);
+                    let _ = DeleteObject(bmp.into());
+                    out
+                }
+                _ => Err(tr("cannot allocate the screenshot").into_owned()) // tr,
+            };
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, screen);
+            res
+        }
+    }
 }
 
-/// Blits desktop rect `r` from the screen DC (BGRA, top-down). `CAPTUREBLT` includes layered windows.
-pub fn capture_rect(r: RectPx) -> Result<Vec<u8>, String> {
-    use windows::Win32::Graphics::Gdi::*;
-    if !size_ok(r.w, r.h) {
-        return Err(tr(if r.w > 0 && r.h > 0 { TOO_BIG } else { "bad screenshot size" }).into_owned()); // tr
+// No screen grab off Windows: `capture_rect` reports why; `rename_new` keeps the never-replace rule with a hard link.
+#[cfg(not(windows))]
+mod real {
+    use super::RectPx;
+    use crate::i18n::tr;
+    use std::path::Path;
+
+    /// Links `from` to `to` and drops `from`; fails with `AlreadyExists` when `to` exists (`hard_link` never replaces).
+    pub(super) fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::hard_link(from, to)?;
+        let _ = std::fs::remove_file(from);
+        Ok(())
     }
-    let n = r.w as usize * r.h as usize * 4;
-    // SAFETY: every GDI object created here is released on every path; the DIB memory is copied while its bitmap is alive.
-    unsafe {
-        let screen = GetDC(None);
-        if screen.is_invalid() {
-            return Err(tr("cannot read the screen").into_owned()) // tr;
-        }
-        let mem = CreateCompatibleDC(Some(screen));
-        let mut bi = BITMAPINFO::default();
-        bi.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: r.w, biHeight: -r.h, biPlanes: 1, biBitCount: 32, ..Default::default() };
-        let mut bits = std::ptr::null_mut();
-        let res = match CreateDIBSection(Some(screen), &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
-            Ok(bmp) if !bits.is_null() => {
-                let old = SelectObject(mem, bmp.into());
-                let blt = BitBlt(mem, 0, 0, r.w, r.h, Some(screen), r.x, r.y, SRCCOPY | CAPTUREBLT);
-                let _ = GdiFlush();
-                let out = blt.map(|_| std::slice::from_raw_parts(bits as *const u8, n).to_vec()).map_err(|_| tr("screen capture failed").into_owned()); // tr
-                SelectObject(mem, old);
-                let _ = DeleteObject(bmp.into());
-                out
-            }
-            _ => Err(tr("cannot allocate the screenshot").into_owned()) // tr,
-        };
-        let _ = DeleteDC(mem);
-        ReleaseDC(None, screen);
-        res
+
+    /// No screen grab is implemented for this operating system.
+    pub fn capture_rect(_r: RectPx) -> Result<Vec<u8>, String> {
+        Err(tr(crate::engine::video_input::NO_CAPTURE_BACKEND).into_owned())
     }
 }
+
+use real::rename_new;
+pub use real::capture_rect;
 
 #[cfg(test)]
 mod tests {
@@ -283,6 +313,7 @@ mod tests {
         assert!(capture_rect(r(0, 0, 40000, 5)).is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     #[ignore = "reads the real screen"]
     fn real_bitblt_primary() {
