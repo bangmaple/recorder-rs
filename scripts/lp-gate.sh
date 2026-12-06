@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Portability gates for the Linux port. Usage: scripts/lp-gate.sh {win|linux|mac|tree|all}
+# Portability gates for the Linux port. Usage: scripts/lp-gate.sh {win|winlink|linux|mac|tree|all}
 #   win    Gate W: check --all-targets for x86_64-pc-windows-gnu, default features then --features mcp.
+#   winlink  test --lib --no-run for x86_64-pc-windows-gnu: the Windows test binary links (not a runtime check).
 #   linux  Gate L: until L0.9 only `cargo check --lib`; LP_LINUX_MODE=all runs `cargo check --all-targets`
 #          (default `lib`; switch the default once L0.9 lands).
 #   mac    Gate M: check --lib --bins for both Apple targets. Expected to fail until M0.1; exits non-zero
@@ -38,6 +39,11 @@ gate_win() {
     run_cargo win-mcp check --all-targets --target x86_64-pc-windows-gnu --locked --features mcp || true
 }
 
+gate_winlink() {
+    # Proves the Windows test binary links (no runtime claim: wine is not a gate, see the plan).
+    run_cargo win-link test --lib --no-run --target x86_64-pc-windows-gnu --locked || true
+}
+
 gate_linux() {
     # Before L0.9 the binary and tests cannot compile on Linux, so the default is the library only.
     if [ "${LP_LINUX_MODE:-lib}" = all ]; then
@@ -68,11 +74,12 @@ gate_tree() {
 START=$(date +%s)
 case "${1:-}" in
     win) gate_win ;;
+    winlink) gate_winlink ;;
     linux) gate_linux ;;
     mac) gate_mac ;;
     tree) gate_tree ;;
     all) gate_win; gate_linux; gate_mac; gate_tree ;;
-    *) echo "usage: $0 {win|linux|mac|tree|all}" >&2; exit 2 ;;
+    *) echo "usage: $0 {win|winlink|linux|mac|tree|all}" >&2; exit 2 ;;
 esac
 echo "total wall: $(( $(date +%s) - START )) s, result: $([ "$FAILED" -eq 0 ] && echo PASS || echo FAIL)"
 exit "$FAILED"
