@@ -11,15 +11,19 @@ pub fn cjk_font(l: Lang) -> &'static str {
     imp::cjk_font(l)
 }
 
-/// The C and POSIX locales (any codeset or modifier): "no translation".
+/// The exact locale names `C` and `POSIX`: "no translation". Like gettext, `C.UTF-8` is not one of them (a real locale:
+/// `LANGUAGE` still applies), but it names no language either, see `normalize`.
 fn is_c(raw: &str) -> bool {
-    matches!(raw.split(['.', '@']).next(), Some("C" | "POSIX"))
+    matches!(raw, "C" | "POSIX")
 }
 
-/// `fr_FR.UTF-8@euro` -> `fr-FR`; `None` for the C/POSIX locales and for anything that is not a language tag.
+/// Longest environment value looked at: anything longer is treated as unset.
+const MAX_VALUE: usize = 256;
+
+/// `fr_FR.UTF-8@euro` -> `fr-FR`; `None` for `C`/`POSIX` (also with a codeset) and for anything that is not a language tag.
 fn normalize(raw: &str) -> Option<String> {
     let base = raw.split(['.', '@']).next().unwrap_or("");
-    if base.is_empty() || is_c(raw) {
+    if base.is_empty() || is_c(base) {
         return None;
     }
     base.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-').then(|| base.replace('_', "-"))
@@ -27,11 +31,11 @@ fn normalize(raw: &str) -> Option<String> {
 
 /// The language list a Unix process would get from gettext: the locale name is the first non-empty of `LC_ALL`,
 /// `LC_MESSAGES`, `LANG`; the C/POSIX locale means "no translation" and makes gettext ignore `LANGUAGE`; otherwise a
-/// non-empty `LANGUAGE` (colon-separated, a `C` entry ends the list) replaces the locale name. Deviation: with no
+/// non-empty `LANGUAGE` (colon-separated, a `C` entry ends the list) replaces the locale name; a value over 256 bytes counts as unset. Deviation: with no
 /// locale variable at all `LANGUAGE` is still honoured (gettext would treat that as C), because a lone `LANGUAGE`
 /// is a deliberate choice. Codeset and modifier are stripped, `_` becomes `-`.
 pub fn parse_unix_locale(var: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
-    let get = |k: &str| var(k).filter(|v| !v.is_empty());
+    let get = |k: &str| var(k).filter(|v| !v.is_empty() && v.len() <= MAX_VALUE);
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(get);
     if locale.as_deref().is_some_and(is_c) {
         return Vec::new();
@@ -136,12 +140,37 @@ mod tests {
         assert!(parse(&[("LANG", "C")]).is_empty());
         assert!(parse(&[("LANG", "POSIX")]).is_empty());
         assert!(parse(&[("LANG", "C.UTF-8")]).is_empty());
+        assert!(parse(&[("LANG", "POSIX.UTF-8")]).is_empty());
+        assert!(parse(&[("LANG", "C@x")]).is_empty());
         assert!(parse(&[("LC_ALL", "C"), ("LANG", "fr_FR.UTF-8")]).is_empty(), "LC_ALL=C wins over LANG");
         // the C locale makes gettext ignore LANGUAGE
         assert!(parse(&[("LANGUAGE", "fr:en"), ("LANG", "C")]).is_empty());
         assert!(parse(&[("LANGUAGE", "fr"), ("LC_ALL", "POSIX"), ("LANG", "fr_FR")]).is_empty());
         // `C` inside LANGUAGE ends the list: nothing after it is translated
         assert_eq!(parse(&[("LANGUAGE", "fr:C:de"), ("LANG", "en_US")]), ["fr"]);
+    }
+
+    #[test]
+    fn only_the_exact_c_locale_name_disables_language() {
+        // like gettext: `C.UTF-8` is a real locale, so `LANGUAGE` still applies
+        assert_eq!(parse(&[("LANGUAGE", "fr"), ("LANG", "C.UTF-8")]), ["fr"]);
+        assert_eq!(parse(&[("LANGUAGE", "fr:de"), ("LC_ALL", "C.UTF-8")]), ["fr", "de"]);
+        // and the exact names still do
+        assert!(parse(&[("LANGUAGE", "fr"), ("LANG", "C")]).is_empty());
+        assert!(parse(&[("LANGUAGE", "fr"), ("LANG", "POSIX")]).is_empty());
+        // a `C.UTF-8` entry inside LANGUAGE is not a language: skipped, the list goes on
+        assert_eq!(parse(&[("LANGUAGE", "C.UTF-8:fr"), ("LANG", "en_US")]), ["fr"]);
+    }
+
+    #[test]
+    fn values_longer_than_256_bytes_are_ignored() {
+        let long = "x".repeat(257);
+        assert!(parse(&[("LANG", &long)]).is_empty());
+        assert_eq!(parse(&[("LANGUAGE", &long), ("LANG", "fr_FR")]), ["fr-FR"], "an oversize LANGUAGE is unset, not truncated");
+        let ok = format!("{}_FR", "a".repeat(250));
+        assert_eq!(parse(&[("LANG", &ok)]), [ok.replace('_', "-")]);
+        // an oversize LC_ALL counts as unset: the next variable decides
+        assert_eq!(parse(&[("LC_ALL", &long), ("LANG", "fr_FR")]), ["fr-FR"]);
     }
 
     #[test]
