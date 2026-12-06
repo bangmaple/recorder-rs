@@ -46,6 +46,11 @@ mod tests {
     #[test]
     fn background_priority_lowers_only_the_calling_thread() {
         let main_before = nice_of_this_thread();
+        if main_before >= 10 {
+            // a worker would inherit nice >= 10 from this thread, so lowering could not be told from inheriting
+            eprintln!("inconclusive: this thread's nice is already {main_before} (>= 10); run the test from a normal-priority process");
+            return;
+        }
         let in_worker = std::thread::spawn(|| {
             background_priority();
             nice_of_this_thread()
