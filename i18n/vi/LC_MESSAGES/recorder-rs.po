@@ -21,3 +21,55 @@ msgstr "Dùng ngôn ngữ của Windows"
 msgctxt "rs"
 msgid "MB"
 msgstr "MB"
+
+msgctxt "rs"
+msgid "Camera and HDMI capture is only available on Windows"
+msgstr "Chỉ Windows mới hỗ trợ ghi hình từ camera và thiết bị HDMI"
+
+msgctxt "rs"
+msgid "Meeting recording is only available on Windows"
+msgstr "Ghi hình cuộc họp chỉ khả dụng trên Windows"
+
+msgctxt "rs"
+msgid "Mouse highlights are only available on Windows"
+msgstr "Hiệu ứng làm nổi bật con trỏ chuột chỉ khả dụng trên Windows"
+
+msgctxt "rs"
+msgid "Per-app audio is only available on Windows"
+msgstr "Âm thanh theo từng ứng dụng chỉ khả dụng trên Windows"
+
+msgctxt "rs"
+msgid "Recording a single window is only available on Windows"
+msgstr "Ghi riêng một cửa sổ chỉ khả dụng trên Windows"
+
+msgctxt "rs"
+msgid "Recording an area is only available on Windows"
+msgstr "Ghi một vùng màn hình chỉ khả dụng trên Windows"
+
+msgctxt "rs"
+msgid "Region screenshots are only available on Windows"
+msgstr "Chụp ảnh một vùng màn hình chỉ khả dụng trên Windows"
+
+msgctxt "rs"
+msgid "Text overlays are only available on Windows"
+msgstr "Lớp phủ văn bản chỉ khả dụng trên Windows"
+
+msgctxt "rs"
+msgid "The game library is only available on Windows"
+msgstr "Thư viện trò chơi chỉ khả dụng trên Windows"
+
+msgctxt "rs"
+msgid "The native engine is only available on Windows"
+msgstr "Engine gốc chỉ khả dụng trên Windows"
+
+msgctxt "rs"
+msgid "The recording indicator is only available on Windows"
+msgstr "Chỉ báo ghi hình chỉ khả dụng trên Windows"
+
+msgctxt "rs"
+msgid "The webcam bubble is only available on Windows"
+msgstr "Bong bóng webcam chỉ khả dụng trên Windows"
+
+msgctxt "rs"
+msgid "Updates come from your package manager"
+msgstr "Bản cập nhật được cung cấp qua trình quản lý gói của bạn"

@@ -1,0 +1,127 @@
+//! Capability registry: the 13 features that exist only on Windows today and what to tell the user elsewhere.
+//! `ui` reads `support()` once at wiring: a `No` disables the control and the label shows the reason.
+
+/// Features that need a Windows-only backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Capability {
+    NativeEngine,
+    DeviceCapture,
+    WebcamBubble,
+    MouseOverlay,
+    TextOverlay,
+    AreaCapture,
+    WindowCapture,
+    RegionScreenshot,
+    MeetingCapture,
+    PerAppAudio,
+    GameLibrary,
+    SelfUpdate,
+    RecIndicator,
+}
+
+/// `No` carries a translated-at-display msgid (`tr(reason)`), never a finished sentence built at runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Support {
+    Yes,
+    No(&'static str),
+}
+
+pub const ALL: [Capability; 13] = [
+    Capability::NativeEngine,
+    Capability::DeviceCapture,
+    Capability::WebcamBubble,
+    Capability::MouseOverlay,
+    Capability::TextOverlay,
+    Capability::AreaCapture,
+    Capability::WindowCapture,
+    Capability::RegionScreenshot,
+    Capability::MeetingCapture,
+    Capability::PerAppAudio,
+    Capability::GameLibrary,
+    Capability::SelfUpdate,
+    Capability::RecIndicator,
+];
+
+const R_NATIVE_ENGINE: &str = "The native engine is only available on Windows"; // tr
+const R_DEVICE_CAPTURE: &str = "Camera and HDMI capture is only available on Windows"; // tr
+const R_WEBCAM_BUBBLE: &str = "The webcam bubble is only available on Windows"; // tr
+const R_MOUSE_OVERLAY: &str = "Mouse highlights are only available on Windows"; // tr
+const R_TEXT_OVERLAY: &str = "Text overlays are only available on Windows"; // tr
+const R_AREA_CAPTURE: &str = "Recording an area is only available on Windows"; // tr
+const R_WINDOW_CAPTURE: &str = "Recording a single window is only available on Windows"; // tr
+const R_REGION_SCREENSHOT: &str = "Region screenshots are only available on Windows"; // tr
+const R_MEETING_CAPTURE: &str = "Meeting recording is only available on Windows"; // tr
+const R_PER_APP_AUDIO: &str = "Per-app audio is only available on Windows"; // tr
+const R_GAME_LIBRARY: &str = "The game library is only available on Windows"; // tr
+const R_SELF_UPDATE: &str = "Updates come from your package manager"; // tr
+const R_REC_INDICATOR: &str = "The recording indicator is only available on Windows"; // tr
+
+/// The reason shown when `c` is unavailable (also compiled on Windows so the table is tested everywhere).
+fn reason(c: Capability) -> &'static str {
+    match c {
+        Capability::NativeEngine => R_NATIVE_ENGINE,
+        Capability::DeviceCapture => R_DEVICE_CAPTURE,
+        Capability::WebcamBubble => R_WEBCAM_BUBBLE,
+        Capability::MouseOverlay => R_MOUSE_OVERLAY,
+        Capability::TextOverlay => R_TEXT_OVERLAY,
+        Capability::AreaCapture => R_AREA_CAPTURE,
+        Capability::WindowCapture => R_WINDOW_CAPTURE,
+        Capability::RegionScreenshot => R_REGION_SCREENSHOT,
+        Capability::MeetingCapture => R_MEETING_CAPTURE,
+        Capability::PerAppAudio => R_PER_APP_AUDIO,
+        Capability::GameLibrary => R_GAME_LIBRARY,
+        Capability::SelfUpdate => R_SELF_UPDATE,
+        Capability::RecIndicator => R_REC_INDICATOR,
+    }
+}
+
+/// Windows supports everything; elsewhere each feature answers with its reason. Later tasks narrow this per OS
+/// (for example a Linux backend that implements `AreaCapture`) by changing this one function.
+pub fn support(c: Capability) -> Support {
+    if cfg!(windows) {
+        Support::Yes
+    } else {
+        Support::No(reason(c))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn windows_supports_all() {
+        if !cfg!(windows) {
+            return;
+        }
+        for c in ALL {
+            assert_eq!(support(c), Support::Yes, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn others_give_a_non_empty_reason_each() {
+        for c in ALL {
+            match support(c) {
+                Support::Yes => assert!(cfg!(windows), "{c:?} is Yes off Windows"),
+                Support::No(r) => {
+                    assert!(!cfg!(windows), "{c:?} is No on Windows");
+                    assert!(!r.trim().is_empty(), "{c:?}");
+                }
+            }
+        }
+        // the table itself is complete on every OS, Windows included
+        for c in ALL {
+            assert!(!reason(c).trim().is_empty(), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn reasons_are_unique() {
+        let all: HashSet<Capability> = ALL.into_iter().collect();
+        assert_eq!(all.len(), 13, "ALL lists every capability once");
+        let reasons: HashSet<&str> = ALL.into_iter().map(reason).collect();
+        assert_eq!(reasons.len(), 13);
+    }
+}

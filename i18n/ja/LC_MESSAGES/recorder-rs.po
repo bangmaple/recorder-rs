@@ -21,3 +21,55 @@ msgstr "Windows の言語を使用"
 msgctxt "rs"
 msgid "MB"
 msgstr "MB"
+
+msgctxt "rs"
+msgid "Camera and HDMI capture is only available on Windows"
+msgstr "カメラと HDMI のキャプチャは Windows でのみ利用できます"
+
+msgctxt "rs"
+msgid "Meeting recording is only available on Windows"
+msgstr "会議の録画は Windows でのみ利用できます"
+
+msgctxt "rs"
+msgid "Mouse highlights are only available on Windows"
+msgstr "マウスのハイライトは Windows でのみ利用できます"
+
+msgctxt "rs"
+msgid "Per-app audio is only available on Windows"
+msgstr "アプリごとの音声は Windows でのみ利用できます"
+
+msgctxt "rs"
+msgid "Recording a single window is only available on Windows"
+msgstr "単一ウィンドウの録画は Windows でのみ利用できます"
+
+msgctxt "rs"
+msgid "Recording an area is only available on Windows"
+msgstr "領域の録画は Windows でのみ利用できます"
+
+msgctxt "rs"
+msgid "Region screenshots are only available on Windows"
+msgstr "領域のスクリーンショットは Windows でのみ利用できます"
+
+msgctxt "rs"
+msgid "Text overlays are only available on Windows"
+msgstr "テキストオーバーレイは Windows でのみ利用できます"
+
+msgctxt "rs"
+msgid "The game library is only available on Windows"
+msgstr "ゲームライブラリは Windows でのみ利用できます"
+
+msgctxt "rs"
+msgid "The native engine is only available on Windows"
+msgstr "ネイティブエンジンは Windows でのみ利用できます"
+
+msgctxt "rs"
+msgid "The recording indicator is only available on Windows"
+msgstr "録画インジケーターは Windows でのみ利用できます"
+
+msgctxt "rs"
+msgid "The webcam bubble is only available on Windows"
+msgstr "ウェブカメラのバブルは Windows でのみ利用できます"
+
+msgctxt "rs"
+msgid "Updates come from your package manager"
+msgstr "アップデートはお使いのパッケージマネージャーから提供されます"
