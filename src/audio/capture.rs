@@ -1,21 +1,14 @@
 use super::mixer::Mixer;
 use crate::settings::AudioSource;
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use wasapi::{
-    initialize_mta, AudioClient, Direction, SampleType, StreamMode, WaveFormat,
-};
 
 const TICK: Duration = Duration::from_millis(10);
-const EVENT_TIMEOUT_MS: u32 = 100;
 pub const FALLBACK_NOTE: &str = "app audio: all system sound (app-only capture unavailable)";
-// Fixed because get_device_period is not implemented for process loopback clients.
 // wasapi waits on the activation callback with no timeout of its own.
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(5);
-const PROCESS_BUFFER_HNS: i64 = 200_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Device {
@@ -31,14 +24,6 @@ pub(crate) trait Stream {
 
 pub(crate) trait Opener: Send + Sync {
     fn open(&self, d: Device) -> Result<Box<dyn Stream>, String>;
-}
-
-struct WasapiOpener;
-
-impl Opener for WasapiOpener {
-    fn open(&self, d: Device) -> Result<Box<dyn Stream>, String> {
-        open(d).map(|s| Box::new(s) as Box<dyn Stream>)
-    }
 }
 
 pub(crate) fn plan_devices(src: AudioSource, pid: Option<u32>) -> Vec<Device> {
@@ -65,7 +50,7 @@ impl AudioPipeline {
         pid: Option<u32>,
         sink: Box<dyn FnMut(&[f32]) + Send>,
     ) -> Result<AudioPipeline, String> {
-        Self::start_with(src, pid, Arc::new(WasapiOpener), ACTIVATION_TIMEOUT, sink)
+        Self::start_with(src, pid, Arc::new(super::wasapi::WasapiOpener), ACTIVATION_TIMEOUT, sink)
     }
 
     pub fn note(&self) -> Option<&'static str> {
@@ -216,99 +201,9 @@ fn capture_thread(
     }
 }
 
-struct WasapiStream {
-    client: AudioClient,
-    event: wasapi::Handle,
-    capture: wasapi::AudioCaptureClient,
-    queue: VecDeque<u8>,
-}
-
-impl Stream for WasapiStream {
-    fn read(&mut self) -> Result<Vec<f32>, ()> {
-        // Loopback delivers no events while the render device is silent; a timeout is normal.
-        let _ = self.event.wait_for_event(EVENT_TIMEOUT_MS);
-        while matches!(self.capture.get_next_packet_size(), Ok(Some(n)) if n > 0) {
-            self.capture.read_from_device_to_deque(&mut self.queue).map_err(|_| ())?;
-        }
-        let samples = bytes_to_samples(self.queue.make_contiguous());
-        self.queue.clear();
-        Ok(samples)
-    }
-}
-
-impl Drop for WasapiStream {
-    fn drop(&mut self) {
-        let _ = self.client.stop_stream();
-    }
-}
-
-fn open(dev: Device) -> Result<WasapiStream, String> {
-    initialize_mta().ok().map_err(|e| format!("COM initialization failed: {e}"))?;
-    let format = WaveFormat::new(32, 32, &SampleType::Float, 48_000, 2, None);
-    let (client, what) = match dev {
-        Device::Process(pid) => {
-            let mut c = AudioClient::new_application_loopback_client(pid, true)
-                .map_err(|e| format!("app audio activation failed: {e}"))?;
-            let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: PROCESS_BUFFER_HNS };
-            c.initialize_client(&format, &Direction::Capture, &mode)
-                .map_err(|e| format!("app audio initialization failed: {e}"))?;
-            (c, "app audio")
-        }
-        Device::Loopback | Device::Mic => {
-            let enumerator = wasapi::DeviceEnumerator::new()
-                .map_err(|e| format!("audio device enumerator failed: {e}"))?;
-            let (direction, what) = if dev == Device::Mic {
-                (Direction::Capture, "microphone")
-            } else {
-                (Direction::Render, "system audio device")
-            };
-            let device = enumerator.get_default_device(&direction).map_err(|e| match dev {
-                Device::Mic => "no microphone found".to_string(),
-                _ => format!("no {what} found: {e}"),
-            })?;
-            let mut c = device
-                .get_iaudioclient()
-                .map_err(|e| format!("{what} audio client failed: {e}"))?;
-            let (_, min_period) = c
-                .get_device_period()
-                .map_err(|e| format!("{what} period query failed: {e}"))?;
-            let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: min_period };
-            c.initialize_client(&format, &Direction::Capture, &mode)
-                .map_err(|e| format!("{what} initialization failed: {e}"))?;
-            (c, what)
-        }
-    };
-    let event = client
-        .set_get_eventhandle()
-        .map_err(|e| format!("{what} event handle failed: {e}"))?;
-    let capture = client
-        .get_audiocaptureclient()
-        .map_err(|e| format!("{what} capture client failed: {e}"))?;
-    client.start_stream().map_err(|e| format!("{what} start failed: {e}"))?;
-    Ok(WasapiStream { client, event, capture, queue: VecDeque::new() })
-}
-
-fn bytes_to_samples(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .map(|s| if s.is_finite() { s } else { 0.0 })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn non_finite_samples_become_zero() {
-        let mut bytes = Vec::new();
-        for s in [0.5f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.25] {
-            bytes.extend(s.to_le_bytes());
-        }
-        bytes.push(0xFF); // trailing partial sample ignored
-        assert_eq!(bytes_to_samples(&bytes), [0.5, 0.0, 0.0, 0.0, -0.25]);
-    }
 
     struct Fake {
         fail: Vec<Device>,
@@ -418,17 +313,5 @@ mod tests {
         assert_eq!(note, Some(FALLBACK_NOTE));
         assert_eq!(opened, [Device::Process(7), Device::Loopback]);
         assert_eq!(peak, 0.0, "late app stream leaked samples");
-    }
-
-    #[test]
-    fn bogus_pids_fail_or_open_without_hanging() {
-        for pid in [0u32, u32::MAX - 3] {
-            let (tx, rx) = mpsc::channel();
-            thread::spawn(move || {
-                let _ = tx.send(open(Device::Process(pid)).map(|_| ()));
-            });
-            // Err or Ok are both fine; a hang or panic (dropped sender) is not.
-            let _ = rx.recv_timeout(Duration::from_secs(20)).expect("activation hung or panicked");
-        }
     }
 }
