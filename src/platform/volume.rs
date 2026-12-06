@@ -89,8 +89,13 @@ mod imp {
     /// demand). Any other volume needs a per-volume trash that already exists at its mount point (`.Trash-<uid>` or
     /// the sticky `.Trash/<uid>`): this never guesses that one could be created.
     pub(super) fn has_trash_with(p: &Path, home_anchor: Option<&Path>, uid: u32) -> bool {
-        let Ok(real) = std::fs::canonicalize(p) else { return false };
-        let Ok(md) = std::fs::metadata(&real) else { return false };
+        // resolve the directory but not the last component: trashing a symlink moves the link itself, so it is the link's
+        // own volume that counts, not its target's
+        let (Some(parent), Some(name)) = (p.parent(), p.file_name()) else { return false };
+        let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+        let Ok(parent) = std::fs::canonicalize(parent) else { return false };
+        let real = parent.join(name);
+        let Ok(md) = std::fs::symlink_metadata(&real) else { return false };
         if home_anchor.and_then(device_of_nearest) == Some(md.dev()) {
             return true;
         }
@@ -102,12 +107,13 @@ mod imp {
             }
             top = up.to_path_buf();
         }
-        topdir_trash_exists(&top, uid)
+        topdir_trash_exists(&top, uid, uid)
     }
 
-    /// Freedesktop trash spec, "trash directories" on a non-home volume.
-    pub(super) fn topdir_trash_exists(top: &Path, uid: u32) -> bool {
-        let is_real_dir = |p: PathBuf| std::fs::symlink_metadata(p).map(|m| m.is_dir()).unwrap_or(false);
+    /// Freedesktop trash spec, "trash directories" on a non-home volume. A trash directory that `owner` does not own
+    /// could have been planted by another user on a shared volume: it does not count.
+    pub(super) fn topdir_trash_exists(top: &Path, uid: u32, owner: u32) -> bool {
+        let is_real_dir = |p: PathBuf| std::fs::symlink_metadata(p).map(|m| m.is_dir() && m.uid() == owner).unwrap_or(false);
         if is_real_dir(top.join(format!(".Trash-{uid}"))) {
             return true;
         }
@@ -196,14 +202,42 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn per_volume_trash_dir_is_recognised() {
+        use std::os::unix::fs::MetadataExt;
         let top = scratch("top");
-        assert!(!imp::topdir_trash_exists(&top, 4242));
+        let me = std::fs::metadata(&top).unwrap().uid();
+        assert!(!imp::topdir_trash_exists(&top, 4242, me));
         std::fs::create_dir(top.join(".Trash-4242")).unwrap();
-        assert!(imp::topdir_trash_exists(&top, 4242));
-        assert!(!imp::topdir_trash_exists(&top, 4243));
+        assert!(imp::topdir_trash_exists(&top, 4242, me));
+        assert!(!imp::topdir_trash_exists(&top, 4243, me));
+        // a trash dir someone else owns could be a plant: refused
+        assert!(!imp::topdir_trash_exists(&top, 4242, me.wrapping_add(1)));
         // a plain (non-sticky) shared `.Trash` is refused by the spec
         std::fs::create_dir_all(top.join(".Trash").join("7")).unwrap();
-        assert!(!imp::topdir_trash_exists(&top, 7));
+        assert!(!imp::topdir_trash_exists(&top, 7, me));
         let _ = std::fs::remove_dir_all(top);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_judged_by_where_it_lives_not_by_where_it_points() {
+        let d = scratch("link");
+        // trashing a symlink moves the link itself: its target's volume (here /proc) does not matter
+        std::os::unix::fs::symlink("/proc/self/status", d.join("l.mp4")).unwrap();
+        assert!(imp::has_trash_with(&d.join("l.mp4"), Some(&d), 0), "link in the home volume -> home trash");
+        // and a link pointing INTO the home volume from another one gets no trash from the target
+        #[cfg(target_os = "linux")]
+        {
+            let home = scratch("linkhome");
+            let elsewhere = Path::new("/dev/shm");
+            if std::fs::metadata(elsewhere).map(|m| std::os::unix::fs::MetadataExt::dev(&m)).ok() != std::fs::metadata(&home).map(|m| std::os::unix::fs::MetadataExt::dev(&m)).ok() {
+                let l = elsewhere.join(format!("rs-volume-link-{}", std::process::id()));
+                let _ = std::fs::remove_file(&l);
+                std::os::unix::fs::symlink(home.join("t"), &l).unwrap();
+                assert!(!imp::has_trash_with(&l, Some(&home), u32::MAX), "the link lives on another volume");
+                let _ = std::fs::remove_file(&l);
+            }
+            let _ = std::fs::remove_dir_all(home);
+        }
+        let _ = std::fs::remove_dir_all(d);
     }
 }
