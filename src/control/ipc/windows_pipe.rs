@@ -9,8 +9,8 @@
 //! Client: `call` opens the pipe with identification-level QoS (the server cannot impersonate us) and checks
 //! the serving process runs as the current user BEFORE the token is written.
 
-use super::wire::{read_frame, token_eq, write_frame, Envelope};
-use super::{Reply, Request, NOT_RUNNING};
+use crate::control::wire::{read_frame, token_eq, write_frame, Envelope};
+use crate::control::{Reply, Request, NOT_RUNNING};
 use std::cell::Cell;
 use std::io::{self, BufReader, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -135,7 +135,7 @@ impl Drop for Sd {
 
 /// Creates `path` (must not exist) with a protected DACL that grants only the current user: no inherited ACEs,
 /// so no other account (Users, Everyone) can read it even where the folder allows it.
-pub(super) fn create_private_file(path: &std::path::Path) -> Result<std::fs::File, String> {
+pub(in crate::control) fn create_private_file(path: &std::path::Path) -> Result<std::fs::File, String> {
     use std::os::windows::io::{FromRawHandle, RawHandle};
     let sd = Sd::for_current_user()?;
     let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0 .0, bInheritHandle: false.into() };

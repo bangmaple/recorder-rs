@@ -106,7 +106,7 @@ impl ActivityLog {
     }
 
     pub fn default_path() -> PathBuf {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("recorder-rs").join("agent-activity.log")
+        crate::platform::paths::state_dir().unwrap_or_else(|| PathBuf::from("recorder-rs")).join("agent-activity.log")
     }
 }
 

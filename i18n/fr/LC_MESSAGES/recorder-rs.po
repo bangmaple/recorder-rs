@@ -73,3 +73,7 @@ msgstr "La bulle webcam n'est disponible que sous Windows"
 msgctxt "rs"
 msgid "Updates come from your package manager"
 msgstr "Les mises à jour proviennent de votre gestionnaire de paquets"
+
+msgctxt "rs"
+msgid "Agent access is not available on this system"
+msgstr "L'accès des agents IA n'est pas disponible sur ce système"

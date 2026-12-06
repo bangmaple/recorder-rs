@@ -1,10 +1,10 @@
-//! Line framing, the per-launch token and its file. Std-only apart from the OS RNG.
+//! Line framing and the token file. Std-only apart from the OS RNG (the token primitives live in `token`).
 //! Read timeouts are the caller's job: `read_frame` blocks on the stream it is given.
 
 use super::Request;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub const MAX_FRAME: usize = 64 * 1024;
 
@@ -60,41 +60,8 @@ pub fn token_eq(a: &str, b: &str) -> bool {
     !a.is_empty() && ct_eq(a.as_bytes(), b.as_bytes())
 }
 
-const TOKEN_LEN: usize = 64;
-
-fn token_ok(t: &str) -> bool {
-    t.len() == TOKEN_LEN && t.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}
-
-fn os_fill(b: &mut [u8]) -> Result<(), String> {
-    use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPTGENRANDOM_FLAGS, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
-    let st = unsafe { BCryptGenRandom(None, b, BCRYPTGENRANDOM_FLAGS(BCRYPT_USE_SYSTEM_PREFERRED_RNG.0)) };
-    if st.is_ok() { Ok(()) } else { Err("OS random generator failed".into()) }
-}
-
-fn token_from(fill: impl FnOnce(&mut [u8]) -> Result<(), String>) -> Result<String, String> {
-    let mut b = [0u8; TOKEN_LEN / 2];
-    fill(&mut b)?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
-}
-
-/// 256 bits from the OS CSPRNG; an RNG failure is an error, never a weak token.
-pub fn new_token() -> Result<String, String> {
-    token_from(os_fill)
-}
-
-/// `%LOCALAPPDATA%\recorder-rs\mcp.token`. No usable `LOCALAPPDATA` is an error: a relative fallback would put the secret in
-/// whatever folder the process happens to run from.
-pub fn token_path() -> Result<PathBuf, String> {
-    token_path_in(std::env::var_os("LOCALAPPDATA"))
-}
-
-fn token_path_in(local_app_data: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
-    match local_app_data.map(PathBuf::from) {
-        Some(d) if d.is_absolute() => Ok(d.join("recorder-rs").join("mcp.token")),
-        _ => Err("LOCALAPPDATA is not set, so there is no safe place for the token file".into()),
-    }
-}
+pub use super::token::{fill_random, new_token, token_path};
+use super::token::{token_ok, TOKEN_LEN};
 
 /// The temp file is created with a protected current-user-only DACL and renamed over the old token, so no other account can read the secret, not even for a moment.
 pub fn write_token(path: &Path, token: &str) -> Result<(), String> {
@@ -107,7 +74,7 @@ pub fn write_token(path: &Path, token: &str) -> Result<(), String> {
     let tmp = path.with_extension("token.tmp");
     let _ = std::fs::remove_file(&tmp); // CREATE_NEW applies the DACL only to a file that did not exist
     let write = || -> Result<(), String> {
-        let mut f = super::pipe::create_private_file(&tmp)?;
+        let mut f = super::ipc::create_private_file(&tmp)?;
         f.write_all(token.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
         drop(f);
         std::fs::rename(&tmp, path).map_err(|e| e.to_string())
@@ -137,6 +104,7 @@ pub fn regenerate_token(path: &Path, current: &std::sync::Mutex<String>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::io::Cursor;
 
     fn rd(b: &[u8]) -> Result<Option<String>, String> {
@@ -226,20 +194,6 @@ mod tests {
     }
 
     #[test]
-    fn token_is_64_lower_hex_and_unique() {
-        let (a, b) = (new_token().unwrap(), new_token().unwrap());
-        assert_eq!(a.len(), 64);
-        assert!(a.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn rng_failure_is_an_error_and_fill_bytes_become_hex() {
-        assert_eq!(token_from(|_| Err("x".into())), Err("x".into()));
-        assert_eq!(token_from(|b| { b.fill(0xab); Ok(()) }).unwrap(), "ab".repeat(32));
-    }
-
-    #[test]
     fn ct_eq_cases() {
         assert!(ct_eq(b"", b""));
         assert!(ct_eq(b"abc", b"abc"));
@@ -321,19 +275,6 @@ mod tests {
         assert!(regenerate_token(&bad, &cur).is_err());
         assert_eq!(*cur.lock().unwrap(), now);
         std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn token_path_is_under_recorder_rs() {
-        assert!(token_path().unwrap().ends_with(Path::new("recorder-rs").join("mcp.token")));
-        assert_eq!(token_path_in(Some(r"C:\Users\x\AppData\Local".into())).unwrap(), Path::new(r"C:\Users\x\AppData\Local\recorder-rs\mcp.token"));
-    }
-
-    #[test]
-    fn token_path_refuses_a_missing_or_relative_local_app_data() {
-        for bad in [None, Some("".into()), Some(r"relative\dir".into())] {
-            assert!(token_path_in(bad).is_err());
-        }
     }
 
     #[test]

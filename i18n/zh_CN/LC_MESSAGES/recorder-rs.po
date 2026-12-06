@@ -73,3 +73,7 @@ msgstr "摄像头气泡仅在 Windows 上可用"
 msgctxt "rs"
 msgid "Updates come from your package manager"
 msgstr "更新由包管理器提供"
+
+msgctxt "rs"
+msgid "Agent access is not available on this system"
+msgstr "此系统不支持 AI 代理访问"

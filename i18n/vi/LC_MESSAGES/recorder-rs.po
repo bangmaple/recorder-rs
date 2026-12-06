@@ -73,3 +73,7 @@ msgstr "Bong bóng webcam chỉ khả dụng trên Windows"
 msgctxt "rs"
 msgid "Updates come from your package manager"
 msgstr "Bản cập nhật được cung cấp qua trình quản lý gói của bạn"
+
+msgctxt "rs"
+msgid "Agent access is not available on this system"
+msgstr "Truy cập của tác nhân AI không khả dụng trên hệ thống này"

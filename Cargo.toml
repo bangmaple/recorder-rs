@@ -81,6 +81,12 @@ windows = { version = "0.62", features = [
 [target.'cfg(not(windows))'.dependencies]
 dirs = "7"
 libc = "0.2"
+# OS random bytes for the control token (Windows uses BCrypt, so this crate never enters its graph through us)
+getrandom = "0.3"
+
+# Unix control transport (socket peer credentials, statvfs, ownership checks); used from L3.1 on.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["fs", "socket", "user"] }
 
 [build-dependencies]
 slint-build = "1"
