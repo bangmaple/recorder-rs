@@ -1,5 +1,6 @@
+use super::video_input::{for_game_on, for_source_on};
 use super::CaptureSource;
-use crate::settings::{AudioSource, Codec, GameCapture, Quality, Settings};
+use crate::settings::{AudioSource, Codec, Quality, Settings};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,59 +89,19 @@ pub fn dshow_input(video: &str, audio: Option<&str>) -> Result<String, String> {
     Ok(v)
 }
 
-fn even(x: u32) -> u32 {
-    x & !1
-}
-
-fn lavfi(graph: String) -> Result<Vec<String>, String> {
-    Ok(vec!["-f".into(), "lavfi".into(), "-i".into(), graph])
-}
-
 /// The input part of the argv for one capture source (no output options). Only integers and validated names enter.
 pub fn input_args(src: &CaptureSource, fps: u32, caps: &InputCaps) -> Result<Vec<String>, String> {
-    match src {
-        CaptureSource::Fullscreen => lavfi(format!("ddagrab=output_idx=0:framerate={fps}")),
-        CaptureSource::Area { hmonitor, crop: [l, t, r, b] } => {
-            if !caps.gfxcapture {
-                return Err(NO_GFX_AREA.into());
-            }
-            lavfi(format!("gfxcapture=hmonitor={hmonitor}:crop_left={l}:crop_top={t}:crop_right={r}:crop_bottom={b}:max_framerate={fps}:capture_cursor=1,fps={fps}"))
-        }
-        CaptureSource::Window { hwnd } => {
-            if caps.gfxcapture {
-                return lavfi(format!("gfxcapture=hwnd={hwnd}:max_framerate={fps}:capture_cursor=1,fps={fps}"));
-            }
-            // ddagrab output indices do not map reliably to monitors across adapters: only the primary one is safe
-            let Some((x, y, w, h)) = caps.window_on_primary else { return Err(NO_GFX_WINDOW.into()) };
-            lavfi(format!("ddagrab=output_idx=0:framerate={fps}:offset_x={}:offset_y={}:video_size={}x{}", x.max(0), y.max(0), even(w), even(h)))
-        }
-        CaptureSource::Device { video, audio, fmt } => {
-            let mut a: Vec<String> = ["-f", "dshow", "-rtbufsize", "512M", "-thread_queue_size", "1024"].map(String::from).to_vec();
-            if let Some(f) = fmt {
-                a.extend(["-video_size".into(), format!("{}x{}", f.w, f.h), "-framerate".into(), f.fps.to_string()]);
-                if f.codec == "mjpeg" {
-                    a.extend(["-vcodec".into(), "mjpeg".into()]);
-                }
-            }
-            a.extend(["-i".into(), dshow_input(video, audio.as_deref())?]);
-            Ok(a)
-        }
-        CaptureSource::AudioOnly => Ok(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"].map(String::from).to_vec()),
-    }
-}
-
-/// A game: its window by gfxcapture (scaled above 1080p), else the shared window fallback (primary monitor only).
-fn game_input(g: &GameCapture, fps: u32, caps: &InputCaps) -> Result<Vec<String>, String> {
-    if !g.window {
-        return input_args(&CaptureSource::Window { hwnd: g.hwnd as u64 }, fps, &InputCaps { gfxcapture: false, ..*caps });
-    }
-    let size = g.out_size.map(|(w, h)| format!(":width={w}:height={h}:resize_mode=scale_aspect")).unwrap_or_default();
-    lavfi(format!("gfxcapture=hwnd={}:max_framerate={fps}{size},fps={fps}", g.hwnd))
+    super::video_input::for_source(src, fps, caps)
 }
 
 const FRAG: [&str; 4] = ["-frag_duration", "1000000", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"];
 
 pub fn build_args(s: &Settings, enc: Encoder, with_audio: bool, out: &Path, caps: &InputCaps) -> Result<Vec<String>, String> {
+    build_args_on(cfg!(windows), s, enc, with_audio, out, caps)
+}
+
+/// `build_args` for a chosen capture backend family: the tests pin the Windows argv on every OS.
+fn build_args_on(windows: bool, s: &Settings, enc: Encoder, with_audio: bool, out: &Path, caps: &InputCaps) -> Result<Vec<String>, String> {
     let out = out.to_string_lossy().into_owned();
     let mut a: Vec<String> = vec!["-y".into()];
     if s.source == CaptureSource::AudioOnly {
@@ -156,8 +117,8 @@ pub fn build_args(s: &Settings, enc: Encoder, with_audio: bool, out: &Path, caps
     let device = matches!(s.source, CaptureSource::Device { .. });
     let device_audio = matches!(&s.source, CaptureSource::Device { audio: Some(_), .. });
     a.extend(match &s.game {
-        Some(g) => game_input(g, s.fps.min(60), caps)?,
-        None => input_args(&s.source, s.fps, caps)?,
+        Some(g) => for_game_on(windows, g, s.fps.min(60), caps)?,
+        None => for_source_on(windows, &s.source, s.fps, caps)?,
     });
     // a dshow device that has audio brings its own sound in the same input: no pipe then; one without gets the user's sound piped
     let pipe = with_audio && !device_audio;
@@ -205,16 +166,17 @@ pub fn build_args(s: &Settings, enc: Encoder, with_audio: bool, out: &Path, caps
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::DevFmt;
+    use crate::engine::video_input::ddagrab;
+    use crate::settings::{DevFmt, GameCapture};
 
     const GFX: InputCaps = InputCaps { gfxcapture: true, window_on_primary: None };
 
     fn ba(s: &Settings, enc: Encoder, audio: bool) -> Vec<String> {
-        build_args(s, enc, audio, Path::new("out.mp4"), &GFX).unwrap()
+        build_args_on(true, s, enc, audio, Path::new("out.mp4"), &GFX).unwrap()
     }
 
     fn inp(src: CaptureSource, caps: InputCaps) -> Result<String, String> {
-        input_args(&src, 60, &caps).map(|a| a.join(" "))
+        ddagrab::input_args(&src, 60, &caps).map(|a| a.join(" "))
     }
 
     // Parts must appear in this order; each part is a contiguous run of whole tokens.
@@ -228,6 +190,13 @@ mod tests {
             }
         }
         true
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_public_build_args_is_the_windows_path() {
+        let s = Settings::default();
+        assert_eq!(build_args(&s, Encoder::Nvenc, true, Path::new("out.mp4"), &GFX), build_args_on(true, &s, Encoder::Nvenc, true, Path::new("out.mp4"), &GFX));
     }
 
     #[test]
@@ -328,11 +297,11 @@ mod tests {
     #[test]
     fn game_args_unchanged_except_fallback() {
         let caps = InputCaps { gfxcapture: false, window_on_primary: Some((100, 50, 1281, 721)) };
-        let a = build_args(&game(false, None), Encoder::Nvenc, true, Path::new("out.mp4"), &caps).unwrap();
+        let a = build_args_on(true, &game(false, None), Encoder::Nvenc, true, Path::new("out.mp4"), &caps).unwrap();
         assert!(in_order(&a, &["-f lavfi -i ddagrab=output_idx=0:framerate=60:offset_x=100:offset_y=50:video_size=1280x720", "-preset p1"]), "{a:?}");
         assert!(!a.iter().any(|x| x == "-fps_mode"), "{a:?}");
         let off = InputCaps { gfxcapture: false, window_on_primary: None };
-        assert_eq!(build_args(&game(false, None), Encoder::Nvenc, true, Path::new("out.mp4"), &off), Err(NO_GFX_WINDOW.to_string()));
+        assert_eq!(build_args_on(true, &game(false, None), Encoder::Nvenc, true, Path::new("out.mp4"), &off), Err(NO_GFX_WINDOW.to_string()));
     }
 
     #[test]
@@ -396,7 +365,7 @@ mod tests {
     #[test]
     fn audio_only_args() {
         let s = Settings { source: CaptureSource::AudioOnly, ..Settings::default() };
-        let a = build_args(&s, Encoder::Nvenc, true, Path::new("out.m4a"), &GFX).unwrap();
+        let a = build_args_on(true, &s, Encoder::Nvenc, true, Path::new("out.m4a"), &GFX).unwrap();
         assert_eq!(a.join(" "), "-y -f f32le -ar 48000 -ac 2 -i pipe:0 -c:a aac -b:a 192k -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof -f mp4 out.m4a");
         assert!(!a.iter().any(|x| x == "0:v" || x == "-c:v"), "{a:?}");
     }
@@ -414,7 +383,7 @@ mod tests {
     #[test]
     fn audio_only_without_a_sound_source_is_refused() {
         let s = Settings { source: CaptureSource::AudioOnly, audio: AudioSource::None, ..Settings::default() };
-        assert_eq!(build_args(&s, Encoder::Nvenc, true, Path::new("o.m4a"), &GFX), Err(NO_AUDIO_SOURCE.to_string()));
+        assert_eq!(build_args_on(true, &s, Encoder::Nvenc, true, Path::new("o.m4a"), &GFX), Err(NO_AUDIO_SOURCE.to_string()));
     }
 
     #[test]
@@ -471,23 +440,23 @@ mod tests {
         let mjpeg = DevFmt { w: 1920, h: 1080, fps: 60, codec: "mjpeg".into() };
         let raw = DevFmt { w: 640, h: 480, fps: 30, codec: "rawvideo".into() };
         let pins: Vec<(&str, Result<Vec<String>, String>, &str)> = vec![
-            ("fullscreen", input_args(&CaptureSource::Fullscreen, 60, &InputCaps::default()), "-f lavfi -i ddagrab=output_idx=0:framerate=60"),
-            ("area", input_args(&CaptureSource::Area { hmonitor: 65537, crop: [10, 20, 30, 40] }, 30, &gfx), "-f lavfi -i gfxcapture=hmonitor=65537:crop_left=10:crop_top=20:crop_right=30:crop_bottom=40:max_framerate=30:capture_cursor=1,fps=30"),
-            ("window gfxcapture", input_args(&CaptureSource::Window { hwnd: 4242 }, 60, &gfx), "-f lavfi -i gfxcapture=hwnd=4242:max_framerate=60:capture_cursor=1,fps=60"),
-            ("window ddagrab fallback", input_args(&CaptureSource::Window { hwnd: 1 }, 60, &fallback), "-f lavfi -i ddagrab=output_idx=0:framerate=60:offset_x=100:offset_y=50:video_size=1280x720"),
-            ("dshow mjpeg with audio", input_args(&dev("@device_pnp_x", Some("@device_cm_y"), Some(mjpeg)), 60, &gfx), "-f dshow -rtbufsize 512M -thread_queue_size 1024 -video_size 1920x1080 -framerate 60 -vcodec mjpeg -i video=@device_pnp_x:audio=@device_cm_y"),
-            ("dshow rawvideo no audio", input_args(&dev("@v", None, Some(raw)), 60, &gfx), "-f dshow -rtbufsize 512M -thread_queue_size 1024 -video_size 640x480 -framerate 30 -i video=@v"),
-            ("dshow bare", input_args(&dev("@v", None, None), 60, &gfx), "-f dshow -rtbufsize 512M -thread_queue_size 1024 -i video=@v"),
-            ("audio only", input_args(&CaptureSource::AudioOnly, 60, &gfx), "-f f32le -ar 48000 -ac 2 -i pipe:0"),
-            ("game window scaled", game_input(&GameCapture { hwnd: 4242, window: true, monitor_idx: 1, out_size: Some((1920, 1080)) }, 60, &gfx), "-f lavfi -i gfxcapture=hwnd=4242:max_framerate=60:width=1920:height=1080:resize_mode=scale_aspect,fps=60"),
-            ("game window", game_input(&GameCapture { hwnd: 4242, window: true, monitor_idx: 1, out_size: None }, 30, &gfx), "-f lavfi -i gfxcapture=hwnd=4242:max_framerate=30,fps=30"),
-            ("game monitor fallback", game_input(&GameCapture { hwnd: 4242, window: false, monitor_idx: 1, out_size: None }, 60, &fallback), "-f lavfi -i ddagrab=output_idx=0:framerate=60:offset_x=100:offset_y=50:video_size=1280x720"),
+            ("fullscreen", ddagrab::input_args(&CaptureSource::Fullscreen, 60, &InputCaps::default()), "-f lavfi -i ddagrab=output_idx=0:framerate=60"),
+            ("area", ddagrab::input_args(&CaptureSource::Area { hmonitor: 65537, crop: [10, 20, 30, 40] }, 30, &gfx), "-f lavfi -i gfxcapture=hmonitor=65537:crop_left=10:crop_top=20:crop_right=30:crop_bottom=40:max_framerate=30:capture_cursor=1,fps=30"),
+            ("window gfxcapture", ddagrab::input_args(&CaptureSource::Window { hwnd: 4242 }, 60, &gfx), "-f lavfi -i gfxcapture=hwnd=4242:max_framerate=60:capture_cursor=1,fps=60"),
+            ("window ddagrab fallback", ddagrab::input_args(&CaptureSource::Window { hwnd: 1 }, 60, &fallback), "-f lavfi -i ddagrab=output_idx=0:framerate=60:offset_x=100:offset_y=50:video_size=1280x720"),
+            ("dshow mjpeg with audio", ddagrab::input_args(&dev("@device_pnp_x", Some("@device_cm_y"), Some(mjpeg)), 60, &gfx), "-f dshow -rtbufsize 512M -thread_queue_size 1024 -video_size 1920x1080 -framerate 60 -vcodec mjpeg -i video=@device_pnp_x:audio=@device_cm_y"),
+            ("dshow rawvideo no audio", ddagrab::input_args(&dev("@v", None, Some(raw)), 60, &gfx), "-f dshow -rtbufsize 512M -thread_queue_size 1024 -video_size 640x480 -framerate 30 -i video=@v"),
+            ("dshow bare", ddagrab::input_args(&dev("@v", None, None), 60, &gfx), "-f dshow -rtbufsize 512M -thread_queue_size 1024 -i video=@v"),
+            ("audio only", ddagrab::input_args(&CaptureSource::AudioOnly, 60, &gfx), "-f f32le -ar 48000 -ac 2 -i pipe:0"),
+            ("game window scaled", ddagrab::game(&GameCapture { hwnd: 4242, window: true, monitor_idx: 1, out_size: Some((1920, 1080)) }, 60, &gfx), "-f lavfi -i gfxcapture=hwnd=4242:max_framerate=60:width=1920:height=1080:resize_mode=scale_aspect,fps=60"),
+            ("game window", ddagrab::game(&GameCapture { hwnd: 4242, window: true, monitor_idx: 1, out_size: None }, 30, &gfx), "-f lavfi -i gfxcapture=hwnd=4242:max_framerate=30,fps=30"),
+            ("game monitor fallback", ddagrab::game(&GameCapture { hwnd: 4242, window: false, monitor_idx: 1, out_size: None }, 60, &fallback), "-f lavfi -i ddagrab=output_idx=0:framerate=60:offset_x=100:offset_y=50:video_size=1280x720"),
         ];
         for (name, got, want) in pins {
             assert_eq!(got.map(|a| a.join(" ")), Ok(want.to_string()), "{name}");
         }
         // an element count check: the device name stays one argv element
-        let a = input_args(&dev("@v", Some("@a"), None), 60, &gfx).unwrap();
+        let a = ddagrab::input_args(&dev("@v", Some("@a"), None), 60, &gfx).unwrap();
         assert_eq!(a.last().map(String::as_str), Some("video=@v:audio=@a"));
     }
 }

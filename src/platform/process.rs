@@ -1,6 +1,10 @@
 //! Child-process hygiene shared by every `Command` the app builds.
 use std::process::Command;
 
+/// Process creation flag: a spawned console program opens no window. The one definition for the whole crate.
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// No console window for a child (Windows `CREATE_NO_WINDOW`); a no-op elsewhere.
 pub fn no_window(c: &mut Command) -> &mut Command {
     imp::no_window(c)
@@ -16,9 +20,8 @@ pub fn kill_with_parent(c: &mut Command) -> &mut Command {
 #[cfg(windows)]
 mod imp {
     use std::os::windows::process::CommandExt;
+    use super::CREATE_NO_WINDOW;
     use std::process::Command;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     pub fn no_window(c: &mut Command) -> &mut Command {
         c.creation_flags(CREATE_NO_WINDOW)

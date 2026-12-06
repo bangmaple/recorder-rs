@@ -73,3 +73,7 @@ msgstr "La bulle webcam n'est disponible que sous Windows"
 msgctxt "rs"
 msgid "Updates come from your package manager"
 msgstr "Les mises à jour proviennent de votre gestionnaire de paquets"
+
+msgctxt "rs"
+msgid "No screen capture backend on this system"
+msgstr "Aucun moteur de capture d'écran sur ce système"

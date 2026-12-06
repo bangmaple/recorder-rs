@@ -73,3 +73,7 @@ msgstr "Bong bóng webcam chỉ khả dụng trên Windows"
 msgctxt "rs"
 msgid "Updates come from your package manager"
 msgstr "Bản cập nhật được cung cấp qua trình quản lý gói của bạn"
+
+msgctxt "rs"
+msgid "No screen capture backend on this system"
+msgstr "Hệ thống này không có phương thức quay màn hình nào"
