@@ -28,6 +28,7 @@ pub fn launch(g: &Game, shell: &dyn Fn(&str) -> Result<(), String>) -> Result<()
 }
 
 /// The only `ShellExecuteW` call in the app for games; refuses anything `scheme_allowed` does not accept.
+#[cfg(windows)]
 pub fn shell_open_uri(uri: &str) -> Result<(), String> {
     use windows::core::{w, PCWSTR};
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -43,6 +44,14 @@ pub fn shell_open_uri(uri: &str) -> Result<(), String> {
     } else {
         Err("The launcher could not be started.".into())
     }
+}
+/// Off Windows no launcher is started from here (the game library is Windows-only); the allow-list still applies first.
+#[cfg(not(windows))]
+pub fn shell_open_uri(uri: &str) -> Result<(), String> {
+    if !scheme_allowed(uri) {
+        return Err("This game cannot be launched.".into());
+    }
+    Err("The launcher could not be started.".into())
 }
 
 #[cfg(test)]

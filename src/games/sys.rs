@@ -68,6 +68,7 @@ impl Sys for RealSys {
         self.list_matching(dir, &|_, _| true, MAX_LIST)
     }
 
+    #[cfg(windows)]
     fn list_matching(&self, dir: &Path, keep: &dyn Fn(&str, bool) -> bool, limit: usize) -> Vec<(String, bool)> {
         use std::os::windows::fs::MetadataExt;
         const REPARSE_POINT: u32 = 0x400;
@@ -83,6 +84,22 @@ impl Sys for RealSys {
             .collect()
     }
 
+    #[cfg(not(windows))]
+    fn list_matching(&self, dir: &Path, keep: &dyn Fn(&str, bool) -> bool, limit: usize) -> Vec<(String, bool)> {
+        let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+        rd.flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                // `symlink_metadata` does not follow: a symlink (even to a directory) is reported as a file
+                let m = std::fs::symlink_metadata(e.path()).ok()?;
+                let is_dir = m.is_dir();
+                keep(&name, is_dir).then_some((name, is_dir))
+            })
+            .take(limit)
+            .collect()
+    }
+
+    #[cfg(windows)]
     fn reg(&self, hive: Hive, key: &str, value: &str) -> Option<String> {
         use windows::core::PCWSTR;
         use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
@@ -103,6 +120,11 @@ impl Sys for RealSys {
         let n = (size as usize / 2).min(buf.len());
         let s = String::from_utf16_lossy(&buf[..n]);
         Some(s.trim_end_matches('\0').to_string())
+    }
+
+    #[cfg(not(windows))]
+    fn reg(&self, _hive: Hive, _key: &str, _value: &str) -> Option<String> {
+        None // no registry off Windows
     }
 
     fn env(&self, name: &str) -> Option<String> {
@@ -205,6 +227,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(windows)]
     #[test]
     fn real_list_is_capped_and_reports_reparse_points_as_files() {
         let d = std::env::temp_dir().join(format!("recorder-test-{}-syslist", std::process::id()));
@@ -233,6 +256,23 @@ mod tests {
             f = f.file(&format!(r"C:\d\f{i}"), b"");
         }
         assert_eq!(f.list(Path::new(r"C:\d")).len(), MAX_LIST);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_symlinked_dir_is_reported_as_file() {
+        let d = std::env::temp_dir().join(format!("recorder-test-{}-sysunix", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("target")).unwrap();
+        std::fs::write(d.join("plain.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink(d.join("target"), d.join("link")).unwrap();
+        std::os::unix::fs::symlink(d.join("plain.txt"), d.join("filelink")).unwrap();
+        let l = RealSys.list(&d);
+        assert!(l.contains(&("target".to_string(), true)), "{l:?}");
+        assert!(l.contains(&("link".to_string(), false)), "a symlinked dir must look like a file: {l:?}");
+        assert!(l.contains(&("filelink".to_string(), false)), "{l:?}");
+        assert_eq!(RealSys.reg(Hive::CurrentUser, "Software\\Valve\\Steam", "SteamPath"), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

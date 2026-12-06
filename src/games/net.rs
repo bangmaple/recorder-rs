@@ -134,8 +134,7 @@ pub struct CurlFetch {
 
 impl Default for CurlFetch {
     fn default() -> Self {
-        let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        CurlFetch { program: root.join("System32").join("curl.exe") }
+        CurlFetch { program: crate::platform::net::curl_program() }
     }
 }
 
