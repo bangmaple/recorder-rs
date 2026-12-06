@@ -85,6 +85,8 @@ libc = "0.2"
 getrandom = "0.3"
 # SHA-256 of the downloaded update (Windows uses CNG, so this crate never enters its graph)
 sha2 = "0.10"
+# Clipboard text and screenshots (Windows keeps its plain Win32 calls in platform/clipboard.rs)
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 
 # Unix control transport (socket peer credentials, statvfs, ownership checks); used from L3.1 on.
 [target.'cfg(unix)'.dependencies]

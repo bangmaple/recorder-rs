@@ -13,13 +13,13 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
-use windows::core::{w, PCWSTR};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 /// Opens a file with its default app, or a folder in Explorer; Err carries the ShellExecute code.
+#[cfg(windows)]
 fn shell_open(path: &std::path::Path) -> Result<(), usize> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let file: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain([0]).collect();
     // ShellExecuteW returns a value > 32 on success.
     let r = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(file.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
@@ -31,6 +31,7 @@ fn shell_open(path: &std::path::Path) -> Result<(), usize> {
 const SHELL_LINGER: Duration = Duration::from_secs(2);
 
 /// After a successful open, `sleep` for `SHELL_LINGER` (nothing on error: no handler is pending then).
+#[cfg_attr(not(windows), allow(dead_code))] // only the Windows worker lingers; the test runs everywhere
 fn linger_after(r: Result<(), usize>, sleep: impl FnOnce(Duration)) -> Result<(), usize> {
     if r.is_ok() {
         sleep(SHELL_LINGER);
@@ -39,7 +40,9 @@ fn linger_after(r: Result<(), usize>, sleep: impl FnOnce(Duration)) -> Result<()
 }
 
 /// `shell_open` for a worker thread: ShellExecute wants COM initialised on the calling thread.
+#[cfg(windows)]
 pub fn shell_open_worker(path: &std::path::Path) -> Result<(), usize> {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
     // sleeps on the worker, never the UI thread
     let r = linger_after(shell_open(path), |d| if com { std::thread::sleep(d) });
@@ -47,6 +50,14 @@ pub fn shell_open_worker(path: &std::path::Path) -> Result<(), usize> {
         unsafe { CoUninitialize() };
     }
     r
+}
+
+/// Opens a file with its default app, or a folder in the file manager, through `platform::open` (the opener process
+/// is started and not waited for, so no COM-style linger is needed). `Err(0)`: the reason is not a ShellExecute code;
+/// callers that print it say "code 0".
+#[cfg(not(windows))]
+pub fn shell_open_worker(path: &std::path::Path) -> Result<(), usize> {
+    recorder::platform::open::open_path(path).map_err(|_| 0)
 }
 
 /// Runs a possibly slow shell call (network path, cold folder) off the UI thread so F12 and the timers keep running;
@@ -198,19 +209,19 @@ fn delete_selected(ui: &App, i: i32, name: &str, trash: impl FnOnce(&std::path::
 /// Largest decoded image (32-bit) put on the clipboard.
 const COPY_MAX_BYTES: u64 = 32 << 20;
 
-/// CF_DIB payload of a PNG (decode, BGRA swap, DIB rows), all on the calling worker; declines above `max_bytes`.
+/// Clipboard image payload of a PNG (decode, BGRA swap, `platform::clipboard::image_payload`), all on the calling worker; declines above `max_bytes`.
 fn copy_payload(path: &std::path::Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     let (w, h, mut px) = videos::decode_preview(path, 4096)?;
     if w as u64 * h as u64 * 4 > max_bytes {
         return Err(tr("Image too large to copy").into_owned()); // tr
     }
     px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
-    Ok(super::clipboard::dib_bytes(w, h, &px))
+    Ok(recorder::platform::clipboard::image_payload(w, h, &px))
 }
 
 #[cfg(not(test))]
 pub(super) fn put_on_clipboard(ui: &App, data: &[u8]) -> Result<(), String> {
-    super::clipboard::set_dib_data(super::dialogs::native_hwnd(ui), data)
+    recorder::platform::clipboard::set_image_payload(super::dialogs::native_hwnd(ui), data)
 }
 
 #[cfg(test)]
