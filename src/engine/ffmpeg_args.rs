@@ -461,4 +461,33 @@ mod tests {
         assert!(!a.iter().any(|x| x == "pipe:0" || x == "-shortest" || x == "-c:a" || x == "1:a"), "{a:?}");
         assert!(in_order(&a, &["-map 0:v", "-c:v hevc_nvenc", "out.mp4"]), "{a:?}");
     }
+
+    /// Golden argv of every capture-input arm, pinned before the `video_input` seam (L0.6) moved the builders.
+    #[test]
+    fn capture_input_argv_is_pinned() {
+        let gfx = InputCaps { gfxcapture: true, window_on_primary: Some((8, 16, 640, 480)) };
+        let fallback = InputCaps { gfxcapture: false, window_on_primary: Some((100, 50, 1281, 721)) };
+        let dev = |video: &str, audio: Option<&str>, fmt| CaptureSource::Device { video: video.into(), audio: audio.map(String::from), fmt };
+        let mjpeg = DevFmt { w: 1920, h: 1080, fps: 60, codec: "mjpeg".into() };
+        let raw = DevFmt { w: 640, h: 480, fps: 30, codec: "rawvideo".into() };
+        let pins: Vec<(&str, Result<Vec<String>, String>, &str)> = vec![
+            ("fullscreen", input_args(&CaptureSource::Fullscreen, 60, &InputCaps::default()), "-f lavfi -i ddagrab=output_idx=0:framerate=60"),
+            ("area", input_args(&CaptureSource::Area { hmonitor: 65537, crop: [10, 20, 30, 40] }, 30, &gfx), "-f lavfi -i gfxcapture=hmonitor=65537:crop_left=10:crop_top=20:crop_right=30:crop_bottom=40:max_framerate=30:capture_cursor=1,fps=30"),
+            ("window gfxcapture", input_args(&CaptureSource::Window { hwnd: 4242 }, 60, &gfx), "-f lavfi -i gfxcapture=hwnd=4242:max_framerate=60:capture_cursor=1,fps=60"),
+            ("window ddagrab fallback", input_args(&CaptureSource::Window { hwnd: 1 }, 60, &fallback), "-f lavfi -i ddagrab=output_idx=0:framerate=60:offset_x=100:offset_y=50:video_size=1280x720"),
+            ("dshow mjpeg with audio", input_args(&dev("@device_pnp_x", Some("@device_cm_y"), Some(mjpeg)), 60, &gfx), "-f dshow -rtbufsize 512M -thread_queue_size 1024 -video_size 1920x1080 -framerate 60 -vcodec mjpeg -i video=@device_pnp_x:audio=@device_cm_y"),
+            ("dshow rawvideo no audio", input_args(&dev("@v", None, Some(raw)), 60, &gfx), "-f dshow -rtbufsize 512M -thread_queue_size 1024 -video_size 640x480 -framerate 30 -i video=@v"),
+            ("dshow bare", input_args(&dev("@v", None, None), 60, &gfx), "-f dshow -rtbufsize 512M -thread_queue_size 1024 -i video=@v"),
+            ("audio only", input_args(&CaptureSource::AudioOnly, 60, &gfx), "-f f32le -ar 48000 -ac 2 -i pipe:0"),
+            ("game window scaled", game_input(&GameCapture { hwnd: 4242, window: true, monitor_idx: 1, out_size: Some((1920, 1080)) }, 60, &gfx), "-f lavfi -i gfxcapture=hwnd=4242:max_framerate=60:width=1920:height=1080:resize_mode=scale_aspect,fps=60"),
+            ("game window", game_input(&GameCapture { hwnd: 4242, window: true, monitor_idx: 1, out_size: None }, 30, &gfx), "-f lavfi -i gfxcapture=hwnd=4242:max_framerate=30,fps=30"),
+            ("game monitor fallback", game_input(&GameCapture { hwnd: 4242, window: false, monitor_idx: 1, out_size: None }, 60, &fallback), "-f lavfi -i ddagrab=output_idx=0:framerate=60:offset_x=100:offset_y=50:video_size=1280x720"),
+        ];
+        for (name, got, want) in pins {
+            assert_eq!(got.map(|a| a.join(" ")), Ok(want.to_string()), "{name}");
+        }
+        // an element count check: the device name stays one argv element
+        let a = input_args(&dev("@v", Some("@a"), None), 60, &gfx).unwrap();
+        assert_eq!(a.last().map(String::as_str), Some("video=@v:audio=@a"));
+    }
 }
