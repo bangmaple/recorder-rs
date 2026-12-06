@@ -21,3 +21,7 @@ msgstr "Dùng ngôn ngữ của Windows"
 msgctxt "rs"
 msgid "MB"
 msgstr "MB"
+
+msgctxt "rs"
+msgid "No sound capture backend on this system"
+msgstr "Hệ thống này không có chương trình ghi âm thanh"

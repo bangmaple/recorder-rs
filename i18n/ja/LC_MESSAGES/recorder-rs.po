@@ -21,3 +21,7 @@ msgstr "Windows の言語を使用"
 msgctxt "rs"
 msgid "MB"
 msgstr "MB"
+
+msgctxt "rs"
+msgid "No sound capture backend on this system"
+msgstr "このシステムにはサウンドキャプチャのバックエンドがありません"

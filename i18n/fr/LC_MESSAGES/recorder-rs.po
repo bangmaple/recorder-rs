@@ -21,3 +21,7 @@ msgstr "Utiliser la langue de Windows"
 msgctxt "rs"
 msgid "MB"
 msgstr "Mo"
+
+msgctxt "rs"
+msgid "No sound capture backend on this system"
+msgstr "Aucun module de capture sonore sur ce système"

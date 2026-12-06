@@ -21,3 +21,7 @@ msgstr "使用 Windows 语言"
 msgctxt "rs"
 msgid "MB"
 msgstr "MB"
+
+msgctxt "rs"
+msgid "No sound capture backend on this system"
+msgstr "此系统没有声音捕获后端"

@@ -50,7 +50,7 @@ impl AudioPipeline {
         pid: Option<u32>,
         sink: Box<dyn FnMut(&[f32]) + Send>,
     ) -> Result<AudioPipeline, String> {
-        Self::start_with(src, pid, Arc::new(super::wasapi::WasapiOpener), ACTIVATION_TIMEOUT, sink)
+        Self::start_with(src, pid, Arc::from(super::real_opener()), ACTIVATION_TIMEOUT, sink)
     }
 
     pub fn note(&self) -> Option<&'static str> {
@@ -243,6 +243,73 @@ mod tests {
         let r = AudioPipeline::start_with(src, pid, f.clone(), ACTIVATION_TIMEOUT, Box::new(|_| {}));
         let opened = f.opened.lock().unwrap().clone();
         (r, opened)
+    }
+
+    #[test]
+    fn plan_devices_matrix() {
+        use AudioSource::{Both, Mic, None as Off, System};
+        let (l, m) = (Device::Loopback, Device::Mic);
+        let cases: [(AudioSource, Option<u32>, Vec<Device>); 8] = [
+            (Off, None, vec![]),
+            (Off, Some(9), vec![]),
+            (System, None, vec![l]),
+            (System, Some(9), vec![Device::Process(9)]),
+            (Mic, None, vec![m]),
+            (Mic, Some(9), vec![m]),
+            (Both, None, vec![l, m]),
+            (Both, Some(9), vec![Device::Process(9), m]),
+        ];
+        for (src, pid, want) in cases {
+            assert_eq!(plan_devices(src, pid), want, "{src:?} {pid:?}");
+        }
+    }
+
+    #[test]
+    fn unsupported_opener_reports_a_reason() {
+        let o = super::super::unsupported::UnsupportedOpener;
+        for d in [Device::Loopback, Device::Mic, Device::Process(1)] {
+            let e = o.open(d).err().expect("must not open");
+            assert_eq!(e, super::super::unsupported::NO_AUDIO_BACKEND);
+        }
+        assert_eq!(super::super::unsupported::NO_AUDIO_BACKEND, "No sound capture backend on this system");
+        let r = AudioPipeline::start_with(
+            AudioSource::Both,
+            None,
+            Arc::new(super::super::unsupported::UnsupportedOpener),
+            ACTIVATION_TIMEOUT,
+            Box::new(|_| {}),
+        );
+        assert_eq!(r.err().as_deref(), Some(super::super::unsupported::NO_AUDIO_BACKEND));
+    }
+
+    struct Tone(f32);
+    impl Stream for Tone {
+        fn read(&mut self) -> Result<Vec<f32>, ()> {
+            thread::sleep(Duration::from_millis(5));
+            Ok(vec![self.0; 960])
+        }
+    }
+    struct TwoTones;
+    impl Opener for TwoTones {
+        fn open(&self, d: Device) -> Result<Box<dyn Stream>, String> {
+            Ok(Box::new(Tone(if d == Device::Mic { 0.25 } else { 0.5 })))
+        }
+    }
+
+    #[test]
+    fn pipeline_with_fake_opener_mixes_two_sources() {
+        let peak = Arc::new(Mutex::new(0.0f32));
+        let p2 = peak.clone();
+        let sink = Box::new(move |s: &[f32]| {
+            let m = s.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+            let mut g = p2.lock().unwrap();
+            *g = g.max(m);
+        });
+        let p = AudioPipeline::start_with(AudioSource::Both, None, Arc::new(TwoTones), ACTIVATION_TIMEOUT, sink).unwrap();
+        thread::sleep(Duration::from_millis(400));
+        p.stop();
+        let got = *peak.lock().unwrap();
+        assert!((got - 0.75).abs() < 1e-4, "both sources must sum to 0.75, got {got}");
     }
 
     #[test]
