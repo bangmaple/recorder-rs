@@ -69,6 +69,30 @@ pub fn scan_kind(dir: &Path, k: MediaKind) -> Vec<VideoEntry> {
         .collect()
 }
 
+#[cfg(windows)]
+mod real {
+    use std::{fs, io, path::Path};
+
+    pub(super) fn open_link_itself(path: &Path) -> io::Result<fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+            .open(path)
+    }
+}
+
+#[cfg(not(windows))]
+mod real {
+    use std::{fs, io, path::Path};
+
+    /// `O_NOFOLLOW`: a symlink as the last component fails to open instead of opening its target.
+    pub(super) fn open_link_itself(path: &Path) -> io::Result<fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)
+    }
+}
+
 fn unreadable<E>(_: E) -> String {
     crate::i18n::tr("cannot read the image").into_owned() // tr
 }
@@ -79,13 +103,8 @@ const PREVIEW_MAX_BYTES: u64 = 8 << 20;
 /// Decodes a PNG to RGBA8, downscaled (nearest) so the longer side is at most `max_side`. Refuses files over 8 MiB
 /// and images over 4096x4096 before any pixel buffer is allocated. Call off the UI thread.
 pub fn decode_preview(path: &Path, max_side: u32) -> Result<(u32, u32, Vec<u8>), String> {
-    use std::os::windows::fs::OpenOptionsExt;
     // open the link itself (not its target), then check the handle: a symlink or junction is not a regular file
-    let f = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
-        .open(path)
-        .map_err(unreadable)?;
+    let f = real::open_link_itself(path).map_err(unreadable)?;
     let meta = f.metadata().map_err(unreadable)?;
     if !meta.is_file() {
         return Err(crate::i18n::tr("cannot read the image").into_owned()); // tr
@@ -432,6 +451,17 @@ mod tests {
         assert_eq!(names(MediaKind::Video), ["a.mp4"]);
         assert_eq!(names(MediaKind::Image), ["C.PNG", "b.png"]);
         assert_eq!(names(MediaKind::Audio), ["d.m4a"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn decode_preview_refuses_a_symlink() {
+        let tmp = TempDir::new();
+        let d = tmp.path();
+        write_png(&d.join("real.png"), 1, 1, png::ColorType::Rgba, png::BitDepth::Eight, &[1, 2, 3, 4]);
+        std::os::unix::fs::symlink(d.join("real.png"), d.join("link.png")).unwrap();
+        assert!(decode_preview(&d.join("real.png"), 480).is_ok());
+        assert_eq!(decode_preview(&d.join("link.png"), 480), Err("cannot read the image".to_string()));
     }
 
     #[test]
