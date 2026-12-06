@@ -121,11 +121,6 @@ impl FileInstaller {
     }
 }
 
-impl Installer for FileInstaller {
-    fn install(&self, new_exe: &Path) -> Result<(), UpdateError> {
-        self.install_with(new_exe, &mut |a, b| std::fs::rename(a, b), &mut std::thread::sleep)
-    }
-}
 
 pub fn relaunch_flags(breakaway: bool) -> u32 {
     DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | if breakaway { CREATE_BREAKAWAY_FROM_JOB } else { 0 }
@@ -143,17 +138,49 @@ pub fn spawn_with_fallback(spawn: &mut dyn FnMut(u32) -> io::Result<()>) -> Resu
 /// Never assigned to `kill_on_close_job`: the relaunched app must outlive this process.
 pub struct DetachedRelauncher;
 
-impl Relauncher for DetachedRelauncher {
-    fn relaunch(&self, exe: &Path) -> Result<(), UpdateError> {
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-        spawn_with_fallback(&mut |flags| {
-            let mut c = Command::new(exe);
-            if let Some(dir) = exe.parent() {
-                c.current_dir(dir);
-            }
-            c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn().map(drop)
-        })
+
+/// What an install or restart answers where the app does not update itself.
+pub const SELF_UPDATE_UNAVAILABLE: &str = "Updates come from your package manager"; // tr
+
+#[cfg(windows)]
+mod real {
+    use super::*;
+
+    impl Installer for FileInstaller {
+        fn install(&self, new_exe: &Path) -> Result<(), UpdateError> {
+            self.install_with(new_exe, &mut |a, b| std::fs::rename(a, b), &mut std::thread::sleep)
+        }
+    }
+
+    impl Relauncher for DetachedRelauncher {
+        fn relaunch(&self, exe: &Path) -> Result<(), UpdateError> {
+            use std::os::windows::process::CommandExt;
+            use std::process::{Command, Stdio};
+            spawn_with_fallback(&mut |flags| {
+                let mut c = Command::new(exe);
+                if let Some(dir) = exe.parent() {
+                    c.current_dir(dir);
+                }
+                c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn().map(drop)
+            })
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod real {
+    use super::*;
+
+    impl Installer for FileInstaller {
+        fn install(&self, _new_exe: &Path) -> Result<(), UpdateError> {
+            Err(UpdateError::Install(SELF_UPDATE_UNAVAILABLE.into()))
+        }
+    }
+
+    impl Relauncher for DetachedRelauncher {
+        fn relaunch(&self, _exe: &Path) -> Result<(), UpdateError> {
+            Err(UpdateError::Install(SELF_UPDATE_UNAVAILABLE.into()))
+        }
     }
 }
 
@@ -185,6 +212,7 @@ mod tests {
 
     fn no_sleep(_: Duration) {}
 
+    #[cfg(windows)]
     #[test]
     fn install_swaps_and_keeps_old() {
         let (d, exe) = setup("swap");
@@ -242,6 +270,7 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn install_uses_numbered_old_when_old_locked() {
         let (d, exe) = setup("numbered");
@@ -254,6 +283,7 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn stale_old_file_is_replaced() {
         let (d, exe) = setup("stale-old");
@@ -264,6 +294,7 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn all_old_slots_blocked_fails_before_touching_exe() {
         let (d, exe) = setup("slots");
@@ -327,6 +358,7 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn rejects_empty_non_mz_and_oversize() {
         let (d, exe) = setup("sanity");
@@ -343,6 +375,7 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn rejects_symlink_and_directory_as_new_file() {
         let (d, exe) = setup("symlink");
@@ -367,6 +400,7 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn rejects_file_not_next_to_exe() {
         let (d, exe) = setup("elsewhere");
@@ -379,6 +413,7 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn second_install_fails_cleanly() {
         let (d, exe) = setup("twice");
@@ -389,6 +424,7 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn odd_and_verbatim_paths() {
         let (d, _) = setup("odd");
@@ -461,5 +497,15 @@ mod tests {
         });
         assert!(matches!(r, Err(UpdateError::Install(_))));
         assert_eq!(seen, [0x0100_0208]);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn self_update_is_unavailable_off_windows() {
+        let (d, exe) = setup("unavailable");
+        assert_eq!(inst(&exe).install(&new_path(&exe)), Err(UpdateError::Install(SELF_UPDATE_UNAVAILABLE.into())));
+        assert_eq!(DetachedRelauncher.relaunch(&exe), Err(UpdateError::Install(SELF_UPDATE_UNAVAILABLE.into())));
+        assert_eq!(fs::read(&exe).unwrap(), OLD, "nothing was touched");
+        fs::remove_dir_all(d).unwrap();
     }
 }
