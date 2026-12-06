@@ -1,7 +1,6 @@
 //! UI glue for the generated `App`: each module owns one page's state and callbacks; `main.rs` only wires them.
 
 mod area_select;
-mod clipboard;
 mod consent;
 mod device;
 mod dialogs;
@@ -29,10 +28,9 @@ pub mod visible;
 mod window_pick;
 
 use crate::App;
-use recorder::engine::CREATE_NO_WINDOW;
+use recorder::platform::clipboard;
 use slint::{ComponentHandle, SharedString};
 use std::cell::Cell;
-use std::os::windows::process::CommandExt;
 
 /// Exit path: the Area outline must not outlive the event loop.
 pub fn hide_outline_at_exit() {
@@ -79,7 +77,9 @@ fn version_line(stdout: &str) -> String {
 }
 
 fn ffmpeg_version() -> String {
-    let out = std::process::Command::new("ffmpeg").arg("-version").creation_flags(CREATE_NO_WINDOW).output();
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.arg("-version");
+    let out = recorder::platform::process::no_window(&mut cmd).output();
     match out {
         Ok(o) if o.status.success() => version_line(&String::from_utf8_lossy(&o.stdout)),
         _ => "ffmpeg not found".to_string(),

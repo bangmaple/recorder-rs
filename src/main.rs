@@ -11,7 +11,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // after App::new: bundled translations are selected per component context
     ui::settings::apply_language(&ui);
     // After App::new so the process is already DPI aware; fixed for the session.
-    ui::settings::wire(&ui, recorder::engine::native::primary_size());
+    ui::settings::wire(&ui, recorder::platform::primary_size());
     ui::show_ffmpeg_version(&ui);
 
     let ctx = ui::record::Ctx::default();

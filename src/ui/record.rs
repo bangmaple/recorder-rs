@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F12};
 
 thread_local! {
     /// The source of the running recording (UI thread), for `source::end_note`.
@@ -86,6 +85,15 @@ pub struct GameHooks {
     pub min_part: Duration,
 }
 
+#[cfg(windows)]
+use engine::ffmpeg::gfxcapture_available;
+
+/// Window capture (`gfxcapture`) is a Windows-only ffmpeg filter.
+#[cfg(not(windows))]
+fn gfxcapture_available() -> bool {
+    false
+}
+
 impl Default for GameHooks {
     fn default() -> Self {
         GameHooks {
@@ -93,7 +101,7 @@ impl Default for GameHooks {
             alive: Arc::new(|s| any_alive(&WinRunSources, s)),
             fullscreen: Arc::new(recorder::games::record::fullscreen_now),
             window_facts: Arc::new(recorder::games::record::window_facts),
-            gfxcapture: Arc::new(engine::ffmpeg::gfxcapture_available),
+            gfxcapture: Arc::new(gfxcapture_available),
             foreground_pid: Arc::new(recorder::games::record::foreground_pid),
             min_part: MIN_PART,
         }
@@ -353,22 +361,10 @@ fn sweep_dirs(configured: PathBuf) -> Vec<PathBuf> {
     d
 }
 
-/// Takes a named mutex for the life of the process; false when another process (a second instance) holds it.
-fn instance_lock(name: &str) -> bool {
-    use windows::core::HSTRING;
-    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-    use windows::Win32::System::Threading::CreateMutexW;
-    // the handle is never closed: the lock lasts until the process exits
-    match unsafe { CreateMutexW(None, false, &HSTRING::from(name)) } {
-        Ok(_) => (unsafe { GetLastError() }) != ERROR_ALREADY_EXISTS,
-        Err(_) => false,
-    }
-}
-
 /// Startup: parts left by a crash or a kill while paused become visible files (worker thread; one folder, bounded).
 /// Only the first instance sweeps: a second one would rename the parts of the first one's paused recording.
 pub fn sweep_on_start(ui: &App) {
-    if !instance_lock("Local\\recorder-rs-parts-sweep") {
+    if !recorder::platform::single_instance::lock("Local\\recorder-rs-parts-sweep") {
         return;
     }
     let dirs = sweep_dirs(read_settings(ui).output_dir);
@@ -874,8 +870,8 @@ pub fn wire(ui: &App, ctx: &Ctx) -> [Timer; 2] {
         let weak = ui.as_weak();
         let ctx = ctx.clone();
         let was_down = Cell::new(false);
-        key_timer.start(TimerMode::Repeated, Duration::from_millis(30), move || {
-            let down = unsafe { GetAsyncKeyState(VK_F12.0 as i32) } as u16 & 0x8000 != 0;
+        let poll = move || {
+            let down = recorder::platform::hotkey::key_down(recorder::platform::hotkey::VK_F12);
             use super::hotkey::decode;
             let action = decode(down && !was_down.get(), super::hotkey::shift_down(), super::hotkey::ctrl_down(), super::hotkey::alt_or_win_down());
             if let (Some(a), Some(ui)) = (action, weak.upgrade()) {
@@ -888,7 +884,11 @@ pub fn wire(ui: &App, ctx: &Ctx) -> [Timer; 2] {
                 }
             }
             was_down.set(down);
-        });
+        };
+        // nothing is polled off Windows: the timer would only wake every 30 ms to read `false`
+        if cfg!(windows) {
+            key_timer.start(TimerMode::Repeated, Duration::from_millis(30), poll);
+        }
     }
     [timer, key_timer]
 }
@@ -1275,8 +1275,8 @@ mod tests {
     #[test]
     fn only_the_first_instance_owns_the_sweep_lock() {
         let name = format!("recorder-rs-test-sweep-{}", std::process::id());
-        assert!(instance_lock(&name), "first owner");
-        assert!(!instance_lock(&name), "a second instance must not sweep");
+        assert!(recorder::platform::single_instance::lock(&name), "first owner");
+        assert!(!recorder::platform::single_instance::lock(&name), "a second instance must not sweep");
     }
 
     #[test]

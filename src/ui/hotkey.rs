@@ -1,5 +1,7 @@
 //! Fixed hotkeys: F12 record, Shift+F12 pause, Ctrl+F12 screenshot, Ctrl+Shift+F12 region screenshot.
 
+use recorder::platform::hotkey::{VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HotAction {
     Record,
@@ -49,23 +51,22 @@ pub fn dispatch(a: HotAction) -> Do {
     }
 }
 
-fn down(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
+fn down(vk: u16) -> bool {
     if let Some(f) = KEYS.with(|k| k.get()) {
-        return f(vk.0);
+        return f(vk);
     }
-    (unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk.0 as i32) } as u16) & 0x8000 != 0
+    recorder::platform::hotkey::key_down(vk)
 }
 
 pub fn shift_down() -> bool {
-    down(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT)
+    down(VK_SHIFT)
 }
 
 pub fn ctrl_down() -> bool {
-    down(windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL)
+    down(VK_CONTROL)
 }
 
 pub fn alt_or_win_down() -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LWIN, VK_MENU, VK_RWIN};
     down(VK_MENU) || down(VK_LWIN) || down(VK_RWIN)
 }
 
@@ -118,8 +119,7 @@ mod tests {
     }
 
     fn keys(vk: u16) -> bool {
-        use windows::Win32::UI::Input::KeyboardAndMouse::*;
-        vk == VK_SHIFT.0
+        vk == VK_SHIFT
     }
 
     #[test]

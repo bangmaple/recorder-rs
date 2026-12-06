@@ -45,8 +45,16 @@ pub fn owner_of(window: &slint::Window) -> Option<slint::WindowHandle> {
     (handle.window_handle().is_ok() && handle.display_handle().is_ok()).then_some(handle)
 }
 
+/// The app window's native handle for the clipboard (None offscreen; always None off Windows, where the clipboard has
+/// no owner window).
+#[cfg(not(windows))]
+pub fn native_hwnd(_: &crate::App) -> Option<recorder::platform::clipboard::Owner> {
+    None
+}
+
 /// The app window's Win32 handle (None offscreen).
-pub fn native_hwnd(ui: &crate::App) -> Option<windows::Win32::Foundation::HWND> {
+#[cfg(windows)]
+pub fn native_hwnd(ui: &crate::App) -> Option<recorder::platform::clipboard::Owner> {
     use slint::ComponentHandle;
     let owner = owner_of(ui.window())?;
     match owner.window_handle().ok()?.as_raw() {

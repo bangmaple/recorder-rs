@@ -24,16 +24,42 @@ fn grab(r: RectPx) -> Result<Vec<u8>, String> {
     shot::capture_rect(r)
 }
 
+/// Where the cursor is, in virtual-screen pixels. Off Windows no portable global cursor query exists (Wayland has
+/// none): a point outside every monitor, so the first monitor is used.
+#[cfg(windows)]
+fn cursor_pos() -> windows::Win32::Foundation::POINT {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) };
+    p
+}
+
+#[cfg(not(windows))]
+fn cursor_pos() -> Pt {
+    Pt { x: i32::MIN, y: i32::MIN }
+}
+
+#[cfg(not(windows))]
+struct Pt {
+    x: i32,
+    y: i32,
+}
+
 /// The monitor under the cursor, else the first one.
 fn cursor_monitor() -> Option<RectPx> {
     let mons = area_select::monitors();
-    let mut p = windows::Win32::Foundation::POINT::default();
-    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) };
+    let p = cursor_pos();
     let hit = mons.iter().find(|m| p.x >= m.rect.x && p.x < m.rect.x + m.rect.w && p.y >= m.rect.y && p.y < m.rect.y + m.rect.h);
     hit.or(mons.first()).map(|m| m.rect)
 }
 
-/// The window's visible frame (no invisible DWM borders) and whether it is minimised.
+/// The window's visible frame (no invisible DWM borders) and whether it is minimised. Off Windows a window handle is
+/// not a `u64` the app can query: nothing is known.
+#[cfg(not(windows))]
+fn window_frame(_hwnd: u64) -> (Option<RectPx>, bool) {
+    (None, false)
+}
+
+#[cfg(windows)]
 fn window_frame(hwnd: u64) -> (Option<RectPx>, bool) {
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
@@ -122,7 +148,7 @@ fn work(r: RectPx, dir: PathBuf, copy: bool, wait: bool, fallback: bool) -> Resu
     let mut px = grab(r)?;
     let black = recorder::meeting::win::mean_luma_bgra(&px).is_some_and(|l| l < 2.0);
     // the clipboard payload is built from the BGRA first; encode_png then swizzles the same buffer in place
-    let dib = copy.then(|| super::clipboard::dib_bytes(r.w as u32, r.h as u32, &px));
+    let dib = copy.then(|| recorder::platform::clipboard::image_payload(r.w as u32, r.h as u32, &px));
     let png = shot::encode_png(r.w as u32, r.h as u32, &mut px);
     drop(px);
     if png.is_empty() {
@@ -331,7 +357,7 @@ mod tests {
     fn shift_click_takes_a_region_through_the_key_seam() {
         let _g = pump_lock();
         let (ui, dir) = rig(&_g, "shift", fake_grab);
-        super::super::hotkey::use_keys(Some(|vk| vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0));
+        super::super::hotkey::use_keys(Some(|vk| vk == recorder::platform::hotkey::VK_SHIFT));
         ui.invoke_take_screenshot(false);
         super::super::hotkey::use_keys(None);
         assert_eq!(area_select::fake::OPENED.with(|o| o.borrow().clone()), vec![Purpose::Shot]);

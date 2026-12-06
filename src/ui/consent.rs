@@ -4,7 +4,9 @@
 
 use super::mcp::{Answer, Consent};
 use super::settings::read_settings;
-use super::{dialogs, editor};
+#[cfg(windows)]
+use super::dialogs;
+use super::editor;
 use crate::App;
 use recorder::control::activity::sanitize;
 use recorder::control::{names, policy::same_file_name, Request, BUSY, DENIED, TIMED_OUT};
@@ -215,6 +217,7 @@ impl Consent for DialogConsent {
 /// deliberate click either way.
 pub(super) fn bring_to_front(ui: &App) {
     ui.window().set_minimized(false);
+    #[cfg(windows)]
     if let Some(hwnd) = dialogs::native_hwnd(ui) {
         // SAFETY: a plain call with the app window's own handle.
         unsafe {
