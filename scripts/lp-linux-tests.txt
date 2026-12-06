@@ -1,0 +1,2 @@
+# Linux test subset run by `scripts/lp-gate.sh linux` once L0.9 exists: one `cargo test` filter per line.
+# L0.10 fills this list. Blank lines and lines starting with `#` are ignored.
