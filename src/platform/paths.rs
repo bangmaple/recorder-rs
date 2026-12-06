@@ -86,6 +86,17 @@ pub fn config_dir() -> Option<PathBuf> {
     resolve(Os::HOST, &real_env, Dir::Config)
 }
 
+/// A file inside the config dir. With no config dir (the variables are unset) the app folder name stays as a relative
+/// prefix, as the old Windows code did: `recorder-rs\settings.json`.
+pub fn config_file(name: &str) -> PathBuf {
+    config_file_with(Os::HOST, &real_env, name)
+}
+
+/// `config_file` with an injectable OS and environment (pure, so every OS's rule is tested on every OS).
+pub fn config_file_with(os: Os, env: &dyn Fn(&str) -> Option<String>, name: &str) -> PathBuf {
+    resolve(os, env, Dir::Config).unwrap_or_else(|| PathBuf::from(APP)).join(name)
+}
+
 /// Windows `%LOCALAPPDATA%\recorder-rs`; Linux `$XDG_DATA_HOME/recorder-rs`.
 pub fn data_dir() -> Option<PathBuf> {
     resolve(Os::HOST, &real_env, Dir::Data)
@@ -129,9 +140,20 @@ mod tests {
         assert_eq!(r(Dir::State), r(Dir::Data), "Windows state is the data dir");
         assert_eq!(r(Dir::Runtime), None);
         assert_eq!(r(Dir::Video), Some(PathBuf::from(r"C:\Users\x").join("Videos")));
-        // a missing or empty variable is "no such dir": today's code then yields a relative path, which callers map with unwrap_or_default
+        // a missing or empty variable is "no such dir"; `config_file_with` then keeps the relative `recorder-rs` prefix (see below)
         assert_eq!(resolve(Os::Windows, &env(&[]), Dir::Config), None);
         assert_eq!(resolve(Os::Windows, &env(&[("APPDATA", "")]), Dir::Config), None);
+    }
+
+    #[test]
+    fn config_file_keeps_the_app_folder_prefix_when_the_variable_is_missing() {
+        let set = env(&[("APPDATA", r"C:\R")]);
+        assert_eq!(config_file_with(Os::Windows, &set, "settings.json"), PathBuf::from(r"C:\R").join("recorder-rs").join("settings.json"));
+        // unset or empty APPDATA: the old code wrote `recorder-rs\settings.json` relative to the working directory
+        let want = PathBuf::from("recorder-rs").join("settings.json");
+        assert_eq!(config_file_with(Os::Windows, &env(&[]), "settings.json"), want);
+        assert_eq!(config_file_with(Os::Windows, &env(&[("APPDATA", "")]), "settings.json"), want);
+        assert_eq!(config_file_with(Os::Linux, &env(&[]), "settings.json"), want);
     }
 
     #[test]

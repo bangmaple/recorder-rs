@@ -491,7 +491,7 @@ impl Settings {
     }
 
     pub fn default_path() -> PathBuf {
-        crate::platform::paths::config_dir().unwrap_or_default().join("settings.json")
+        crate::platform::paths::config_file("settings.json")
     }
 }
 
