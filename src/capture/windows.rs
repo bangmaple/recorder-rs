@@ -58,90 +58,123 @@ pub fn filter(rows: &[WinRow], q: &str) -> Vec<usize> {
     (0..rows.len()).filter(|&i| q.is_empty() || rows[i].title.to_lowercase().contains(&q) || rows[i].exe.to_lowercase().contains(&q)).collect()
 }
 
-/// `Some(true)` when the window excludes itself from capture; `None` when the call fails. Advisory only.
-pub fn blocks_capture(hwnd: u64) -> Option<bool> {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
-    let mut a = 0u32;
-    unsafe { GetWindowDisplayAffinity(HWND(hwnd as *mut _), &mut a) }.ok()?;
-    Some(a != 0)
-}
-
-/// The window still exists (a reused handle is caught by the exe check of `find`).
-pub fn is_window(hwnd: u64) -> bool {
-    use windows::Win32::Foundation::HWND;
-    unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(hwnd as *mut _))).as_bool() }
-}
-
 /// The top window of `exe` that is recordable now (not minimised).
 pub fn find(src: &dyn WindowSource, exe: &str) -> Option<u64> {
     pickable(src.list(), None).into_iter().find(|r| !r.minimized && r.exe.eq_ignore_ascii_case(exe)).map(|r| r.hwnd)
 }
 
-/// The real desktop (call off the GUI thread when you can; it sends no messages either way).
-pub struct RealWindows;
+#[cfg(windows)]
+mod real {
+    use super::{RawWin, WindowSource};
 
-impl WindowSource for RealWindows {
-    fn list(&self) -> Vec<RawWin> {
-        use windows::core::BOOL;
-        use windows::Win32::Foundation::{HWND, LPARAM, RECT};
-        use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-        use windows::Win32::UI::WindowsAndMessaging::*;
-        unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
-            let out = &mut *(l.0 as *mut Vec<RawWin>);
-            if GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
-                return BOOL(1);
+
+    /// `Some(true)` when the window excludes itself from capture; `None` when the call fails. Advisory only.
+    pub fn blocks_capture(hwnd: u64) -> Option<bool> {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
+        let mut a = 0u32;
+        unsafe { GetWindowDisplayAffinity(HWND(hwnd as *mut _), &mut a) }.ok()?;
+        Some(a != 0)
+    }
+
+    /// The window still exists (a reused handle is caught by the exe check of `find`).
+    pub fn is_window(hwnd: u64) -> bool {
+        use windows::Win32::Foundation::HWND;
+        unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(hwnd as *mut _))).as_bool() }
+    }
+
+    /// The real desktop (call off the GUI thread when you can; it sends no messages either way).
+    pub struct RealWindows;
+
+    impl WindowSource for RealWindows {
+        fn list(&self) -> Vec<RawWin> {
+            use windows::core::BOOL;
+            use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+            use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+            use windows::Win32::UI::WindowsAndMessaging::*;
+            unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+                let out = &mut *(l.0 as *mut Vec<RawWin>);
+                if GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+                    return BOOL(1);
+                }
+                let (mut pid, mut r, mut cloaked) = (0u32, RECT::default(), 0u32);
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                let _ = GetWindowRect(h, &mut r);
+                let mut t = [0u16; 512];
+                let n = InternalGetWindowText(h, &mut t).max(0) as usize;
+                let cl = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4).is_ok() && cloaked != 0;
+                out.push(RawWin {
+                    hwnd: h.0 as u64,
+                    pid,
+                    title: String::from_utf16_lossy(&t[..n]),
+                    exe: String::new(),
+                    visible: IsWindowVisible(h).as_bool(),
+                    cloaked: cl,
+                    tool: GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0,
+                    minimized: IsIconic(h).as_bool(),
+                    w: r.right - r.left,
+                    h: r.bottom - r.top,
+                    own: pid == std::process::id(),
+                });
+                BOOL(1)
             }
-            let (mut pid, mut r, mut cloaked) = (0u32, RECT::default(), 0u32);
-            GetWindowThreadProcessId(h, Some(&mut pid));
-            let _ = GetWindowRect(h, &mut r);
-            let mut t = [0u16; 512];
-            let n = InternalGetWindowText(h, &mut t).max(0) as usize;
-            let cl = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4).is_ok() && cloaked != 0;
-            out.push(RawWin {
-                hwnd: h.0 as u64,
-                pid,
-                title: String::from_utf16_lossy(&t[..n]),
-                exe: String::new(),
-                visible: IsWindowVisible(h).as_bool(),
-                cloaked: cl,
-                tool: GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0,
-                minimized: IsIconic(h).as_bool(),
-                w: r.right - r.left,
-                h: r.bottom - r.top,
-                own: pid == std::process::id(),
-            });
-            BOOL(1)
+            let mut out: Vec<RawWin> = Vec::new();
+            unsafe {
+                let _ = EnumWindows(Some(each), LPARAM(&mut out as *mut Vec<RawWin> as isize));
+            }
+            let mut names = std::collections::HashMap::new();
+            for w in out.iter_mut().filter(|w| w.visible) {
+                w.exe = names.entry(w.pid).or_insert_with(|| exe_of(w.pid)).clone();
+            }
+            out
         }
-        let mut out: Vec<RawWin> = Vec::new();
+    }
+
+    fn exe_of(pid: u32) -> String {
+        use windows::core::PWSTR;
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
         unsafe {
-            let _ = EnumWindows(Some(each), LPARAM(&mut out as *mut Vec<RawWin> as isize));
+            let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+            let mut buf = [0u16; 1024];
+            let mut n = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
+            let _ = CloseHandle(h);
+            if !ok {
+                return String::new();
+            }
+            let path = String::from_utf16_lossy(&buf[..n as usize]);
+            path.rsplit('\\').next().unwrap_or("").to_string()
         }
-        let mut names = std::collections::HashMap::new();
-        for w in out.iter_mut().filter(|w| w.visible) {
-            w.exe = names.entry(w.pid).or_insert_with(|| exe_of(w.pid)).clone();
-        }
-        out
     }
 }
 
-fn exe_of(pid: u32) -> String {
-    use windows::core::PWSTR;
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
-    unsafe {
-        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
-        let mut buf = [0u16; 1024];
-        let mut n = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
-        let _ = CloseHandle(h);
-        if !ok {
-            return String::new();
+// Off Windows there is no window enumeration (Wayland offers none; the portal picker replaces the in-app list).
+#[cfg(not(windows))]
+mod real {
+    use super::{RawWin, WindowSource};
+
+    /// Always `None`: there is no window to ask.
+    pub fn blocks_capture(_hwnd: u64) -> Option<bool> {
+        None
+    }
+
+    /// No handle names a window here.
+    pub fn is_window(_hwnd: u64) -> bool {
+        false
+    }
+
+    /// A desktop with no listable windows.
+    pub struct RealWindows;
+
+    impl WindowSource for RealWindows {
+        fn list(&self) -> Vec<RawWin> {
+            Vec::new()
         }
-        let path = String::from_utf16_lossy(&buf[..n as usize]);
-        path.rsplit('\\').next().unwrap_or("").to_string()
     }
 }
+
+pub use real::{blocks_capture, is_window, RealWindows};
 
 #[cfg(test)]
 mod tests {
@@ -205,8 +238,10 @@ mod tests {
         assert!(filter(&rows, "zzz").is_empty());
     }
 
+    #[cfg(windows)]
     const HELPER_TITLE: &str = "rs-test-123";
 
+    #[cfg(windows)]
     /// Child side of `helper_window_is_enumerated`: a hidden (never shown) top-level window, kept for 20 s.
     #[test]
     #[ignore]
@@ -216,12 +251,14 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs(20));
     }
 
+    #[cfg(windows)]
     fn hidden_window(title: &str) -> u64 {
         use windows::core::{w, HSTRING};
         use windows::Win32::UI::WindowsAndMessaging::*;
         unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), &HSTRING::from(title), WS_OVERLAPPEDWINDOW, 0, 0, 400, 300, None, None, None, None) }.expect("window").0 as u64
     }
 
+    #[cfg(windows)]
     #[test]
     fn helper_window_is_enumerated() {
         let mine = hidden_window(HELPER_TITLE);

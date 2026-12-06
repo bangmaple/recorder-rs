@@ -93,28 +93,46 @@ pub struct Monitor {
     pub handle: u64,
 }
 
-/// Every attached display. Physical px only if the process is per-monitor DPI aware (see the ignored DPI test).
-pub fn monitors() -> Vec<Monitor> {
-    use windows::core::BOOL;
-    use windows::Win32::Foundation::{LPARAM, RECT};
-    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
-    unsafe extern "system" fn each(h: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
-        let out = unsafe { &mut *(out.0 as *mut Vec<Monitor>) };
-        let mut mi = MONITORINFOEXW::default();
-        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-        if unsafe { GetMonitorInfoW(h, &mut mi as *mut _ as *mut MONITORINFO) }.as_bool() {
-            let n = mi.szDevice.iter().position(|&c| c == 0).unwrap_or(mi.szDevice.len());
-            let r = mi.monitorInfo.rcMonitor;
-            out.push(Monitor { name: String::from_utf16_lossy(&mi.szDevice[..n]), rect: RectPx { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }, handle: h.0 as u64 });
+#[cfg(windows)]
+mod real {
+    use super::{Monitor, RectPx};
+
+    /// Every attached display. Physical px only if the process is per-monitor DPI aware (see the ignored DPI test).
+    pub fn monitors() -> Vec<Monitor> {
+        use windows::core::BOOL;
+        use windows::Win32::Foundation::{LPARAM, RECT};
+        use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
+        unsafe extern "system" fn each(h: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
+            let out = unsafe { &mut *(out.0 as *mut Vec<Monitor>) };
+            let mut mi = MONITORINFOEXW::default();
+            mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            if unsafe { GetMonitorInfoW(h, &mut mi as *mut _ as *mut MONITORINFO) }.as_bool() {
+                let n = mi.szDevice.iter().position(|&c| c == 0).unwrap_or(mi.szDevice.len());
+                let r = mi.monitorInfo.rcMonitor;
+                out.push(Monitor { name: String::from_utf16_lossy(&mi.szDevice[..n]), rect: RectPx { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }, handle: h.0 as u64 });
+            }
+            true.into()
         }
-        true.into()
+        let mut v: Vec<Monitor> = Vec::new();
+        unsafe {
+            let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut v as *mut _ as isize));
+        }
+        v
     }
-    let mut v: Vec<Monitor> = Vec::new();
-    unsafe {
-        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut v as *mut _ as isize));
-    }
-    v
 }
+
+// No display enumeration off Windows (the Wayland portal reports no geometry): the list is empty.
+#[cfg(not(windows))]
+mod real {
+    use super::Monitor;
+
+    /// Every attached display; always empty here.
+    pub fn monitors() -> Vec<Monitor> {
+        Vec::new()
+    }
+}
+
+pub use real::monitors;
 
 #[cfg(test)]
 mod tests {
