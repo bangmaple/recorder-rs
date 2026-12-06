@@ -1,0 +1,243 @@
+//! Questions about the volume a file lives on, asked before an agent deletes or exports there.
+use std::path::Path;
+
+/// True only when the file's volume has a trash the delete can use: anywhere else the trash call may delete for good
+/// or ask a question nobody sees. (Windows: a fixed drive with a Recycle Bin.)
+pub fn has_trash(p: &Path) -> bool {
+    imp::has_trash(p)
+}
+
+/// Bytes free to this user on the volume holding `dir`; `None` when it cannot be read (including a missing path).
+pub fn free_bytes(dir: &Path) -> Option<u64> {
+    imp::free_bytes(dir)
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::path::{Path, PathBuf};
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
+    use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
+
+    const DRIVE_FIXED: u32 = 3;
+
+    /// `C:\` for `C:\x\a.mp4` (also for `\?\C:\...`); `None` for a path with no drive letter (a network share).
+    pub(super) fn drive_root(p: &Path) -> Option<PathBuf> {
+        let s = p.to_str()?;
+        let s = s.strip_prefix(r"\?\").unwrap_or(s);
+        let b = s.as_bytes();
+        (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':').then(|| PathBuf::from(format!("{}:\\", &s[..1])))
+    }
+
+    fn wide(p: &Path) -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        p.as_os_str().encode_wide().chain(Some(0)).collect()
+    }
+
+    /// True only when the file's volume is a fixed drive that has a Recycle Bin: anywhere else the trash call may delete
+    /// for good or ask a question nobody sees.
+    pub fn has_trash(p: &Path) -> bool {
+        let Some(root) = drive_root(p) else { return false };
+        let w = wide(&root);
+        // SAFETY: `w` is a NUL-terminated wide string that outlives both calls; `info` is a valid out struct.
+        unsafe {
+            if GetDriveTypeW(PCWSTR(w.as_ptr())) != DRIVE_FIXED {
+                return false;
+            }
+            let mut info = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+            SHQueryRecycleBinW(PCWSTR(w.as_ptr()), &mut info).is_ok()
+        }
+    }
+
+    /// Bytes free to this user on the volume holding `dir`; `None` when it cannot be read.
+    pub fn free_bytes(dir: &Path) -> Option<u64> {
+        let w = wide(dir);
+        let mut free = 0u64;
+        // SAFETY: `w` is NUL-terminated and outlives the call; `free` is a valid out pointer.
+        unsafe { GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free), None, None).ok()? };
+        Some(free)
+    }
+}
+
+#[cfg(unix)]
+mod imp {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Path, PathBuf};
+
+    /// The directory whose volume hosts the user's own trash (`$XDG_DATA_HOME/Trash`, macOS `~/.Trash`).
+    fn home_anchor() -> Option<PathBuf> {
+        if cfg!(target_os = "macos") {
+            dirs::home_dir()
+        } else {
+            dirs::data_dir()
+        }
+    }
+
+    pub fn has_trash(p: &Path) -> bool {
+        // SAFETY: getuid has no failure mode and no arguments.
+        has_trash_with(p, home_anchor().as_deref(), unsafe { libc::getuid() })
+    }
+
+    /// The device of `p` or, when `p` does not exist yet, of its nearest existing ancestor.
+    fn device_of_nearest(p: &Path) -> Option<u64> {
+        p.ancestors().find_map(|a| std::fs::metadata(a).ok()).map(|m| m.dev())
+    }
+
+    /// `home_anchor` is the user's data dir: a file on its volume uses the home trash (the `trash` crate creates it on
+    /// demand). Any other volume needs a per-volume trash that already exists at its mount point (`.Trash-<uid>` or
+    /// the sticky `.Trash/<uid>`): this never guesses that one could be created.
+    pub(super) fn has_trash_with(p: &Path, home_anchor: Option<&Path>, uid: u32) -> bool {
+        // resolve the directory but not the last component: trashing a symlink moves the link itself, so it is the link's
+        // own volume that counts, not its target's
+        let (Some(parent), Some(name)) = (p.parent(), p.file_name()) else { return false };
+        let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+        let Ok(parent) = std::fs::canonicalize(parent) else { return false };
+        let real = parent.join(name);
+        let Ok(md) = std::fs::symlink_metadata(&real) else { return false };
+        if home_anchor.and_then(device_of_nearest) == Some(md.dev()) {
+            return true;
+        }
+        // the mount point: the highest ancestor still on the same device
+        let mut top = real.parent().unwrap_or(&real).to_path_buf();
+        while let Some(up) = top.parent() {
+            if std::fs::metadata(up).map(|m| m.dev()).ok() != Some(md.dev()) {
+                break;
+            }
+            top = up.to_path_buf();
+        }
+        topdir_trash_exists(&top, uid, uid)
+    }
+
+    /// Freedesktop trash spec, "trash directories" on a non-home volume. A trash directory that `owner` does not own
+    /// could have been planted by another user on a shared volume: it does not count.
+    pub(super) fn topdir_trash_exists(top: &Path, uid: u32, owner: u32) -> bool {
+        let is_real_dir = |p: PathBuf| std::fs::symlink_metadata(p).map(|m| m.is_dir() && m.uid() == owner).unwrap_or(false);
+        if is_real_dir(top.join(format!(".Trash-{uid}"))) {
+            return true;
+        }
+        let shared = top.join(".Trash");
+        let sticky = std::fs::symlink_metadata(&shared).map(|m| m.is_dir() && m.mode() & 0o1000 != 0).unwrap_or(false);
+        sticky && is_real_dir(shared.join(uid.to_string()))
+    }
+
+    pub fn free_bytes(dir: &Path) -> Option<u64> {
+        let c = CString::new(dir.as_os_str().as_bytes()).ok()?;
+        // SAFETY: `c` is NUL-terminated and outlives the call; an all-zero `statvfs` is a valid out buffer.
+        let s = unsafe {
+            let mut s: libc::statvfs = std::mem::zeroed();
+            if libc::statvfs(c.as_ptr(), &mut s) != 0 {
+                return None;
+            }
+            s
+        };
+        // `f_bavail` is what an unprivileged user may still use (`f_bfree` includes the root reserve)
+        Some((s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    #[cfg(windows)]
+    #[test]
+    fn roots() {
+        assert_eq!(imp::drive_root(Path::new(r"C:\v\a.mp4")), Some(PathBuf::from(r"C:\")));
+        assert_eq!(imp::drive_root(Path::new(r"\?\d:\v\a.mp4")), Some(PathBuf::from(r"d:\")));
+        assert_eq!(imp::drive_root(Path::new(r"\srv\share\a.mp4")), None);
+        assert_eq!(imp::drive_root(Path::new(r"\?\UNC\srv\share\a.mp4")), None);
+        assert_eq!(imp::drive_root(Path::new("a.mp4")), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn network_paths_never_have_a_bin_and_the_temp_volume_reports_free_space() {
+        assert!(!has_trash(Path::new(r"\srv\share\a.mp4")));
+        assert!(free_bytes(&std::env::temp_dir()).is_some_and(|b| b > 0));
+        assert_eq!(free_bytes(Path::new(r"Z:\definitely\not\here")), None);
+    }
+
+    #[cfg(unix)]
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rs-volume-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_volume_reports_free_space_and_missing_paths_report_none() {
+        assert!(free_bytes(&std::env::temp_dir()).is_some_and(|b| b > 0));
+        assert_eq!(free_bytes(Path::new("/definitely/not/here")), None);
+        assert_eq!(free_bytes(Path::new("")), None);
+        assert_eq!(free_bytes(Path::new("a\0b")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_on_the_home_data_volume_has_trash() {
+        let d = scratch("home");
+        std::fs::write(d.join("a.mp4"), b"x").unwrap();
+        // the "home data dir" is the same directory: same device, so the home trash serves the file
+        assert!(imp::has_trash_with(&d.join("a.mp4"), Some(&d), 0));
+        // a path that does not exist, or no known home volume and no per-volume trash: no
+        assert!(!imp::has_trash_with(&d.join("missing.mp4"), Some(&d), 0));
+        assert!(!imp::has_trash_with(&d.join("a.mp4"), None, u32::MAX));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn another_volume_needs_its_own_trash_dir() {
+        let d = scratch("other");
+        // /proc is a different device from the temp dir and never has a .Trash-<uid>
+        assert!(!imp::has_trash_with(Path::new("/proc/self/status"), Some(&d), 0));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn per_volume_trash_dir_is_recognised() {
+        use std::os::unix::fs::MetadataExt;
+        let top = scratch("top");
+        let me = std::fs::metadata(&top).unwrap().uid();
+        assert!(!imp::topdir_trash_exists(&top, 4242, me));
+        std::fs::create_dir(top.join(".Trash-4242")).unwrap();
+        assert!(imp::topdir_trash_exists(&top, 4242, me));
+        assert!(!imp::topdir_trash_exists(&top, 4243, me));
+        // a trash dir someone else owns could be a plant: refused
+        assert!(!imp::topdir_trash_exists(&top, 4242, me.wrapping_add(1)));
+        // a plain (non-sticky) shared `.Trash` is refused by the spec
+        std::fs::create_dir_all(top.join(".Trash").join("7")).unwrap();
+        assert!(!imp::topdir_trash_exists(&top, 7, me));
+        let _ = std::fs::remove_dir_all(top);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_judged_by_where_it_lives_not_by_where_it_points() {
+        let d = scratch("link");
+        // trashing a symlink moves the link itself: its target's volume (here /proc) does not matter
+        std::os::unix::fs::symlink("/proc/self/status", d.join("l.mp4")).unwrap();
+        assert!(imp::has_trash_with(&d.join("l.mp4"), Some(&d), 0), "link in the home volume -> home trash");
+        // and a link pointing INTO the home volume from another one gets no trash from the target
+        #[cfg(target_os = "linux")]
+        {
+            let home = scratch("linkhome");
+            let elsewhere = Path::new("/dev/shm");
+            if std::fs::metadata(elsewhere).map(|m| std::os::unix::fs::MetadataExt::dev(&m)).ok() != std::fs::metadata(&home).map(|m| std::os::unix::fs::MetadataExt::dev(&m)).ok() {
+                let l = elsewhere.join(format!("rs-volume-link-{}", std::process::id()));
+                let _ = std::fs::remove_file(&l);
+                std::os::unix::fs::symlink(home.join("t"), &l).unwrap();
+                assert!(!imp::has_trash_with(&l, Some(&home), u32::MAX), "the link lives on another volume");
+                let _ = std::fs::remove_file(&l);
+            }
+            let _ = std::fs::remove_dir_all(home);
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

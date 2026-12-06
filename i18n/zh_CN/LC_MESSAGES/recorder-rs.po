@@ -21,3 +21,55 @@ msgstr "使用 Windows 语言"
 msgctxt "rs"
 msgid "MB"
 msgstr "MB"
+
+msgctxt "rs"
+msgid "Camera and HDMI capture is only available on Windows"
+msgstr "摄像头和 HDMI 采集仅在 Windows 上可用"
+
+msgctxt "rs"
+msgid "Meeting recording is only available on Windows"
+msgstr "会议录制仅在 Windows 上可用"
+
+msgctxt "rs"
+msgid "Mouse highlights are only available on Windows"
+msgstr "鼠标高亮仅在 Windows 上可用"
+
+msgctxt "rs"
+msgid "Per-app audio is only available on Windows"
+msgstr "按应用采集音频仅在 Windows 上可用"
+
+msgctxt "rs"
+msgid "Recording a single window is only available on Windows"
+msgstr "单个窗口录制仅在 Windows 上可用"
+
+msgctxt "rs"
+msgid "Recording an area is only available on Windows"
+msgstr "区域录制仅在 Windows 上可用"
+
+msgctxt "rs"
+msgid "Region screenshots are only available on Windows"
+msgstr "区域截图仅在 Windows 上可用"
+
+msgctxt "rs"
+msgid "Text overlays are only available on Windows"
+msgstr "文字叠加仅在 Windows 上可用"
+
+msgctxt "rs"
+msgid "The game library is only available on Windows"
+msgstr "游戏库仅在 Windows 上可用"
+
+msgctxt "rs"
+msgid "The native engine is only available on Windows"
+msgstr "原生引擎仅在 Windows 上可用"
+
+msgctxt "rs"
+msgid "The recording indicator is only available on Windows"
+msgstr "录制指示器仅在 Windows 上可用"
+
+msgctxt "rs"
+msgid "The webcam bubble is only available on Windows"
+msgstr "摄像头气泡仅在 Windows 上可用"
+
+msgctxt "rs"
+msgid "Updates come from your package manager"
+msgstr "更新由包管理器提供"

@@ -77,6 +77,11 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Non-Windows platform backends (src/platform): XDG folders, flock, statvfs, prctl. Never in the Windows graph.
+[target.'cfg(not(windows))'.dependencies]
+dirs = "7"
+libc = "0.2"
+
 [build-dependencies]
 slint-build = "1"
 # reads the .po files into the Rust catalog; already in the lock file through the Slint compiler

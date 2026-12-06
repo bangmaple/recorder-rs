@@ -21,3 +21,55 @@ msgstr "Utiliser la langue de Windows"
 msgctxt "rs"
 msgid "MB"
 msgstr "Mo"
+
+msgctxt "rs"
+msgid "Camera and HDMI capture is only available on Windows"
+msgstr "La capture caméra et HDMI n'est disponible que sous Windows"
+
+msgctxt "rs"
+msgid "Meeting recording is only available on Windows"
+msgstr "L'enregistrement de réunions n'est disponible que sous Windows"
+
+msgctxt "rs"
+msgid "Mouse highlights are only available on Windows"
+msgstr "La mise en évidence de la souris n'est disponible que sous Windows"
+
+msgctxt "rs"
+msgid "Per-app audio is only available on Windows"
+msgstr "L'audio par application n'est disponible que sous Windows"
+
+msgctxt "rs"
+msgid "Recording a single window is only available on Windows"
+msgstr "L'enregistrement d'une seule fenêtre n'est disponible que sous Windows"
+
+msgctxt "rs"
+msgid "Recording an area is only available on Windows"
+msgstr "L'enregistrement d'une zone n'est disponible que sous Windows"
+
+msgctxt "rs"
+msgid "Region screenshots are only available on Windows"
+msgstr "Les captures d'une région ne sont disponibles que sous Windows"
+
+msgctxt "rs"
+msgid "Text overlays are only available on Windows"
+msgstr "Les incrustations de texte ne sont disponibles que sous Windows"
+
+msgctxt "rs"
+msgid "The game library is only available on Windows"
+msgstr "La bibliothèque de jeux n'est disponible que sous Windows"
+
+msgctxt "rs"
+msgid "The native engine is only available on Windows"
+msgstr "Le moteur natif n'est disponible que sous Windows"
+
+msgctxt "rs"
+msgid "The recording indicator is only available on Windows"
+msgstr "L'indicateur d'enregistrement n'est disponible que sous Windows"
+
+msgctxt "rs"
+msgid "The webcam bubble is only available on Windows"
+msgstr "La bulle webcam n'est disponible que sous Windows"
+
+msgctxt "rs"
+msgid "Updates come from your package manager"
+msgstr "Les mises à jour proviennent de votre gestionnaire de paquets"

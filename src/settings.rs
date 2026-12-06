@@ -384,7 +384,7 @@ impl Default for Settings {
             encoder: EncoderPref::Auto,
             quality: Quality::Balanced,
             fps: 60,
-            output_dir: std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Videos"),
+            output_dir: crate::platform::paths::video_dir(),
             after_record: AfterRecord::Editor,
             after_record_agent: AfterRecord::Nothing,
             auto_transcript: true,
@@ -491,11 +491,7 @@ impl Settings {
     }
 
     pub fn default_path() -> PathBuf {
-        std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_default()
-            .join("recorder-rs")
-            .join("settings.json")
+        crate::platform::paths::config_file("settings.json")
     }
 }
 
