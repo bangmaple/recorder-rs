@@ -9,8 +9,8 @@ pub fn open_path(p: &Path) -> Result<(), String> {
     imp::open_path(p)
 }
 
-/// The schemes `open_url` accepts: web pages and the two game launchers (`steam://`, `epic://`).
-pub const URL_SCHEMES: &[&str] = &["http", "https", "steam", "epic"];
+/// The schemes `open_url` accepts: web pages and the two game launchers (`steam://`, `com.epicgames.launcher://`).
+pub const URL_SCHEMES: &[&str] = &["http", "https", "steam", "com.epicgames.launcher"];
 
 /// True when `url` starts with `scheme:` for one of `allowed` (ASCII case-insensitive, nothing before the scheme).
 pub fn scheme_allowed(url: &str, allowed: &[&str]) -> bool {
@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn urls_are_limited_to_the_allowed_schemes() {
-        for ok in ["http://a", "https://example.com/x?y=1", "HTTPS://A", "steam://rungameid/1", "epic://store"] {
+        for ok in ["http://a", "https://example.com/x?y=1", "HTTPS://A", "steam://rungameid/1", "com.epicgames.launcher://apps/x?action=launch"] {
             assert!(scheme_allowed(ok, URL_SCHEMES), "{ok}");
         }
         for bad in ["file:///etc/passwd", "mailto:x", "javascript:alert(1)", "ftp://a", "x-scheme:y", "a:b.mp4", "//a", "https", "https:", " https://a", "xhttps://a", "/tmp/a", "-x"] {
