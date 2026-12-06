@@ -84,6 +84,7 @@ mod tests {
     use super::*;
     use crate::control::BAD_NAME;
     use std::fs::{self, File};
+    #[cfg(windows)]
     use std::process::Command;
     use std::time::{Duration, SystemTime};
 
@@ -106,6 +107,13 @@ mod tests {
         fn v(&self) -> PathBuf {
             self.0.join("videos")
         }
+    }
+
+    fn symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_file(target, link);
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, link);
     }
 
     #[test]
@@ -266,21 +274,34 @@ mod tests {
         let outside = t.0.join("outside");
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("secret.mp4"), b"s").unwrap();
-        let j = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(d.join("j.mp4")).arg(&outside).output().unwrap();
-        assert!(j.status.success(), "mklink /J failed: {j:?}");
-        assert!(resolve(&d, "j.mp4").is_err(), "junction accepted");
-        if std::os::windows::fs::symlink_file(outside.join("secret.mp4"), d.join("l.mp4")).is_ok() {
+        #[cfg(windows)]
+        {
+            let j = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(d.join("j.mp4")).arg(&outside).output().unwrap();
+            assert!(j.status.success(), "mklink /J failed: {j:?}");
+            assert!(resolve(&d, "j.mp4").is_err(), "junction accepted");
+        }
+        if symlink_file(&outside.join("secret.mp4"), &d.join("l.mp4")).is_ok() {
             assert!(resolve(&d, "l.mp4").is_err(), "file symlink out of folder accepted");
         } else {
             eprintln!("skipped: symlink privilege missing");
         }
         // the Videos folder itself may be a junction
-        let jd = t.0.join("jdir");
-        let j = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&jd).arg(&d).output().unwrap();
-        assert!(j.status.success());
-        assert_eq!(resolve(&jd, "real.mp4").unwrap(), d.join("real.mp4").canonicalize().unwrap());
-        let _ = Command::new("cmd").args(["/C", "rmdir"]).arg(&jd).output();
-        let _ = Command::new("cmd").args(["/C", "rmdir"]).arg(d.join("j.mp4")).output();
+        #[cfg(windows)]
+        {
+            let jd = t.0.join("jdir");
+            let j = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&jd).arg(&d).output().unwrap();
+            assert!(j.status.success());
+            assert_eq!(resolve(&jd, "real.mp4").unwrap(), d.join("real.mp4").canonicalize().unwrap());
+            let _ = Command::new("cmd").args(["/C", "rmdir"]).arg(&jd).output();
+            let _ = Command::new("cmd").args(["/C", "rmdir"]).arg(d.join("j.mp4")).output();
+        }
+        #[cfg(unix)]
+        {
+            // the Videos folder itself may be a symlink
+            let jd = t.0.join("jdir");
+            std::os::unix::fs::symlink(&d, &jd).unwrap();
+            assert_eq!(resolve(&jd, "real.mp4").unwrap(), d.join("real.mp4").canonicalize().unwrap());
+        }
     }
 
     #[test]
@@ -312,7 +333,7 @@ mod tests {
     fn list_does_not_follow_symlinks_out() {
         let t = tmp("lsym", &["a.mp4"]);
         fs::write(t.0.join("secret.mp4"), b"s").unwrap();
-        if std::os::windows::fs::symlink_file(t.0.join("secret.mp4"), t.v().join("l.mp4")).is_ok() {
+        if symlink_file(&t.0.join("secret.mp4"), &t.v().join("l.mp4")).is_ok() {
             assert_eq!(list(&t.v(), 10).len(), 1);
         }
     }

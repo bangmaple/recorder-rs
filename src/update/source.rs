@@ -161,9 +161,7 @@ pub fn classify(head: &Head, body: &str, now: u64) -> Result<Release, UpdateErro
 }
 
 pub fn default_curl() -> PathBuf {
-    // the System32 copy, so a curl.exe planted in the app or working directory is never picked up
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    root.join("System32").join("curl.exe")
+    crate::platform::net::curl_program()
 }
 
 fn read_capped(path: &Path, cap: u64) -> Result<String, UpdateError> {
@@ -774,9 +772,15 @@ mod tests {
         }
         assert_eq!(f(63).0, UpdateError::TooLarge);
     }
+    #[cfg(windows)]
     #[test]
     fn default_curl_is_the_system32_copy() {
         let p = default_curl();
         assert!(p.ends_with(r"System32\curl.exe"), "{p:?}");
+    }
+
+    #[test]
+    fn default_curl_is_an_absolute_path_never_a_path_lookup() {
+        assert!(default_curl().is_absolute(), "{:?}", default_curl());
     }
 }

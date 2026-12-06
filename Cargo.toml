@@ -83,6 +83,8 @@ dirs = "7"
 libc = "0.2"
 # OS random bytes for the control token (Windows uses BCrypt, so this crate never enters its graph through us)
 getrandom = "0.3"
+# SHA-256 of the downloaded update (Windows uses CNG, so this crate never enters its graph)
+sha2 = "0.10"
 
 # Unix control transport (socket peer credentials, statvfs, ownership checks); used from L3.1 on.
 [target.'cfg(unix)'.dependencies]

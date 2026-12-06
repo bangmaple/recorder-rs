@@ -187,8 +187,28 @@ mod tests {
     fn slint_codes_and_fonts() {
         assert_eq!(slint_code(Lang::ZhCn), "zh_CN");
         assert_eq!(slint_code(Lang::En), "");
+        #[cfg(windows)]
         assert_eq!(font_for(Lang::Ja), "Yu Gothic UI");
+        assert!(!font_for(Lang::Ja).is_empty() && !font_for(Lang::ZhCn).is_empty(), "CJK languages name a font");
         assert_eq!(font_for(Lang::Fr), "");
+        assert_eq!(font_for(Lang::En), "");
+    }
+
+    #[test]
+    fn os_languages_come_from_the_facade() {
+        use crate::platform::locale::parse_unix_locale;
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+        };
+        let langs = parse_unix_locale(&env(&[("LANG", "fr_FR.UTF-8"), ("LANGUAGE", "ja_JP:fr")]));
+        assert_eq!(langs, ["ja-JP", "fr"], "the facade's list is what `resolve` consumes");
+        assert_eq!(resolve(LanguagePref::System, &langs), Lang::Ja);
+        assert_eq!(resolve(LanguagePref::System, &parse_unix_locale(&env(&[("LC_ALL", "vi_VN")]))), Lang::Vi);
+        assert_eq!(resolve(LanguagePref::System, &parse_unix_locale(&env(&[("LANG", "zh_TW.UTF-8")]))), Lang::ZhCn);
+        assert_eq!(resolve(LanguagePref::System, &parse_unix_locale(&env(&[("LANG", "C"), ("LANGUAGE", "fr")]))), Lang::En);
+        assert_eq!(resolve(LanguagePref::System, &parse_unix_locale(&env(&[]))), Lang::En);
+        // the public entry point is exactly the facade's answer
+        assert_eq!(os_ui_languages(), crate::platform::locale::ui_languages());
     }
 
     #[test]

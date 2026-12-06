@@ -1,13 +1,6 @@
 use super::UpdateError;
 use std::io::Read;
 use std::path::Path;
-use windows::Win32::Foundation::NTSTATUS;
-use windows::Win32::Security::Cryptography::{
-    BCryptCloseAlgorithmProvider, BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash,
-    BCryptHash, BCryptHashData, BCryptOpenAlgorithmProvider, BCRYPT_ALG_HANDLE,
-    BCRYPT_HASH_HANDLE, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS, BCRYPT_SHA256_ALGORITHM,
-    BCRYPT_SHA256_ALG_HANDLE,
-};
 
 pub const DOWNLOAD_HOSTS: &[&str] = &[
     "github.com",
@@ -18,83 +11,128 @@ pub const API_HOSTS: &[&str] = &["api.github.com"];
 
 const CHUNK: usize = 64 * 1024;
 
-fn ok(s: NTSTATUS) -> Result<(), UpdateError> {
-    if s.0 >= 0 {
-        Ok(())
-    } else {
-        Err(UpdateError::Install(format!("sha256 failed: NTSTATUS {:#x}", s.0)))
-    }
-}
-
 fn hex(d: &[u8; 32]) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> Result<String, UpdateError> {
-    let mut out = [0u8; 32];
-    // SAFETY: the SHA256 pseudo-handle needs no open/close; slices are valid for their lengths.
-    ok(unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut out) })?;
-    Ok(hex(&out))
+    Ok(hex(&sha256(bytes)?))
 }
 
-#[cfg(test)]
-thread_local! { static LIVE: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }; }
+#[cfg(windows)]
+mod real {
+    use super::{hex, UpdateError};
+    use windows::Win32::Foundation::NTSTATUS;
+    use windows::Win32::Security::Cryptography::{
+        BCryptCloseAlgorithmProvider, BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash,
+        BCryptHash, BCryptHashData, BCryptOpenAlgorithmProvider, BCRYPT_ALG_HANDLE,
+        BCRYPT_HASH_HANDLE, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS, BCRYPT_SHA256_ALGORITHM,
+        BCRYPT_SHA256_ALG_HANDLE,
+    };
 
-struct Hasher {
-    alg: BCRYPT_ALG_HANDLE,
-    hash: BCRYPT_HASH_HANDLE,
-}
-
-impl Hasher {
-    fn new() -> Result<Self, UpdateError> {
-        let mut h = Hasher { alg: BCRYPT_ALG_HANDLE::default(), hash: BCRYPT_HASH_HANDLE::default() };
-        // SAFETY: out-pointers are valid; Drop closes whatever was opened, on every path.
-        unsafe {
-            ok(BCryptOpenAlgorithmProvider(
-                &mut h.alg,
-                BCRYPT_SHA256_ALGORITHM,
-                None,
-                BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
-            ))?;
-            #[cfg(test)]
-            LIVE.with(|c| c.set(c.get() + 1));
-            ok(BCryptCreateHash(h.alg, &mut h.hash, None, None, 0))?;
-            #[cfg(test)]
-            LIVE.with(|c| c.set(c.get() + 1));
+    fn ok(s: NTSTATUS) -> Result<(), UpdateError> {
+        if s.0 >= 0 {
+            Ok(())
+        } else {
+            Err(UpdateError::Install(format!("sha256 failed: NTSTATUS {:#x}", s.0)))
         }
-        Ok(h)
     }
 
-    fn update(&mut self, data: &[u8]) -> Result<(), UpdateError> {
-        // SAFETY: self.hash is a live hash handle.
-        ok(unsafe { BCryptHashData(self.hash, data, 0) })
-    }
-
-    fn finish(&mut self) -> Result<String, UpdateError> {
+    pub(super) fn sha256(bytes: &[u8]) -> Result<[u8; 32], UpdateError> {
         let mut out = [0u8; 32];
-        // SAFETY: self.hash is a live hash handle.
-        ok(unsafe { BCryptFinishHash(self.hash, &mut out, 0) })?;
-        Ok(hex(&out))
+        // SAFETY: the SHA256 pseudo-handle needs no open/close; slices are valid for their lengths.
+        ok(unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut out) })?;
+        Ok(out)
     }
-}
 
-impl Drop for Hasher {
-    fn drop(&mut self) {
-        // SAFETY: each handle is released once, only if it was opened.
-        unsafe {
-            if !self.hash.is_invalid() {
-                let _ = BCryptDestroyHash(self.hash);
+    #[cfg(test)]
+    thread_local! { pub(super) static LIVE: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }; }
+
+    pub(super) struct Hasher {
+        alg: BCRYPT_ALG_HANDLE,
+        hash: BCRYPT_HASH_HANDLE,
+    }
+
+    impl Hasher {
+        pub(super) fn new() -> Result<Self, UpdateError> {
+            let mut h = Hasher { alg: BCRYPT_ALG_HANDLE::default(), hash: BCRYPT_HASH_HANDLE::default() };
+            // SAFETY: out-pointers are valid; Drop closes whatever was opened, on every path.
+            unsafe {
+                ok(BCryptOpenAlgorithmProvider(
+                    &mut h.alg,
+                    BCRYPT_SHA256_ALGORITHM,
+                    None,
+                    BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
+                ))?;
                 #[cfg(test)]
-                LIVE.with(|c| c.set(c.get() - 1));
+                LIVE.with(|c| c.set(c.get() + 1));
+                ok(BCryptCreateHash(h.alg, &mut h.hash, None, None, 0))?;
+                #[cfg(test)]
+                LIVE.with(|c| c.set(c.get() + 1));
             }
-            if !self.alg.is_invalid() {
-                let _ = BCryptCloseAlgorithmProvider(self.alg, 0);
-                #[cfg(test)]
-                LIVE.with(|c| c.set(c.get() - 1));
+            Ok(h)
+        }
+
+        pub(super) fn update(&mut self, data: &[u8]) -> Result<(), UpdateError> {
+            // SAFETY: self.hash is a live hash handle.
+            ok(unsafe { BCryptHashData(self.hash, data, 0) })
+        }
+
+        pub(super) fn finish(&mut self) -> Result<String, UpdateError> {
+            let mut out = [0u8; 32];
+            // SAFETY: self.hash is a live hash handle.
+            ok(unsafe { BCryptFinishHash(self.hash, &mut out, 0) })?;
+            Ok(hex(&out))
+        }
+    }
+
+    impl Drop for Hasher {
+        fn drop(&mut self) {
+            // SAFETY: each handle is released once, only if it was opened.
+            unsafe {
+                if !self.hash.is_invalid() {
+                    let _ = BCryptDestroyHash(self.hash);
+                    #[cfg(test)]
+                    LIVE.with(|c| c.set(c.get() - 1));
+                }
+                if !self.alg.is_invalid() {
+                    let _ = BCryptCloseAlgorithmProvider(self.alg, 0);
+                    #[cfg(test)]
+                    LIVE.with(|c| c.set(c.get() - 1));
+                }
             }
         }
     }
 }
+
+#[cfg(not(windows))]
+mod real {
+    use super::{hex, UpdateError};
+    use sha2::{Digest, Sha256};
+
+    pub(super) fn sha256(bytes: &[u8]) -> Result<[u8; 32], UpdateError> {
+        Ok(Sha256::digest(bytes).into())
+    }
+
+    pub(super) struct Hasher(Sha256);
+
+    impl Hasher {
+        pub(super) fn new() -> Result<Self, UpdateError> {
+            Ok(Hasher(Sha256::new()))
+        }
+
+        pub(super) fn update(&mut self, data: &[u8]) -> Result<(), UpdateError> {
+            self.0.update(data);
+            Ok(())
+        }
+
+        pub(super) fn finish(&mut self) -> Result<String, UpdateError> {
+            Ok(hex(&self.0.finalize_reset().into()))
+        }
+    }
+}
+
+use real::*;
 
 pub fn sha256_file(path: &Path) -> Result<String, UpdateError> {
     let f = std::fs::File::open(path)
@@ -222,6 +260,18 @@ mod tests {
     }
 
     #[test]
+    fn sha256_known_vectors() {
+        let hexed = |d: [u8; 32]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!(hexed(sha256(b"").unwrap()), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(hexed(sha256(b"abc").unwrap()), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        // the streaming hasher agrees with the one-shot call
+        let mut h = Hasher::new().unwrap();
+        h.update(b"a").unwrap();
+        h.update(b"bc").unwrap();
+        assert_eq!(h.finish().unwrap(), sha256_hex(b"abc").unwrap());
+    }
+
+    #[test]
     fn sha256_known_answers() {
         assert_eq!(sha256_hex(b"").unwrap(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
         assert_eq!(sha256_hex(b"abc").unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
@@ -252,6 +302,7 @@ mod tests {
         assert!(sha256_file(&p).is_err(), "missing file is an error");
     }
 
+    #[cfg(windows)]
     #[test]
     fn cng_handles_released_on_every_path() {
         let live = || LIVE.with(|c| c.get());
