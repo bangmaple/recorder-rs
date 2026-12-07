@@ -97,6 +97,8 @@ nix = { version = "0.31", default-features = false, features = ["fs", "socket", 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "screencast", "global_shortcuts", "screenshot"] }
 pollster = "0.4"
+# PipeWire frame reader for portal ScreenCast streams (needs libpipewire-devel + clang for bindgen).
+pipewire = "0.10"
 
 [build-dependencies]
 slint-build = "1"
