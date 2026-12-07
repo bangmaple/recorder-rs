@@ -25,8 +25,9 @@ fn euid() -> u32 {
     geteuid().as_raw()
 }
 
-fn io(e: nix::errno::Errno) -> String {
-    std::io::Error::from_raw_os_error(e as i32).to_string()
+/// An error mapper that keeps the operation and the path in the message.
+fn io<'a>(op: &'static str, path: &'a Path) -> impl Fn(nix::errno::Errno) -> String + 'a {
+    move |e| format!("{op} {}: {}", path.display(), std::io::Error::from_raw_os_error(e as i32))
 }
 
 const FOLDER: &str = "the token folder must be a real folder owned by you with mode 0700";
@@ -47,12 +48,12 @@ fn open_private_dir(dir: &Path, create: bool) -> Result<OwnedFd, String> {
             Err(e) => return Err(format!("{}: {e}", dir.display())),
         }
     }
-    let fd = open(dir, flags, Mode::empty()).map_err(|e| format!("{}: {} ({FOLDER})", dir.display(), io(e)))?;
+    let fd = open(dir, flags, Mode::empty()).map_err(|e| format!("{} ({FOLDER})", io("open", dir)(e)))?;
     if created {
         // the mode given to `mkdir` is cut by the umask
-        fchmod(&fd, Mode::from_bits_truncate(0o700)).map_err(io)?;
+        fchmod(&fd, Mode::from_bits_truncate(0o700)).map_err(io("chmod", dir))?;
     }
-    let st = fstat(&fd).map_err(io)?;
+    let st = fstat(&fd).map_err(io("stat", dir))?;
     if !dir_ok(st.st_mode as u32, st.st_mode as u32 & libc::S_IFMT as u32 == libc::S_IFDIR as u32, st.st_uid, euid()) {
         return Err(format!("{}: {FOLDER}", dir.display()));
     }
@@ -72,19 +73,19 @@ pub(super) fn write(path: &Path, token: &str) -> Result<(), String> {
     // a stale temp file (crash) is removed first; `O_EXCL` below proves the file we write is a fresh one of ours
     match unlinkat(&dfd, tmp, UnlinkatFlags::NoRemoveDir) {
         Ok(()) | Err(nix::errno::Errno::ENOENT) => {}
-        Err(e) => return Err(io(e)),
+        Err(e) => return Err(io("remove", &path.with_extension("token.tmp"))(e)),
     }
     let run = || -> Result<(), String> {
-        let fd = openat(&dfd, tmp, OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC, Mode::from_bits_truncate(0o600)).map_err(io)?;
-        fchmod(&fd, Mode::from_bits_truncate(0o600)).map_err(io)?;
-        let st = fstat(&fd).map_err(io)?;
+        let fd = openat(&dfd, tmp, OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC, Mode::from_bits_truncate(0o600)).map_err(io("create", &path.with_extension("token.tmp")))?;
+        fchmod(&fd, Mode::from_bits_truncate(0o600)).map_err(io("chmod", path))?;
+        let st = fstat(&fd).map_err(io("stat", path))?;
         if !file_ok(st.st_mode as u32, st.st_mode as u32 & libc::S_IFMT as u32 == libc::S_IFREG as u32, st.st_uid, euid()) || st.st_mode as u32 & 0o777 != 0o600 {
             return Err("the token file was not created with mode 0600 for this user".into());
         }
         let mut f = File::from(fd);
         f.write_all(token.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
         drop(f);
-        renameat(&dfd, tmp, &dfd, name).map_err(io)
+        renameat(&dfd, tmp, &dfd, name).map_err(io("rename to", path))
     };
     let r = run();
     if r.is_err() {
@@ -95,10 +96,10 @@ pub(super) fn write(path: &Path, token: &str) -> Result<(), String> {
 
 /// Refuses a symlink, a non-regular file (a FIFO is never opened for reading), another owner and a mode wider than `0600`.
 pub(super) fn read(path: &Path) -> Result<String, String> {
-    let fd = open(path, OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC, Mode::empty()).map_err(io)?;
-    let st = fstat(&fd).map_err(io)?;
-    if !file_ok(st.st_mode as u32, st.st_mode as u32 & libc::S_IFMT as u32 == libc::S_IFREG as u32, st.st_uid, euid()) {
-        return Err("the token file is not a regular file of yours with mode 0600".into());
+    let fd = open(path, OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC, Mode::empty()).map_err(io("open", path))?;
+    let st = fstat(&fd).map_err(io("stat", path))?;
+    if !file_ok(st.st_mode as u32, st.st_mode as u32 & libc::S_IFMT as u32 == libc::S_IFREG as u32, st.st_uid, euid()) || st.st_nlink != 1 {
+        return Err("the token file is not a regular file of yours with mode 0600 and a single link".into());
     }
     let mut s = String::new();
     File::from(fd).take(TOKEN_LEN as u64 + 8).read_to_string(&mut s).map_err(|e| e.to_string())?;

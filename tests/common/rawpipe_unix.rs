@@ -19,7 +19,18 @@ impl RawGui {
         let (gtx, got) = channel();
         let (dtx, gone) = channel();
         let thread = std::thread::spawn(move || {
-            if let Ok((mut s, _)) = listener.accept() {
+            // never block forever: a failed test must not hang the run
+            listener.set_nonblocking(true).expect("nonblocking test socket");
+            let wait = Instant::now() + Duration::from_secs(30);
+            let accepted = loop {
+                match listener.accept() {
+                    Ok(c) => break Some(c),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < wait => std::thread::sleep(Duration::from_millis(5)),
+                    Err(_) => break None,
+                }
+            };
+            if let Some((mut s, _)) = accepted {
+                let _ = s.set_nonblocking(false);
                 let mut b = [0u8; 1];
                 loop {
                     match s.read(&mut b) {

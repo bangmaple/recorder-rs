@@ -250,7 +250,7 @@ impl RecorderMcp {
         let job = tokio::task::spawn_blocking(move || {
             let deadline = Instant::now() + timeout;
             retry_once(
-                || wire::read_token(&token_file).map_err(|_| NOT_RUNNING.to_string()),
+                || read_token_or_gone(&token_file),
                 |token| pipe::call_cancellable(&pipe_name, token, &req, deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)), c.clone()),
             )
         });
@@ -274,6 +274,19 @@ impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         self.0.store(true, Ordering::SeqCst);
     }
+}
+
+/// A missing token file means the app never ran (`NOT_RUNNING`); any other refusal (symlink, wide mode, foreign owner,
+/// not a regular file) is a distinct error, so a same-user `chmod 644` cannot make the agent believe the app is gone.
+pub fn read_token_or_gone(path: &std::path::Path) -> Result<String, String> {
+    wire::read_token(path).map_err(|e| match std::fs::symlink_metadata(path) {
+        Err(m) if m.kind() == std::io::ErrorKind::NotFound => NOT_RUNNING.to_string(),
+        _ => {
+            let msg = format!("token file refused: {e}");
+            eprintln!("recorder-mcp: {msg}");
+            msg
+        }
+    })
 }
 
 /// The app is not there at all (no pipe or socket, no token file, or it is not served by this user).

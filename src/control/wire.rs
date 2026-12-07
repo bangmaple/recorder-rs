@@ -387,6 +387,23 @@ mod tests {
         }
 
         #[test]
+        fn hard_linked_token_is_refused_and_errors_name_the_path() {
+            let d = tmp("hardlink");
+            let p = d.join("mcp.token");
+            write_token(&p, &"a".repeat(64)).unwrap();
+            let l = d.join("other");
+            std::fs::hard_link(&p, &l).unwrap();
+            let e = read_token(&p).unwrap_err();
+            assert!(e.contains("regular file"), "{e}");
+            std::fs::remove_file(&l).unwrap();
+            assert!(read_token(&p).is_ok());
+            let m = d.join("missing.token");
+            let e = read_token(&m).unwrap_err();
+            assert!(e.contains(m.to_str().unwrap()) && e.contains("open"), "{e}");
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+
+        #[test]
         fn symlinked_dir_is_refused() {
             let d = tmp("dirlink");
             let real = tmp("dirlink-real");

@@ -536,7 +536,7 @@ pub fn serve_local(name: &str, handler: LocalHandler, cfg: Config, closing: Arc<
 
 /// Connects within `deadline`. A blocking `connect` on a socket whose accept queue is full never returns, so the
 /// socket is non-blocking: a full queue answers `EAGAIN` and is retried until the deadline.
-fn connect(name: &str, deadline: Instant) -> Result<UnixStream, String> {
+fn connect(name: &str, deadline: Instant, cancel: Option<&AtomicBool>) -> Result<UnixStream, String> {
     use nix::errno::Errno;
     use nix::sys::socket::{connect, socket, AddressFamily, SockFlag, SockType, UnixAddr};
     let addr = UnixAddr::new(name).map_err(|e| e.to_string())?;
@@ -553,6 +553,9 @@ fn connect(name: &str, deadline: Instant) -> Result<UnixStream, String> {
             Err(Errno::EINTR) => {}
             Err(Errno::ENOENT | Errno::ECONNREFUSED) => return Err(NOT_RUNNING.to_string()),
             Err(Errno::EAGAIN | Errno::EINPROGRESS) => {
+                if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                    return Err("cancelled".to_string());
+                }
                 if Instant::now() >= deadline {
                     return Err("timed out connecting to the recorder".to_string());
                 }
@@ -567,7 +570,7 @@ fn connect(name: &str, deadline: Instant) -> Result<UnixStream, String> {
 
 /// Opens the socket and checks that the process serving it runs as us BEFORE anything is written.
 fn open_verified(name: &str, verify: &dyn Fn(&UnixStream) -> bool, cancel: Option<Arc<AtomicBool>>, deadline: Instant) -> Result<Conn, String> {
-    let s = connect(name, deadline)?;
+    let s = connect(name, deadline, cancel.as_deref())?;
     if !verify(&s) {
         return Err("socket not owned by this user".into());
     }
@@ -1048,17 +1051,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// A close-on-exec unix stream socket (macOS has no `SOCK_CLOEXEC`: set `FD_CLOEXEC` after creating it).
+    fn cloexec_socket() -> std::os::fd::OwnedFd {
+        use nix::sys::socket::{socket, AddressFamily, SockFlag, SockType};
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        return socket(AddressFamily::Unix, SockType::Stream, SockFlag::SOCK_CLOEXEC, None).unwrap();
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let fd = socket(AddressFamily::Unix, SockType::Stream, SockFlag::empty(), None).unwrap();
+            nix::fcntl::fcntl(&fd, nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::FD_CLOEXEC)).unwrap();
+            fd
+        }
+    }
+
     /// A listener with backlog 1 that never accepts, with its queue filled by non-blocking connects.
     fn jammed(tag: &str) -> (PathBuf, String, Vec<UnixStream>, std::os::fd::OwnedFd) {
-        use nix::sys::socket::{bind, listen, socket, AddressFamily, Backlog, SockFlag, SockType, UnixAddr};
+        use nix::sys::socket::{bind, listen, Backlog, UnixAddr};
         let (d, name) = sock(tag);
-        let fd = socket(AddressFamily::Unix, SockType::Stream, SockFlag::SOCK_CLOEXEC, None).unwrap();
+        let fd = cloexec_socket();
         bind(fd.as_raw_fd(), &UnixAddr::new(name.as_str()).unwrap()).unwrap();
         listen(&fd, Backlog::new(1).unwrap()).unwrap();
         let mut held = Vec::new();
         for _ in 0..16 {
-            let s = nix::sys::socket::socket(AddressFamily::Unix, SockType::Stream, SockFlag::SOCK_CLOEXEC, None).unwrap();
-            let st = UnixStream::from(s);
+            let st = UnixStream::from(cloexec_socket());
             st.set_nonblocking(true).unwrap();
             match nix::sys::socket::connect(st.as_raw_fd(), &UnixAddr::new(name.as_str()).unwrap()) {
                 Ok(()) => held.push(st),
@@ -1082,6 +1097,22 @@ mod tests {
         let (r, took) = rx.recv_timeout(Duration::from_secs(5)).expect("call_local hung on a full backlog");
         assert!(r.is_err(), "{r:?}");
         assert!(took < Duration::from_secs(2), "{took:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_cancelled_call_stops_polling_a_full_backlog() {
+        let (d, name, _held, _l) = jammed("cancel");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            c.store(true, Ordering::SeqCst);
+        });
+        let t = Instant::now();
+        let r = call_cancellable(&name, "t", &Request::Status, Duration::from_secs(10), cancel);
+        assert!(r.unwrap_err().contains("cancel"));
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
         let _ = std::fs::remove_dir_all(&d);
     }
 
