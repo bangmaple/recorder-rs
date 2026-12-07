@@ -171,3 +171,11 @@ msgstr "画面を選択"
 msgctxt "GeneralPage"
 msgid "Your desktop asks which screen to share. Choose it once here and recordings reuse the choice."
 msgstr "デスクトップが共有する画面を尋ねます。ここで一度選べば、録画はその選択を再利用します。"
+
+msgctxt "rs"
+msgid "The screenshot was cancelled"
+msgstr "スクリーンショットがキャンセルされました"
+
+msgctxt "rs"
+msgid "The screenshot service returned no usable image"
+msgstr "スクリーンショットサービスが使用できる画像を返しませんでした"

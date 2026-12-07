@@ -171,3 +171,11 @@ msgstr "Chọn màn hình"
 msgctxt "GeneralPage"
 msgid "Your desktop asks which screen to share. Choose it once here and recordings reuse the choice."
 msgstr "Desktop sẽ hỏi chia sẻ màn hình nào. Chọn một lần ở đây và các bản ghi sẽ dùng lại lựa chọn."
+
+msgctxt "rs"
+msgid "The screenshot was cancelled"
+msgstr "Đã hủy chụp màn hình"
+
+msgctxt "rs"
+msgid "The screenshot service returned no usable image"
+msgstr "Dịch vụ chụp màn hình không trả về ảnh hợp lệ"
