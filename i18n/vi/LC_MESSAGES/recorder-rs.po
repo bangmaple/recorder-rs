@@ -135,3 +135,39 @@ msgstr "Chụp màn hình"
 msgctxt "rs"
 msgid "Region screenshot"
 msgstr "Chụp vùng màn hình"
+
+msgctxt "rs"
+msgid "Screen selection was cancelled; nothing was recorded"
+msgstr "Đã hủy chọn màn hình; chưa ghi gì"
+
+msgctxt "rs"
+msgid "The saved screen permission expired; the screen was chosen again"
+msgstr "Quyền màn hình đã lưu đã hết hạn; đã chọn lại màn hình"
+
+msgctxt "rs"
+msgid "Screen sharing was stopped by the system; the recording up to that point was saved"
+msgstr "Hệ thống đã dừng chia sẻ màn hình; phần ghi đến lúc đó đã được lưu"
+
+msgctxt "rs"
+msgid "No screen sharing service found. Install xdg-desktop-portal and the portal for your desktop"
+msgstr "Không tìm thấy dịch vụ chia sẻ màn hình. Hãy cài xdg-desktop-portal và portal cho môi trường desktop của bạn"
+
+msgctxt "rs"
+msgid "Screen chosen. Recordings reuse it and will not ask again"
+msgstr "Đã chọn màn hình. Các bản ghi sau sẽ dùng lại và không hỏi nữa"
+
+msgctxt "GeneralPage"
+msgid "Shortcuts"
+msgstr "Phím tắt"
+
+msgctxt "GeneralPage"
+msgid "Screen sharing"
+msgstr "Chia sẻ màn hình"
+
+msgctxt "GeneralPage"
+msgid "Select screen"
+msgstr "Chọn màn hình"
+
+msgctxt "GeneralPage"
+msgid "Your desktop asks which screen to share. Choose it once here and recordings reuse the choice."
+msgstr "Desktop sẽ hỏi chia sẻ màn hình nào. Chọn một lần ở đây và các bản ghi sẽ dùng lại lựa chọn."

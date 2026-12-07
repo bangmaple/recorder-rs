@@ -135,3 +135,39 @@ msgstr "スクリーンショット"
 msgctxt "rs"
 msgid "Region screenshot"
 msgstr "範囲のスクリーンショット"
+
+msgctxt "rs"
+msgid "Screen selection was cancelled; nothing was recorded"
+msgstr "画面の選択がキャンセルされました。何も録画されていません"
+
+msgctxt "rs"
+msgid "The saved screen permission expired; the screen was chosen again"
+msgstr "保存された画面の許可が失効したため、画面を選び直しました"
+
+msgctxt "rs"
+msgid "Screen sharing was stopped by the system; the recording up to that point was saved"
+msgstr "システムが画面共有を停止しました。それまでの録画は保存されました"
+
+msgctxt "rs"
+msgid "No screen sharing service found. Install xdg-desktop-portal and the portal for your desktop"
+msgstr "画面共有サービスが見つかりません。xdg-desktop-portal とお使いのデスクトップ用ポータルをインストールしてください"
+
+msgctxt "rs"
+msgid "Screen chosen. Recordings reuse it and will not ask again"
+msgstr "画面を選択しました。以降の録画はこの選択を再利用し、再度確認しません"
+
+msgctxt "GeneralPage"
+msgid "Shortcuts"
+msgstr "ショートカット"
+
+msgctxt "GeneralPage"
+msgid "Screen sharing"
+msgstr "画面共有"
+
+msgctxt "GeneralPage"
+msgid "Select screen"
+msgstr "画面を選択"
+
+msgctxt "GeneralPage"
+msgid "Your desktop asks which screen to share. Choose it once here and recordings reuse the choice."
+msgstr "デスクトップが共有する画面を尋ねます。ここで一度選べば、録画はその選択を再利用します。"

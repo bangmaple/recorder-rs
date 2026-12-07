@@ -2,6 +2,8 @@ pub mod ffmpeg;
 pub mod ffmpeg_args;
 #[cfg(windows)]
 pub mod native;
+#[cfg(target_os = "linux")]
+pub mod portal_capture;
 pub mod segments;
 pub mod video_input;
 
@@ -25,6 +27,16 @@ pub enum CaptureSource {
     /// dshow alternative names; validated by `ffmpeg_args::dshow_input`.
     Device { video: String, audio: Option<String>, fmt: Option<DevFmt> },
     AudioOnly,
+    /// The screen chosen through xdg-desktop-portal and recorded from PipeWire (Wayland).
+    Portal { kind: SourceKindSetting },
+}
+
+/// What the portal picker offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SourceKindSetting {
+    #[default]
+    Monitor,
+    Window,
 }
 
 pub const NATIVE_FULLSCREEN_ONLY: &str = "ffmpeg engine (native records Fullscreen only)"; // tr
@@ -47,6 +59,12 @@ fn route_on(windows: bool, s: &Settings) -> (Engine, Option<&'static str>) {
         Engine::Native if s.game.is_some() || s.source != CaptureSource::Fullscreen => (Engine::Ffmpeg, Some(NATIVE_FULLSCREEN_ONLY)),
         e => (e, None),
     }
+}
+
+/// On a Wayland session the screen cannot be grabbed by ffmpeg: a Fullscreen recording goes through the portal. `None`
+/// when `s` is recorded as it is.
+pub(crate) fn portal_settings(s: &Settings, wayland: bool) -> Option<Settings> {
+    (wayland && s.source == CaptureSource::Fullscreen && s.game.is_none()).then(|| Settings { source: CaptureSource::Portal { kind: SourceKindSetting::Monitor }, ..s.clone() })
 }
 
 pub const ENCODER_FALLBACK: &str = "Chosen encoder unavailable; using automatic choice"; // tr
@@ -101,9 +119,18 @@ pub type Warning = std::sync::Arc<std::sync::Mutex<Option<String>>>;
 pub const CANNOT_PAUSE: &str = "This recording cannot be paused"; // tr
 
 pub fn start(s: &Settings, out: &Path) -> Result<Box<dyn Recorder>, String> {
+    let routed;
+    let s = match portal_settings(s, video_input::wayland_session()) {
+        Some(p) => {
+            routed = p;
+            &routed
+        }
+        None => s,
+    };
     // a game, window, area, device or audio-only recording needs the ffmpeg engine
     let (engine, note) = route(s);
     let r = match engine {
+        Engine::Ffmpeg if matches!(s.source, CaptureSource::Portal { .. }) => start_portal(s, out, note),
         Engine::Ffmpeg => ffmpeg::start(s, out).map(|mut r| {
             r.add_note(note);
             let s2 = s.clone();
@@ -121,6 +148,23 @@ pub fn start(s: &Settings, out: &Path) -> Result<Box<dyn Recorder>, String> {
         let _ = std::fs::remove_file(out);
     }
     r
+}
+
+/// The Wayland screen: encoder first (a missing ffmpeg must not cost the user a picker), then the portal, then ffmpeg.
+#[cfg(target_os = "linux")]
+fn start_portal(s: &Settings, out: &Path, note: Option<&'static str>) -> Result<Box<dyn Recorder>, String> {
+    let CaptureSource::Portal { kind } = s.source else { return Err(video_input::NO_CAPTURE_BACKEND.into()) };
+    let (enc, enc_note) = ffmpeg::choose_encoder(s)?;
+    let cap = portal_capture::portal_source(kind)?;
+    let mut r = portal_capture::start_with(ffmpeg::ffmpeg_program(), enc, s, out, cap)?;
+    r.add_note(enc_note);
+    r.add_note(note);
+    Ok(Box::new(r))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_portal(_s: &Settings, _out: &Path, _note: Option<&'static str>) -> Result<Box<dyn Recorder>, String> {
+    Err(video_input::NO_CAPTURE_BACKEND.into())
 }
 
 #[cfg(test)]
@@ -190,6 +234,27 @@ mod tests {
         }
         let g = Settings { game: Some(GameCapture { hwnd: 1, window: true, monitor_idx: 0, out_size: None }), ..native(CaptureSource::Fullscreen) };
         assert_eq!(route(&g).0, Engine::Ffmpeg);
+    }
+
+    #[test]
+    fn fullscreen_on_wayland_records_through_the_portal() {
+        let s = Settings::default();
+        let p = portal_settings(&s, true).expect("a Wayland screen recording needs the portal");
+        assert_eq!(p.source, CaptureSource::Portal { kind: SourceKindSetting::Monitor });
+        assert_eq!(portal_settings(&s, false), None, "X11 and the other systems record as before");
+        let area = Settings { source: CaptureSource::Area { hmonitor: 1, crop: [0; 4] }, ..Settings::default() };
+        assert_eq!(portal_settings(&area, true), None, "only the whole screen is the portal's job");
+        let audio = Settings { source: CaptureSource::AudioOnly, ..Settings::default() };
+        assert_eq!(portal_settings(&audio, true), None, "audio-only never asks for a screen");
+        let game = Settings { game: Some(GameCapture { hwnd: 1, window: true, monitor_idx: 0, out_size: None }), ..Settings::default() };
+        assert_eq!(portal_settings(&game, true), None);
+    }
+
+    #[test]
+    fn a_portal_source_never_routes_to_the_native_engine() {
+        let s = Settings { engine: Engine::Native, source: CaptureSource::Portal { kind: SourceKindSetting::Monitor }, ..Settings::default() };
+        assert_eq!(route_on(true, &s).0, Engine::Ffmpeg);
+        assert_eq!(route_on(false, &s).0, Engine::Ffmpeg);
     }
 
     #[test]

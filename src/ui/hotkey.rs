@@ -24,6 +24,57 @@ pub fn decode(f12_edge: bool, shift: bool, ctrl: bool, alt_or_win: bool) -> Opti
     }
 }
 
+/// The portal's `HotAction` (a mirror in the lib, which cannot name this enum) as this module's, variant for variant.
+#[cfg(target_os = "linux")]
+pub fn from_portal(a: recorder::platform::linux::shortcuts::HotAction) -> HotAction {
+    use recorder::platform::linux::shortcuts::HotAction as P;
+    match a {
+        P::Record => HotAction::Record,
+        P::Pause => HotAction::Pause,
+        P::Shot => HotAction::Shot,
+        P::RegionShot => HotAction::RegionShot,
+    }
+}
+
+/// The global shortcut backend: the GlobalShortcuts portal in a Wayland session (the compositor owns the keys there), nothing
+/// elsewhere. Without it the window and `recorder-rs --toggle` still work; `bind` carries the user-facing reason.
+#[cfg(target_os = "linux")]
+pub fn pick_backend(wayland: bool, portal: impl FnOnce() -> Box<dyn recorder::platform::linux::shortcuts::ShortcutBackend>) -> Box<dyn recorder::platform::linux::shortcuts::ShortcutBackend> {
+    use recorder::platform::linux::shortcuts::{Unavailable, SHORTCUTS_UNAVAILABLE};
+    if wayland {
+        portal()
+    } else {
+        Box::new(Unavailable(recorder::i18n::tr(SHORTCUTS_UNAVAILABLE).into_owned()))
+    }
+}
+
+/// Binds the shortcuts on a worker (the compositor's dialog may wait for the user), shows what it bound (or why nothing is)
+/// on the settings page, and delivers every activation to the UI thread.
+#[cfg(target_os = "linux")]
+pub fn wire_portal(ui: &crate::App, act: impl Fn(&crate::App, HotAction) + Send + Sync + 'static) {
+    use recorder::platform::linux::shortcuts::{settings_text, AshpdShortcuts, PortalShortcuts};
+    use slint::ComponentHandle;
+    let weak = ui.as_weak();
+    let act = std::sync::Arc::new(act);
+    let spawned = std::thread::Builder::new().name("shortcuts".into()).spawn(move || {
+        let mut backend = pick_backend(recorder::engine::video_input::wayland_session(), || Box::new(PortalShortcuts::new(Box::new(AshpdShortcuts::new()))));
+        let text = match backend.bind() {
+            Ok(bound) => settings_text(&bound),
+            Err(why) => why,
+        };
+        let _ = weak.upgrade_in_event_loop(move |ui| ui.global::<crate::Portal>().set_shortcuts_text(text.into()));
+        for a in backend.events() {
+            let act = act.clone();
+            if weak.upgrade_in_event_loop(move |ui| act(&ui, from_portal(a))).is_err() {
+                break;
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        eprintln!("recorder-rs: cannot start the shortcut worker: {e}");
+    }
+}
+
 thread_local! {
     /// Tests swap the key source (virtual-key code -> down).
     static KEYS: std::cell::Cell<Option<fn(u16) -> bool>> = const { std::cell::Cell::new(None) };
@@ -116,6 +167,26 @@ mod tests {
         assert_eq!(dispatch(HotAction::RegionShot), Do::Take { region: true });
         assert_eq!(dispatch(HotAction::Record), Do::Toggle);
         assert_eq!(dispatch(decode(true, false, true, false).unwrap()), Do::Take { region: false });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn portal_actions_map_variant_for_variant() {
+        use recorder::platform::linux::shortcuts::HotAction as P;
+        assert_eq!(from_portal(P::Record), HotAction::Record);
+        assert_eq!(from_portal(P::Pause), HotAction::Pause);
+        assert_eq!(from_portal(P::Shot), HotAction::Shot);
+        assert_eq!(from_portal(P::RegionShot), HotAction::RegionShot);
+        assert_eq!(dispatch(from_portal(P::RegionShot)), Do::Take { region: true });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_wayland_there_is_no_portal_and_the_reason_is_the_fallback_text() {
+        use recorder::platform::linux::shortcuts::SHORTCUTS_UNAVAILABLE;
+        let mut b = pick_backend(false, || panic!("the portal is not asked off Wayland"));
+        assert_eq!(b.bind(), Err(recorder::i18n::tr(SHORTCUTS_UNAVAILABLE).into_owned()));
+        assert!(b.events().try_recv().is_err(), "nothing ever fires");
     }
 
     fn keys(vk: u16) -> bool {

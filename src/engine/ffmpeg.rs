@@ -314,11 +314,16 @@ pub fn ffmpeg_program() -> &'static str {
     "ffmpeg"
 }
 
-pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
+/// The encoder for `s` (probed, or the forced one with a fallback notice) before anything is started.
+pub(crate) fn choose_encoder(s: &Settings) -> Result<(Encoder, Option<&'static str>), String> {
     if s.encoder == crate::settings::EncoderPref::Auto {
-        return start_with(ffmpeg_program(), probe_encoder(s.codec)?, s, out);
+        return Ok((probe_encoder(s.codec)?, None));
     }
-    let (enc, note) = pick_forced(ffmpeg_program(), s, PROBE_TIMEOUT, &FORCED_OK)?;
+    pick_forced(ffmpeg_program(), s, PROBE_TIMEOUT, &FORCED_OK)
+}
+
+pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
+    let (enc, note) = choose_encoder(s)?;
     let mut r = start_with(ffmpeg_program(), enc, s, out)?;
     r.add_note(note);
     Ok(r)
@@ -600,7 +605,7 @@ impl Recorder for FfmpegRecorder {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     #[cfg(windows)]
     use std::os::windows::io::AsRawHandle;
@@ -624,7 +629,7 @@ mod tests {
     }
 
     /// A program standing in for ffmpeg: a batch file on Windows (`win` is its script), a `sh` script elsewhere (`unix`).
-    fn fake_program(tag: &str, win: &str, unix: &str) -> String {
+    pub(crate) fn fake_program(tag: &str, win: &str, unix: &str) -> String {
         let d = std::env::temp_dir().join(format!("rs-forced-probe-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         #[cfg(windows)]

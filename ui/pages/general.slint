@@ -3,6 +3,7 @@ import { Tokens } from "../theme/tokens.slint";
 import { Pt } from "../pt.slint";
 import { Icons } from "../icons.slint";
 import { Caps } from "../caps.slint";
+import { Portal } from "../portal.slint";
 import { Button, ButtonVariant } from "../components/button.slint";
 import { Input } from "../components/input.slint";
 import { Select } from "../components/select.slint";
@@ -234,7 +235,31 @@ export component GeneralPage inherits Rectangle {
                 }
                 tm := TranscriptModelSection { model-index <=> root.transcript-model-index; language-index <=> root.transcript-language-index; model-items: root.transcript-model-items; state: root.transcript-state; status: root.transcript-status; model-lock-reason: root.transcript-model-lock; language-lock-reason: root.transcript-language-lock; locked: root.locked; bounds-top: sv.absolute-position.y; bounds-bottom: sv.absolute-position.y + sv.visible-height; changed => { root.changed(); } download(i) => { root.download-transcript-model(i); } cancel => { root.cancel-transcript-download(); } delete(i) => { root.delete-transcript-model(i); } focus-at(t, b) => { root.reveal(t, b); } }
             }
-            SettingRow {
+            // Wayland: the compositor owns the keys; show what it bound (or why there is nothing), instead of the fixed F12 rows
+            if Portal.shortcuts-text != "": SettingRow {
+                label: @tr("Shortcuts");
+                Text { text: Portal.shortcuts-text; wrap: word-wrap; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
+            }
+            if Portal.available: SettingRow {
+                label: @tr("Screen sharing");
+                VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            variant: ButtonVariant.outline;
+                            icon: Icons.monitor;
+                            text: @tr("Select screen");
+                            enabled: !root.locked;
+                            focus-gained => { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); }
+                            clicked => { Portal.select-screen(); }
+                            NotYet { active: root.locked; text: root.lock-text; }
+                        }
+                    }
+                    Text { text: @tr("Your desktop asks which screen to share. Choose it once here and recordings reuse the choice."); wrap: word-wrap; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
+                }
+            }
+            if Portal.shortcuts-text == "": SettingRow {
                 label: "Hotkey";
                 HorizontalLayout {
                     alignment: start;
@@ -256,7 +281,7 @@ export component GeneralPage inherits Rectangle {
                     Text { text: "starts and stops recording"; vertical-alignment: center; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
                 }
             }
-            SettingRow {
+            if Portal.shortcuts-text == "": SettingRow {
                 label: "";
                 Text { text: @tr("Shift+F12 pauses and resumes"); wrap: word-wrap; font-size: Tokens.typography-body-sm-size; color: Tokens.color-muted-foreground; }
             }

@@ -135,3 +135,39 @@ msgstr "Capture d'écran"
 msgctxt "rs"
 msgid "Region screenshot"
 msgstr "Capture d'une zone"
+
+msgctxt "rs"
+msgid "Screen selection was cancelled; nothing was recorded"
+msgstr "La sélection de l'écran a été annulée ; rien n'a été enregistré"
+
+msgctxt "rs"
+msgid "The saved screen permission expired; the screen was chosen again"
+msgstr "L'autorisation d'écran enregistrée a expiré ; l'écran a été choisi à nouveau"
+
+msgctxt "rs"
+msgid "Screen sharing was stopped by the system; the recording up to that point was saved"
+msgstr "Le partage d'écran a été arrêté par le système ; l'enregistrement jusqu'à ce point a été sauvegardé"
+
+msgctxt "rs"
+msgid "No screen sharing service found. Install xdg-desktop-portal and the portal for your desktop"
+msgstr "Aucun service de partage d'écran trouvé. Installez xdg-desktop-portal et le portail de votre bureau"
+
+msgctxt "rs"
+msgid "Screen chosen. Recordings reuse it and will not ask again"
+msgstr "Écran choisi. Les enregistrements le réutilisent sans redemander"
+
+msgctxt "GeneralPage"
+msgid "Shortcuts"
+msgstr "Raccourcis"
+
+msgctxt "GeneralPage"
+msgid "Screen sharing"
+msgstr "Partage d'écran"
+
+msgctxt "GeneralPage"
+msgid "Select screen"
+msgstr "Choisir l'écran"
+
+msgctxt "GeneralPage"
+msgid "Your desktop asks which screen to share. Choose it once here and recordings reuse the choice."
+msgstr "Votre bureau demande quel écran partager. Choisissez-le une fois ici et les enregistrements réutilisent ce choix."

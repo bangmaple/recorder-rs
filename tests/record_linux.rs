@@ -17,6 +17,8 @@ fn settings() -> Settings {
     let display = std::env::var("RECORDER_X11").expect("set RECORDER_X11 to the X display, e.g. RECORDER_X11=:0");
     // the engine reads $DISPLAY (video_input::x11_display); the tests are serialised and set the same value
     std::env::set_var("DISPLAY", display);
+    // a Wayland session would otherwise record the screen through the portal (L2.4)
+    std::env::set_var("RECORDER_CAPTURE", "x11");
     Settings { source: CaptureSource::Fullscreen, audio: AudioSource::System, fps: 30, encoder: EncoderPref::Auto, codec: Codec::H264, ..Settings::default() }
 }
 
@@ -66,4 +68,32 @@ fn pause_resume_joins_parts_on_linux() {
     assert!((info.duration_s - 3.0).abs() <= 0.8, "duration {} (paused time must not count)", info.duration_s);
     assert!(info.acodec.is_some(), "no audio stream");
     assert_eq!(leftovers, ["clip.mp4"], "parts or lists left behind");
+}
+
+/// M-L3 on a real Wayland desktop: the portal picker, then 3 s of the chosen screen. Needs a person at the machine to pick a
+/// screen in the dialog; the clip is probed (streams, duration, size) and deleted, its pixels are never looked at.
+/// `RECORDER_PORTAL=1 cargo test --test record_linux portal_records -- --ignored --nocapture` (a second run reuses the saved
+/// permission and must show no picker).
+#[test]
+#[ignore = "opens the real screen picker; set RECORDER_PORTAL=1 and answer it"]
+fn portal_records_three_seconds_of_the_chosen_screen() {
+    if std::env::var("RECORDER_PORTAL").is_err() {
+        return;
+    }
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("RECORDER_CAPTURE", "portal");
+    let s = Settings { source: CaptureSource::Fullscreen, audio: AudioSource::None, fps: 30, encoder: EncoderPref::Auto, codec: Codec::H264, ..Settings::default() };
+    let (dir, out) = scratch("portal");
+    let started = std::time::Instant::now();
+    let rec = engine::start(&s, &out);
+    println!("start took {:.1} s (the picker's wait is included)", started.elapsed().as_secs_f32());
+    let rec = rec.expect("start (an unanswered or cancelled picker fails here)");
+    std::thread::sleep(Duration::from_secs(3));
+    let stopped = rec.stop();
+    let info = probe(&out);
+    let _ = std::fs::remove_dir_all(&dir);
+    stopped.expect("stop");
+    let info = info.expect("ffprobe");
+    println!("duration {:.2} s, {}x{}, v={}", info.duration_s, info.width, info.height, info.vcodec);
+    assert!((info.duration_s - 3.0).abs() <= 0.7, "duration {}", info.duration_s);
 }

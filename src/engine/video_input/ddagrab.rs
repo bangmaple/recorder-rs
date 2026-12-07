@@ -43,6 +43,8 @@ pub fn input_args(src: &CaptureSource, fps: u32, caps: &InputCaps) -> Result<Vec
             Ok(a)
         }
         CaptureSource::AudioOnly => Ok(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"].map(String::from).to_vec()),
+        // frames come through the raw pipe (`video_input::pipe`), never through an ffmpeg capture device
+        CaptureSource::Portal { .. } => Err(super::NO_CAPTURE_BACKEND.into()),
     }
 }
 

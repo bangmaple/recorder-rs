@@ -634,6 +634,8 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>,
                     f(&ui, &c);
                 }
                 ui.set_recording(true);
+                #[cfg(target_os = "linux")]
+                super::settings::refresh_display(&ui, recorder::platform::primary_size());
                 set_status(&ui, format!("Recording {} · {info}", path.display()));
                 ui.set_encoder_line(info.into());
                 session_hooks::started(&ui, &Settings { source: src.clone(), ..read_settings(&ui) }, origin);
@@ -801,6 +803,65 @@ fn route_after_record(
     }
 }
 
+/// What a decoded hotkey does; the Windows key poll and the Wayland shortcut portal both end here (UI thread).
+pub fn run_action(ui: &App, ctx: &Ctx, a: super::hotkey::HotAction) {
+    match super::hotkey::dispatch(a) {
+        super::hotkey::Do::Toggle => toggle(ui, ctx),
+        super::hotkey::Do::Take { region } => super::screenshot::take(ui, region),
+        super::hotkey::Do::Pause => {
+            let _ = pause_toggle(ui, ctx);
+        }
+    }
+}
+
+/// Status after the Select screen button: the portal's own words when it failed or was cancelled.
+#[cfg(target_os = "linux")]
+fn select_status(res: &Result<(), String>) -> String {
+    match res {
+        Ok(()) => recorder::i18n::tr(SCREEN_SELECTED).into_owned(),
+        Err(e) => e.clone(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub const SCREEN_SELECTED: &str = "Screen chosen. Recordings reuse it and will not ask again"; // tr
+
+/// The Select screen button (Wayland): shows the portal's picker once so that later recordings reuse the answer. `authorize`
+/// blocks until the user answers, so it runs on a worker; the busy flag keeps REC from starting meanwhile.
+#[cfg(target_os = "linux")]
+pub fn wire_select_screen(ui: &App, c: &Ctx, authorize: fn() -> Result<(), String>) {
+    use crate::Portal;
+    let (weak, c) = (ui.as_weak(), c.clone());
+    ui.global::<Portal>().on_select_screen(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if ui.get_recording() || c.busy.swap(true, SeqCst) {
+            return;
+        }
+        ui.set_busy(true);
+        set_status(&ui, "Choose the screen in the dialog of your desktop…");
+        let (weak, c) = (weak.clone(), c.clone());
+        std::thread::spawn(move || {
+            let res = authorize();
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                c.busy.store(false, SeqCst);
+                ui.set_busy(false);
+                set_status(&ui, select_status(&res));
+            });
+        });
+    });
+}
+
+/// Linux only, called from `main` (never from `wire`, so tests do not open portal dialogs): the Wayland screen button and the
+/// global shortcuts.
+#[cfg(target_os = "linux")]
+pub fn wire_linux(ui: &App, ctx: &Ctx) {
+    use crate::Portal;
+    ui.global::<Portal>().set_available(engine::video_input::wayland_session());
+    wire_select_screen(ui, ctx, || engine::portal_capture::authorize(engine::SourceKindSetting::Monitor));
+    let ctx = ctx.clone();
+    super::hotkey::wire_portal(ui, move |ui, a| run_action(ui, &ctx, a));
+}
+
 pub(super) fn tick(ui: &App, c: &Ctx) {
     super::transcript::poll(ui);
     // Capture died by itself (ffmpeg exited, native worker ended): take the normal stop path so the reason is shown.
@@ -875,13 +936,7 @@ pub fn wire(ui: &App, ctx: &Ctx) -> [Timer; 2] {
             use super::hotkey::decode;
             let action = decode(down && !was_down.get(), super::hotkey::shift_down(), super::hotkey::ctrl_down(), super::hotkey::alt_or_win_down());
             if let (Some(a), Some(ui)) = (action, weak.upgrade()) {
-                match super::hotkey::dispatch(a) {
-                    super::hotkey::Do::Toggle => toggle(&ui, &ctx),
-                    super::hotkey::Do::Take { region } => super::screenshot::take(&ui, region),
-                    super::hotkey::Do::Pause => {
-                        let _ = pause_toggle(&ui, &ctx);
-                    }
-                }
+                run_action(&ui, &ctx, a);
             }
             was_down.set(down);
         };
@@ -1094,6 +1149,31 @@ mod tests {
         start_from(&ui, &ctx, Origin::User, None, None, None).unwrap();
         fake::pump_until(|| ui.get_recording() && !ui.get_busy());
         (ui, ctx, release, stops, dir)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn select_screen_status_says_what_happened() {
+        assert_eq!(select_status(&Ok(())), recorder::i18n::tr(SCREEN_SELECTED));
+        let cancelled = recorder::i18n::tr(recorder::engine::portal_capture::PORTAL_CANCELLED).into_owned();
+        assert_eq!(select_status(&Err(cancelled.clone())), cancelled);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn select_screen_button_runs_the_portal_off_the_ui_thread_and_reports() {
+        let _g = test_support::pump_lock();
+        let (ui, ctx, _c) = fake::app();
+        wire_select_screen(&ui, &ctx, || Ok(()));
+        ui.global::<crate::Portal>().invoke_select_screen();
+        assert!(ui.get_busy(), "REC is locked while the picker is open");
+        fake::pump_until(|| !ui.get_busy());
+        assert_eq!(ui.get_status().as_str(), recorder::i18n::tr(SCREEN_SELECTED));
+        // a recording in flight is never disturbed
+        ui.set_recording(true);
+        ui.global::<crate::Portal>().invoke_select_screen();
+        assert!(!ui.get_busy());
+        ui.set_recording(false);
     }
 
     #[test]
