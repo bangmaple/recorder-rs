@@ -4,6 +4,8 @@
 pub mod caps;
 pub mod clipboard;
 pub mod hotkey;
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod locale;
 pub mod net;
 pub mod open;

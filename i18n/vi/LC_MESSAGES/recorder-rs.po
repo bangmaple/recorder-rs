@@ -99,3 +99,19 @@ msgstr "Ffmpeg này không có bộ mã hóa video phần mềm cho định dạ
 msgctxt "rs"
 msgid "The X display name is not usable for capture"
 msgstr "Tên màn hình X không dùng được để quay"
+
+msgctxt "rs"
+msgid "The screen share was cancelled"
+msgstr "Đã hủy chia sẻ màn hình"
+
+msgctxt "rs"
+msgid "The saved screen share permission is no longer valid"
+msgstr "Quyền chia sẻ màn hình đã lưu không còn hợp lệ"
+
+msgctxt "rs"
+msgid "The screen sharing service is not available"
+msgstr "Dịch vụ chia sẻ màn hình không khả dụng"
+
+msgctxt "rs"
+msgid "The screen sharing request failed"
+msgstr "Yêu cầu chia sẻ màn hình không thành công"
