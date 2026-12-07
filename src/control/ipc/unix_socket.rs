@@ -4,9 +4,10 @@
 //! * Where: `$XDG_RUNTIME_DIR/recorder-rs/` only. `XDG_RUNTIME_DIR` unset, relative, not ours or not `0700` means the
 //!   socket is not created and the reason is shown; there is no `/tmp` fallback anywhere.
 //! * Creation: the directory is made `0700` (`DirBuilder::mode`), then checked with `lstat` (no symlinks, ours, no
-//!   group/other bits). The socket is bound under a scoped `umask(0o177)` so it is born `0600`: there is no window
-//!   between `bind` and a `chmod`, and the result is verified with `lstat` afterwards. The guard holds a process-wide
-//!   lock so two binds cannot interleave their save/restore of the (process-global) mask.
+//!   group/other bits). The socket is bound, `chmod`ed `0600` and verified with `lstat`. The process umask is never
+//!   touched (it is process-global and would change what other threads and child processes create); the `0700` parent
+//!   makes the short bind->chmod window unreachable for anyone but this user, and a same-uid peer is the only possible
+//!   connector anyway.
 //! * One server per name: an `flock` on `<name>.lock` is held for the server's life. A stale socket file is removed
 //!   only when it is a socket we own, we hold the lock, and `connect` is refused (ECONNREFUSED); a socket that
 //!   answers is a live instance and is never stolen; anything else at the path is left alone.
@@ -24,7 +25,6 @@ use crate::control::{Reply, Request, NOT_RUNNING};
 use crate::platform::paths::{resolve, Dir, Os};
 use nix::fcntl::{Flock, FlockArg};
 use nix::sys::socket::{recv, MsgFlags};
-use nix::sys::stat::{umask, Mode};
 use nix::unistd::geteuid;
 use std::cell::Cell;
 use std::fs::{File, Metadata};
@@ -35,7 +35,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Server-side deadlines: `frame` bounds the first frame of a connection, `idle` every later one.
@@ -117,7 +117,7 @@ pub fn ui_socket_name() -> Result<String, String> {
 fn prepare_parent(path: &Path) -> Result<(), String> {
     let dir = path.parent().ok_or("socket path has no folder")?;
     match std::fs::DirBuilder::new().mode(0o700).create(dir) {
-        // a bind on another thread may hold a tightened umask at this very moment (0700 & !0o177 = 0600): say 0700 again
+        // the mode of `DirBuilder` is cut by the umask (a 0077 mask is fine, a 0277 one is not): say 0700 explicitly
         Ok(()) => std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", dir.display()))?,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(format!("{}: {e}", dir.display())),
@@ -125,42 +125,29 @@ fn prepare_parent(path: &Path) -> Result<(), String> {
     if dir_is_safe(dir) { Ok(()) } else { Err(unsafe_dir(dir)) }
 }
 
-/// Held while the process umask is tightened; the umask is process-global, so binds must not overlap.
-static UMASK_LOCK: Mutex<()> = Mutex::new(());
-
-fn with_private_umask<T>(_proof: &MutexGuard<'_, ()>, f: impl FnOnce() -> T) -> T {
-    struct Restore(Mode);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            umask(self.0);
-        }
-    }
-    let _restore = Restore(umask(Mode::from_bits_truncate(0o177)));
-    f()
-}
-
-/// Binds `path` so that it is created `0600` and verifies it. Returns the listener and the (device, inode) of the socket file.
-fn bind_private_locked(proof: &MutexGuard<'_, ()>, path: &Path) -> Result<(UnixListener, (u64, u64)), String> {
-    let listener = with_private_umask(proof, || UnixListener::bind(path)).map_err(|e| format!("{}: {e}", path.display()))?;
-    let verify = || -> Result<(u64, u64), String> {
+/// Binds `path`, makes it `0600` and verifies it. Returns the listener and the (device, inode) of the socket file.
+///
+/// No umask games: the umask is process-global, so tightening it around `bind` would also change what every other
+/// thread (and a forked ffmpeg) creates at that instant. The parent directory is already verified `0700` and ours,
+/// so nobody but this user can even reach the path between `bind` (which gives `0777 & !umask`) and the `chmod`
+/// below, and a peer of the same uid is the only one that could ever connect (and is who we serve anyway).
+fn bind_private(path: &Path) -> Result<(UnixListener, (u64, u64)), String> {
+    let listener = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let fix_and_verify = || -> Result<(u64, u64), String> {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
         let m = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
         if !m.file_type().is_socket() || m.uid() != euid() || m.permissions().mode() & 0o777 != 0o600 {
             return Err("the control socket was not created with mode 0600 for this user".into());
         }
         Ok((m.dev(), m.ino()))
     };
-    match verify() {
+    match fix_and_verify() {
         Ok(id) => Ok((listener, id)),
         Err(e) => {
             let _ = std::fs::remove_file(path);
             Err(e)
         }
     }
-}
-
-fn bind_private(path: &Path) -> Result<(UnixListener, (u64, u64)), String> {
-    let g = UMASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    bind_private_locked(&g, path)
 }
 
 /// Takes `<name>.lock`; failing to get it means another instance serves this name.
@@ -560,7 +547,7 @@ mod tests {
     fn tdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("rs-unix-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         std::fs::DirBuilder::new().mode(0o700).create(&d).unwrap();
-        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap(); // a parallel bind may hold a tight umask
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
         d
     }
     fn mode(p: &std::path::Path) -> u32 {
@@ -670,24 +657,63 @@ mod tests {
         assert_eq!(m.permissions().mode() & 0o777, 0o600);
         assert_eq!(m.uid(), euid());
         s.stop().unwrap();
-        // a process mask of 0 would give 0777 without the scoped guard
-        let g = UMASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prev = umask(Mode::from_bits_truncate(0));
-        let r = bind_private_locked(&g, &d.join("raw.sock"));
-        umask(prev);
-        r.unwrap();
-        assert_eq!(mode(&d.join("raw.sock")), 0o600);
+        // the listener that `bind_private` hands back is the 0600 socket it verified, usable right away
+        let (l, id) = bind_private(&d.join("raw.sock")).unwrap();
+        assert_eq!(mode(&d.join("raw.sock")) & 0o777, 0o600);
+        let m = std::fs::symlink_metadata(d.join("raw.sock")).unwrap();
+        assert_eq!((m.dev(), m.ino()), id);
+        assert!(UnixStream::connect(d.join("raw.sock")).is_ok());
+        drop(l);
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn umask_guard_restores_the_previous_mask() {
-        let g = UMASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prev = umask(Mode::from_bits_truncate(0o027));
-        let inside = with_private_umask(&g, || umask(Mode::from_bits_truncate(0o177)));
-        let after = umask(prev);
-        assert_eq!(inside.bits() as u32, 0o177, "the guard did not tighten the mask");
-        assert_eq!(after.bits() as u32, 0o027, "the guard left a changed process umask behind");
+    fn bind_does_not_depend_on_the_process_umask() {
+        // The mask is process-global: the socket is bound under whatever it is and fixed with chmod afterwards, in a
+        // parent that is 0700 (so nobody else can reach it in between). A bind that needed a tightened mask would
+        // give the wrong mode here; one that loosens it must still end at 0600.
+        let d = tdir("nomask");
+        let raw = d.join("raw.sock");
+        let (l, _) = bind_private(&raw).unwrap();
+        assert_eq!(mode(&raw) & 0o777, 0o600);
+        drop(l);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// S1 regression: serving used to tighten the process-wide umask around `bind`, so anything another thread created
+    /// at that instant (a directory, a file, an ffmpeg child's output) came out 0600/0700-masked and unusable.
+    #[test]
+    fn binds_never_change_what_other_threads_create() {
+        let d = tdir("s1");
+        let other = tdir("s1-other");
+        let stop = Arc::new(AtomicBool::new(false));
+        let (s2, od) = (stop.clone(), other.clone());
+        let t = std::thread::spawn(move || {
+            let (mut bad, mut n) = (0u32, 0u32);
+            while !s2.load(Ordering::SeqCst) {
+                let p = od.join(format!("d{n}"));
+                std::fs::create_dir(&p).unwrap(); // 0777 & !umask
+                let f = od.join(format!("f{n}"));
+                std::fs::write(&f, b"x").unwrap(); // 0666 & !umask
+                // the test process runs with a normal umask (022 or 002): owner x on dirs, group/other read on files
+                if mode(&p) & 0o100 == 0 || mode(&f) & 0o044 == 0 {
+                    bad += 1;
+                }
+                n += 1;
+            }
+            (n, bad)
+        });
+        let name = d.join("u.sock").to_string_lossy().into_owned();
+        for _ in 0..400 {
+            let s = serve_local(&name, Arc::new(|_| "{}".into()), cfg(), cl()).unwrap();
+            s.stop().unwrap();
+        }
+        stop.store(true, Ordering::SeqCst);
+        let (n, bad) = t.join().unwrap();
+        assert!(n > 0);
+        assert_eq!(bad, 0, "{bad} of {n} entries created while binding came out with a restricted mode");
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&other);
     }
 
     #[test]

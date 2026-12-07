@@ -34,19 +34,6 @@ pub fn control_base() -> String {
     }
 }
 
-/// `create_dir_all` that cannot be spoiled by a socket bind on another test thread: the control socket is bound under a
-/// tightened process umask for an instant (design 8), and a directory created at that moment would come out `0600`.
-pub fn mkdirs(d: &Path) {
-    assert!(std::fs::create_dir_all(d).is_ok(), "cannot create {d:?}");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        for a in d.ancestors().take_while(|a| *a != std::env::temp_dir() && a.starts_with(std::env::temp_dir())) {
-            let _ = std::fs::set_permissions(a, std::fs::Permissions::from_mode(0o755));
-        }
-    }
-}
-
 /// A scratch directory that deletes itself when dropped, also while a failed assertion unwinds, and then removes the
 /// per-process parent `editor-behavior-<pid>` if it is empty (so parallel tests of the same run do not delete each other's).
 pub struct Scratch(PathBuf);
@@ -70,7 +57,7 @@ impl Drop for Scratch {
 pub fn scratch(tag: &str) -> Scratch {
     let d = std::env::temp_dir().join(format!("editor-behavior-{}", std::process::id())).join(tag);
     let _ = std::fs::remove_dir_all(&d);
-    mkdirs(&d);
+    std::fs::create_dir_all(&d).unwrap();
     Scratch(d)
 }
 

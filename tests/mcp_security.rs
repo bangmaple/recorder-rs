@@ -332,7 +332,7 @@ fn args(f: impl FnOnce(&mut ExportArgs)) -> Request {
 fn name_matrix_through_the_pipe_refuses_everything_and_touches_nothing() {
     let outer = scratch("sec-names");
     let videos = outer.join("videos");
-    common::mkdirs(&videos);
+    std::fs::create_dir_all(&videos).unwrap();
     std::fs::write(videos.join("a.mp4"), b"a").unwrap();
     std::fs::write(outer.join("outside.mp4"), b"o").unwrap();
     let dir = videos.clone();
