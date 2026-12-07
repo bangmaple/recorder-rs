@@ -115,3 +115,23 @@ msgstr "Le service de partage d'écran n'est pas disponible"
 msgctxt "rs"
 msgid "The screen sharing request failed"
 msgstr "La demande de partage d'écran a échoué"
+
+msgctxt "rs"
+msgid "Global shortcuts are not available on this desktop. Use the window, or bind a key to: recorder-rs --toggle"
+msgstr "Les raccourcis globaux ne sont pas disponibles sur ce bureau. Utilisez la fenêtre, ou associez une touche à : recorder-rs --toggle"
+
+msgctxt "rs"
+msgid "Record"
+msgstr "Enregistrer"
+
+msgctxt "rs"
+msgid "Pause"
+msgstr "Pause"
+
+msgctxt "rs"
+msgid "Screenshot"
+msgstr "Capture d'écran"
+
+msgctxt "rs"
+msgid "Region screenshot"
+msgstr "Capture d'une zone"

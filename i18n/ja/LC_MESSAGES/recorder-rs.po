@@ -115,3 +115,23 @@ msgstr "画面共有サービスを利用できません"
 msgctxt "rs"
 msgid "The screen sharing request failed"
 msgstr "画面共有のリクエストに失敗しました"
+
+msgctxt "rs"
+msgid "Global shortcuts are not available on this desktop. Use the window, or bind a key to: recorder-rs --toggle"
+msgstr "このデスクトップではグローバルショートカットを利用できません。ウィンドウを使うか、キーに次を割り当ててください: recorder-rs --toggle"
+
+msgctxt "rs"
+msgid "Record"
+msgstr "録画"
+
+msgctxt "rs"
+msgid "Pause"
+msgstr "一時停止"
+
+msgctxt "rs"
+msgid "Screenshot"
+msgstr "スクリーンショット"
+
+msgctxt "rs"
+msgid "Region screenshot"
+msgstr "範囲のスクリーンショット"
