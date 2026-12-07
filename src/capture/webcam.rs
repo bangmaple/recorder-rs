@@ -3,6 +3,7 @@
 //! The camera runs as one windowless ffmpeg child in the kill-on-close job, only while a Screen/Area recording with
 //! the webcam on runs or during the 10 s preview. Frames stay in memory: nothing is written to disk, nothing is sent.
 
+use crate::platform::process::SpawnTied;
 use crate::editor::cmd::command;
 use crate::engine::ffmpeg::assign_to_kill_on_close_job;
 use crate::engine::ffmpeg_args::dshow_input;
@@ -112,7 +113,7 @@ fn guard_job<C: Reapable>(c: C, assign: impl FnOnce(&C) -> bool) -> Result<C, St
 pub fn spawn(program: &str, alt: &str, px: u32) -> Result<Child, String> {
     let mut c = command(program);
     c.args(webcam_args(alt, px)?).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    guard_job(c.spawn().map_err(|e| e.to_string())?, assign_to_kill_on_close_job)
+    guard_job(c.spawn_tied().map_err(|e| e.to_string())?, assign_to_kill_on_close_job)
 }
 
 /// Splits a raw BGRA stream into whole `px*px*4` frames.

@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use crate::platform::process::SpawnTied;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -187,7 +188,7 @@ enum Outcome {
 
 /// Spawns `cmd`, drains stderr on a thread and polls `cancel` every 100 ms; cancel kills the child.
 fn run_polled(mut cmd: Command, name: &str, cancel: &AtomicBool) -> Result<Outcome, String> {
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| {
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn_tied().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             format!("{name} not found on PATH")
         } else {
@@ -333,7 +334,7 @@ fn curl_hop(max: u64) -> impl Fn(&str, &Path, &AtomicBool, &dyn Fn(u64)) -> Resu
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
+            .spawn_tied()
             .map_err(|_| "cannot start curl.exe".to_string())?;
         assign_to_kill_on_close_job(&child);
         let code = loop {

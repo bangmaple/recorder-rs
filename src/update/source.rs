@@ -1,4 +1,5 @@
 use super::release::{parse_release, MAX_JSON};
+use crate::platform::process::SpawnTied;
 use super::verify::{host_allowed, API_HOSTS, DOWNLOAD_HOSTS};
 use super::{Downloader, Release, ReleaseSource, UpdateError, MAX_EXE};
 use crate::editor::cmd::export_command;
@@ -193,7 +194,7 @@ fn run(program: &Path, args: &[OsString], cancel: &AtomicBool, mut tick: impl Fn
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_tied()
         .map_err(|e| UpdateError::Network(if e.kind() == std::io::ErrorKind::NotFound { CURL_MISSING.into() } else { "cannot start curl.exe".into() }))?;
     crate::engine::ffmpeg::assign_to_kill_on_close_job(&child);
     let (out, err) = (drain(child.stdout.take(), 4096), drain(child.stderr.take(), 4096));

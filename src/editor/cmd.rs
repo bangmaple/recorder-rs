@@ -1,4 +1,5 @@
 use std::io::{Read, Write};
+use crate::platform::process::SpawnTied;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -74,7 +75,7 @@ pub(crate) fn run_limited(
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_tied()
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => format!("{program} not found on PATH"),
             _ => format!("cannot start {program}: {e}"),
