@@ -289,8 +289,9 @@ mod tests {
                 "lavfi",
                 "-i",
                 "sine=frequency=440:duration=2",
-                "-c:v",
-                "libx264",
+            ])
+            .args(crate::engine::ffmpeg_args::test_h264_args())
+            .args([
                 "-pix_fmt",
                 "yuv420p",
                 "-c:a",

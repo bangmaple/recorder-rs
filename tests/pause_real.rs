@@ -1,4 +1,6 @@
 //! Real ffmpeg (M-6 support): three testsrc2 + sine parts joined by `concat -c copy`. Run by hand only.
+mod common;
+
 use recorder::engine::segments::{join_parts, part_path};
 use std::path::Path;
 use std::process::Command;
@@ -21,8 +23,10 @@ fn pause_real_concat_three_parts() {
     let parts: Vec<_> = (1..=3).map(|k| part_path(&base, k)).collect();
     for (k, p) in parts.iter().enumerate() {
         let secs = (k + 2).to_string();
-        assert!(ffmpeg(&["-y", "-hide_banner", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
-            "-t", &secs, "-c:v", "libx264", "-c:a", "aac", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", p.to_str().unwrap()]));
+        let mut args = vec!["-y", "-hide_banner", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", &secs];
+        args.extend(common::h264_args());
+        args.extend(["-c:a", "aac", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", p.to_str().unwrap()]);
+        assert!(ffmpeg(&args));
     }
     let sum: f64 = parts.iter().map(|p| duration(p)).sum();
     join_parts(&parts, &|l, o, n| recorder::engine::ffmpeg::concat(l, o, n), &recorder::engine::segments::probe_facts).unwrap();

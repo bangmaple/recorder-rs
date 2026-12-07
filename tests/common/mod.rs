@@ -88,6 +88,17 @@ pub fn h264_args() -> Vec<&'static str> {
     if x264 { vec!["-c:v", "libx264"] } else { vec!["-c:v", "libopenh264", "-b:v", "2M"] }
 }
 
+/// Like `h264_args` for near-lossless fixtures: CRF 10 with libx264, 20 Mbit/s with libopenh264 (which has no CRF).
+pub fn h264_hq_args() -> Vec<&'static str> {
+    let mut a = h264_args();
+    if a[1] == "libx264" {
+        a.extend(["-crf", "10"]);
+    } else {
+        a.extend(["-b:v", "20M"]);
+    }
+    a
+}
+
 /// `testsrc2` video (+ 440 Hz sine) as h264/aac mp4.
 pub fn gen(dir: &Path, name: &str, s: Spec) -> PathBuf {
     let out = dir.join(name);
@@ -117,12 +128,29 @@ pub fn gen_noisy_gray(dir: &Path, name: &str, w: u32, h: u32, fps: u32, secs: u3
     let out = dir.join(name);
     let v = format!("color=c=gray:s={w}x{h}:r={fps}:d={secs},noise=alls=20:allf=t,format=yuv420p");
     let o = out.to_string_lossy().into_owned();
-    ffmpeg(&["-f", "lavfi", "-i", &v, "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", &o]);
+    let mut args: Vec<&str> = vec!["-f", "lavfi", "-i", &v];
+    args.extend(h264_hq_args());
+    args.extend(["-pix_fmt", "yuv420p", &o]);
+    ffmpeg(&args);
     out
 }
 
+/// HEVC, the product default, where this ffmpeg has the `libx265` encoder (the Windows builds); H.264 otherwise (Fedora's
+/// ffmpeg has neither libx265 nor a hevc decoder, so an HEVC export could not even be measured).
+pub fn default_codec() -> Codec {
+    static HAS_X265: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let x265 = *HAS_X265.get_or_init(|| {
+        Command::new("ffmpeg")
+            .args(["-hide_banner", "-encoders"])
+            .stdin(Stdio::null())
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("libx265"))
+    });
+    if x265 { Codec::Hevc } else { Codec::H264 }
+}
+
 pub fn out_defaults() -> Output {
-    Output { fps: None, smooth_fps: false, scale: None, codec: Codec::Hevc, quality: Quality::Balanced, subtitles: SubtitleMode::None }
+    Output { fps: None, smooth_fps: false, scale: None, codec: default_codec(), quality: Quality::Balanced, subtitles: SubtitleMode::None }
 }
 
 pub fn project(paths: &[&Path], adjust: Adjustments) -> EditProject {
@@ -230,7 +258,10 @@ pub fn gen_blotchy_gray(dir: &Path, name: &str, w: u32, h: u32, fps: u32, secs: 
     let out = dir.join(name);
     let v = format!("color=c=gray:s={}x{}:r={fps}:d={secs},noise=alls=20:allf=t,scale={w}:{h}:flags=bicubic,format=yuv420p", w / 4, h / 4);
     let o = out.to_string_lossy().into_owned();
-    ffmpeg(&["-f", "lavfi", "-i", &v, "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", &o]);
+    let mut args: Vec<&str> = vec!["-f", "lavfi", "-i", &v];
+    args.extend(h264_hq_args());
+    args.extend(["-pix_fmt", "yuv420p", &o]);
+    ffmpeg(&args);
     out
 }
 
