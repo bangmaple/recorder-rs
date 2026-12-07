@@ -536,7 +536,7 @@ pub fn serve_local(name: &str, handler: LocalHandler, cfg: Config, closing: Arc<
 
 /// Connects within `deadline`. A blocking `connect` on a socket whose accept queue is full never returns, so the
 /// socket is non-blocking: a full queue answers `EAGAIN` and is retried until the deadline.
-fn connect(name: &str, deadline: Instant) -> Result<UnixStream, String> {
+fn connect(name: &str, deadline: Instant, cancel: Option<&AtomicBool>) -> Result<UnixStream, String> {
     use nix::errno::Errno;
     use nix::sys::socket::{connect, socket, AddressFamily, SockFlag, SockType, UnixAddr};
     let addr = UnixAddr::new(name).map_err(|e| e.to_string())?;
@@ -553,6 +553,9 @@ fn connect(name: &str, deadline: Instant) -> Result<UnixStream, String> {
             Err(Errno::EINTR) => {}
             Err(Errno::ENOENT | Errno::ECONNREFUSED) => return Err(NOT_RUNNING.to_string()),
             Err(Errno::EAGAIN | Errno::EINPROGRESS) => {
+                if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                    return Err("cancelled".to_string());
+                }
                 if Instant::now() >= deadline {
                     return Err("timed out connecting to the recorder".to_string());
                 }
@@ -567,7 +570,7 @@ fn connect(name: &str, deadline: Instant) -> Result<UnixStream, String> {
 
 /// Opens the socket and checks that the process serving it runs as us BEFORE anything is written.
 fn open_verified(name: &str, verify: &dyn Fn(&UnixStream) -> bool, cancel: Option<Arc<AtomicBool>>, deadline: Instant) -> Result<Conn, String> {
-    let s = connect(name, deadline)?;
+    let s = connect(name, deadline, cancel.as_deref())?;
     if !verify(&s) {
         return Err("socket not owned by this user".into());
     }
@@ -1082,6 +1085,22 @@ mod tests {
         let (r, took) = rx.recv_timeout(Duration::from_secs(5)).expect("call_local hung on a full backlog");
         assert!(r.is_err(), "{r:?}");
         assert!(took < Duration::from_secs(2), "{took:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_cancelled_call_stops_polling_a_full_backlog() {
+        let (d, name, _held, _l) = jammed("cancel");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            c.store(true, Ordering::SeqCst);
+        });
+        let t = Instant::now();
+        let r = call_cancellable(&name, "t", &Request::Status, Duration::from_secs(10), cancel);
+        assert!(r.unwrap_err().contains("cancel"));
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
         let _ = std::fs::remove_dir_all(&d);
     }
 
