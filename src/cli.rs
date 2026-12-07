@@ -29,8 +29,19 @@ impl Cmd {
     }
 }
 
-/// `Ok(None)`: no command flag, start the app as usual. Two flags at once is an error.
+const USAGE: &str = "usage: recorder-rs [--toggle | --pause | --screenshot | --status]\n  no option: start the app; one option: tell the running app and exit";
+
+/// The arguments the app understands: non-UTF-8 ones cannot be a flag of ours and are ignored, not a panic at launch.
+pub fn utf8_args(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<String> {
+    args.filter_map(|a| a.into_string().ok()).collect()
+}
+
+/// `Ok(None)`: no command flag, start the app as usual. Two flags at once, or an option we do not know, is an error
+/// (the text is the usage; a typo or `--help` must not start a GUI).
 pub fn parse(args: &[String]) -> Result<Option<Cmd>, String> {
+    if let Some(bad) = args.iter().find(|a| a.starts_with('-') && !FLAGS.iter().any(|f| f.0 == a.as_str())) {
+        return Err(format!("unknown option {bad}\n{USAGE}"));
+    }
     let mut found = args.iter().filter_map(|a| FLAGS.iter().find(|f| f.0 == a).map(|f| f.1));
     match (found.next(), found.next()) {
         (Some(_), Some(_)) => Err("give one command at a time: --toggle, --pause, --screenshot or --status".into()),
@@ -65,7 +76,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         Ok(None) => return None,
         Err(e) => {
             eprintln!("{e}");
-            return Some(1);
+            return Some(2);
         }
     };
     match recorder::control::pipe::ui_socket_name() {
@@ -107,10 +118,27 @@ mod tests {
         assert_eq!(parse(&args(&["--screenshot"])), Ok(Some(Cmd::Screenshot)));
         assert_eq!(parse(&args(&["--status"])), Ok(Some(Cmd::Status)));
         assert_eq!(parse(&args(&[])), Ok(None));
-        assert_eq!(parse(&args(&["--unknown", "x"])), Ok(None));
+        assert_eq!(parse(&args(&["file.txt"])), Ok(None), "a plain argument is not an option");
         assert!(parse(&args(&["--toggle", "--pause"])).is_err(), "one command at a time");
         assert_eq!(request(Cmd::Toggle), r#"{"cmd":"toggle"}"#);
         assert_eq!(request(Cmd::Status), r#"{"cmd":"status"}"#);
+    }
+
+    #[test]
+    fn unknown_options_print_usage_and_exit_2_instead_of_starting_the_app() {
+        for bad in [&["--help"][..], &["--stauts"], &["-h"], &["--toggle", "--bogus"]] {
+            let e = parse(&args(bad)).unwrap_err();
+            assert!(e.contains("unknown option") && e.contains("usage:") && e.contains("--toggle"), "{e}");
+            assert_eq!(run(&args(bad)), Some(2), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn non_utf8_arguments_are_dropped_not_a_panic() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let a = vec![OsString::from("--toggle"), OsString::from_vec(vec![0x66, 0xff, 0xfe]), OsString::from("x")];
+        assert_eq!(utf8_args(a.into_iter()), vec!["--toggle".to_string(), "x".to_string()]);
     }
 
     #[test]
