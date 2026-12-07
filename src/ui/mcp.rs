@@ -473,13 +473,20 @@ fn show_if_current(ui: &App, gen: &AtomicU64, g0: u64, lines: Vec<String>) {
 
 /// The Claude Code command that registers `recorder-mcp` (`.exe` on Windows) in `exe_dir` for the user (not just this folder); it
 /// holds no secret. Options come before the server name, the command after `--` (code.claude.com/docs/en/mcp).
-pub fn copy_command_text(exe_dir: &Path) -> String {
-    format!("claude mcp add --transport stdio --scope user recorder -- \"{}\"", exe_dir.join(format!("recorder-mcp{}", recorder::platform::exe_suffix())).display())
+pub fn copy_command_text(exe_dir: &Path) -> Result<String, String> {
+    let exe = exe_dir.join(format!("recorder-mcp{}", recorder::platform::exe_suffix()));
+    let exe = exe.to_str().ok_or("The program folder is not valid UTF-8, so the setup command cannot be copied safely")?;
+    #[cfg(windows)]
+    let arg = format!("\"{exe}\"");
+    // single quotes: a shell expands nothing inside them; an embedded `'` is closed, escaped and reopened
+    #[cfg(not(windows))]
+    let arg = format!("'{}'", exe.replace('\'', r"'\''"));
+    Ok(format!("claude mcp add --transport stdio --scope user recorder -- {arg}"))
 }
 
 fn copy_command_for_this_exe() -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| format!("Cannot find this program: {e}"))?;
-    Ok(copy_command_text(exe.parent().ok_or("Cannot find this program's folder")?))
+    copy_command_text(exe.parent().ok_or("Cannot find this program's folder")?)
 }
 
 type Copier = fn(&App, &str) -> Result<(), String>;
@@ -1504,15 +1511,55 @@ mod tests {
     fn copy_command_text_is_the_claude_mcp_add_line() {
         #[cfg(windows)]
         assert_eq!(
-            copy_command_text(Path::new(r"C:\Program Files\recorder")),
+            copy_command_text(Path::new(r"C:\Program Files\recorder")).unwrap(),
             r#"claude mcp add --transport stdio --scope user recorder -- "C:\Program Files\recorder\recorder-mcp.exe""#
         );
         // the `.exe` is the Windows launcher only
         #[cfg(not(windows))]
         assert_eq!(
-            copy_command_text(Path::new("/opt/recorder")),
-            r#"claude mcp add --transport stdio --scope user recorder -- "/opt/recorder/recorder-mcp""#
+            copy_command_text(Path::new("/opt/recorder")).unwrap(),
+            "claude mcp add --transport stdio --scope user recorder -- '/opt/recorder/recorder-mcp'"
         );
+    }
+
+    /// Runs the copied command's argument through a real shell: it must come back as exactly the path, with no
+    /// expansion and no injected command.
+    #[cfg(unix)]
+    fn shell_args(cmd: &str) -> Vec<u8> {
+        let rest = cmd.strip_prefix("claude mcp add --transport stdio --scope user recorder -- ").unwrap();
+        let out = std::process::Command::new("sh").arg("-c").arg(format!("printf '%s' {rest}")).output().unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
+        out.stdout
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_command_survives_a_shell_for_hostile_folder_names() {
+        let marker = std::env::temp_dir().join(format!("lp-f4-inject-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let m = marker.display();
+        for dir in [
+            "/o'pt/re corder".to_string(),
+            "/opt/it's \"quoted\"".to_string(),
+            format!("/opt/$(touch {m})"),
+            format!("/opt/`touch {m}`"),
+            format!("/opt/\"; touch {m}; \""),
+            "/opt/line\nbreak".to_string(),
+            "/opt/a b  c".to_string(),
+            "/opt/$HOME/\\n".to_string(),
+        ] {
+            let cmd = copy_command_text(Path::new(&dir)).unwrap();
+            assert_eq!(shell_args(&cmd), format!("{dir}/recorder-mcp").into_bytes(), "{cmd}");
+        }
+        assert!(!marker.exists(), "a folder name ran a command");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_command_refuses_a_non_utf8_folder() {
+        use std::os::unix::ffi::OsStrExt;
+        let p = Path::new(std::ffi::OsStr::from_bytes(b"/opt/bad\xff"));
+        assert!(copy_command_text(p).unwrap_err().contains("UTF-8"));
     }
 
     #[test]
@@ -1522,7 +1569,7 @@ mod tests {
         COPIED.lock().unwrap().clear();
         let m = wire_page(&h.ui, Rc::new(RefCell::new(h.mcp(&pipe_name()))), record_copy);
         h.ui.invoke_copy_mcp_command();
-        let want = copy_command_text(std::env::current_exe().unwrap().parent().unwrap());
+        let want = copy_command_text(std::env::current_exe().unwrap().parent().unwrap()).unwrap();
         assert_eq!(*COPIED.lock().unwrap(), vec![want]);
         assert_eq!(h.ui.get_status().as_str(), "Setup command copied");
         let m2 = wire_page(&h.ui, Rc::new(RefCell::new(h.mcp(&pipe_name()))), failing_copy);
