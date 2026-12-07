@@ -862,6 +862,44 @@ pub fn wire_linux(ui: &App, ctx: &Ctx) {
     super::hotkey::wire_portal(ui, move |ui, a| run_action(ui, &ctx, a));
 }
 
+/// Starts the status-notifier tray (menu: Record/Stop, Pause, Screenshot, Show window, Quit) and mirrors the recording state
+/// into it, with a desktop notification on start and stop. `None` when the desktop has no tray (stock GNOME without the
+/// AppIndicator extension): the caller then keeps the plain window-close-quits behaviour. The tray lives as long as the
+/// returned timer.
+#[cfg(target_os = "linux")]
+pub fn wire_tray(ui: &App, ctx: &Ctx) -> Option<Timer> {
+    use recorder::platform::linux::tray::{self, TrayAction};
+    let (weak, c) = (ui.as_weak(), ctx.clone());
+    let handle = tray::start(Box::new(move |a| {
+        let c = c.clone();
+        let _ = weak.upgrade_in_event_loop(move |ui| match a {
+            TrayAction::Hot(h) => run_action(&ui, &c, super::hotkey::from_portal(h)),
+            TrayAction::ShowWindow => {
+                let _ = ui.show();
+                ui.window().set_minimized(false);
+            }
+            TrayAction::Quit => {
+                let _ = slint::quit_event_loop();
+            }
+        });
+    }))?;
+    let (weak, c) = (ui.as_weak(), ctx.clone());
+    let was = Cell::new(false);
+    let timer = Timer::default();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let recording = ui.get_recording();
+        let pause = *lock(&c.pause);
+        let secs = lock(&c.session).as_ref().map_or(0, |(start, _)| elapsed_excluding(start.elapsed(), pause, Instant::now()).as_secs());
+        handle.set_recording(recording, secs);
+        if let Some(n) = tray::transition(was.replace(recording), recording) {
+            let (title, body) = tray::note_text(n);
+            tray::notify(&title, &body);
+        }
+    });
+    Some(timer)
+}
+
 pub(super) fn tick(ui: &App, c: &Ctx) {
     super::transcript::poll(ui);
     // Capture died by itself (ffmpeg exited, native worker ended): take the normal stop path so the reason is shown.
