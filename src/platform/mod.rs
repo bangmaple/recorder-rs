@@ -53,3 +53,8 @@ mod tests {
         assert_eq!(super::primary_size(), Some((2560, 1440)), "only the first stream counts: a resized window is not the display");
     }
 }
+
+/// File-name suffix of an executable (`.exe` on Windows, none elsewhere).
+pub fn exe_suffix() -> &'static str {
+    if cfg!(windows) { ".exe" } else { "" }
+}

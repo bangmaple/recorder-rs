@@ -276,9 +276,9 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// The app is not there at all (no pipe, no token file, or the pipe is not served by this user).
+/// The app is not there at all (no pipe or socket, no token file, or it is not served by this user).
 pub fn app_is_gone(e: &str) -> bool {
-    e == NOT_RUNNING || e == "pipe not owned by this user"
+    e == NOT_RUNNING || e == "pipe not owned by this user" || e == "socket not owned by this user"
 }
 
 pub const APP_BUSY: &str = "Recorder app is busy (waiting for the user)";

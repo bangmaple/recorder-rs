@@ -10,6 +10,8 @@ pub mod names;
 pub mod pipe;
 pub mod policy;
 mod token;
+#[cfg(unix)]
+pub(crate) mod unix_token;
 pub mod volume;
 pub mod wire;
 
