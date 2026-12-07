@@ -1,5 +1,8 @@
 //! Crash checks. The parent tests re-run this test exe as a child (`*_child` tests, driven by env vars) and
 //! hard-kill it: a killed recording must stay playable, and no ffmpeg may outlive its parent.
+//! Windows only (PowerShell, tasklist, the native engine): on Linux the same guarantee is the `SpawnTied` unit test and
+//! `editor_export::hard_killed_*`, and `Settings::default()` there would open the screen picker.
+#![cfg(windows)]
 use recorder::engine;
 use recorder::settings::{AudioSource, Codec, Engine, Settings};
 use std::path::{Path, PathBuf};

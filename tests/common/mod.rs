@@ -150,14 +150,13 @@ pub fn gen(dir: &Path, name: &str, s: Spec) -> PathBuf {
     out
 }
 
-/// Flat mid-gray frames plus temporal noise (`noise=alls=20:allf=t`), near-lossless, so frame std dev measures noise only.
+/// Flat mid-gray frames plus temporal noise (`noise=alls=20:allf=t`), lossless (FFV1; no encoder keeps a different share of the noise), so frame std dev measures noise only.
 pub fn gen_noisy_gray(dir: &Path, name: &str, w: u32, h: u32, fps: u32, secs: u32) -> PathBuf {
     let out = dir.join(name);
     let v = format!("color=c=gray:s={w}x{h}:r={fps}:d={secs},noise=alls=20:allf=t,format=yuv420p");
     let o = out.to_string_lossy().into_owned();
     let mut args: Vec<&str> = vec!["-f", "lavfi", "-i", &v];
-    args.extend(h264_hq_args());
-    args.extend(["-pix_fmt", "yuv420p", &o]);
+    args.extend(["-c:v", "ffv1", "-pix_fmt", "yuv420p", &o]);
     ffmpeg(&args);
     out
 }
@@ -286,8 +285,7 @@ pub fn gen_blotchy_gray(dir: &Path, name: &str, w: u32, h: u32, fps: u32, secs: 
     let v = format!("color=c=gray:s={}x{}:r={fps}:d={secs},noise=alls=20:allf=t,scale={w}:{h}:flags=bicubic,format=yuv420p", w / 4, h / 4);
     let o = out.to_string_lossy().into_owned();
     let mut args: Vec<&str> = vec!["-f", "lavfi", "-i", &v];
-    args.extend(h264_hq_args());
-    args.extend(["-pix_fmt", "yuv420p", &o]);
+    args.extend(["-c:v", "ffv1", "-pix_fmt", "yuv420p", &o]);
     ffmpeg(&args);
     out
 }

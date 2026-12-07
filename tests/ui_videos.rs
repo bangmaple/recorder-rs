@@ -397,7 +397,7 @@ fn videos_empty_snapshot_light_dark() {
 #[test]
 #[ignore = "needs ffmpeg and ffprobe on PATH"]
 fn details_badges_from_probe() {
-    // Needs ffmpeg + ffprobe on PATH; libx264 only (no hardware encoder).
+    // Needs ffmpeg + ffprobe on PATH; software encoder only (no hardware encoder).
     let dir = scratch("badges");
     let clip = common::gen(&dir, "clip.mp4", common::Spec::new(640, 360, 30, 2));
     let (tx, rx) = std::sync::mpsc::channel();

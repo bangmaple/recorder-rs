@@ -19,7 +19,7 @@ use recorder::settings::Codec;
 fn session_of(path: &Path) -> Session {
     let info = probe(path).unwrap_or_else(|e| panic!("probe {path:?}: {e}"));
     let mut s = Session::open(path.to_path_buf(), info).unwrap_or_else(|e| panic!("{e}"));
-    s.codec = Codec::H264; // libx264 is what this machine's software path has for sure
+    s.codec = Codec::H264; // every ffmpeg has a software H.264 encoder (libx264 or libopenh264)
     s
 }
 
@@ -233,6 +233,7 @@ fn an_existing_transcript_is_never_overwritten() {
 /// Denies the current user creating files and folders in a folder; the deny is removed again when this is dropped.
 struct ReadOnlyFolder(PathBuf);
 
+#[cfg(windows)]
 impl ReadOnlyFolder {
     fn new(dir: &Path) -> ReadOnlyFolder {
         let user = std::env::var("USERNAME").unwrap_or_else(|_| panic!("USERNAME is not set"));
@@ -242,10 +243,30 @@ impl ReadOnlyFolder {
     }
 }
 
+#[cfg(windows)]
 impl Drop for ReadOnlyFolder {
     fn drop(&mut self) {
         let user = std::env::var("USERNAME").unwrap_or_default();
         let _ = Command::new("icacls").arg(&self.0).args(["/remove:d", &user]).output();
+    }
+}
+
+/// Unix: mode 0555 (not root: root ignores it, which the assert below would catch).
+#[cfg(unix)]
+impl ReadOnlyFolder {
+    fn new(dir: &Path) -> ReadOnlyFolder {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).is_ok(), "chmod 0555 {dir:?}");
+        assert!(std::fs::File::create(dir.join(".probe")).is_err(), "{dir:?} is still writable (running as root?)");
+        ReadOnlyFolder(dir.to_path_buf())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ReadOnlyFolder {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
     }
 }
 
