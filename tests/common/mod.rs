@@ -74,6 +74,20 @@ impl Spec {
     }
 }
 
+/// `-c:v` arguments for an H.264 encoder this ffmpeg has: `libx264` where built in (the Windows builds), else the
+/// BSD `libopenh264` (Fedora's ffmpeg has no x264). Probed once.
+pub fn h264_args() -> Vec<&'static str> {
+    static HAS_X264: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let x264 = *HAS_X264.get_or_init(|| {
+        Command::new("ffmpeg")
+            .args(["-hide_banner", "-encoders"])
+            .stdin(Stdio::null())
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("libx264"))
+    });
+    if x264 { vec!["-c:v", "libx264"] } else { vec!["-c:v", "libopenh264", "-b:v", "2M"] }
+}
+
 /// `testsrc2` video (+ 440 Hz sine) as h264/aac mp4.
 pub fn gen(dir: &Path, name: &str, s: Spec) -> PathBuf {
     let out = dir.join(name);
@@ -84,7 +98,8 @@ pub fn gen(dir: &Path, name: &str, s: Spec) -> PathBuf {
     if s.audio {
         args.extend(["-f", "lavfi", "-i", &a]);
     }
-    args.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p"]);
+    args.extend(h264_args());
+    args.extend(["-pix_fmt", "yuv420p"]);
     if let Some(g) = &g {
         args.extend(["-g", g]);
     }

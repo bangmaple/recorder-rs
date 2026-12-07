@@ -121,7 +121,11 @@ mod tests {
         let t = tmp("bare", &["a.mp4", "My Clip.MP4", "s.srt"]);
         let d = t.v();
         assert_eq!(resolve(&d, "a.mp4").unwrap(), d.join("a.mp4").canonicalize().unwrap());
+        // Windows and (default) macOS volumes are case-insensitive; Linux file systems are not.
+        #[cfg(any(windows, target_os = "macos"))]
         assert!(resolve(&d, "my clip.mp4").is_ok(), "case-insensitive file system");
+        #[cfg(not(any(windows, target_os = "macos")))]
+        assert!(resolve(&d, "my clip.mp4").is_err(), "case-sensitive file system");
         assert!(resolve(&d, "s.srt").is_ok());
         for bad in [
             "", ".", "..", "../a.mp4", r"..\a.mp4", "sub/a.mp4", r"C:\x.mp4", "C:x.mp4", r"\\srv\s\a.mp4", r"\\?\C:\a.mp4",
@@ -137,7 +141,7 @@ mod tests {
     fn resolve_rejects_existing_files_that_only_the_name_rules_stop() {
         let t = tmp("exist", &[]);
         let d = t.v();
-        let verbatim = |n: &str| PathBuf::from(format!(r"\\?\{}", d.join(n).display()));
+        let verbatim = |n: &str| verbatim(&d, n);
         let made: Vec<&str> = ["nul.mp4", "CON.mp4", "Lpt9.x.mp4", "con .mp4", "a.mp4 ", "dot.mp4."]
             .into_iter()
             .filter(|n| fs::write(verbatim(n), b"x").is_ok())
@@ -151,8 +155,12 @@ mod tests {
         }
     }
 
+    /// The path that bypasses Win32 name normalisation (device names, trailing dots/spaces, streams); plain on unix.
     fn verbatim(d: &Path, n: &str) -> PathBuf {
-        PathBuf::from(format!(r"\\?\{}", d.join(n).display()))
+        #[cfg(windows)]
+        return PathBuf::from(format!(r"\\?\{}", d.join(n).display()));
+        #[cfg(not(windows))]
+        return d.join(n);
     }
 
     #[test]

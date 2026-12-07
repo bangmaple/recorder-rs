@@ -1,5 +1,6 @@
 use super::super::test_support::{install_platform, pump, pump_lock};
 use super::*;
+use std::path::Path;
 use recorder::games::EpicIds;
 
 fn tmp(name: &str) -> PathBuf {
@@ -364,6 +365,7 @@ fn writer_races_keep_the_newest_and_leave_no_temp_files() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "game library is Windows-only until L5.3: art reads are confined, icons need an exe")]
 fn an_offline_library_drive_keeps_cached_games_and_art() {
     let (d, rig) = deps("offline", vec![]);
     let mut cached = game(620, "Portal 2");
@@ -386,9 +388,19 @@ fn an_offline_library_drive_keeps_cached_games_and_art() {
 #[test]
 fn a_failing_save_shows_a_fixed_text_without_paths() {
     let (mut d, rig) = deps("savefail", vec![game(620, "Portal 2")]);
-    // the library path is a directory: every save fails
-    std::fs::create_dir_all(rig.dir.join("lib-is-a-dir")).unwrap();
-    d.library_path = rig.dir.join("lib-is-a-dir");
+    // every save fails: the library path is a directory (Windows) ...
+    #[cfg(windows)]
+    {
+        std::fs::create_dir_all(rig.dir.join("lib-is-a-dir")).unwrap();
+        d.library_path = rig.dir.join("lib-is-a-dir");
+    }
+    // ... or sits below a regular file (unix: `Library::load` moves a directory at that path aside as unreadable,
+    // after which the save would succeed)
+    #[cfg(not(windows))]
+    {
+        std::fs::write(rig.dir.join("lib-parent-is-a-file"), b"x").unwrap();
+        d.library_path = rig.dir.join("lib-parent-is-a-file").join("library.json");
+    }
     let p = page(d);
     p.open();
     assert_eq!(p.ui.get_games_status().as_str(), SAVE_FAILED);
@@ -447,6 +459,7 @@ fn art_rig(name: &str, n: u32, file_for: impl Fn(u32) -> Option<Vec<u8>>) -> (Ga
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "game library is Windows-only until L5.3: art reads are confined, icons need an exe")]
 fn posters_load_only_for_rows_near_the_viewport() {
     let small = png(60, 90);
     let (d, rig) = art_rig("near", 120, |_| Some(small.clone()));
@@ -592,6 +605,7 @@ fn tampered_library_art_paths_never_become_pictures() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "game library is Windows-only until L5.3: art reads are confined, icons need an exe")]
 fn a_game_without_art_gets_its_exe_icon() {
     let dir = tmp("icon");
     let install = dir.join("G1");
@@ -635,6 +649,7 @@ fn search_is_debounced_and_the_timer_is_idle_afterwards() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "game library is Windows-only until L5.3: art reads are confined, icons need an exe")]
 fn each_picture_is_decoded_once() {
     let small = png(60, 90);
     let (d, rig) = art_rig("once", 6, |_| Some(small.clone()));
@@ -654,6 +669,7 @@ fn each_picture_is_decoded_once() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "game library is Windows-only until L5.3: art reads are confined, icons need an exe")]
 fn a_failed_picture_is_not_requested_again() {
     let (d, rig) = art_rig("failed", 3, |i| (i != 2).then(|| png(60, 90)).or(Some(b"not an image".to_vec())));
     let p = page(d);
@@ -669,6 +685,7 @@ fn a_failed_picture_is_not_requested_again() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "game library is Windows-only until L5.3: art reads are confined, icons need an exe")]
 fn hero_follows_focus_and_gets_hero_art() {
     let small = png(200, 80);
     let dir = tmp("hero");
@@ -787,6 +804,7 @@ fn the_library_worker_really_runs_at_background_priority() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "game library is Windows-only until L5.3: art reads are confined, icons need an exe")]
 fn a_picture_that_failed_is_tried_again_after_a_rescan() {
     let (d, rig) = art_rig("retry", 2, |i| Some(if i == 1 { b"broken".to_vec() } else { png(60, 90) }));
     let art_file = d.art_dir.join("steam-1-poster.png");
@@ -823,6 +841,7 @@ ope.png"), roots: vec![] }).unwrap();
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "game library is Windows-only until L5.3: art reads are confined, icons need an exe")]
 fn hide_keeps_decoded_textures_and_decodes_nothing_again() {
     let small = png(60, 90);
     let (d, rig) = art_rig("hidekeep", 6, |_| Some(small.clone()));
@@ -844,6 +863,7 @@ fn hide_keeps_decoded_textures_and_decodes_nothing_again() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "game library is Windows-only until L5.3: art reads are confined, icons need an exe")]
 fn a_snapshot_drops_only_the_pictures_of_games_whose_art_changed() {
     let small = png(60, 90);
     let (d, rig) = art_rig("snapchg", 3, |_| Some(small.clone()));
@@ -887,7 +907,11 @@ fn no_art_folder_without_a_data_dir_and_steam_is_looked_up_again_on_rescan() {
     let steam = Some(PathBuf::from(r"C:\Steam"));
     let mut none = d;
     none.art_dir = PathBuf::new();
+    // `Path::join` adds `/` off Windows
+    #[cfg(windows)]
     assert_eq!(roots_for(&none, &steam), [PathBuf::from(r"C:\Steam\appcache\librarycache")]);
+    #[cfg(not(windows))]
+    assert_eq!(roots_for(&none, &steam), [Path::new(r"C:\Steam").join("appcache").join("librarycache")]);
     assert!(roots_for(&none, &None).is_empty(), "an empty art folder is no root, not the working directory");
     none.art_dir = rig.dir.join("art");
     assert_eq!(roots_for(&none, &None), [rig.dir.join("art")]);
@@ -947,6 +971,7 @@ fn a_decode_that_lands_after_its_row_scrolled_away_does_not_touch_the_tile() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "game library is Windows-only until L5.3: art reads are confined, icons need an exe")]
 fn the_icon_job_is_confined_to_the_install_folder_and_needs_a_bare_exe_name() {
     let dir = tmp("iconjob");
     let (inst, out) = (dir.join("inst"), dir.join("out"));

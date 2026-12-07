@@ -289,9 +289,12 @@ mod tests {
         assert_eq!(std::fs::read(&p).unwrap(), b"new");
         assert!(!d.join("a (3).png.part").exists());
         assert_eq!(write_new(&d, "b.png", b"x").unwrap(), d.join("b.png"));
-        for bad in ["..\\x.png", "../x.png", "C:x.png", "", ".png", "a/b.png"] {
+        for bad in ["../x.png", "C:x.png", "", ".png", "a/b.png"] {
             assert!(write_new(&d, bad, b"x").is_err(), "{bad}");
         }
+        // a backslash separates path components on Windows only; on unix it is an ordinary file-name character
+        #[cfg(windows)]
+        assert!(write_new(&d, "..\\x.png", b"x").is_err());
     }
 
     #[test]

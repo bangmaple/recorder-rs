@@ -371,7 +371,8 @@ struct Big;
 
 impl Sys for Big {
     fn read(&self, path: &Path, _max: u64) -> Option<Vec<u8>> {
-        let p = path.to_string_lossy().to_string();
+        // `Path::join` adds `/` off Windows; this fake machine speaks `\`
+        let p = path.to_string_lossy().replace('/', r"\");
         if p.to_lowercase().ends_with("libraryfolders.vdf") {
             let mut v = String::from("\"libraryfolders\" {\n");
             for i in 0..100 {
@@ -388,7 +389,7 @@ impl Sys for Big {
         Some(item(app, "n", "c", &format!(r"D:\g\{app}")).into_bytes())
     }
     fn list(&self, dir: &Path) -> Vec<(String, bool)> {
-        let d = dir.to_string_lossy().to_lowercase();
+        let d = dir.to_string_lossy().replace('/', r"\").to_lowercase();
         if d.ends_with("manifests") {
             (0..6000).map(|i| (format!("a{i}.item"), false)).collect()
         } else if d.starts_with(r"c:\s\steamapps") {
@@ -411,7 +412,7 @@ impl Sys for Big {
 #[test]
 fn listing_caps_stop_manifest_floods() {
     let games = steam::discover(&Big, baseline());
-    let root = games.iter().filter(|g| g.install_dir.starts_with(r"C:\S")).count();
+    let root = games.iter().filter(|g| g.install_dir.to_string_lossy().starts_with(r"C:\S")).count();
     assert_eq!(root, 5000, "6000 manifests listed, 5000 read");
     // root + 64 listed libraries is 65 entries: the cap keeps 64, so library L63 (game 10063) is dropped
     let mut extra: Vec<u32> = games.iter().filter(|g| g.install_dir.to_string_lossy().starts_with(r"D:\L")).map(|g| g.key.id.parse().unwrap()).collect();

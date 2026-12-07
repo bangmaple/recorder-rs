@@ -591,6 +591,9 @@ mod tests {
     use super::super::test_support::{install_platform, pump, pump_lock};
     use super::super::visible;
 
+    /// The clipboard payload header: a 40-byte BITMAPINFOHEADER on Windows, width and height as two `u32` elsewhere.
+    const PAYLOAD_HEADER: usize = if cfg!(windows) { 40 } else { 8 };
+
     #[test]
     fn copy_declines_above_the_cap_and_builds_the_dib_off_the_ui_thread() {
         let d = std::env::temp_dir().join(format!("recorder-test-{}-copycap", std::process::id()));
@@ -600,7 +603,7 @@ mod tests {
         enc.set_color(png::ColorType::Rgba);
         enc.write_header().unwrap().write_image_data(&[255u8; 32]).unwrap();
         assert_eq!(copy_payload(&p, 31), Err("Image too large to copy".to_string()));
-        assert_eq!(copy_payload(&p, 32).unwrap().len(), 40 + 32);
+        assert_eq!(copy_payload(&p, 32).unwrap().len(), PAYLOAD_HEADER + 32);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -762,7 +765,7 @@ mod tests {
         ui.set_busy(false);
         ui.invoke_copy_image(0, "a.png".into());
         assert!(wait_for(|| !CLIP.with(|c| c.borrow().is_empty())), "idle image: copied");
-        assert_eq!(CLIP.with(|c| c.borrow()[0]), 40 + 32);
+        assert_eq!(CLIP.with(|c| c.borrow()[0]), PAYLOAD_HEADER + 32);
         assert_eq!(ui.get_status().as_str(), "Image copied");
         ui.set_home_tab(0);
         changes();

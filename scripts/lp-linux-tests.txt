@@ -1,2 +1,9 @@
-# Linux test subset run by `scripts/lp-gate.sh linux` once L0.9 exists: one `cargo test` filter per line.
-# L0.10 fills this list. Blank lines and lines starting with `#` are ignored.
+# Linux test subset run by `scripts/lp-gate.sh linuxtest`: one `cargo test --locked --no-fail-fast <line>` per line.
+# Blank lines and lines starting with `#` are ignored. Written by L0.10 from the Linux baseline of 2026-12-07
+# (see the ledger line of L0.10 for the counts). Windows-only cases are cfg(windows) or `#[cfg_attr(not(windows), ignore)]`
+# with the owning task named in the reason, so a plain run is green; `-- --ignored` runs them on a real desktop only.
+# Known timing flakes (load dependent, not fixed here): game_curl cancel_kills_child_quickly (1 s limit),
+# update_curl cancel_kills_the_child..., ui::mcp job_polls_are_not_limited... .
+--lib
+--bin recorder-rs
+--test area_real --test audio --test editor_behavior --test editor_export --test editor_flow --test editor_preview --test editor_subtitles --test fake_ffmpeg --test game_curl --test game_ffmpeg_fake --test games_discovery --test i18n --test kill_recovery --test mcp_control --test mcp_handles --test mcp_security --test mcp_stdio --test meeting --test pause_real --test perf_rules --test record --test startup_stack --test ui_agents --test ui_editor --test ui_games --test ui_meetings --test ui_render --test ui_settings --test ui_shell --test ui_update --test ui_videos --test update_curl --test window_real

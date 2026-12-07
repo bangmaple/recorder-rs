@@ -38,7 +38,9 @@ fn lc(rel: &str) -> String {
 
 fn art(sys: &FakeSys, appid: &str) -> (Option<String>, Option<String>) {
     let (p, h) = local_steam_art(sys, Path::new(ROOT), appid);
-    (p.map(|p| p.to_string_lossy().into_owned()), h.map(|p| p.to_string_lossy().into_owned()))
+    // `Path::join` adds `/` off Windows; the expectations are written with `\`
+    let flat = |p: PathBuf| p.to_string_lossy().replace('/', r"\");
+    (p.map(flat), h.map(flat))
 }
 
 #[test]
@@ -528,6 +530,9 @@ fn hashed_scan_reads_64_kib_headers_of_a_few_files_only() {
     assert_eq!(s.full.get(), 0, "no whole-file read");
 }
 
+// `open_confined` refuses every open off Windows (the game library is Windows-only until L5.3), so a real file is
+// readable here only on Windows.
+#[cfg(windows)]
 #[test]
 fn hashed_scan_finds_a_big_file_by_its_header() {
     let d = tmp("bighash");
