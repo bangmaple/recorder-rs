@@ -1,4 +1,7 @@
-use super::ffmpeg_args::{build_args, build_args_piped, encoder_name, cached_software, SoftwareCache, SOFTWARE, software_name, Encoder, InputCaps};
+use super::ffmpeg_args::{
+    build_args, build_args_piped, cached_software, cached_vaapi, encoder_name, software_name, vaapi_input_args, vaapi_nodes, Encoder, InputCaps, SoftwareCache, VaapiCache,
+    SOFTWARE, VAAPI, VAAPI_FILTER,
+};
 use super::CaptureSource;
 use super::Recorder;
 #[cfg(unix)]
@@ -8,7 +11,7 @@ use crate::platform::process::{no_window, SpawnTied};
 use crate::settings::{AudioSource, Codec, Settings};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -107,7 +110,44 @@ fn spawn_err(e: std::io::Error) -> String {
 
 /// Encoder probe argv. A synthetic source: ddagrab blocks forever without desktop access (spec F-1).
 pub fn probe_args(codec: Codec, enc: Encoder) -> Vec<String> {
+    if enc != Encoder::Software && !cfg!(windows) {
+        return hardware_trial_args(encoder_name(codec, enc), None);
+    }
     trial_args(encoder_name(codec, enc))
+}
+
+/// A hardware trial on Linux and macOS encodes this many frames of a 1080p30 source: a stall like the NVENC one (a
+/// driver that holds frames back, an encoder far below real time) shows as a long run, not as one passing frame.
+const TRIAL_FRAMES: u32 = 60;
+const TRIAL_FPS: u32 = 30;
+/// Process start, driver and device initialisation come on top of the 2 s of content the trial encodes.
+const TRIAL_STARTUP: Duration = Duration::from_millis(2500);
+
+/// How long a hardware trial may run before it counts as slower than real time (and is killed): the content's own
+/// duration plus the start-up allowance, never more than the caller's deadline.
+fn trial_budget(timeout: Duration) -> Duration {
+    (Duration::from_secs_f64(f64::from(TRIAL_FRAMES) / f64::from(TRIAL_FPS)) + TRIAL_STARTUP).min(timeout)
+}
+
+/// The realistic-size trial argv: the same shape as a recording (1080p, 30 fps, no B-frames, NVENC `-delay 0`), on
+/// `vaapi_node` through the recording's own `-vaapi_device` and filter tail when it is given.
+fn hardware_trial_args(name: &str, vaapi_node: Option<&Path>) -> Vec<String> {
+    let mut a: Vec<String> = vec!["-hide_banner".into()];
+    if let Some(node) = vaapi_node {
+        a.extend(vaapi_input_args(node));
+    }
+    a.extend(["-f", "lavfi", "-i"].map(String::from));
+    a.push(format!("testsrc2=size=1920x1080:rate={TRIAL_FPS}"));
+    a.extend(["-frames:v".to_string(), TRIAL_FRAMES.to_string()]);
+    if vaapi_node.is_some() {
+        a.extend(["-vf", VAAPI_FILTER].map(String::from));
+    }
+    a.extend(["-c:v", name, "-bf", "0"].map(String::from));
+    if name.ends_with("_nvenc") {
+        a.extend(["-delay", "0"].map(String::from));
+    }
+    a.extend(["-f", "null", "-"].map(String::from));
+    a
 }
 
 /// The probe argv for an encoder given by name (the software candidates are tried by name).
@@ -164,11 +204,38 @@ fn probe_one(codec: Codec, enc: Encoder) -> Result<bool, String> {
 /// One probe run with a deadline: a wedged driver must not hang the Record button. The child is in the kill-on-close
 /// job and is killed on timeout (a timeout counts as "does not work").
 fn probe_one_with(program: &str, codec: Codec, enc: Encoder, timeout: Duration) -> Result<bool, String> {
-    if enc == Encoder::Software {
+    match enc {
         // the trial of the software candidates is the probe; its answer names the encoder `encoder_name` returns
-        return software_encoder_in(program, codec, timeout).map(|_| true);
+        Encoder::Software => software_encoder_in(program, codec, timeout).map(|_| true),
+        Encoder::Vaapi => vaapi_node_in(program, codec, timeout).map(|n| n.is_some()),
+        // Windows keeps its one-frame trial; elsewhere an encoder slower than real time does not pass
+        _ if cfg!(windows) => run_trial(program, probe_args(codec, enc), timeout),
+        _ => run_trial(program, probe_args(codec, enc), trial_budget(timeout)),
     }
-    run_trial(program, probe_args(codec, enc), timeout)
+}
+
+/// The render node VA-API records `codec` on, found by trial-encoding on each `/dev/dri/renderD*` in order (the first
+/// that encodes at real time wins) and remembered for the process. A node that fails (the NVIDIA card of a two-GPU
+/// machine has none) is skipped, not an error; only a spawn failure is.
+fn vaapi_node_in(program: &str, codec: Codec, timeout: Duration) -> Result<Option<PathBuf>, String> {
+    let nodes = vaapi_nodes(&|| std::fs::read_dir("/dev/dri").map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default());
+    vaapi_node_with(&VAAPI, codec, &nodes, &|node| run_trial(program, hardware_trial_args(encoder_name(codec, Encoder::Vaapi), Some(node)), trial_budget(timeout)))
+}
+
+fn vaapi_node_with(cache: &VaapiCache, codec: Codec, nodes: &[PathBuf], trial: &dyn Fn(&Path) -> Result<bool, String>) -> Result<Option<PathBuf>, String> {
+    if let Some(n) = cached_vaapi(cache, codec) {
+        return Ok(Some(n));
+    }
+    for node in nodes {
+        if trial(node)? {
+            if let Ok(mut m) = cache.lock() {
+                m.retain(|(c, _)| *c != codec);
+                m.push((codec, node.clone()));
+            }
+            return Ok(Some(node.clone()));
+        }
+    }
+    Ok(None)
 }
 
 fn software_encoder_in(program: &str, codec: Codec, timeout: Duration) -> Result<&'static str, String> {
@@ -276,6 +343,12 @@ fn info_text(codec: Codec, enc: Encoder, fps: u32) -> String {
     let mut t = format!("ffmpeg · {} · {fps} fps", encoder_name(codec, enc));
     if enc == Encoder::Software {
         t.push_str(" · software encoder — may drop frames at 4K");
+    }
+    if enc == Encoder::Vaapi {
+        // two GPUs: say which node encodes
+        if let Some(n) = super::ffmpeg_args::vaapi_node(codec).file_name() {
+            t.push_str(&format!(" · {}", n.to_string_lossy()));
+        }
     }
     t
 }
@@ -770,9 +843,81 @@ pub(crate) mod tests {
     fn probe_uses_testsrc2_not_ddagrab() {
         for enc in [Encoder::Nvenc, Encoder::Amf, Encoder::Software] {
             let a = probe_args(Codec::Hevc, enc).join(" ");
-            assert!(a.contains("-f lavfi -i testsrc2=size=256x256:rate=1 -frames:v 1 -c:v "), "{a}");
+            // Windows and the software candidates keep the one-frame trial; elsewhere hardware trials a realistic size
+            if enc == Encoder::Software || cfg!(windows) {
+                assert!(a.contains("-f lavfi -i testsrc2=size=256x256:rate=1 -frames:v 1 -c:v "), "{a}");
+            } else {
+                assert!(a.contains("-f lavfi -i testsrc2=size=1920x1080:rate=30 -frames:v 60 -c:v "), "{a}");
+            }
             assert!(a.ends_with("-f null -") && !a.contains("ddagrab") && !a.contains("hwdownload"), "{a}");
         }
+    }
+
+    #[test]
+    fn the_hardware_trial_is_a_recording_in_miniature() {
+        let a = hardware_trial_args("h264_nvenc", None).join(" ");
+        assert!(a.contains("-c:v h264_nvenc -bf 0 -delay 0 -f null -"), "{a}");
+        let v = hardware_trial_args("hevc_vaapi", Some(Path::new("/dev/dri/renderD129"))).join(" ");
+        assert!(v.starts_with("-hide_banner -vaapi_device /dev/dri/renderD129 -f lavfi -i testsrc2=size=1920x1080:rate=30 -frames:v 60 -vf format=nv12,hwupload -c:v hevc_vaapi -bf 0 -f null -"), "{v}");
+        assert!(!v.contains("-delay"), "{v}");
+    }
+
+    #[test]
+    fn the_trial_budget_is_realtime_plus_startup_and_never_beyond_the_deadline() {
+        // 60 frames at 30 fps = 2 s of content, plus 2.5 s of start-up: an encoder at 0.034x (the NVENC stall) is far over
+        assert_eq!(trial_budget(Duration::from_secs(20)), Duration::from_millis(4500));
+        assert_eq!(trial_budget(Duration::from_millis(200)), Duration::from_millis(200));
+    }
+
+    fn nodes() -> Vec<PathBuf> {
+        ["/dev/dri/renderD128", "/dev/dri/renderD129"].map(PathBuf::from).to_vec()
+    }
+
+    // two GPUs: the Intel iGPU is renderD128 and the NVIDIA card renderD129 (which has no VA-API driver)
+    #[test]
+    fn probe_skips_failing_node_and_uses_next() {
+        let cache = Mutex::new(Vec::new());
+        let tried = Mutex::new(Vec::new());
+        // renderD128 fails (say, the first node is the card without a VA-API driver), renderD129 works
+        let r = vaapi_node_with(&cache, Codec::H264, &nodes(), &|n| {
+            tried.lock().unwrap().push(n.to_path_buf());
+            Ok(n.ends_with("renderD129"))
+        });
+        assert_eq!(r, Ok(Some(PathBuf::from("/dev/dri/renderD129"))));
+        assert_eq!(tried.lock().unwrap().len(), 2, "a failing node does not abort the probe");
+        // the answer is cached: no node is tried again
+        assert_eq!(vaapi_node_with(&cache, Codec::H264, &nodes(), &|_| panic!("cached")), Ok(Some(PathBuf::from("/dev/dri/renderD129"))));
+        // the other codec is its own question
+        let hevc = vaapi_node_with(&cache, Codec::Hevc, &nodes(), &|n| Ok(n.ends_with("renderD128")));
+        assert_eq!(hevc, Ok(Some(PathBuf::from("/dev/dri/renderD128"))));
+        // this machine: renderD128 works, so renderD129 is never tried
+        let fresh = Mutex::new(Vec::new());
+        let seen = Mutex::new(Vec::new());
+        let r = vaapi_node_with(&fresh, Codec::H264, &nodes(), &|n| {
+            seen.lock().unwrap().push(n.to_path_buf());
+            Ok(n.ends_with("renderD128"))
+        });
+        assert_eq!((r, seen.lock().unwrap().len()), (Ok(Some(PathBuf::from("/dev/dri/renderD128"))), 1));
+    }
+
+    #[test]
+    fn no_working_node_is_not_an_error_but_a_spawn_failure_is() {
+        let c = Mutex::new(Vec::new());
+        assert_eq!(vaapi_node_with(&c, Codec::H264, &nodes(), &|_| Ok(false)), Ok(None));
+        assert_eq!(vaapi_node_with(&c, Codec::H264, &[], &|_| panic!("no nodes, no trial")), Ok(None));
+        assert_eq!(vaapi_node_with(&c, Codec::H264, &nodes(), &|_| Err(NOT_FOUND.into())), Err(NOT_FOUND.to_string()));
+        assert!(cached_vaapi(&c, Codec::H264).is_none(), "failures are not cached");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_trial_slower_than_realtime_is_rejected() {
+        // a "ffmpeg" that takes 6 s per trial: far beyond the 2 s of content plus start-up
+        let slow = fake_program("slow-hw", "ping -n 7 127.0.0.1 >nul", "sleep 6");
+        let t = Instant::now();
+        let r = probe_one_with(&slow, Codec::H264, Encoder::Nvenc, Duration::from_secs(20));
+        assert_eq!(r, Ok(false));
+        assert!(t.elapsed() < Duration::from_millis(5800), "killed at the 4.5 s budget, not run to the 20 s deadline: {:?}", t.elapsed());
     }
 
     #[cfg(windows)]
@@ -833,6 +978,7 @@ pub(crate) mod tests {
     #[test]
     fn info_names_encoder_and_warns_for_software() {
         assert_eq!(info_text(Codec::Hevc, Encoder::Nvenc, 60), "ffmpeg · hevc_nvenc · 60 fps");
+        assert_eq!(info_text(Codec::H264, Encoder::Vaapi, 30), "ffmpeg · h264_vaapi · 30 fps · renderD128", "the node that encodes is named");
         let sw = info_text(Codec::H264, Encoder::Software, 30);
         assert!(sw.contains("libx264") && sw.contains("software encoder — may drop frames at 4K"), "{sw}");
     }

@@ -5,7 +5,7 @@ import { TextOverlaySection } from "../components/text-overlay-section.slint";
 import { Tokens } from "../theme/tokens.slint";
 import { Pt } from "../pt.slint";
 import { Caps } from "../caps.slint";
-import { Select } from "../components/select.slint";
+import { Select, SelectItem } from "../components/select.slint";
 import { SettingRow } from "../components/setting-row.slint";
 import { NotYet } from "../components/not-yet.slint";
 import { PageTitle } from "page-title.slint";
@@ -18,6 +18,8 @@ export component VideoPage inherits Rectangle {
     in-out property <int> quality-index;
     in-out property <int> fps-index;
     in-out property <int> encoder-index;
+    // The encoders this OS can run (the Rust side fills it); the four of Windows until then.
+    in property <[SelectItem]> encoder-items: [{ value: "auto", label: "Automatic" }, { value: "nvenc", label: "NVENC" }, { value: "amf", label: "AMF" }, { value: "software", label: "Software" }];
     in property <string> encoder-line;
     in property <bool> locked;
     in property <string> lock-text: "Locked while recording";
@@ -135,7 +137,7 @@ export component VideoPage inherits Rectangle {
                 HorizontalLayout {
                     alignment: start;
                     encoder := Select {
-                        items: [{ value: "auto", label: "Automatic" }, { value: "nvenc", label: "NVENC" }, { value: "amf", label: "AMF" }, { value: "software", label: "Software" }];
+                        items: root.encoder-items;
                         selected-index <=> root.encoder-index;
                         enabled: !root.locked;
                         changed(i) => { root.changed(); }

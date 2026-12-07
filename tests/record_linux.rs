@@ -47,6 +47,36 @@ fn x11_records_two_seconds_with_system_sound_and_probe_validates() {
     assert!(info.acodec.is_some(), "no audio stream");
 }
 
+/// L4.1 on a machine with a GPU: what Auto picks (set `RECORDER_EXPECT_ENCODER=Nvenc|Vaapi|Software` to assert it) and a
+/// 2 s recording with the encoder forced to VA-API (a failure to find a working render node falls back with a notice,
+/// so the recorder's own info line is printed and the encoder named in it checked).
+#[test]
+#[ignore = "needs a reachable X server and a VA-API render node: set RECORDER_X11=:0"]
+fn auto_encoder_and_forced_vaapi_record_two_seconds() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let auto = engine::ffmpeg::probe_encoder(Codec::H264);
+    println!("Auto picks {auto:?}");
+    if let Ok(want) = std::env::var("RECORDER_EXPECT_ENCODER") {
+        assert_eq!(format!("{:?}", auto.expect("probe")), want);
+    }
+    let (dir, out) = scratch("vaapi");
+    let s = Settings { encoder: EncoderPref::Vaapi, audio: AudioSource::None, ..settings() };
+    let rec = engine::start(&s, &out).expect("start");
+    let info_line = rec.info();
+    println!("{info_line}");
+    std::thread::sleep(Duration::from_secs(2));
+    let stopped = rec.stop();
+    let info = probe(&out);
+    let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+    let _ = std::fs::remove_dir_all(&dir);
+    stopped.expect("stop");
+    let info = info.expect("ffprobe");
+    println!("VAAPI clip: duration {:.2} s, {}x{}, v={}, {size} bytes", info.duration_s, info.width, info.height, info.vcodec);
+    assert!(info_line.contains("h264_vaapi"), "VA-API did not run: {info_line}");
+    assert!((info.duration_s - 2.0).abs() <= 0.5, "duration {}", info.duration_s);
+    assert_eq!(info.vcodec, "h264");
+}
+
 #[test]
 #[ignore = "needs a reachable X server: set RECORDER_X11=:0"]
 fn pause_resume_joins_parts_on_linux() {

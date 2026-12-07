@@ -34,7 +34,8 @@ pub enum Quality {
     High,
 }
 
-/// Which video encoder to use; Auto probes NVENC, AMF, software in that order.
+/// Which video encoder to use; Auto probes the hardware encoders of the OS (Windows NVENC, AMF; Linux NVENC, VAAPI;
+/// macOS VideoToolbox), then software. A choice this OS lacks reads as unavailable and falls back to Auto at record time.
 #[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EncoderPref {
@@ -43,6 +44,8 @@ pub enum EncoderPref {
     Nvenc,
     Amf,
     Software,
+    Vaapi,
+    Videotoolbox,
 }
 
 /// What happens when a recording has finished successfully.
@@ -669,6 +672,23 @@ mod tests {
         }
         assert_eq!(json(serde_json::json!({"encoder": "nvenc"})).encoder, EncoderPref::Nvenc);
         assert_eq!(json(serde_json::json!({})).encoder, EncoderPref::Auto);
+    }
+
+    #[test]
+    fn new_hardware_encoders_round_trip() {
+        for (e, name) in [(EncoderPref::Vaapi, "vaapi"), (EncoderPref::Videotoolbox, "videotoolbox")] {
+            let s = Settings { encoder: e, ..Settings::default() };
+            assert_eq!(serde_json::to_value(&s).unwrap()["encoder"], name);
+            assert_eq!(json(serde_json::json!({"encoder": name})).encoder, e);
+        }
+    }
+
+    #[test]
+    fn unknown_encoder_pref_loads_as_auto() {
+        // a settings file written by a newer build (or hand-edited) never stops the app from starting
+        for v in ["qsv", "VAAPI ", "vulkan"] {
+            assert_eq!(json(serde_json::json!({"encoder": v, "fps": 30})).encoder, EncoderPref::Auto, "{v}");
+        }
     }
 
     #[test]

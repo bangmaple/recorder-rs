@@ -23,7 +23,26 @@ const RECORD_MODES: [RecordMode; 6] =
 const AFTER_RECORDS: [AfterRecord; 3] = [AfterRecord::Editor, AfterRecord::Play, AfterRecord::Nothing];
 /// Agents page order: Do nothing, Open in editor, Play in default player.
 const AFTER_AGENT: [AfterRecord; 3] = [AfterRecord::Nothing, AfterRecord::Editor, AfterRecord::Play];
+/// The encoder Select, per OS: only what the OS can run. Software stays at index 3 where there are four entries (a
+/// chosen index past the end reads as the last entry, which is Software everywhere).
+#[cfg(windows)]
 const ENCODERS: [EncoderPref; 4] = [EncoderPref::Auto, EncoderPref::Nvenc, EncoderPref::Amf, EncoderPref::Software];
+#[cfg(target_os = "linux")]
+const ENCODERS: [EncoderPref; 4] = [EncoderPref::Auto, EncoderPref::Nvenc, EncoderPref::Vaapi, EncoderPref::Software];
+#[cfg(not(any(windows, target_os = "linux")))]
+const ENCODERS: [EncoderPref; 3] = [EncoderPref::Auto, EncoderPref::Videotoolbox, EncoderPref::Software];
+
+/// The Select entry (`value`, label) of an encoder choice; the labels are product names, not translated.
+fn encoder_item(e: EncoderPref) -> (&'static str, &'static str) {
+    match e {
+        EncoderPref::Auto => ("auto", "Automatic"),
+        EncoderPref::Nvenc => ("nvenc", "NVENC"),
+        EncoderPref::Amf => ("amf", "AMF"),
+        EncoderPref::Software => ("software", "Software"),
+        EncoderPref::Vaapi => ("vaapi", "VAAPI"),
+        EncoderPref::Videotoolbox => ("videotoolbox", "VideoToolbox"),
+    }
+}
 const QUALITIES: [Quality; 3] = [Quality::Small, Quality::Balanced, Quality::High];
 const MEETING_APPS: [MeetingApp; 3] = [MeetingApp::Teams, MeetingApp::Zoom, MeetingApp::Meet];
 
@@ -51,6 +70,7 @@ fn apply_settings(ui: &App, s: &Settings) {
     ui.set_engine_index(index_of(&ENGINES, &s.engine));
     ui.set_audio_index(index_of(&AUDIOS, &s.audio));
     ui.set_codec_index(index_of(&CODECS, &s.codec));
+    ui.set_encoder_items(std::rc::Rc::new(slint::VecModel::from(ENCODERS.map(|e| crate::SelectItem { value: encoder_item(e).0.into(), label: encoder_item(e).1.into() }).to_vec())).into());
     ui.set_encoder_index(index_of(&ENCODERS, &s.encoder));
     ui.set_quality_index(index_of(&QUALITIES, &s.quality));
     ui.set_fps_index(if s.fps == 30 { 0 } else { 1 });

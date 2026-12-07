@@ -279,6 +279,10 @@ fn encoder_works(codec: Codec, enc: Encoder) -> bool {
 }
 
 fn encoder_works_with(program: &str, codec: Codec, enc: Encoder) -> bool {
+    // the export graph has no `hwupload` tail: a forced VA-API export falls back with the usual notice
+    if enc == Encoder::Vaapi {
+        return false;
+    }
     let Ok(mut child) = command(program)
         .args(["-hide_banner", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=1:d=1", "-frames:v", "1", "-c:v", encoder_name(codec, enc), "-f", "null", "-"])
         .stdin(Stdio::null())

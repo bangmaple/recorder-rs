@@ -53,6 +53,7 @@ export component App inherits Window {
     in-out property <int> audio-index;
     in-out property <int> codec-index;
     in-out property <int> encoder-index;
+    in property <[SelectItem]> encoder-items: [{ value: "auto", label: "Automatic" }, { value: "nvenc", label: "NVENC" }, { value: "amf", label: "AMF" }, { value: "software", label: "Software" }];
     in-out property <int> quality-index;
     in-out property <int> fps-index;
     in-out property <string> out-dir;
@@ -900,6 +901,7 @@ export component App inherits Window {
                     quality-index <=> root.quality-index;
                     fps-index <=> root.fps-index;
                     encoder-index <=> root.encoder-index;
+                    encoder-items: root.encoder-items;
                     encoder-line: root.encoder-line;
                     locked: root.settings-locked;
                     lock-text: root.lock-text;

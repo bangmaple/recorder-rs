@@ -1,13 +1,17 @@
 use super::video_input::{for_game_on, for_source_with};
 use super::CaptureSource;
 use crate::settings::{AudioSource, Codec, Quality, Settings};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Encoder {
     Nvenc,
     Amf,
     Software,
+    /// Linux VA-API (Intel, AMD): frames are uploaded to the render node `vaapi_node` names.
+    Vaapi,
+    /// macOS VideoToolbox.
+    Videotoolbox,
 }
 
 pub fn quality_value(codec: Codec, q: Quality) -> u32 {
@@ -73,6 +77,10 @@ pub fn encoder_name(codec: Codec, enc: Encoder) -> &'static str {
         (Codec::H264, Encoder::Nvenc) => "h264_nvenc",
         (Codec::Hevc, Encoder::Amf) => "hevc_amf",
         (Codec::H264, Encoder::Amf) => "h264_amf",
+        (Codec::Hevc, Encoder::Vaapi) => "hevc_vaapi",
+        (Codec::H264, Encoder::Vaapi) => "h264_vaapi",
+        (Codec::Hevc, Encoder::Videotoolbox) => "hevc_videotoolbox",
+        (Codec::H264, Encoder::Videotoolbox) => "h264_videotoolbox",
         (Codec::Hevc, Encoder::Software) => resolved_software(Codec::Hevc).unwrap_or("libx265"),
         (Codec::H264, Encoder::Software) => resolved_software(Codec::H264).unwrap_or("libx264"),
     }
@@ -94,6 +102,56 @@ pub(crate) fn test_h264_args() -> Vec<&'static str> {
 }
 
 pub const OPENH264: &str = "libopenh264";
+
+/// The render node used when no probe has run (or none worked): the first one on nearly every machine.
+pub const DEFAULT_VAAPI_NODE: &str = "/dev/dri/renderD128";
+
+/// The filter tail every VA-API encode needs after the input (x11grab `bgr0` or the raw `bgra` pipe): to NV12 in system
+/// memory, then to a VA-API surface on the device named by `-vaapi_device`.
+pub const VAAPI_FILTER: &str = "format=nv12,hwupload";
+
+/// The `renderD*` nodes among the entries of `/dev/dri` (`read_dir` lists them), sorted by name so the order is stable.
+pub fn vaapi_nodes(read_dir: &dyn Fn() -> Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = read_dir().into_iter().filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("renderD"))).collect();
+    v.sort();
+    v
+}
+
+/// The global ffmpeg option that selects the VA-API device; the filter tail is `VAAPI_FILTER` (an output option, so it
+/// cannot be part of this input-side list).
+pub fn vaapi_input_args(node: &Path) -> Vec<String> {
+    vec!["-vaapi_device".into(), node.to_string_lossy().into_owned()]
+}
+
+/// The working render node per codec, filled by the probe (`ffmpeg::vaapi_node_for`). One node may encode H.264 and not
+/// HEVC, so the answer is per codec.
+pub(crate) type VaapiCache = std::sync::Mutex<Vec<(Codec, PathBuf)>>;
+pub(crate) static VAAPI: VaapiCache = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn cached_vaapi(cache: &VaapiCache, codec: Codec) -> Option<PathBuf> {
+    cache.lock().ok()?.iter().find(|(c, _)| *c == codec).map(|(_, n)| n.clone())
+}
+
+/// Like `resolved_software`: unit tests never see the process cache.
+#[cfg(not(test))]
+fn resolved_vaapi(codec: Codec) -> Option<PathBuf> {
+    cached_vaapi(&VAAPI, codec)
+}
+
+#[cfg(test)]
+fn resolved_vaapi(_codec: Codec) -> Option<PathBuf> {
+    TEST_VAAPI.with(|t| t.borrow().clone())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_VAAPI: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The render node a VA-API recording of `codec` uses: the probed one, else the default.
+pub(crate) fn vaapi_node(codec: Codec) -> PathBuf {
+    resolved_vaapi(codec).unwrap_or_else(|| PathBuf::from(DEFAULT_VAAPI_NODE))
+}
 
 /// Test seam: pretend the probe resolved `Encoder::Software` to `name` on this thread (tests run one per thread).
 #[cfg(test)]
@@ -117,6 +175,11 @@ pub fn video_codec_args_sized(codec: Codec, quality: Quality, enc: Encoder, (w, 
     let tail: &[&str] = match enc {
         Encoder::Nvenc => &["-rc", "vbr", "-cq", &qv, "-b:v", "0"],
         Encoder::Amf => &["-rc", "cqp", "-qp_i", &qv, "-qp_p", &qv],
+        // constant-QP: Intel iHD and Mesa radeonsi both do it for H.264 and HEVC; the frames are NV12 surfaces already
+        Encoder::Vaapi => &["-rc_mode", "CQP", "-qp", &qv],
+        // VideoToolbox has no CRF: the same bitrate scale as libopenh264; `hvc1` lets QuickTime open HEVC
+        Encoder::Videotoolbox if codec == Codec::Hevc => &["-b:v", &kbps, "-pix_fmt", "yuv420p", "-tag:v", "hvc1"],
+        Encoder::Videotoolbox => &["-b:v", &kbps, "-pix_fmt", "yuv420p"],
         Encoder::Software if encoder_name(codec, enc) == OPENH264 => &["-b:v", &kbps, "-pix_fmt", "yuv420p"],
         Encoder::Software => &["-crf", &qv, "-pix_fmt", "yuv420p"],
     };
@@ -133,6 +196,9 @@ pub fn game_codec_tail(enc: Encoder) -> &'static [&'static str] {
         Encoder::Nvenc => &["-preset", "p1"],
         Encoder::Amf => &["-quality", "speed"],
         Encoder::Software => &["-preset", "ultrafast"],
+        // games are Windows-only; neither has a preset the fast path needs
+        Encoder::Vaapi => &[],
+        Encoder::Videotoolbox => &["-realtime", "1"],
     }
 }
 
@@ -196,6 +262,10 @@ fn build_args_on(windows: bool, s: &Settings, enc: Encoder, with_audio: bool, ou
 fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Encoder, with_audio: bool, out: &Path, caps: &InputCaps, video_in: Option<Vec<String>>) -> Result<Vec<String>, String> {
     let out = out.to_string_lossy().into_owned();
     let mut a: Vec<String> = vec!["-y".into()];
+    let vaapi = enc == Encoder::Vaapi && s.source != CaptureSource::AudioOnly;
+    if vaapi {
+        a.extend(vaapi_input_args(&vaapi_node(s.codec)));
+    }
     if s.source == CaptureSource::AudioOnly {
         if s.audio == AudioSource::None {
             return Err(NO_AUDIO_SOURCE.into());
@@ -232,7 +302,10 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     if s.game.is_some_and(|g| g.window) {
         a.extend(["-fps_mode", "cfr"].map(String::from));
     }
-    if device {
+    if vaapi {
+        // x11grab, the raw pipe and device frames alike: to NV12, then up to the GPU (the encoder takes no system frames)
+        a.extend(["-vf", VAAPI_FILTER].map(String::from));
+    } else if device {
         // RGB/YUYV device frames -> 4:2:0, which every player decodes
         a.extend(["-vf", "format=yuv420p"].map(String::from));
     } else if enc == Encoder::Software && windows {
@@ -558,6 +631,69 @@ mod tests {
     }
 
     // The raw pipe input (PipeWire frames on fd 3) replaces the capture input; the rest of the argv is the Linux one.
+    #[test]
+    fn vaapi_nodes_sorted() {
+        let ls = || ["card1", "renderD129", "by-path", "card0", "renderD128", "renderD130"].map(|n| PathBuf::from("/dev/dri").join(n)).to_vec();
+        let n = vaapi_nodes(&ls);
+        assert_eq!(n, ["/dev/dri/renderD128", "/dev/dri/renderD129", "/dev/dri/renderD130"].map(PathBuf::from));
+        assert!(vaapi_nodes(&Vec::new).is_empty(), "no /dev/dri: no nodes");
+        assert!(vaapi_nodes(&|| vec![PathBuf::from("/dev/dri/card0")]).is_empty(), "a card is not a render node");
+    }
+
+    #[test]
+    fn vaapi_args_hwupload_after_format() {
+        assert_eq!(vaapi_input_args(Path::new("/dev/dri/renderD128")), ["-vaapi_device", "/dev/dri/renderD128"]);
+        let s = Settings::default();
+        let x11 = build_args_with(false, Some(":0"), &s, Encoder::Vaapi, true, Path::new("out.mp4"), &GFX, None).unwrap();
+        assert!(in_order(&x11, &["-vaapi_device /dev/dri/renderD128", "-f x11grab", "-i pipe:0", "-map 0:v", "-vf format=nv12,hwupload", "-c:v hevc_vaapi -rc_mode CQP -qp 28", "-bf 0", "-c:a aac"]), "{x11:?}");
+        let j = x11.join(" ");
+        assert!(!j.contains("-delay") && !j.contains("libx26") && !j.contains("-pix_fmt"), "{j}");
+        let (fmt, up) = (j.find("format=nv12").unwrap(), j.find(",hwupload").unwrap());
+        assert!(up > fmt && j.matches("hwupload").count() == 1, "hwupload follows format=nv12: {j}");
+    }
+
+    // PipeWire frames on fd 3 are raw BGRA: the same device and the same `format=nv12,hwupload` tail as x11grab.
+    #[test]
+    fn vaapi_works_with_the_raw_pipe_input_too() {
+        let s = Settings { codec: Codec::H264, ..Settings::default() };
+        let pipe_in = crate::engine::video_input::pipe::args(2560, 1440, crate::capture::pacer::PixFmt::Bgra, 30);
+        let a = build_args_with(false, None, &s, Encoder::Vaapi, true, Path::new("out.mp4"), &GFX, Some(pipe_in)).unwrap();
+        assert!(in_order(&a, &["-vaapi_device /dev/dri/renderD128", "-f rawvideo -pix_fmt bgra", "-i pipe:3", "-i pipe:0", "-vf format=nv12,hwupload", "-c:v h264_vaapi -rc_mode CQP -qp 25"]), "{a:?}");
+        assert!(a.iter().position(|x| x == "-vaapi_device").unwrap() < a.iter().position(|x| x == "-i").unwrap(), "the device is declared before the inputs");
+        let silent = build_args_with(false, None, &s, Encoder::Vaapi, false, Path::new("out.mp4"), &GFX, Some(crate::engine::video_input::pipe::args(64, 64, crate::capture::pacer::PixFmt::Bgrx, 30))).unwrap();
+        assert!(silent.join(" ").contains("-vf format=nv12,hwupload"), "{silent:?}");
+    }
+
+    #[test]
+    fn vaapi_uses_the_probed_node_and_device_input_gets_the_same_tail() {
+        let s = Settings { codec: Codec::H264, source: CaptureSource::Device { video: "@v".into(), audio: None, fmt: None }, ..Settings::default() };
+        let a = TEST_VAAPI.with(|t| {
+            *t.borrow_mut() = Some(PathBuf::from("/dev/dri/renderD129"));
+            let a = build_args_on(true, &s, Encoder::Vaapi, false, Path::new("out.mp4"), &GFX).unwrap().join(" ");
+            *t.borrow_mut() = None;
+            a
+        });
+        assert!(a.starts_with("-y -vaapi_device /dev/dri/renderD129 "), "{a}");
+        assert!(a.contains("-vf format=nv12,hwupload") && !a.contains("format=yuv420p"), "{a}");
+    }
+
+    #[test]
+    fn vaapi_and_videotoolbox_names_and_non_vaapi_argv_have_no_device() {
+        assert_eq!(encoder_name(Codec::H264, Encoder::Vaapi), "h264_vaapi");
+        assert_eq!(encoder_name(Codec::Hevc, Encoder::Vaapi), "hevc_vaapi");
+        assert_eq!(encoder_name(Codec::H264, Encoder::Videotoolbox), "h264_videotoolbox");
+        assert_eq!(encoder_name(Codec::Hevc, Encoder::Videotoolbox), "hevc_videotoolbox");
+        let a = video_codec_args(Codec::Hevc, Quality::Balanced, Encoder::Videotoolbox).join(" ");
+        assert!(a.starts_with("-c:v hevc_videotoolbox -b:v ") && a.contains("-tag:v hvc1"), "{a}");
+        for enc in [Encoder::Nvenc, Encoder::Software, Encoder::Videotoolbox] {
+            let j = build_args_with(false, Some(":0"), &Settings::default(), enc, true, Path::new("o.mp4"), &GFX, None).unwrap().join(" ");
+            assert!(!j.contains("vaapi") && !j.contains("hwupload"), "{enc:?}: {j}");
+        }
+        // audio-only never opens a GPU
+        let audio = Settings { source: CaptureSource::AudioOnly, ..Settings::default() };
+        assert!(!build_args_on(false, &audio, Encoder::Vaapi, true, Path::new("o.m4a"), &GFX).unwrap().iter().any(|x| x.contains("vaapi")));
+    }
+
     #[test]
     fn piped_video_input_replaces_the_capture_input() {
         let s = Settings::default();
