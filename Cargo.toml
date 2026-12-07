@@ -92,6 +92,12 @@ arboard = { version = "3", default-features = false, features = ["image-data", "
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", default-features = false, features = ["fs", "socket", "user"] }
 
+# Linux-only: xdg-desktop-portal client (ScreenCast, GlobalShortcuts, Screenshot). async-io runtime (no tokio) and
+# pollster to block on it, both only in this target table so the Windows/macOS graphs never see them.
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "screencast", "global_shortcuts", "screenshot"] }
+pollster = "0.4"
+
 [build-dependencies]
 slint-build = "1"
 # reads the .po files into the Rust catalog; already in the lock file through the Slint compiler

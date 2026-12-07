@@ -99,3 +99,19 @@ msgstr "Cet ffmpeg n'a pas d'encodeur vidéo logiciel pour ce format (libx264, l
 msgctxt "rs"
 msgid "The X display name is not usable for capture"
 msgstr "Le nom de l'écran X n'est pas utilisable pour la capture"
+
+msgctxt "rs"
+msgid "The screen share was cancelled"
+msgstr "Le partage d'écran a été annulé"
+
+msgctxt "rs"
+msgid "The saved screen share permission is no longer valid"
+msgstr "L'autorisation de partage d'écran enregistrée n'est plus valide"
+
+msgctxt "rs"
+msgid "The screen sharing service is not available"
+msgstr "Le service de partage d'écran n'est pas disponible"
+
+msgctxt "rs"
+msgid "The screen sharing request failed"
+msgstr "La demande de partage d'écran a échoué"

@@ -99,3 +99,19 @@ msgstr "此 ffmpeg 没有适用于该格式的软件视频编码器（libx264、
 msgctxt "rs"
 msgid "The X display name is not usable for capture"
 msgstr "X 显示名称无法用于录制"
+
+msgctxt "rs"
+msgid "The screen share was cancelled"
+msgstr "屏幕共享已取消"
+
+msgctxt "rs"
+msgid "The saved screen share permission is no longer valid"
+msgstr "已保存的屏幕共享权限已失效"
+
+msgctxt "rs"
+msgid "The screen sharing service is not available"
+msgstr "屏幕共享服务不可用"
+
+msgctxt "rs"
+msgid "The screen sharing request failed"
+msgstr "屏幕共享请求失败"
