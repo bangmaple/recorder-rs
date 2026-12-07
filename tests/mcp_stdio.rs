@@ -1125,3 +1125,23 @@ mod real_bin {
         }
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn status_with_a_refused_token_is_an_error_not_not_running() {
+    use std::os::unix::fs::PermissionsExt;
+    limited(async {
+        let d = scratch("stdio-status-refused-token");
+        let gui = Gui::new(TOKEN, |_| Ok(Response::Status(status_reply(true))));
+        let s = online(&d, &gui);
+        // any same-user process can do this; the agent must see an error, not "app not running"
+        std::fs::set_permissions(d.join("mcp.token"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let (c, h) = connect(s).await;
+        let e = err_text(&call(&c, "status", json!({})).await);
+        assert!(e.starts_with("token file refused: "), "{e}");
+        assert!(!server::app_is_gone(&e));
+        assert!(gui.seen().is_empty());
+        finish(c, h).await;
+    })
+    .await;
+}
