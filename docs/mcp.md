@@ -69,6 +69,16 @@ Or edit `.mcp.json`:
 
 Check with `/mcp` inside Claude Code: `recorder` should list 10 tools.
 
+## Linux
+
+The same server and tools; only the transport and the files differ. Nothing here applies to Windows.
+
+- Build: `cargo build --release --features mcp` produces `recorder-mcp` (no `.exe`) next to `recorder-rs`. The **Copy setup command** button gives `claude mcp add --transport stdio --scope user recorder -- "/path/to/recorder-mcp"`.
+- Socket: `$XDG_RUNTIME_DIR/recorder-rs/control.sock`. The app refuses to serve when `XDG_RUNTIME_DIR` is unset, not yours or not mode 0700; it never falls back to `/tmp`. The folder is 0700, the socket 0600, and both sides compare the peer's user id (`SO_PEERCRED`) with their own before anything is sent.
+- Token: `$XDG_STATE_HOME/recorder-rs/mcp.token` (default `~/.local/state/recorder-rs/mcp.token`), 64 hex characters, mode 0600 in a 0700 folder. The app creates it through a temp file and a rename, never follows a symlink and refuses a folder that is not yours or not 0700. `recorder-mcp` refuses a token file that is a symlink, belongs to another user, is not a regular file or has any group/other permission bit. Regenerating the token is the way to recover after you fixed such a file.
+- A client that cannot connect within its time limit (for example because the app is stuck and its accept queue is full) gives up with "timed out connecting to the recorder" instead of hanging.
+- Check: `stat -c '%a %U %n' "$XDG_RUNTIME_DIR/recorder-rs" "$XDG_RUNTIME_DIR/recorder-rs/control.sock" ~/.local/state/recorder-rs/mcp.token` prints `700`, `600`, `600`, all owned by you.
+
 ## Tools
 
 File names are bare names from `list_recordings` (for example `rec_2026-01-02_10-00-00.mp4`), only `.mp4` and `.srt`, no folders. Audio-only recordings (`audio_*.m4a`) are intentionally not visible to agents: they are not listed, cannot be transcribed, exported or deleted through MCP.

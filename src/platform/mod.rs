@@ -28,3 +28,8 @@ pub fn primary_size() -> Option<(u32, u32)> {
         Some((1920, 1080))
     }
 }
+
+/// File-name suffix of an executable (`.exe` on Windows, none elsewhere).
+pub fn exe_suffix() -> &'static str {
+    if cfg!(windows) { ".exe" } else { "" }
+}

@@ -534,16 +534,40 @@ pub fn serve_local(name: &str, handler: LocalHandler, cfg: Config, closing: Arc<
     })
 }
 
-fn connect(name: &str) -> Result<UnixStream, String> {
-    UnixStream::connect(name).map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => NOT_RUNNING.to_string(),
-        _ => e.to_string(),
-    })
+/// Connects within `deadline`. A blocking `connect` on a socket whose accept queue is full never returns, so the
+/// socket is non-blocking: a full queue answers `EAGAIN` and is retried until the deadline.
+fn connect(name: &str, deadline: Instant) -> Result<UnixStream, String> {
+    use nix::errno::Errno;
+    use nix::sys::socket::{connect, socket, AddressFamily, SockFlag, SockType, UnixAddr};
+    let addr = UnixAddr::new(name).map_err(|e| e.to_string())?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let flags = SockFlag::SOCK_CLOEXEC;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let flags = SockFlag::empty();
+    let fd = socket(AddressFamily::Unix, SockType::Stream, flags, None).map_err(|e| e.to_string())?;
+    let s = UnixStream::from(fd);
+    s.set_nonblocking(true).map_err(|e| e.to_string())?;
+    loop {
+        match connect(s.as_raw_fd(), &addr) {
+            Ok(()) => break,
+            Err(Errno::EINTR) => {}
+            Err(Errno::ENOENT | Errno::ECONNREFUSED) => return Err(NOT_RUNNING.to_string()),
+            Err(Errno::EAGAIN | Errno::EINPROGRESS) => {
+                if Instant::now() >= deadline {
+                    return Err("timed out connecting to the recorder".to_string());
+                }
+                std::thread::sleep(ACCEPT_POLL);
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    s.set_nonblocking(false).map_err(|e| e.to_string())?;
+    Ok(s)
 }
 
 /// Opens the socket and checks that the process serving it runs as us BEFORE anything is written.
 fn open_verified(name: &str, verify: &dyn Fn(&UnixStream) -> bool, cancel: Option<Arc<AtomicBool>>, deadline: Instant) -> Result<Conn, String> {
-    let s = connect(name)?;
+    let s = connect(name, deadline)?;
     if !verify(&s) {
         return Err("socket not owned by this user".into());
     }
@@ -584,12 +608,6 @@ fn call_checked(name: &str, token: &str, req: &Request, timeout: Duration, verif
 pub fn call_local(name: &str, req: &str, timeout: Duration) -> Result<String, String> {
     let c = open_verified(name, &peer_is_me, None, Instant::now() + timeout)?;
     exchange(&c, req, &None)?.ok_or_else(|| "recorder closed the connection".to_string())
-}
-
-/// A token file is never world-readable: `create_new` (no clobbering, no following a planted symlink) with mode 0600.
-/// The folder's mode and ownership are the caller's business (`write_token`).
-pub(in crate::control) fn create_private_file(path: &Path) -> Result<File, String> {
-    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|e| e.to_string())
 }
 
 const _: () = assert!(MAX_FRAME == 64 * 1024);
@@ -1030,16 +1048,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// A listener with backlog 1 that never accepts, with its queue filled by non-blocking connects.
+    fn jammed(tag: &str) -> (PathBuf, String, Vec<UnixStream>, std::os::fd::OwnedFd) {
+        use nix::sys::socket::{bind, listen, socket, AddressFamily, Backlog, SockFlag, SockType, UnixAddr};
+        let (d, name) = sock(tag);
+        let fd = socket(AddressFamily::Unix, SockType::Stream, SockFlag::SOCK_CLOEXEC, None).unwrap();
+        bind(fd.as_raw_fd(), &UnixAddr::new(name.as_str()).unwrap()).unwrap();
+        listen(&fd, Backlog::new(1).unwrap()).unwrap();
+        let mut held = Vec::new();
+        for _ in 0..16 {
+            let s = nix::sys::socket::socket(AddressFamily::Unix, SockType::Stream, SockFlag::SOCK_CLOEXEC, None).unwrap();
+            let st = UnixStream::from(s);
+            st.set_nonblocking(true).unwrap();
+            match nix::sys::socket::connect(st.as_raw_fd(), &UnixAddr::new(name.as_str()).unwrap()) {
+                Ok(()) => held.push(st),
+                Err(nix::errno::Errno::EAGAIN) => return (d, name, held, fd),
+                Err(e) => panic!("{e}"),
+            }
+        }
+        panic!("backlog never filled");
+    }
+
     #[test]
-    fn private_file_is_0600_new_only_and_refuses_a_symlink() {
-        let d = tdir("priv");
-        let p = d.join("t");
-        let f = create_private_file(&p).unwrap();
-        assert_eq!(f.metadata().unwrap().permissions().mode() & 0o777, 0o600);
-        assert!(create_private_file(&p).is_err());
-        let l = d.join("l");
-        std::os::unix::fs::symlink(&p, &l).unwrap();
-        assert!(create_private_file(&l).is_err());
+    fn connect_to_a_full_backlog_times_out_instead_of_hanging() {
+        let (d, name, _held, _l) = jammed("full");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let n = name.clone();
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            let r = call_local(&n, "{}", Duration::from_millis(300));
+            tx.send((r, t.elapsed())).ok();
+        });
+        let (r, took) = rx.recv_timeout(Duration::from_secs(5)).expect("call_local hung on a full backlog");
+        assert!(r.is_err(), "{r:?}");
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn connect_to_a_missing_socket_is_not_running_at_once() {
+        let (d, name) = sock("none");
+        let t = Instant::now();
+        assert_eq!(call_local(&name, "{}", Duration::from_secs(5)).unwrap_err(), NOT_RUNNING);
+        assert!(t.elapsed() < Duration::from_secs(1));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

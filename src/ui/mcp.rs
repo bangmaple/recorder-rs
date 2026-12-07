@@ -436,7 +436,7 @@ pub struct Mcp {
     weak: slint::Weak<App>,
     pipe: Result<String, String>,
     token_file: PathBuf,
-    /// No safe token file location (`LOCALAPPDATA` missing): access stays off and the page says why.
+    /// No safe token file location (`platform::paths::NO_STATE_DIR` says why): access stays off and the page says why.
     token_error: Option<String>,
     new_token: fn() -> Result<String, String>,
     token: Arc<Mutex<String>>,
@@ -471,10 +471,10 @@ fn show_if_current(ui: &App, gen: &AtomicU64, g0: u64, lines: Vec<String>) {
     }
 }
 
-/// The Claude Code command that registers `recorder-mcp.exe` in `exe_dir` for the user (not just this folder); it
+/// The Claude Code command that registers `recorder-mcp` (`.exe` on Windows) in `exe_dir` for the user (not just this folder); it
 /// holds no secret. Options come before the server name, the command after `--` (code.claude.com/docs/en/mcp).
 pub fn copy_command_text(exe_dir: &Path) -> String {
-    format!("claude mcp add --transport stdio --scope user recorder -- \"{}\"", exe_dir.join("recorder-mcp.exe").display())
+    format!("claude mcp add --transport stdio --scope user recorder -- \"{}\"", exe_dir.join(format!("recorder-mcp{}", recorder::platform::exe_suffix())).display())
 }
 
 fn copy_command_for_this_exe() -> Result<String, String> {
@@ -778,8 +778,9 @@ mod tests {
         fn mcp_with(&self, pipe: &str, tok: fn() -> Result<String, String>) -> Mcp {
             Mcp::new(&self.ui, Ok(pipe.into()), self.token_file(), ActivityLog::new(self.dir.0.join("act.log"), 500), tok)
         }
+        /// In its own sub-folder: `write_token` creates it `0700` (the shared temp dir is wider and is refused on unix).
         fn token_file(&self) -> PathBuf {
-            self.dir.0.join("mcp.token")
+            self.dir.0.join("tok").join("mcp.token")
         }
         fn log_lines(&self) -> Vec<String> {
             ActivityLog::new(self.dir.0.join("act.log"), 500).lines()
@@ -1047,6 +1048,7 @@ mod tests {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
         let tmp = h.token_file().with_extension("token.tmp");
+        std::fs::create_dir_all(tmp.parent().unwrap()).unwrap();
         std::fs::write(&tmp, "x").unwrap();
         let p = pipe_name();
         let mut m = h.mcp_with(&p, broken_rng);
@@ -1061,6 +1063,40 @@ mod tests {
         m.set_enabled(&h.ui, true);
         assert_eq!(h.ui.get_mcp_state().as_str(), ANOTHER);
         assert!(!h.token_file().exists(), "token written although another window serves");
+        other.stop().unwrap();
+        m.shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_access_off_closes_socket() {
+        let _g = pump_lock();
+        let h = harness(Box::new(DenyAll));
+        let p = pipe_name();
+        let mut m = h.mcp(&p);
+        assert!(!Path::new(&p).exists(), "off by default: no socket file");
+        m.set_enabled(&h.ui, true);
+        assert!(std::fs::symlink_metadata(&p).is_ok_and(|x| std::os::unix::fs::FileTypeExt::is_socket(&x.file_type())));
+        m.set_enabled(&h.ui, false);
+        assert!(!Path::new(&p).exists(), "the socket file is gone after switching off");
+        assert!(!h.token_file().exists());
+        assert_eq!(h.call(&p, Request::Status), Err(NOT_RUNNING.into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn second_window_does_not_open_the_socket() {
+        use std::os::unix::fs::MetadataExt;
+        let _g = pump_lock();
+        let h = harness(Box::new(DenyAll));
+        let p = pipe_name();
+        let other = pipe::serve(&p, Default::default(), Arc::new(|_| Err("x".into()))).unwrap();
+        let ino = std::fs::symlink_metadata(&p).unwrap().ino();
+        let mut m = h.mcp(&p);
+        m.set_enabled(&h.ui, true);
+        assert_eq!(h.ui.get_mcp_state().as_str(), ANOTHER);
+        assert_eq!(std::fs::symlink_metadata(&p).unwrap().ino(), ino, "the first window's socket was replaced");
+        assert!(!h.token_file().exists());
         other.stop().unwrap();
         m.shutdown();
     }
@@ -1471,11 +1507,11 @@ mod tests {
             copy_command_text(Path::new(r"C:\Program Files\recorder")),
             r#"claude mcp add --transport stdio --scope user recorder -- "C:\Program Files\recorder\recorder-mcp.exe""#
         );
-        // the `.exe` name is the Windows launcher; the Linux launcher name is decided by L5.1
+        // the `.exe` is the Windows launcher only
         #[cfg(not(windows))]
         assert_eq!(
             copy_command_text(Path::new("/opt/recorder")),
-            r#"claude mcp add --transport stdio --scope user recorder -- "/opt/recorder/recorder-mcp.exe""#
+            r#"claude mcp add --transport stdio --scope user recorder -- "/opt/recorder/recorder-mcp""#
         );
     }
 
@@ -2309,10 +2345,10 @@ mod tests {
             let h = harness(Box::new(DenyAll));
             let p = pipe_name();
             let mut m = h.mcp(&p);
-            m.token_error = Some("LOCALAPPDATA is not set".into());
+            m.token_error = Some(recorder::platform::paths::NO_STATE_DIR.into());
             m.set_enabled(&h.ui, true);
             assert!(m.server.is_none() && !h.token_file().exists());
-            assert!(h.ui.get_mcp_state().contains("Agent access is off: LOCALAPPDATA is not set"), "{}", h.ui.get_mcp_state());
+            assert!(h.ui.get_mcp_state().contains(&format!("Agent access is off: {}", recorder::platform::paths::NO_STATE_DIR)), "{}", h.ui.get_mcp_state());
             assert_eq!(h.call(&p, Request::Status), Err(NOT_RUNNING.into()), "nothing serves the pipe");
         }
 

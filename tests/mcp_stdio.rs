@@ -236,6 +236,7 @@ async fn status_refused_by_the_gui_is_a_tool_error_not_not_running() {
 fn only_a_missing_app_counts_as_gone() {
     assert!(server::app_is_gone(NOT_RUNNING));
     assert!(server::app_is_gone("pipe not owned by this user"));
+    assert!(server::app_is_gone("socket not owned by this user"), "the unix wording counts too");
     for other in ["timed out waiting for the recorder", "timed out", "recorder closed the connection", "bad reply", "cancelled", ""] {
         assert!(!server::app_is_gone(other), "{other:?}");
     }

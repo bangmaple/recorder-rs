@@ -2,6 +2,9 @@
 #![allow(dead_code)]
 #[cfg(windows)]
 pub mod rawpipe;
+#[cfg(unix)]
+#[path = "rawpipe_unix.rs"]
+pub mod rawpipe;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -58,6 +61,9 @@ pub fn scratch(tag: &str) -> Scratch {
     let d = std::env::temp_dir().join(format!("editor-behavior-{}", std::process::id())).join(tag);
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
+    // private, like the folder `write_token` insists on (it refuses a wider one on unix)
+    #[cfg(unix)]
+    std::fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     Scratch(d)
 }
 

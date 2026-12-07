@@ -14,8 +14,6 @@ mod unix_socket;
 pub use unix_socket::{
     call, call_cancellable, call_local, client_gone, peer_uid_matches, pipe_name, runtime_dir_is_safe, serve, serve_local, serve_with, ui_socket_name, Config, Handler, LocalHandler, Server,
 };
-#[cfg(unix)]
-pub(in crate::control) use unix_socket::create_private_file;
 
 #[cfg(not(any(windows, unix)))]
 mod unsupported;
