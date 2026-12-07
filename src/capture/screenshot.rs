@@ -34,6 +34,61 @@ pub fn window_target(iconic: bool, rect: Option<RectPx>, monitors: &[RectPx], cu
 
 pub const WINDOW_FALLBACK: &str = "The window is minimised or off screen: showing the whole screen"; // tr
 
+pub const SHOT_CANCELLED: &str = "The screenshot was cancelled"; // tr
+pub const SHOT_NO_IMAGE: &str = "The screenshot service returned no usable image"; // tr
+
+/// A source of one full-screen PNG that the desktop makes itself (the Linux portal `Screenshot` call): it answers
+/// with the `file://` URI of the new image, or the translated reason it could not.
+pub trait ScreenshotPortal {
+    fn screenshot(&mut self) -> Result<String, String>;
+}
+
+/// Why region screenshots are off here (`Capability::RegionScreenshot`), None when they work.
+pub fn region_blocked() -> Option<&'static str> {
+    match crate::platform::caps::support(crate::platform::caps::Capability::RegionScreenshot) {
+        crate::platform::caps::Support::Yes => None,
+        crate::platform::caps::Support::No(r) => Some(r),
+    }
+}
+
+/// `file:///a/b%20c.png` to `/a/b c.png`; None for any other scheme, a host part, or bytes that are not UTF-8.
+pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    if !rest.starts_with('/') {
+        return None;
+    }
+    let b = rest.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(h, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok().map(PathBuf::from)
+}
+
+/// Asks the desktop for a full-screen shot and files it in `dir` as `shot_<time>.png` (never replacing a file). The
+/// image the desktop wrote stays where it is; only a real PNG of a sane size is accepted.
+pub fn take_via_portal(p: &mut dyn ScreenshotPortal, dir: &Path, now: SystemTime) -> Result<PathBuf, String> {
+    let bad = || tr(SHOT_NO_IMAGE).into_owned();
+    let src = uri_to_path(&p.screenshot()?).ok_or_else(bad)?;
+    let len = std::fs::metadata(&src).map_err(|_| bad())?.len();
+    if len == 0 || len > MAX_BYTES as u64 {
+        return Err(bad());
+    }
+    let bytes = std::fs::read(&src).map_err(|_| bad())?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(bad());
+    }
+    write_new(dir, &shot_name(now), &bytes)
+}
+
 pub fn shot_name(t: SystemTime) -> String {
     chrono::DateTime::<chrono::Local>::from(t).format("shot_%Y-%m-%d_%H-%M-%S.png").to_string()
 }
@@ -189,6 +244,68 @@ pub use real::capture_rect;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct FakePortal(Result<String, String>);
+    impl ScreenshotPortal for FakePortal {
+        fn screenshot(&mut self) -> Result<String, String> {
+            self.0.clone()
+        }
+    }
+    const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    #[test]
+    fn screenshot_returns_png_in_pictures_dir_name_pattern() {
+        let pictures = tmp("pic");
+        let src = pictures.join("Screenshot from 2026 12 07.png");
+        let mut png = PNG_MAGIC.to_vec();
+        png.extend_from_slice(&[0; 16]);
+        std::fs::write(&src, &png).unwrap();
+        let uri = format!("file://{}", src.to_string_lossy().replace(' ', "%20"));
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        let got = take_via_portal(&mut FakePortal(Ok(uri.clone())), &pictures, t).unwrap();
+        assert_eq!(got.parent().unwrap(), pictures);
+        let name = got.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name, shot_name(t));
+        assert!(name.starts_with("shot_") && name.ends_with(".png"), "{name}");
+        assert_eq!(std::fs::read(&got).unwrap(), png);
+        assert!(src.exists(), "the portal's own file is left alone");
+        // a second shot in the same second never replaces the first
+        let again = take_via_portal(&mut FakePortal(Ok(uri)), &pictures, t).unwrap();
+        assert_ne!(again, got);
+        std::fs::remove_dir_all(&pictures).ok();
+    }
+
+    #[test]
+    fn portal_screenshot_refuses_bad_answers() {
+        let d = tmp("bad");
+        let f = d.join("x.png");
+        std::fs::write(&f, b"not a png").unwrap();
+        let t = SystemTime::now();
+        for uri in [format!("file://{}", f.display()), "https://example.com/a.png".into(), "file://host/a.png".into(), "file:///no/such.png".into()] {
+            assert!(take_via_portal(&mut FakePortal(Ok(uri)), &d, t).is_err());
+        }
+        assert_eq!(take_via_portal(&mut FakePortal(Err("cancelled".into())), &d, t), Err("cancelled".to_string()));
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "nothing was written");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn uri_decoding() {
+        assert_eq!(uri_to_path("file:///a/b%20c.png"), Some(PathBuf::from("/a/b c.png")));
+        assert_eq!(uri_to_path("file:///a/%zz"), None);
+        assert_eq!(uri_to_path("file:///a/%4"), None);
+    }
+
+    #[test]
+    fn region_screenshot_is_disabled_with_reason() {
+        match region_blocked() {
+            None => assert!(cfg!(windows)),
+            Some(r) => {
+                assert!(!cfg!(windows));
+                assert!(!r.trim().is_empty());
+            }
+        }
+    }
 
     fn r(x: i32, y: i32, w: i32, h: i32) -> RectPx {
         RectPx { x, y, w, h }

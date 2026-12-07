@@ -171,3 +171,11 @@ msgstr "选择屏幕"
 msgctxt "GeneralPage"
 msgid "Your desktop asks which screen to share. Choose it once here and recordings reuse the choice."
 msgstr "桌面会询问要共享哪个屏幕。在此选择一次，之后的录制将沿用该选择。"
+
+msgctxt "rs"
+msgid "The screenshot was cancelled"
+msgstr "截图已取消"
+
+msgctxt "rs"
+msgid "The screenshot service returned no usable image"
+msgstr "截图服务没有返回可用的图像"

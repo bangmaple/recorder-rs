@@ -78,9 +78,20 @@ fn window_frame(hwnd: u64) -> (Option<RectPx>, bool) {
 /// Ctrl+F12, the camera button (`region` false) and Ctrl+Shift+F12 / Shift+click (`region` true). UI thread.
 pub fn take(ui: &App, region: bool) {
     if region {
+        // Wayland has no region grab: the control is off and says why (`Capability::RegionScreenshot`). The offscreen
+        // tests drive the selector with fakes on every OS, so they skip this check.
+        #[cfg(not(test))]
+        if let Some(why) = shot::region_blocked() {
+            return set_status(ui, tr(why).as_ref());
+        }
         return pick_region(ui);
     }
     let s = super::settings::read_settings(ui);
+    // tests keep the rect pipeline and its `GRAB` seam: they must never reach the real portal
+    #[cfg(all(target_os = "linux", not(test)))]
+    if true {
+        return take_portal(ui);
+    }
     let Some(mon) = cursor_monitor() else { return set_status(ui, tr("No display found").as_ref()) };
     let area = s.area.as_ref().and_then(area_select::saved_rect).map(|(_, _, r)| r);
     let mut fallback = false;
@@ -94,6 +105,33 @@ pub fn take(ui: &App, region: bool) {
     match shot::target_for(s.record_mode, mon, area, window) {
         Target::Rect(r) => start(ui, r, false, fallback),
         Target::OpenSelector => pick_region(ui),
+    }
+}
+
+/// Linux: the desktop portal takes the whole-screen shot; it is filed in the output folder under the usual name.
+#[cfg(all(target_os = "linux", not(test)))]
+fn take_portal(ui: &App) {
+    let dir = super::settings::effective_dir(PathBuf::from(ui.get_out_dir().as_str()));
+    let weak = ui.as_weak();
+    let ok = recorder::videos_state::run_off_thread(
+        "screenshot",
+        move || {
+            ensure_output_dir(&dir)?;
+            shot::take_via_portal(&mut recorder::platform::linux::portal::AshpdClient::new(), &dir, SystemTime::now())
+        },
+        move |res| {
+            let _ = weak.upgrade_in_event_loop(move |ui| match res {
+                Err(e) => set_status(&ui, e),
+                Ok(p) => {
+                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    set_status(&ui, trf("Screenshot saved {0}", &[&name]));
+                    super::videos::refresh_videos(&ui, None);
+                }
+            });
+        },
+    );
+    if !ok {
+        set_status(ui, tr("Screenshot failed").as_ref());
     }
 }
 

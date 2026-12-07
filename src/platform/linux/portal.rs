@@ -11,6 +11,14 @@ pub enum SourceKind {
     Window,
 }
 
+/// The portal `types` bit a kind asks the picker for (1 monitor, 2 window).
+pub fn source_type(kind: SourceKind) -> SourceType {
+    match kind {
+        SourceKind::Monitor => SourceType::MONITOR,
+        SourceKind::Window => SourceType::WINDOW,
+    }
+}
+
 #[derive(Debug)]
 pub struct ScreenSession {
     pub node_id: u32,
@@ -149,10 +157,7 @@ impl PortalClient for AshpdClient {
             let sc = Screencast::new().await.map_err(map_err)?;
             let cursors = sc.available_cursor_modes().await.unwrap_or_default();
             let session = sc.create_session(Default::default()).await.map_err(map_err)?;
-            let kind = match want {
-                SourceKind::Monitor => SourceType::MONITOR,
-                SourceKind::Window => SourceType::WINDOW,
-            };
+            let kind = source_type(want);
             let mut opts = SelectSourcesOptions::default().set_sources(kind).set_multiple(false);
             if cursors.contains(CursorMode::EMBEDDED) {
                 opts = opts.set_cursor_mode(CursorMode::EMBEDDED);
@@ -177,9 +182,33 @@ impl PortalClient for AshpdClient {
     }
 }
 
+/// Full-screen shot through the portal (no picker when the desktop allows it). The URI is the file the desktop wrote.
+impl crate::capture::screenshot::ScreenshotPortal for AshpdClient {
+    fn screenshot(&mut self) -> Result<String, String> {
+        use crate::capture::screenshot::{SHOT_CANCELLED, SHOT_NO_IMAGE};
+        use crate::i18n::tr;
+        let res = pollster::block_on(async {
+            ashpd::desktop::screenshot::Screenshot::request().interactive(false).modal(false).send().await.map_err(map_err)?.response().map_err(map_err)
+        });
+        match res {
+            Ok(s) => Ok(s.uri().to_string()),
+            Err(PortalError::Cancelled) => Err(tr(SHOT_CANCELLED).into_owned()),
+            Err(PortalError::Other(_)) => Err(tr(SHOT_NO_IMAGE).into_owned()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_kind_requests_type_2() {
+        assert_eq!(source_type(SourceKind::Window).bits(), 2);
+        assert_eq!(source_type(SourceKind::Monitor).bits(), 1);
+    }
+
     use crate::platform::linux::token_store;
     use std::collections::VecDeque;
     use std::path::PathBuf;

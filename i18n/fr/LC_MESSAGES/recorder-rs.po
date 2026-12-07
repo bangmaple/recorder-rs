@@ -171,3 +171,11 @@ msgstr "Choisir l'écran"
 msgctxt "GeneralPage"
 msgid "Your desktop asks which screen to share. Choose it once here and recordings reuse the choice."
 msgstr "Votre bureau demande quel écran partager. Choisissez-le une fois ici et les enregistrements réutilisent ce choix."
+
+msgctxt "rs"
+msgid "The screenshot was cancelled"
+msgstr "La capture d'écran a été annulée"
+
+msgctxt "rs"
+msgid "The screenshot service returned no usable image"
+msgstr "Le service de capture d'écran n'a pas renvoyé d'image utilisable"
