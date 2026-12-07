@@ -1,3 +1,4 @@
 //! Linux-only backends behind the `platform` facades (portal client, restore-token store).
 pub mod portal;
 pub mod token_store;
+pub mod pw_stream;
