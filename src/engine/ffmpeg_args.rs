@@ -329,6 +329,10 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     }
     if pipe {
         a.push("-shortest".into());
+        // NVENC + `-shortest` + a stdin audio pipe deadlocks for the default 10 s buffer (see the test); Windows keeps its argv
+        if !windows && enc == Encoder::Nvenc {
+            a.extend(["-shortest_buf_duration", "0.3"].map(String::from));
+        }
     }
     a.extend(FRAG.map(String::from));
     a.push(out);
@@ -628,6 +632,19 @@ mod tests {
             assert!(!lin(enc).iter().any(|x| x == "-delay"), "{enc:?}");
         }
         assert!(!ba(&s, Encoder::Nvenc, true).iter().any(|x| x == "-delay"), "the Windows argv is unchanged");
+    }
+
+    // `-shortest` holds video frames in the encoder sync queue until the audio catches up (default 10 s), while the audio
+    // demuxer on stdin is throttled until the video packets reach the muxer: with NVENC that deadlock showed up in about a
+    // third of the recordings (a part stalled ~10 s and kept 0.4 s of footage). A short bound breaks it.
+    #[test]
+    fn linux_nvenc_audio_pipe_bounds_the_shortest_buffer() {
+        let s = Settings::default();
+        let lin = |enc, audio| build_args_with(false, Some(":0"), &s, enc, audio, Path::new("out.mp4"), &GFX, None).unwrap();
+        assert!(in_order(&lin(Encoder::Nvenc, true), &["-delay 0", "-c:a aac", "-shortest", "-shortest_buf_duration 0.3"]), "{:?}", lin(Encoder::Nvenc, true));
+        assert!(!lin(Encoder::Nvenc, false).iter().any(|x| x == "-shortest_buf_duration"), "no audio pipe, no -shortest");
+        assert!(!lin(Encoder::Software, true).iter().any(|x| x == "-shortest_buf_duration"));
+        assert!(!ba(&s, Encoder::Nvenc, true).iter().any(|x| x == "-shortest_buf_duration"), "the Windows argv is unchanged");
     }
 
     // The raw pipe input (PipeWire frames on fd 3) replaces the capture input; the rest of the argv is the Linux one.
