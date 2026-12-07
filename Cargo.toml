@@ -130,6 +130,11 @@ harness = false
 name = "fake_ffmpeg"
 harness = false
 
+# acts as a fake parec when re-run with RS_FAKE_PAREC (needs its own main)
+[[test]]
+name = "pulse_fake"
+harness = false
+
 # nix is declared for the Unix control transport (L3.1) and is unused until then.
 [lints.cargo]
 unused_dependencies = "allow"
