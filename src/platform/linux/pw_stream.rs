@@ -18,20 +18,8 @@ const CHUNK_CORRUPTED: u32 = 1;
 /// Frames buffered between the PipeWire thread and the consumer.
 const QUEUE_DEPTH: usize = 4;
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum PixFmt {
-    Bgrx,
-    Bgra,
-}
-
-#[derive(Debug)]
-pub struct Frame {
-    pub w: u32,
-    pub h: u32,
-    pub stride: usize,
-    pub format: PixFmt,
-    pub data: Vec<u8>,
-}
+// One definition of the frame types, shared with the pacer (L2.3).
+pub use crate::capture::pacer::{Frame, PixFmt};
 
 #[derive(Debug)]
 pub enum FrameEvent {
