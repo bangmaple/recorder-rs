@@ -8,12 +8,14 @@
 #   mac    Gate M: check --all-targets for both Apple targets (compile only; no Mac here). Strict since M0.1;
 #          LP_MAC_STRICT=0 makes it advisory.
 #   tree   Gate T: no tokio|rmcp|schemars in the default-feature normal dependency tree.
-# Every cargo run is logged to /home/claude-tmp/recorder-rs-linux/gate-<name>-<timestamp>.log and fails the gate
+# Every cargo run is logged to $LP_DIR/gate-<name>-<timestamp>.log and fails the gate
+# (LP_DIR defaults to /home/claude-tmp/recorder-rs-linux and is created if missing; the cargo target is $LP_DIR/target).
 # on a non-zero exit, a `warning:` line or an `error` line.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-LOGDIR=/home/claude-tmp/recorder-rs-linux
+LOGDIR=${LP_DIR:-/home/claude-tmp/recorder-rs-linux}
+mkdir -p "$LOGDIR"
 export CARGO_TARGET_DIR="$LOGDIR/target" CARGO_INCREMENTAL=0
 STAMP=$(date +%Y%m%d-%H%M%S)
 FAILED=0
