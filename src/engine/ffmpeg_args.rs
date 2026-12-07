@@ -1,4 +1,4 @@
-use super::video_input::{for_game_on, for_source_on};
+use super::video_input::{for_game_on, for_source_with};
 use super::CaptureSource;
 use crate::settings::{AudioSource, Codec, Quality, Settings};
 use std::path::Path;
@@ -22,23 +22,102 @@ pub fn quality_value(codec: Codec, q: Quality) -> u32 {
     }
 }
 
+/// The software encoder `codec` needs, given which encoder names this ffmpeg can run: H.264 prefers `libx264` and falls
+/// back to the BSD `libopenh264`; HEVC has only `libx265`.
+pub fn software_name(codec: Codec, available: &dyn Fn(&str) -> bool) -> Option<&'static str> {
+    let candidates: &[&'static str] = match codec {
+        Codec::H264 => &["libx264", "libopenh264"],
+        Codec::Hevc => &["libx265"],
+    };
+    candidates.iter().copied().find(|n| available(n))
+}
+
+/// What the probe resolved `Encoder::Software` to, per codec (`ffmpeg::software_encoder` fills it). Until then the
+/// historical names apply, so Windows argv and every pure test are unchanged.
+pub(crate) type SoftwareCache = std::sync::Mutex<Vec<(Codec, &'static str)>>;
+pub(crate) static SOFTWARE: SoftwareCache = std::sync::Mutex::new(Vec::new());
+
+/// The cached probe answer for `codec`, if any.
+pub(crate) fn cached_software(cache: &SoftwareCache, codec: Codec) -> Option<&'static str> {
+    cache.lock().ok()?.iter().find(|(c, _)| *c == codec).map(|(_, n)| *n)
+}
+
+/// What `encoder_name` uses. Unit tests see only the per-thread `with_software` override, never the process cache, so
+/// a test that ran the real trial encode cannot change what the pure argv tests of other threads expect.
+#[cfg(not(test))]
+fn resolved_software(codec: Codec) -> Option<&'static str> {
+    cached_software(&SOFTWARE, codec)
+}
+
+#[cfg(test)]
+fn resolved_software(_codec: Codec) -> Option<&'static str> {
+    TEST_SOFTWARE.with(|t| t.get())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SOFTWARE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// `libopenh264` has no CRF: a bitrate scaled from the CRF-style quality, pixels and fps. Balanced 1080p30 = 6000.
+pub fn openh264_kbps(q: Quality, w: u32, h: u32, fps: u32) -> u32 {
+    // +6 CRF halves the bitrate; Balanced H.264 (CRF 25) at 1080p30 is the 6000 kbps anchor
+    let crf = quality_value(Codec::H264, q) as f64;
+    let scale = (w as f64 * h as f64 / (1920.0 * 1080.0)) * (fps as f64 / 30.0);
+    (6000.0 * scale * 2f64.powf((25.0 - crf) / 6.0)).round().clamp(500.0, 100_000.0) as u32
+}
+
 pub fn encoder_name(codec: Codec, enc: Encoder) -> &'static str {
     match (codec, enc) {
         (Codec::Hevc, Encoder::Nvenc) => "hevc_nvenc",
         (Codec::H264, Encoder::Nvenc) => "h264_nvenc",
         (Codec::Hevc, Encoder::Amf) => "hevc_amf",
         (Codec::H264, Encoder::Amf) => "h264_amf",
-        (Codec::Hevc, Encoder::Software) => "libx265",
-        (Codec::H264, Encoder::Software) => "libx264",
+        (Codec::Hevc, Encoder::Software) => resolved_software(Codec::Hevc).unwrap_or("libx265"),
+        (Codec::H264, Encoder::Software) => resolved_software(Codec::H264).unwrap_or("libx264"),
     }
 }
 
+/// `-c:v` arguments for an H.264 encoder this ffmpeg has, for test fixtures: `libx264`, else `libopenh264` (Fedora's
+/// ffmpeg has no x264). The `tests/common::h264_args` twin for unit tests.
+#[cfg(test)]
+pub(crate) fn test_h264_args() -> Vec<&'static str> {
+    static HAS_X264: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let x264 = *HAS_X264.get_or_init(|| {
+        std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-encoders"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("libx264"))
+    });
+    if x264 { vec!["-c:v", "libx264"] } else { vec!["-c:v", "libopenh264", "-b:v", "2M"] }
+}
+
+pub const OPENH264: &str = "libopenh264";
+
+/// Test seam: pretend the probe resolved `Encoder::Software` to `name` on this thread (tests run one per thread).
+#[cfg(test)]
+pub(crate) fn with_software<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
+    TEST_SOFTWARE.with(|t| t.set(Some(name)));
+    let r = f();
+    TEST_SOFTWARE.with(|t| t.set(None));
+    r
+}
+
 /// Per-encoder video codec tail shared by recording and editor export.
+#[cfg(test)]
 pub fn video_codec_args(codec: Codec, quality: Quality, enc: Encoder) -> Vec<String> {
+    video_codec_args_sized(codec, quality, enc, (1920, 1080, 30))
+}
+
+/// `video_codec_args` for an output of `(w, h, fps)`; only `libopenh264` (bitrate, no CRF) looks at the size.
+pub fn video_codec_args_sized(codec: Codec, quality: Quality, enc: Encoder, (w, h, fps): (u32, u32, u32)) -> Vec<String> {
     let qv = quality_value(codec, quality).to_string();
+    let kbps = format!("{}k", openh264_kbps(quality, w, h, fps));
     let tail: &[&str] = match enc {
         Encoder::Nvenc => &["-rc", "vbr", "-cq", &qv, "-b:v", "0"],
         Encoder::Amf => &["-rc", "cqp", "-qp_i", &qv, "-qp_p", &qv],
+        Encoder::Software if encoder_name(codec, enc) == OPENH264 => &["-b:v", &kbps, "-pix_fmt", "yuv420p"],
         Encoder::Software => &["-crf", &qv, "-pix_fmt", "yuv420p"],
     };
     ["-c:v", encoder_name(codec, enc)]
@@ -97,11 +176,17 @@ pub fn input_args(src: &CaptureSource, fps: u32, caps: &InputCaps) -> Result<Vec
 const FRAG: [&str; 4] = ["-frag_duration", "1000000", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"];
 
 pub fn build_args(s: &Settings, enc: Encoder, with_audio: bool, out: &Path, caps: &InputCaps) -> Result<Vec<String>, String> {
-    build_args_on(cfg!(windows), s, enc, with_audio, out, caps)
+    build_args_with(cfg!(windows), super::video_input::x11_display().as_deref(), s, enc, with_audio, out, caps)
 }
 
 /// `build_args` for a chosen capture backend family: the tests pin the Windows argv on every OS.
+#[cfg(test)]
 fn build_args_on(windows: bool, s: &Settings, enc: Encoder, with_audio: bool, out: &Path, caps: &InputCaps) -> Result<Vec<String>, String> {
+    build_args_with(windows, None, s, enc, with_audio, out, caps)
+}
+
+/// `build_args_on` with the X display of the session (None: no X server).
+fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Encoder, with_audio: bool, out: &Path, caps: &InputCaps) -> Result<Vec<String>, String> {
     let out = out.to_string_lossy().into_owned();
     let mut a: Vec<String> = vec!["-y".into()];
     if s.source == CaptureSource::AudioOnly {
@@ -118,7 +203,7 @@ fn build_args_on(windows: bool, s: &Settings, enc: Encoder, with_audio: bool, ou
     let device_audio = matches!(&s.source, CaptureSource::Device { audio: Some(_), .. });
     a.extend(match &s.game {
         Some(g) => for_game_on(windows, g, s.fps.min(60), caps)?,
-        None => for_source_on(windows, &s.source, s.fps, caps)?,
+        None => for_source_with(windows, display, &s.source, s.fps, caps)?,
     });
     // a dshow device that has audio brings its own sound in the same input: no pipe then; one without gets the user's sound piped
     let pipe = with_audio && !device_audio;
@@ -142,12 +227,13 @@ fn build_args_on(windows: bool, s: &Settings, enc: Encoder, with_audio: bool, ou
     if device {
         // RGB/YUYV device frames -> 4:2:0, which every player decodes
         a.extend(["-vf", "format=yuv420p"].map(String::from));
-    } else if enc == Encoder::Software {
-        // ddagrab and gfxcapture yield D3D11 frames; the software encoder needs them in system memory.
+    } else if enc == Encoder::Software && windows {
+        // ddagrab and gfxcapture yield D3D11 frames; the software encoder needs them in system memory (x11grab already does).
         a.extend(["-vf", "hwdownload,format=bgra"].map(String::from));
     }
-    a.extend(video_codec_args(s.codec, s.quality, enc));
-    if s.game.is_some() {
+    a.extend(video_codec_args_sized(s.codec, s.quality, enc, (1920, 1080, s.fps)));
+    // libopenh264 has no `-preset` (ffmpeg would refuse the option)
+    if s.game.is_some() && !(enc == Encoder::Software && encoder_name(s.codec, enc) == OPENH264) {
         a.extend(game_codec_tail(enc).iter().map(|x| x.to_string()));
     }
     // h264_nvenc emits B-frames by default; with an audio pipe attached that stalls the whole pipeline (4 s recording -> 0.8 s).
@@ -235,6 +321,35 @@ mod tests {
             ]
         ), "{a:?}");
         assert!(!a.iter().any(|x| x == "-vf" || x == "-pix_fmt"), "{a:?}");
+    }
+
+    #[test]
+    fn software_name_prefers_libx264() {
+        assert_eq!(software_name(Codec::H264, &|_| true), Some("libx264"));
+        assert_eq!(software_name(Codec::Hevc, &|_| true), Some("libx265"));
+    }
+
+    #[test]
+    fn software_name_falls_back_to_openh264() {
+        assert_eq!(software_name(Codec::H264, &|n| n == "libopenh264"), Some("libopenh264"));
+    }
+
+    #[test]
+    fn hevc_without_libx265_is_none() {
+        assert_eq!(software_name(Codec::Hevc, &|n| n == "libx264" || n == "libopenh264"), None);
+        assert_eq!(software_name(Codec::H264, &|_| false), None);
+    }
+
+    #[test]
+    fn openh264_args_have_bitrate_not_crf() {
+        assert_eq!(openh264_kbps(Quality::Balanced, 1920, 1080, 30), 6000);
+        assert_eq!(openh264_kbps(Quality::Balanced, 1920, 1080, 60), 12000);
+        assert!(openh264_kbps(Quality::High, 1920, 1080, 30) > 6000);
+        assert!(openh264_kbps(Quality::Small, 1920, 1080, 30) < 6000);
+        let a = with_software("libopenh264", || video_codec_args(Codec::H264, Quality::Balanced, Encoder::Software));
+        assert_eq!(a[..2], ["-c:v", "libopenh264"]);
+        assert!(a.iter().any(|x| x == "-b:v") && a.iter().any(|x| x == "-pix_fmt"), "{a:?}");
+        assert!(!a.iter().any(|x| x == "-crf"), "{a:?}");
     }
 
     #[test]

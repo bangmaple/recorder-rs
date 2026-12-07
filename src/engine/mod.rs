@@ -53,7 +53,11 @@ pub const ENCODER_FALLBACK: &str = "Chosen encoder unavailable; using automatic 
 
 pub fn encoder_order(p: EncoderPref) -> &'static [Encoder] {
     match p {
+        // no AMF encoder on Linux (VAAPI joins in L4.1)
+        #[cfg(windows)]
         EncoderPref::Auto => &[Encoder::Nvenc, Encoder::Amf, Encoder::Software],
+        #[cfg(not(windows))]
+        EncoderPref::Auto => &[Encoder::Nvenc, Encoder::Software],
         EncoderPref::Nvenc => &[Encoder::Nvenc],
         EncoderPref::Amf => &[Encoder::Amf],
         EncoderPref::Software => &[Encoder::Software],
@@ -127,7 +131,10 @@ mod tests {
     #[test]
     fn encoder_order_table() {
         use ffmpeg_args::Encoder::*;
+        #[cfg(windows)]
         assert_eq!(encoder_order(EncoderPref::Auto), [Nvenc, Amf, Software]);
+        #[cfg(not(windows))]
+        assert_eq!(encoder_order(EncoderPref::Auto), [Nvenc, Software]);
         assert_eq!(encoder_order(EncoderPref::Nvenc), [Nvenc]);
         assert_eq!(encoder_order(EncoderPref::Amf), [Amf]);
         assert_eq!(encoder_order(EncoderPref::Software), [Software]);
@@ -136,7 +143,10 @@ mod tests {
     #[test]
     fn forced_unavailable_falls_back_with_notice() {
         use ffmpeg_args::Encoder::*;
+        #[cfg(windows)]
         assert_eq!(choose(EncoderPref::Nvenc, &|e| e != Nvenc), (Amf, Some(ENCODER_FALLBACK)));
+        #[cfg(not(windows))]
+        assert_eq!(choose(EncoderPref::Nvenc, &|e| e != Nvenc), (Software, Some(ENCODER_FALLBACK)));
         assert_eq!(choose(EncoderPref::Nvenc, &|e| e == Software), (Software, Some(ENCODER_FALLBACK)));
         assert_eq!(choose(EncoderPref::Amf, &|e| e == Amf), (Amf, None));
     }
@@ -144,7 +154,10 @@ mod tests {
     #[test]
     fn auto_has_no_notice() {
         use ffmpeg_args::Encoder::*;
+        #[cfg(windows)]
         assert_eq!(choose(EncoderPref::Auto, &|e| e == Amf), (Amf, None));
+        #[cfg(not(windows))]
+        assert_eq!(choose(EncoderPref::Auto, &|e| e == Amf), (Software, None)); // no AMF on Linux
         assert_eq!(choose(EncoderPref::Auto, &|_| false), (Software, None));
         assert_eq!(choose(EncoderPref::Software, &|_| panic!("software is never probed")), (Software, None));
     }

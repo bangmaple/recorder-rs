@@ -310,6 +310,14 @@ fn pick_encoder(codec: Codec) -> Encoder {
     pick_encoder_with(cell, |enc| encoder_works(codec, enc))
 }
 
+/// The software choice is a probe result too (libx264 or libopenh264): resolved before the argv names the encoder, for
+/// every chooser (the real probe, a forced pick, the tests' fixed `software_only`). A failure is left to ffmpeg to report.
+fn resolve_software(codec: Codec, enc: Encoder) {
+    if enc == Encoder::Software {
+        let _ = crate::engine::ffmpeg::software_encoder(codec);
+    }
+}
+
 /// `pick_encoder` with the "does this encoder work" step injected. Software is not cached: when both hardware
 /// probes fail the cause may be transient (driver busy, GPU resetting), so the next export probes again.
 fn pick_encoder_with(cell: &OnceLock<Encoder>, works: impl Fn(Encoder) -> bool) -> Encoder {
@@ -421,7 +429,11 @@ pub fn export_report_in(
     validate(p)?;
     check_sources(p)?;
     let enc = match export_kind(p) {
-        ExportKind::Reencode => choose(p.output.codec),
+        ExportKind::Reencode => {
+            let enc = choose(p.output.codec);
+            resolve_software(p.output.codec, enc);
+            enc
+        }
         ExportKind::Copy => Encoder::Software, // ignored by the stream-copy args
     };
     let (out, part) = reserve_output_or_fallback(&p.clips[0].path, fallback, create)?;

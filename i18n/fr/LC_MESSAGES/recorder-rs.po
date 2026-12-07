@@ -92,3 +92,10 @@ msgstr "pactl est introuvable : installez les utilitaires PulseAudio (pulseaudio
 msgctxt "rs"
 msgid "parec was not found: install the PulseAudio utilities (pulseaudio-utils or pipewire-pulse)"
 msgstr "parec est introuvable : installez les utilitaires PulseAudio (pulseaudio-utils ou pipewire-pulse)"
+
+msgid "This ffmpeg has no software video encoder for this format (libx264, libopenh264 or libx265)"
+msgstr "Cet ffmpeg n'a pas d'encodeur vidéo logiciel pour ce format (libx264, libopenh264 ou libx265)"
+
+msgctxt "rs"
+msgid "The X display name is not usable for capture"
+msgstr "Le nom de l'écran X n'est pas utilisable pour la capture"

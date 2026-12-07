@@ -1,6 +1,7 @@
 //! Per-source ffmpeg input argv. `ddagrab` holds the Windows strings (pure, compiled on every OS); the other
 //! backends join as they land (X11 in L1.1, the PipeWire pipe in L2.4).
 pub mod ddagrab;
+pub mod x11;
 
 use super::ffmpeg_args::InputCaps;
 use super::CaptureSource;
@@ -9,7 +10,38 @@ use crate::settings::GameCapture;
 pub const NO_CAPTURE_BACKEND: &str = "No screen capture backend on this system"; // tr
 
 pub fn for_source(src: &CaptureSource, fps: u32, caps: &InputCaps) -> Result<Vec<String>, String> {
-    for_source_on(cfg!(windows), src, fps, caps)
+    for_source_with(cfg!(windows), x11_display().as_deref(), src, fps, caps)
+}
+
+/// The X display this process can capture: `$DISPLAY` on Linux (Xwayland counts), None elsewhere.
+pub fn x11_display() -> Option<String> {
+    if cfg!(target_os = "linux") {
+        std::env::var("DISPLAY").ok().filter(|d| !d.is_empty())
+    } else {
+        None
+    }
+}
+
+pub const BAD_DISPLAY: &str = "The X display name is not usable for capture"; // tr
+
+/// A display ffmpeg can take as `-i host:D.S`: no `+` (that starts the offset), no whitespace or control characters.
+fn valid_display(d: &str) -> bool {
+    !d.is_empty() && d.len() <= 256 && d.contains(':') && !d.chars().any(|c| c == '+' || c == ',' || c.is_whitespace() || c.is_control())
+}
+
+/// `for_source_on` plus the X display (None = no X server reachable).
+pub(crate) fn for_source_with(windows: bool, display: Option<&str>, src: &CaptureSource, fps: u32, caps: &InputCaps) -> Result<Vec<String>, String> {
+    if windows || *src == CaptureSource::AudioOnly {
+        return ddagrab::input_args(src, fps, caps);
+    }
+    match (display, src) {
+        (Some(d), CaptureSource::Fullscreen) if valid_display(d) => Ok(x11::input(d, fps, None, true)),
+        (Some(d), CaptureSource::Fullscreen) => {
+            let _ = d;
+            Err(BAD_DISPLAY.into())
+        }
+        _ => Err(NO_CAPTURE_BACKEND.into()),
+    }
 }
 
 pub fn for_game(g: &GameCapture, fps: u32, caps: &InputCaps) -> Result<Vec<String>, String> {
@@ -17,6 +49,7 @@ pub fn for_game(g: &GameCapture, fps: u32, caps: &InputCaps) -> Result<Vec<Strin
 }
 
 // The audio pipe is the same on every OS; every other arm needs a capture backend of the running OS.
+#[cfg(test)]
 pub(crate) fn for_source_on(windows: bool, src: &CaptureSource, fps: u32, caps: &InputCaps) -> Result<Vec<String>, String> {
     if windows || *src == CaptureSource::AudioOnly {
         ddagrab::input_args(src, fps, caps)
@@ -95,10 +128,27 @@ mod tests {
     }
 
     #[test]
+    fn video_input_x11_selected_on_linux_when_display_set() {
+        let full = |d: Option<&str>, src: &CaptureSource| for_source_with(false, d, src, 30, &InputCaps::default());
+        assert_eq!(full(Some(":0"), &CaptureSource::Fullscreen).map(|a| a.join(" ")), Ok("-f x11grab -framerate 30 -draw_mouse 1 -i :0.0".into()));
+        assert_eq!(full(None, &CaptureSource::Fullscreen), Err(NO_CAPTURE_BACKEND.to_string()));
+        // a display that could smuggle an offset or a control character is refused, not passed to ffmpeg
+        assert!(full(Some(":0+5,5"), &CaptureSource::Fullscreen).is_err());
+        assert!(full(Some(""), &CaptureSource::Fullscreen).is_err());
+        assert!(full(Some(":0\n"), &CaptureSource::Fullscreen).is_err());
+        // the audio pipe stays the same; Windows ignores the display
+        assert_eq!(full(Some(":0"), &CaptureSource::AudioOnly).map(|a| a.join(" ")), Ok("-f f32le -ar 48000 -ac 2 -i pipe:0".into()));
+        assert!(for_source_with(true, Some(":0"), &CaptureSource::Fullscreen, 60, &InputCaps::default()).unwrap()[3].starts_with("ddagrab"));
+    }
+
+    #[test]
     fn the_public_entry_follows_the_os() {
         let got = for_source(&CaptureSource::Fullscreen, 60, &InputCaps::default());
         if cfg!(windows) {
             assert_eq!(got.map(|a| a.join(" ")), Ok("-f lavfi -i ddagrab=output_idx=0:framerate=60".into()));
+        } else if x11_display().is_some() {
+            // a Linux session with an X server (Xwayland included) captures through x11grab
+            assert_eq!(got.map(|a| a[1].clone()), Ok("x11grab".into()));
         } else {
             assert_eq!(got, Err(NO_CAPTURE_BACKEND.to_string()));
         }

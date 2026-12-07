@@ -1,4 +1,6 @@
 //! Needs ffmpeg and ffprobe on PATH: `cargo test --test editor_export -- --ignored --test-threads=1`.
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +30,13 @@ fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
 }
 
+/// A slow H.264 encode (libx264 veryslow) so a cancel or a kill lands mid-run; libopenh264 has no preset and is slow
+/// enough on a 1080p testsrc2 for the same.
+fn slow_enc() -> Vec<String> {
+    let a = common::h264_args();
+    if a[1] == "libx264" { s(&["-c:v", "libx264", "-preset", "veryslow"]) } else { s(&a) }
+}
+
 /// True when some ffmpeg process has `token` on its command line (PowerShell CIM on Windows, pgrep elsewhere).
 fn ffmpeg_running_with(token: &str) -> bool {
     let out = if cfg!(windows) {
@@ -36,7 +45,8 @@ fn ffmpeg_running_with(token: &str) -> bool {
         );
         Command::new("powershell").args(["-NoProfile", "-Command", &q]).output()
     } else {
-        Command::new("sh").args(["-c", &format!("pgrep -fc 'ffmpeg.*{token}' || true")]).output()
+        // `[f]fmpeg`: the pattern must not match this shell's own command line
+        Command::new("sh").args(["-c", &format!("pgrep -fc '[f]fmpeg.*{token}' || true")]).output()
     };
     match out {
         Ok(o) => String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().map_or_else(|_| panic!("cannot read process list"), |n| n > 0),
@@ -49,15 +59,15 @@ fn ffmpeg_running_with(token: &str) -> bool {
 fn export_copy_cut_produces_playable_file() {
     let dir = scratch("copy");
     let src = dir.join("in.mp4");
-    ffmpeg_ok(
-        &["-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=6", "-f", "lavfi", "-i", "sine=frequency=440:d=6", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "25", "-c:a", "aac"],
-        &src,
-    );
+    let mut args = vec!["-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=6", "-f", "lavfi", "-i", "sine=frequency=440:d=6"];
+    args.extend(common::h264_args());
+    args.extend(["-pix_fmt", "yuv420p", "-g", "25", "-c:a", "aac"]);
+    ffmpeg_ok(&args, &src);
     let info = probe(&src).unwrap_or_else(|e| panic!("probe: {e}"));
     let p = EditProject {
         clips: vec![Clip { path: src.clone(), info, segments: vec![(1.0, 4.0)] }],
         adjust: Adjustments::default(),
-        output: Output { fps: None, smooth_fps: false, scale: None, codec: Codec::Hevc, quality: Quality::Balanced, subtitles: SubtitleMode::None },
+        output: Output { fps: None, smooth_fps: false, scale: None, codec: common::default_codec(), quality: Quality::Balanced, subtitles: SubtitleMode::None },
     };
     let mut seen: Vec<f64> = Vec::new();
     let out = export(&p, &mut |f| seen.push(f), &AtomicBool::new(false)).unwrap_or_else(|e| panic!("export: {e}"));
@@ -78,8 +88,9 @@ fn cancel_removes_partial_output() {
     // Unique file name doubles as the token for the leftover-process check.
     let name = format!("cancel_{}.mp4", std::process::id());
     let out = dir.join(&name);
-    let args = s(&["-n", "-hide_banner", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=120", "-c:v", "libx264", "-preset", "veryslow"])
+    let args = s(&["-n", "-hide_banner", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=120"])
         .into_iter()
+        .chain(slow_enc())
         .chain([out.to_string_lossy().into_owned()])
         .collect();
     let cancel = AtomicBool::new(false);
@@ -101,8 +112,9 @@ fn cancel_removes_partial_output() {
 fn failed_export_deletes_partial() {
     let dir = scratch("fail");
     let out = dir.join("fail.mp4");
-    let args = s(&["-n", "-hide_banner", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=2", "-vf", "nosuchfilter", "-c:v", "libx264"])
+    let args = s(&["-n", "-hide_banner", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=2", "-vf", "nosuchfilter"])
         .into_iter()
+        .chain(s(&common::h264_args()))
         .chain([out.to_string_lossy().into_owned()])
         .collect();
     let r = run_export(args, 2.0, &out, &mut |_| {}, &AtomicBool::new(false));
@@ -119,8 +131,9 @@ fn orphan_helper_runs_long_export() {
     let Some(out) = std::env::var_os("EDITOR_ORPHAN_OUT").map(PathBuf::from) else {
         return;
     };
-    let args = s(&["-n", "-hide_banner", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=60", "-c:v", "libx264", "-preset", "veryslow"])
+    let args = s(&["-n", "-hide_banner", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=60"])
         .into_iter()
+        .chain(slow_enc())
         .chain([out.to_string_lossy().into_owned()])
         .collect();
     let _ = run_export(args, 60.0, &out, &mut |_| {}, &AtomicBool::new(false));
@@ -165,10 +178,11 @@ fn file_names(dir: &Path) -> Vec<String> {
 
 fn make_source(dir: &Path, name: &str, secs: u32) -> PathBuf {
     let src = dir.join(name);
-    ffmpeg_ok(
-        &["-f", "lavfi", "-i", &format!("testsrc2=s=1280x720:r=25:d={secs}"), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "25"],
-        &src,
-    );
+    let v = format!("testsrc2=s=1280x720:r=25:d={secs}");
+    let mut args = vec!["-f", "lavfi", "-i", v.as_str()];
+    args.extend(common::h264_args());
+    args.extend(["-pix_fmt", "yuv420p", "-g", "25"]);
+    ffmpeg_ok(&args, &src);
     src
 }
 
@@ -324,7 +338,9 @@ fn copy_embed_adds_one_subtitle_track_and_leaves_the_sources_own_alone() {
     let ok = Command::new("ffmpeg")
         .args(["-y", "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=4", "-f", "lavfi", "-i", "sine=frequency=440:d=4", "-i"])
         .arg(&theirs)
-        .args(["-map", "0:v", "-map", "1:a", "-map", "2:0", "-c:v", "libx264", "-g", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-c:s", "mov_text"])
+        .args(["-map", "0:v", "-map", "1:a", "-map", "2:0"])
+        .args(common::h264_args())
+        .args(["-g", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-c:s", "mov_text"])
         .args(["-metadata:s:s:0", "language=fra"])
         .arg(&src)
         .status()

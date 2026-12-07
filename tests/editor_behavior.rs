@@ -293,11 +293,10 @@ fn preview_vs_export_colour_matches_on_a_bt709_source() {
     let dir = scratch("colourparity");
     let src = dir.join("bt709.mp4");
     let o = src.to_string_lossy().into_owned();
-    ffmpeg(&[
-        "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=25:d=2", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-        "-color_range", "tv", &o,
-    ]);
+    let mut args = vec!["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=25:d=2", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"];
+    args.extend(h264_args());
+    args.extend(["-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", &o]);
+    ffmpeg(&args);
     let a = Adjustments { warmth: 40, tint: 30, saturation: 30, ..adj() };
     let cache = load_frame(&src, 1.0, 1280).unwrap_or_else(|e| panic!("load_frame: {e}"));
     let png = dir.join("preview.png");

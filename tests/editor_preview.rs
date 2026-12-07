@@ -1,4 +1,6 @@
 //! Needs ffmpeg on PATH: `cargo test --test editor_preview -- --ignored --test-threads=1 --nocapture`.
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -17,7 +19,8 @@ fn make_4k(dir: &Path) -> PathBuf {
     let out = dir.join("in4k.mp4");
     let status = Command::new("ffmpeg")
         .args(["-y", "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=3840x2160:r=10:d=3"])
-        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
+        .args(common::h264_args())
+        .args(["-pix_fmt", "yuv420p"])
         .arg(&out)
         .status();
     match status {
@@ -85,7 +88,9 @@ fn narrow_source_is_not_upscaled() {
     let dir = scratch("narrow");
     let src = dir.join("small.mp4");
     let ok = Command::new("ffmpeg")
-        .args(["-y", "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .args(["-y", "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=1"])
+        .args(common::h264_args())
+        .args(["-pix_fmt", "yuv420p"])
         .arg(&src)
         .status()
         .is_ok_and(|s| s.success());

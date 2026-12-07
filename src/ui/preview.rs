@@ -1000,6 +1000,16 @@ mod tests {
         assert_eq!(ui.get_preview_image().size().width, 0);
     }
 
+    /// `-c:v` for an H.264 encoder this ffmpeg has (`libx264`, else `libopenh264`); the bin crate cannot see the lib's test helper.
+    fn h264_args() -> Vec<&'static str> {
+        let out = std::process::Command::new("ffmpeg").args(["-hide_banner", "-encoders"]).output();
+        if out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("libx264")) {
+            vec!["-c:v", "libx264", "-preset", "ultrafast"]
+        } else {
+            vec!["-c:v", "libopenh264", "-b:v", "4M"]
+        }
+    }
+
     /// Needs ffmpeg on PATH: `cargo test --bin recorder-rs preview_end_to_end -- --ignored --nocapture`.
     #[test]
     #[ignore = "runs ffmpeg"]
@@ -1011,7 +1021,8 @@ mod tests {
         let clip = dir.join("clip.mp4");
         let made = std::process::Command::new("ffmpeg")
             .args(["-y", "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=25:d=3"])
-            .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
+            .args(h264_args())
+            .args(["-pix_fmt", "yuv420p"])
             .arg(&clip)
             .status();
         assert!(made.is_ok_and(|s| s.success()), "ffmpeg could not generate the clip");
