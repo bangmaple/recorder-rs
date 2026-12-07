@@ -207,6 +207,11 @@ static FORCED_OK: Mutex<Vec<(Codec, Encoder)>> = Mutex::new(Vec::new());
 /// `choose` for a forced preference with the deadline probe and the success cache; a spawn failure (ffmpeg missing)
 /// is the same error Auto reports, not a silent fallback.
 fn pick_forced(program: &str, s: &Settings, timeout: Duration, cache: &Mutex<Vec<(Codec, Encoder)>>) -> Result<(Encoder, Option<&'static str>), String> {
+    if s.encoder == crate::settings::EncoderPref::Software {
+        // `choose` never probes a forced Software: resolve the encoder here so `encoder_name` names one this ffmpeg has
+        // (and HEVC without libx265 fails with the translated message, not ffmpeg's "Unknown encoder")
+        software_encoder_in(program, s.codec, timeout)?;
+    }
     let err = Mutex::new(None);
     let picked = super::choose(s.encoder, &|e| {
         if cache.lock().is_ok_and(|c| c.contains(&(s.codec, e))) {
@@ -666,6 +671,14 @@ mod tests {
         let r = pick_forced(&hang, &s, Duration::from_millis(200), &Mutex::new(Vec::new()));
         assert_eq!(r, Ok((Encoder::Software, Some(super::super::ENCODER_FALLBACK))));
         assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn forced_software_resolves_the_encoder_and_reports_a_missing_one_translated() {
+        // every trial encode fails: the forced path must say so (NO_SOFTWARE_ENCODER), not hand ffmpeg an encoder it lacks
+        let none = fake_program("no-software", "exit /b 1", "exit 1");
+        let s = Settings { encoder: crate::settings::EncoderPref::Software, codec: Codec::Hevc, ..Settings::default() };
+        assert_eq!(pick_forced(&none, &s, Duration::from_secs(5), &Mutex::new(Vec::new())), Err(NO_SOFTWARE_ENCODER.to_string()));
     }
 
     #[test]
