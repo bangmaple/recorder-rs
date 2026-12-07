@@ -84,3 +84,11 @@ msgctxt "rs"
 msgid "No screen capture backend on this system"
 msgstr "此系统没有可用的屏幕捕获后端"
 
+
+msgctxt "rs"
+msgid "This ffmpeg has no software video encoder for this format (libx264, libopenh264 or libx265)"
+msgstr "此 ffmpeg 没有适用于该格式的软件视频编码器（libx264、libopenh264 或 libx265）"
+
+msgctxt "rs"
+msgid "The X display name is not usable for capture"
+msgstr "X 显示名称无法用于录制"

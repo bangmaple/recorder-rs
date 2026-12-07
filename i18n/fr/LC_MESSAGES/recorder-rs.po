@@ -84,3 +84,11 @@ msgctxt "rs"
 msgid "No screen capture backend on this system"
 msgstr "Aucun moteur de capture d'écran sur ce système"
 
+
+msgctxt "rs"
+msgid "This ffmpeg has no software video encoder for this format (libx264, libopenh264 or libx265)"
+msgstr "Cet ffmpeg n'a pas d'encodeur vidéo logiciel pour ce format (libx264, libopenh264 ou libx265)"
+
+msgctxt "rs"
+msgid "The X display name is not usable for capture"
+msgstr "Le nom de l'écran X n'est pas utilisable pour la capture"

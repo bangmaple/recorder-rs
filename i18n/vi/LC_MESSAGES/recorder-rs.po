@@ -84,3 +84,11 @@ msgctxt "rs"
 msgid "No screen capture backend on this system"
 msgstr "Hệ thống này không có phương thức quay màn hình nào"
 
+
+msgctxt "rs"
+msgid "This ffmpeg has no software video encoder for this format (libx264, libopenh264 or libx265)"
+msgstr "Ffmpeg này không có bộ mã hóa video phần mềm cho định dạng này (libx264, libopenh264 hoặc libx265)"
+
+msgctxt "rs"
+msgid "The X display name is not usable for capture"
+msgstr "Tên màn hình X không dùng được để quay"

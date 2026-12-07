@@ -84,3 +84,11 @@ msgctxt "rs"
 msgid "No screen capture backend on this system"
 msgstr "このシステムには利用できる画面キャプチャのバックエンドがありません"
 
+
+msgctxt "rs"
+msgid "This ffmpeg has no software video encoder for this format (libx264, libopenh264 or libx265)"
+msgstr "この ffmpeg にはこの形式のソフトウェア映像エンコーダー（libx264、libopenh264、libx265）がありません"
+
+msgctxt "rs"
+msgid "The X display name is not usable for capture"
+msgstr "X ディスプレイ名は録画に使用できません"

@@ -1,4 +1,4 @@
-use super::ffmpeg_args::{build_args, encoder_name, Encoder, InputCaps};
+use super::ffmpeg_args::{build_args, encoder_name, cached_software, SoftwareCache, SOFTWARE, software_name, Encoder, InputCaps};
 use super::CaptureSource;
 use super::Recorder;
 use crate::audio::capture::AudioPipeline;
@@ -105,9 +105,52 @@ fn spawn_err(e: std::io::Error) -> String {
 
 /// Encoder probe argv. A synthetic source: ddagrab blocks forever without desktop access (spec F-1).
 pub fn probe_args(codec: Codec, enc: Encoder) -> Vec<String> {
-    ["-hide_banner", "-f", "lavfi", "-i", "testsrc2=size=256x256:rate=1", "-frames:v", "1", "-c:v", encoder_name(codec, enc), "-f", "null", "-"]
+    trial_args(encoder_name(codec, enc))
+}
+
+/// The probe argv for an encoder given by name (the software candidates are tried by name).
+fn trial_args(name: &str) -> Vec<String> {
+    ["-hide_banner", "-f", "lavfi", "-i", "testsrc2=size=256x256:rate=1", "-frames:v", "1", "-c:v", name, "-f", "null", "-"]
         .map(String::from)
         .to_vec()
+}
+
+pub const NO_SOFTWARE_ENCODER: &str = "This ffmpeg has no software video encoder for this format (libx264, libopenh264 or libx265)"; // tr
+
+/// The software encoder this ffmpeg can run for `codec`, found by trial-encoding one frame with each candidate of
+/// `ffmpeg_args::software_name` in order and remembered for the process (`encoder_name` then returns it). Only a success
+/// is cached: a spawn failure or timeout may be transient.
+pub fn software_encoder(codec: Codec) -> Result<&'static str, String> {
+    software_encoder_with(&SOFTWARE, codec, &|n| trial_one(ffmpeg_program(), n, PROBE_TIMEOUT))
+}
+
+fn software_encoder_with(cache: &SoftwareCache, codec: Codec, trial: &dyn Fn(&str) -> Result<bool, String>) -> Result<&'static str, String> {
+    static LOCK: Mutex<()> = Mutex::new(()); // one trial run per codec at a time; the answer is cached right after
+    let _guard = LOCK.lock();
+    if let Some(n) = cached_software(cache, codec) {
+        return Ok(n);
+    }
+    let failure = Mutex::new(None);
+    let found = software_name(codec, &|n| match trial(n) {
+        Ok(ok) => ok,
+        Err(e) => {
+            if let Ok(mut f) = failure.lock() {
+                *f = Some(e);
+            }
+            false
+        }
+    });
+    match (found, failure.into_inner().ok().flatten()) {
+        (Some(n), _) => {
+            if let Ok(mut m) = cache.lock() {
+                m.retain(|(c, _)| *c != codec);
+                m.push((codec, n));
+            }
+            Ok(n)
+        }
+        (None, Some(e)) => Err(e),
+        (None, None) => Err(NO_SOFTWARE_ENCODER.into()),
+    }
 }
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -119,8 +162,24 @@ fn probe_one(codec: Codec, enc: Encoder) -> Result<bool, String> {
 /// One probe run with a deadline: a wedged driver must not hang the Record button. The child is in the kill-on-close
 /// job and is killed on timeout (a timeout counts as "does not work").
 fn probe_one_with(program: &str, codec: Codec, enc: Encoder, timeout: Duration) -> Result<bool, String> {
+    if enc == Encoder::Software {
+        // the trial of the software candidates is the probe; its answer names the encoder `encoder_name` returns
+        return software_encoder_in(program, codec, timeout).map(|_| true);
+    }
+    run_trial(program, probe_args(codec, enc), timeout)
+}
+
+fn software_encoder_in(program: &str, codec: Codec, timeout: Duration) -> Result<&'static str, String> {
+    software_encoder_with(&SOFTWARE, codec, &|n| trial_one(program, n, timeout))
+}
+
+fn trial_one(program: &str, name: &str, timeout: Duration) -> Result<bool, String> {
+    run_trial(program, trial_args(name), timeout)
+}
+
+fn run_trial(program: &str, args: Vec<String>, timeout: Duration) -> Result<bool, String> {
     let mut child = command(program)
-        .args(probe_args(codec, enc))
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -186,7 +245,7 @@ fn probe_cached(
     if let Some(e) = cell.get() {
         return Ok(*e);
     }
-    for enc in [Encoder::Nvenc, Encoder::Amf, Encoder::Software] {
+    for enc in super::encoder_order(crate::settings::EncoderPref::Auto).iter().copied() {
         if probe(enc)? {
             if enc != Encoder::Software {
                 let _ = cell.set(enc);
@@ -660,6 +719,28 @@ mod tests {
         assert_eq!(info_text(Codec::Hevc, Encoder::Nvenc, 60), "ffmpeg · hevc_nvenc · 60 fps");
         let sw = info_text(Codec::H264, Encoder::Software, 30);
         assert!(sw.contains("libx264") && sw.contains("software encoder — may drop frames at 4K"), "{sw}");
+    }
+
+    #[test]
+    fn software_encoder_prefers_x264_falls_back_and_caches_successes_only() {
+        let cache = SoftwareCache::new(Vec::new());
+        let tried = Mutex::new(Vec::new());
+        let only_openh264 = |n: &str| -> Result<bool, String> {
+            if let Ok(mut t) = tried.lock() {
+                t.push(n.to_string());
+            }
+            Ok(n == "libopenh264")
+        };
+        // libx264 missing: libopenh264 is found after libx264 was tried
+        assert_eq!(software_encoder_with(&cache, Codec::H264, &only_openh264), Ok("libopenh264"));
+        assert_eq!(tried.lock().map(|t| t.clone()).unwrap_or_default(), ["libx264", "libopenh264"]);
+        // cached: no further trial run
+        assert_eq!(software_encoder_with(&cache, Codec::H264, &|_| panic!("cached")), Ok("libopenh264"));
+        // HEVC without libx265: the clear reason, and nothing cached
+        assert_eq!(software_encoder_with(&cache, Codec::Hevc, &|_| Ok(false)), Err(NO_SOFTWARE_ENCODER.to_string()));
+        // a spawn failure is reported as such and not cached; the next start tries again
+        assert_eq!(software_encoder_with(&cache, Codec::Hevc, &|_| Err("ffmpeg missing".into())), Err("ffmpeg missing".to_string()));
+        assert_eq!(software_encoder_with(&cache, Codec::Hevc, &|n| Ok(n == "libx265")), Ok("libx265"));
     }
 
     #[test]

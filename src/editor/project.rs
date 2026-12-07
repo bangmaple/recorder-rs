@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::adjust::{filter_chain, Adjustments};
 use super::probe::MediaInfo;
-use crate::engine::ffmpeg_args::{video_codec_args, Encoder};
+use crate::engine::ffmpeg_args::{video_codec_args_sized, Encoder};
 use crate::settings::{Codec, Quality};
 
 /// One source file plus the kept time ranges (seconds). Empty `segments` = whole clip.
@@ -272,7 +272,9 @@ pub fn build_export_args(p: &EditProject, enc: Encoder, out: &Path) -> Vec<Strin
         if audio {
             a.extend(["-map".into(), "[ac]".into()]);
         }
-        a.extend(video_codec_args(p.output.codec, p.output.quality, enc));
+        let (w, h) = p.output.scale.unwrap_or((first.info.width, first.info.height));
+        let fps = p.output.fps.unwrap_or(first.info.fps.round() as u32).max(1);
+        a.extend(video_codec_args_sized(p.output.codec, p.output.quality, enc, (w, h, fps)));
         if audio {
             a.extend(["-c:a", "aac", "-b:a", "160k"].map(String::from));
         }
@@ -637,6 +639,20 @@ mod tests {
         assert!(e.contains("clip 1") && e.contains("segment 0"), "{e}");
     }
 
+    /// The editor export takes its software encoder from the same resolution as recording (`encoder_name`): when the
+    /// probe found no libx264 the argv names libopenh264 with a bitrate and no libx264 / CRF literal is left behind.
+    #[test]
+    fn export_uses_the_same_software_resolution() {
+        let mut p = one(&[(1.0, 2.0)]);
+        p.adjust.exposure = 5; // a re-encode: a plain trim is a stream copy and names no encoder
+        let a = crate::engine::ffmpeg_args::with_software("libopenh264", || build_export_args(&p, Encoder::Software, Path::new("out.mp4")));
+        let line = a.join(" ");
+        assert!(line.contains("-c:v libopenh264") && line.contains("-b:v"), "{line}");
+        assert!(!line.contains("libx264") && !line.contains("-crf"), "{line}");
+        let a = crate::engine::ffmpeg_args::with_software("libx264", || build_export_args(&p, Encoder::Software, Path::new("out.mp4")));
+        assert!(a.join(" ").contains("-c:v libx264 -crf"), "{a:?}");
+    }
+
     #[test]
     fn validate_rejects_bad_fps_and_scale() {
         for f in [0, 241] {
@@ -785,7 +801,11 @@ mod tests {
             proj.output.subtitles = SubtitleMode::Burn(srt);
             assert_eq!(validate(&proj), Ok(()));
             let out = dir.join("out.mp4");
-            let argv = build_export_args(&proj, Encoder::Software, &out);
+            // the encoder this ffmpeg really has: H.264 (Fedora has no libx265), resolved by the trial encode
+            let mut proj = proj;
+            proj.output.codec = crate::settings::Codec::H264;
+            let soft = crate::engine::ffmpeg::software_encoder(crate::settings::Codec::H264).unwrap_or_else(|e| panic!("{e}"));
+            let argv = crate::engine::ffmpeg_args::with_software(soft, || build_export_args(&proj, Encoder::Software, &out));
             let res = match cmd::command("ffmpeg").args(&argv).output() {
                 Ok(r) => r,
                 Err(e) => panic!("ffmpeg not found on PATH or failed to start: {e}"),
@@ -801,7 +821,9 @@ mod tests {
         let status = cmd::command("ffmpeg")
             .args(["-y", "-hide_banner", "-v", "error", "-f", "lavfi", "-i"])
             .arg(video)
-            .args(["-f", "lavfi", "-i", "sine=frequency=440:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+            .args(["-f", "lavfi", "-i", "sine=frequency=440:d=2"])
+            .args(crate::engine::ffmpeg_args::test_h264_args())
+            .args(["-pix_fmt", "yuv420p", "-c:a", "aac"])
             .arg(path)
             .status();
         match status {
@@ -830,7 +852,11 @@ mod tests {
         let expected = total_duration_s(&proj);
         assert!((expected - 3.0).abs() < 0.05, "{expected}");
 
-        let argv = build_export_args(&proj, Encoder::Software, &out);
+        // the encoder this ffmpeg really has: H.264 (Fedora has no libx265), resolved by the trial encode
+        let mut proj = proj;
+        proj.output.codec = crate::settings::Codec::H264;
+        let soft = crate::engine::ffmpeg::software_encoder(crate::settings::Codec::H264).unwrap_or_else(|e| panic!("{e}"));
+        let argv = crate::engine::ffmpeg_args::with_software(soft, || build_export_args(&proj, Encoder::Software, &out));
         let res = match cmd::command("ffmpeg").args(&argv).output() {
             Ok(r) => r,
             Err(e) => panic!("ffmpeg not found on PATH or failed to start: {e}"),
