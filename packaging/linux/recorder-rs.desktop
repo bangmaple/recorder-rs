@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=recorder-rs
+GenericName=Screen recorder
+Comment=Record the screen, windows, audio and webcam
+Exec=recorder-rs
+Icon=recorder-rs
+Terminal=false
+StartupNotify=true
+Categories=AudioVideo;Video;Recorder;
+Keywords=screen;recording;capture;video;screenshot;
