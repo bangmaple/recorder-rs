@@ -238,6 +238,11 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     }
     // h264_nvenc emits B-frames by default; with an audio pipe attached that stalls the whole pipeline (4 s recording -> 0.8 s).
     a.extend(["-bf", "0"].map(String::from));
+    // Real-time x11grab frames plus piped sound: NVENC's default output delay holds packets back until the muxer's
+    // interleave starves (2 s recording -> 0.37 s, speed 0.03x). Windows keeps its argv byte for byte.
+    if !windows && enc == Encoder::Nvenc {
+        a.extend(["-delay", "0"].map(String::from));
+    }
     if pipe || device_audio {
         a.extend(["-c:a", "aac", "-b:a", "160k"].map(String::from));
     }
@@ -523,6 +528,25 @@ mod tests {
         // golden taken from 510130b, where this file is byte-identical to HEAD (`git diff 510130b HEAD -- src/engine/ffmpeg_args.rs` is empty)
         let a = ba(&Settings::default(), Encoder::Nvenc, false);
         assert_eq!(a.join(" "), "-y -f lavfi -i ddagrab=output_idx=0:framerate=60 -map 0:v -c:v hevc_nvenc -rc vbr -cq 28 -b:v 0 -bf 0 -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof out.mp4");
+    }
+
+    #[test]
+    fn windows_nvenc_recording_with_audio_is_byte_identical_to_the_base() {
+        let a = ba(&Settings::default(), Encoder::Nvenc, true);
+        assert_eq!(a.join(" "), "-y -f lavfi -i ddagrab=output_idx=0:framerate=60 -f f32le -ar 48000 -ac 2 -i pipe:0 -map 0:v -map 1:a -c:v hevc_nvenc -rc vbr -cq 28 -b:v 0 -bf 0 -c:a aac -b:a 160k -shortest -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof out.mp4");
+    }
+
+    // x11grab frames arrive in real time with the sound on a pipe: NVENC's default output delay (it holds frames back
+    // before emitting packets) then starves the muxer's audio/video interleave (2 s recording -> 0.37 s, speed 0.03x).
+    #[test]
+    fn linux_nvenc_recording_does_not_hold_frames_back() {
+        let s = Settings::default();
+        let lin = |enc| build_args_with(false, Some(":0"), &s, enc, true, Path::new("out.mp4"), &GFX).unwrap();
+        assert!(in_order(&lin(Encoder::Nvenc), &["-c:v hevc_nvenc", "-bf 0", "-delay 0", "-c:a aac"]), "{:?}", lin(Encoder::Nvenc));
+        for enc in [Encoder::Amf, Encoder::Software] {
+            assert!(!lin(enc).iter().any(|x| x == "-delay"), "{enc:?}");
+        }
+        assert!(!ba(&s, Encoder::Nvenc, true).iter().any(|x| x == "-delay"), "the Windows argv is unchanged");
     }
 
     #[test]

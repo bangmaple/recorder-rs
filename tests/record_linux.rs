@@ -17,10 +17,7 @@ fn settings() -> Settings {
     let display = std::env::var("RECORDER_X11").expect("set RECORDER_X11 to the X display, e.g. RECORDER_X11=:0");
     // the engine reads $DISPLAY (video_input::x11_display); the tests are serialised and set the same value
     std::env::set_var("DISPLAY", display);
-    // Forced Software never runs the encoder probe, so `encoder_name` would fall back to a libx264 this ffmpeg may lack:
-    // resolve the software encoder first (gap reported for L1.1, see the ledger line of L1.3).
-    engine::ffmpeg::software_encoder(Codec::H264).expect("a software H.264 encoder");
-    Settings { source: CaptureSource::Fullscreen, audio: AudioSource::System, fps: 30, encoder: EncoderPref::Software, codec: Codec::H264, ..Settings::default() }
+    Settings { source: CaptureSource::Fullscreen, audio: AudioSource::System, fps: 30, encoder: EncoderPref::Auto, codec: Codec::H264, ..Settings::default() }
 }
 
 fn scratch(tag: &str) -> (PathBuf, PathBuf) {
