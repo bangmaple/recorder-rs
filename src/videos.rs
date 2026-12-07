@@ -392,8 +392,9 @@ mod tests {
         assert!(b[4] == b'-' && b[7] == b'-' && b[10] == b' ' && b[13] == b':', "got {s:?}");
     }
 
+    #[cfg(windows)]
     #[test]
-    fn delete_moves_to_trash_not_unlink() {
+    fn delete_to_trash_moves_file() {
         let tmp = TempDir::new();
         let file = tmp.path().join("trash-me.mp4");
         fs::write(&file, b"x").expect("write file");
@@ -405,6 +406,34 @@ mod tests {
                 assert!(file.exists(), "failed delete must leave the file in place");
             }
         }
+    }
+
+    /// Unix: the user's data dir is pointed at a scratch dir (the file lives inside it, so same volume), never the
+    /// real home trash. The env var is process-wide: only this test sets it, and it restores the old value.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn delete_to_trash_moves_file() {
+        let tmp = TempDir::new();
+        let xdg = tmp.path().join("xdg");
+        fs::create_dir_all(&xdg).expect("xdg dir");
+        let file = tmp.path().join("trash-me.mp4");
+        fs::write(&file, b"x").expect("write file");
+        let old = std::env::var_os("XDG_DATA_HOME");
+        std::env::set_var("XDG_DATA_HOME", &xdg);
+        let r = delete_to_trash(&file);
+        match old {
+            Some(v) => std::env::set_var("XDG_DATA_HOME", v),
+            None => std::env::remove_var("XDG_DATA_HOME"),
+        }
+        if let Err(e) = r {
+            println!("note: skipping trash assertion, trash backend error: {e}");
+            assert!(file.exists(), "failed delete must leave the file in place");
+            return;
+        }
+        assert!(!file.exists(), "file still present after Ok");
+        let trashed = xdg.join("Trash").join("files").join("trash-me.mp4");
+        assert!(trashed.exists(), "file not in the scratch trash at {}", trashed.display());
+        assert_eq!(fs::read(&trashed).expect("read trashed"), b"x", "content survives the move");
     }
 
     fn info(fps: f64, acodec: Option<&str>, bit_rate: Option<u64>) -> MediaInfo {

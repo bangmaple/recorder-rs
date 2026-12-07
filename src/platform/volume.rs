@@ -179,6 +179,37 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn free_bytes_matches_statvfs_for_tempdir() {
+        // independent oracle: coreutils `stat -f` (available blocks x fragment size); a concurrent test may change the
+        // number slightly, so allow 64 MiB of drift
+        let out = std::process::Command::new("stat").args(["-f", "-c", "%a %S"]).arg(std::env::temp_dir()).output();
+        let Ok(out) = out else { return };
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let mut it = text.split_whitespace().filter_map(|x| x.parse::<u64>().ok());
+        let (Some(blocks), Some(size)) = (it.next(), it.next()) else { return };
+        let got = free_bytes(&std::env::temp_dir()).expect("temp dir has a readable volume");
+        assert!(got.abs_diff(blocks * size) < 64 << 20, "got {got}, stat says {}", blocks * size);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn free_bytes_of_missing_dir_is_none() {
+        let missing = std::env::temp_dir().join(format!("rs-volume-missing-{}", std::process::id())).join("a").join("b");
+        assert_eq!(free_bytes(&missing), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn has_trash_true_on_home_volume() {
+        let d = scratch("homevol");
+        let f = d.join("a.mp4");
+        std::fs::write(&f, b"x").unwrap();
+        assert!(imp::has_trash_with(&f, Some(&d), 0));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_file_on_the_home_data_volume_has_trash() {
         let d = scratch("home");
         std::fs::write(d.join("a.mp4"), b"x").unwrap();
