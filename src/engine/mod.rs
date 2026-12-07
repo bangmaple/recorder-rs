@@ -71,13 +71,19 @@ pub const ENCODER_FALLBACK: &str = "Chosen encoder unavailable; using automatic 
 
 pub fn encoder_order(p: EncoderPref) -> &'static [Encoder] {
     match p {
-        // no AMF encoder on Linux (VAAPI joins in L4.1)
         #[cfg(windows)]
         EncoderPref::Auto => &[Encoder::Nvenc, Encoder::Amf, Encoder::Software],
-        #[cfg(not(windows))]
-        EncoderPref::Auto => &[Encoder::Nvenc, Encoder::Software],
+        // NVIDIA first (this is also what the proprietary driver users want), then Intel/AMD through VA-API
+        #[cfg(target_os = "linux")]
+        EncoderPref::Auto => &[Encoder::Nvenc, Encoder::Vaapi, Encoder::Software],
+        #[cfg(target_os = "macos")]
+        EncoderPref::Auto => &[Encoder::Videotoolbox, Encoder::Software],
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        EncoderPref::Auto => &[Encoder::Software],
         EncoderPref::Nvenc => &[Encoder::Nvenc],
         EncoderPref::Amf => &[Encoder::Amf],
+        EncoderPref::Vaapi => &[Encoder::Vaapi],
+        EncoderPref::Videotoolbox => &[Encoder::Videotoolbox],
         EncoderPref::Software => &[Encoder::Software],
     }
 }
@@ -177,11 +183,28 @@ mod tests {
         use ffmpeg_args::Encoder::*;
         #[cfg(windows)]
         assert_eq!(encoder_order(EncoderPref::Auto), [Nvenc, Amf, Software]);
-        #[cfg(not(windows))]
-        assert_eq!(encoder_order(EncoderPref::Auto), [Nvenc, Software]);
+        #[cfg(target_os = "linux")]
+        assert_eq!(encoder_order(EncoderPref::Auto), [Nvenc, Vaapi, Software]);
+        #[cfg(target_os = "macos")]
+        assert_eq!(encoder_order(EncoderPref::Auto), [Videotoolbox, Software]);
+        assert_eq!(encoder_order(EncoderPref::Vaapi), [Vaapi]);
+        assert_eq!(encoder_order(EncoderPref::Videotoolbox), [Videotoolbox]);
         assert_eq!(encoder_order(EncoderPref::Nvenc), [Nvenc]);
         assert_eq!(encoder_order(EncoderPref::Amf), [Amf]);
         assert_eq!(encoder_order(EncoderPref::Software), [Software]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn encoder_order_linux_is_nvenc_vaapi_software() {
+        use ffmpeg_args::Encoder::*;
+        assert_eq!(encoder_order(EncoderPref::Auto), [Nvenc, Vaapi, Software]);
+        assert_eq!(choose(EncoderPref::Auto, &|e| e == Vaapi), (Vaapi, None), "no NVIDIA card: VA-API is next");
+        assert_eq!(choose(EncoderPref::Auto, &|_| true), (Nvenc, None));
+        assert_eq!(choose(EncoderPref::Auto, &|_| false), (Software, None));
+        assert_eq!(choose(EncoderPref::Vaapi, &|e| e == Vaapi), (Vaapi, None));
+        assert_eq!(choose(EncoderPref::Vaapi, &|_| false), (Software, Some(ENCODER_FALLBACK)), "a forced VA-API that fails falls back to Auto");
+        assert!(!encoder_order(EncoderPref::Auto).contains(&Amf), "no AMF encoder on Linux");
     }
 
     #[test]
@@ -190,7 +213,7 @@ mod tests {
         #[cfg(windows)]
         assert_eq!(choose(EncoderPref::Nvenc, &|e| e != Nvenc), (Amf, Some(ENCODER_FALLBACK)));
         #[cfg(not(windows))]
-        assert_eq!(choose(EncoderPref::Nvenc, &|e| e != Nvenc), (Software, Some(ENCODER_FALLBACK)));
+        assert_eq!(choose(EncoderPref::Nvenc, &|e| e != Nvenc), (if cfg!(target_os = "linux") { Vaapi } else { Software }, Some(ENCODER_FALLBACK)));
         assert_eq!(choose(EncoderPref::Nvenc, &|e| e == Software), (Software, Some(ENCODER_FALLBACK)));
         assert_eq!(choose(EncoderPref::Amf, &|e| e == Amf), (Amf, None));
     }
@@ -201,7 +224,7 @@ mod tests {
         #[cfg(windows)]
         assert_eq!(choose(EncoderPref::Auto, &|e| e == Amf), (Amf, None));
         #[cfg(not(windows))]
-        assert_eq!(choose(EncoderPref::Auto, &|e| e == Amf), (Software, None)); // no AMF on Linux
+        assert_eq!(choose(EncoderPref::Auto, &|e| e == Amf), (Software, None)); // no AMF off Windows
         assert_eq!(choose(EncoderPref::Auto, &|_| false), (Software, None));
         assert_eq!(choose(EncoderPref::Software, &|_| panic!("software is never probed")), (Software, None));
     }
