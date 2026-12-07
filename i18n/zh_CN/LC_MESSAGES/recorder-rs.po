@@ -115,3 +115,23 @@ msgstr "屏幕共享服务不可用"
 msgctxt "rs"
 msgid "The screen sharing request failed"
 msgstr "屏幕共享请求失败"
+
+msgctxt "rs"
+msgid "Global shortcuts are not available on this desktop. Use the window, or bind a key to: recorder-rs --toggle"
+msgstr "此桌面不支持全局快捷键。请使用窗口，或将按键绑定到：recorder-rs --toggle"
+
+msgctxt "rs"
+msgid "Record"
+msgstr "录制"
+
+msgctxt "rs"
+msgid "Pause"
+msgstr "暂停"
+
+msgctxt "rs"
+msgid "Screenshot"
+msgstr "截图"
+
+msgctxt "rs"
+msgid "Region screenshot"
+msgstr "区域截图"
