@@ -1,4 +1,4 @@
-//! Per-user control transport over Unix domain sockets (design 8): server (one serving thread) and client.
+//! Per-user control transport over Unix domain sockets (design 8): server (an accept thread, one thread per connection) and client.
 //!
 //! Security model, in the order an attacker would try things:
 //! * Where: `$XDG_RUNTIME_DIR/recorder-rs/` only. `XDG_RUNTIME_DIR` unset, relative, not ours or not `0700` means the
@@ -13,7 +13,9 @@
 //!   answers is a live instance and is never stolen; anything else at the path is left alone.
 //! * Peers: the server reads `SO_PEERCRED` (`getpeereid` on macOS) of every connection and drops a peer whose uid is not
 //!   ours before reading a byte; the client checks the server's uid before it writes the token.
-//! * Frames: at most 64 KiB, one reply, deadlines (`Config`), one connection served at a time.
+//! * Frames: at most 64 KiB, one reply, deadlines (`Config`). Connections are read on their own threads (at most 8, the
+//!   next one is answered `busy` and closed; the first frame must be complete within `Config::frame`, 1 s by default,
+//!   so silent same-user peers cannot starve a CLI call) but handlers run one at a time.
 //!
 //! Shutdown contract (same as the Windows pipe): `stop`/`Drop` set `closing` FIRST, then wait up to
 //! `Config::stop_timeout` for the serving thread; a handler that ignores `closing` is detached (`stop` returns
@@ -34,11 +36,12 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt,
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Server-side deadlines: `frame` bounds the first frame of a connection, `idle` every later one.
+/// Server-side deadlines: `frame` bounds the first frame of a connection (a pre-auth deadline: a client that has not
+/// sent a whole frame by then is closed), `idle` every later one.
 #[derive(Clone, Copy)]
 pub struct Config {
     pub frame: Duration,
@@ -48,7 +51,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { frame: Duration::from_secs(5), idle: Duration::from_secs(30), stop_timeout: Duration::from_secs(3) }
+        Config { frame: Duration::from_secs(1), idle: Duration::from_secs(30), stop_timeout: Duration::from_secs(3) }
     }
 }
 
@@ -56,6 +59,7 @@ pub type Handler = Arc<dyn Fn(Request) -> Reply + Send + Sync>;
 /// For `ui.sock`: gets the request frame as text, returns the reply frame (one line of JSON).
 pub type LocalHandler = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
+const MAX_CONNS: usize = 8;
 const POLL: Duration = Duration::from_millis(50);
 const ACCEPT_POLL: Duration = Duration::from_millis(5);
 const ALREADY: &str = "control socket already served by another instance";
@@ -301,12 +305,37 @@ pub fn client_gone() -> bool {
     }
 }
 
-/// Reads one frame under `limit`; `Err(text)` is the fixed refusal to send.
-fn next_frame(rd: &mut BufReader<&Conn>) -> Result<Option<String>, &'static str> {
-    read_frame(rd).map_err(|e| if e == "frame too large" { "frame too large" } else { "bad request" })
+/// Reads one frame under the connection's deadline. `Err(Some(text))` is the fixed refusal to send, `Err(None)` means
+/// close without a word (the client was too slow, or we are shutting down: nothing it sent was wrong).
+fn next_frame(rd: &mut BufReader<&Conn>) -> Result<Option<String>, Option<&'static str>> {
+    read_frame(rd).map_err(|e| match e.as_str() {
+        "frame too large" => Some("frame too large"),
+        "timed out" | "stopped" => None,
+        _ => Some("bad request"),
+    })
 }
 
-fn serve_token_conn(c: &Conn, cfg: Config, token: &Mutex<String>, handler: &Handler) {
+/// Handlers run one at a time per server (the consent flow and the recording state assume it), but connections are
+/// read concurrently, so a silent peer cannot hold up anybody else. Gives up (None) when shutdown begins while waiting.
+fn in_turn<T>(c: &Conn, turn: &Mutex<()>, f: impl FnOnce() -> T) -> Option<T> {
+    loop {
+        match turn.try_lock() {
+            Ok(_g) => return Some(f()),
+            Err(std::sync::TryLockError::Poisoned(g)) => {
+                let _g = g.into_inner();
+                return Some(f());
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if c.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+                    return None;
+                }
+                std::thread::sleep(ACCEPT_POLL);
+            }
+        }
+    }
+}
+
+fn serve_token_conn(c: &Conn, cfg: Config, token: &Mutex<String>, handler: &Handler, turn: &Mutex<()>) {
     let mut rd = BufReader::new(c);
     let mut limit = cfg.frame;
     loop {
@@ -315,15 +344,21 @@ fn serve_token_conn(c: &Conn, cfg: Config, token: &Mutex<String>, handler: &Hand
         let frame = match next_frame(&mut rd) {
             Ok(Some(f)) => f,
             Ok(None) => return,
-            Err(e) => return refuse(c, cfg, e),
+            Err(Some(e)) => return refuse(c, cfg, e),
+            Err(None) => return,
         };
         let Ok(env) = serde_json::from_str::<Envelope>(&frame) else { return refuse(c, cfg, "bad request") };
         if !token_eq(&env.token, &token.lock().unwrap_or_else(|e| e.into_inner())) {
             return refuse(c, cfg, "bad token");
         }
-        PEER.set(c.s.as_raw_fd());
-        let reply = catch_unwind(AssertUnwindSafe(|| handler(env.request))).unwrap_or_else(|_| Err("internal error".into()));
-        PEER.set(-1);
+        let Some(reply) = in_turn(c, turn, || {
+            PEER.set(c.s.as_raw_fd());
+            let reply = catch_unwind(AssertUnwindSafe(|| handler(env.request))).unwrap_or_else(|_| Err("internal error".into()));
+            PEER.set(-1);
+            reply
+        }) else {
+            return;
+        };
         c.set_deadline(cfg.frame);
         if reply_value(c, &reply).is_err() {
             return;
@@ -331,7 +366,7 @@ fn serve_token_conn(c: &Conn, cfg: Config, token: &Mutex<String>, handler: &Hand
     }
 }
 
-fn serve_local_conn(c: &Conn, cfg: Config, handler: &LocalHandler) {
+fn serve_local_conn(c: &Conn, cfg: Config, handler: &LocalHandler, turn: &Mutex<()>) {
     let mut rd = BufReader::new(c);
     let mut limit = cfg.frame;
     loop {
@@ -340,11 +375,17 @@ fn serve_local_conn(c: &Conn, cfg: Config, handler: &LocalHandler) {
         let frame = match next_frame(&mut rd) {
             Ok(Some(f)) => f,
             Ok(None) => return,
-            Err(e) => return refuse(c, cfg, e),
+            Err(Some(e)) => return refuse(c, cfg, e),
+            Err(None) => return,
         };
-        PEER.set(c.s.as_raw_fd());
-        let reply = catch_unwind(AssertUnwindSafe(|| handler(&frame))).unwrap_or_else(|_| r#"{"Err":"internal error"}"#.into());
-        PEER.set(-1);
+        let Some(reply) = in_turn(c, turn, || {
+            PEER.set(c.s.as_raw_fd());
+            let reply = catch_unwind(AssertUnwindSafe(|| handler(&frame))).unwrap_or_else(|_| r#"{"Err":"internal error"}"#.into());
+            PEER.set(-1);
+            reply
+        }) else {
+            return;
+        };
         c.set_deadline(cfg.frame);
         if reply_frame(c, &reply).is_err() {
             return;
@@ -362,9 +403,10 @@ struct Bound {
     _lock: Flock<File>,
 }
 
-impl Bound {
-    /// Removes the socket file unless the path has been taken over by something else in the meantime.
-    fn unlink_if_ours(&self) {
+impl Drop for Bound {
+    /// Removes the socket file unless the path has been taken over by something else in the meantime. Runs before the
+    /// lock is released, also when the serving thread could not be started.
+    fn drop(&mut self) {
         if std::fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) == self.id) {
             let _ = std::fs::remove_file(&self.path);
         }
@@ -380,21 +422,40 @@ fn bind_instance(name: &str) -> Result<Bound, String> {
     Ok(Bound { listener, id, path, _lock: lock })
 }
 
+/// Accepts connections and serves each on its own thread (at most `MAX_CONNS` at a time; one more is told `busy` and
+/// closed at once). Returns when `stop` is set and every connection thread has ended.
 fn run(b: Bound, stop: Arc<AtomicBool>, cfg: Config, peer_ok: PeerOk, per_conn: PerConn) {
     let _ = b.listener.set_nonblocking(true);
-    while !stop.load(Ordering::SeqCst) {
-        match b.listener.accept() {
-            Ok((s, _)) => {
-                let _ = s.set_nonblocking(false);
-                if peer_ok(&s) {
-                    per_conn(&Conn::new(s, Some(stop.clone())), cfg);
+    let active = AtomicUsize::new(0);
+    std::thread::scope(|sc| {
+        while !stop.load(Ordering::SeqCst) {
+            match b.listener.accept() {
+                Ok((s, _)) => {
+                    let _ = s.set_nonblocking(false);
+                    if !peer_ok(&s) {
+                        continue;
+                    }
+                    if active.load(Ordering::SeqCst) >= MAX_CONNS {
+                        let _ = s.set_write_timeout(Some(Duration::from_millis(50)));
+                        let _ = (&s).write_all(b"{\"Err\":\"busy\"}\n");
+                        continue;
+                    }
+                    active.fetch_add(1, Ordering::SeqCst);
+                    let (active, per_conn, stop) = (&active, &per_conn, &stop);
+                    let spawned = std::thread::Builder::new().name("control-conn".into()).spawn_scoped(sc, move || {
+                        per_conn(&Conn::new(s, Some(stop.clone())), cfg);
+                        active.fetch_sub(1, Ordering::SeqCst);
+                    });
+                    if spawned.is_err() {
+                        active.fetch_sub(1, Ordering::SeqCst); // the stream went down with the closure
+                    }
                 }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(ACCEPT_POLL),
+                Err(_) => std::thread::sleep(Duration::from_millis(100)),
             }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(ACCEPT_POLL),
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
-    }
-    b.unlink_if_ours();
+    });
+    drop(b); // unlinks the socket file
 }
 
 pub struct Server {
@@ -459,12 +520,18 @@ pub fn serve_with(name: &str, token: Arc<Mutex<String>>, handler: Handler, cfg: 
 }
 
 fn serve_checked(name: &str, token: Arc<Mutex<String>>, handler: Handler, cfg: Config, closing: Arc<AtomicBool>, peer_ok: PeerOk) -> Result<Server, String> {
-    serve_core(name, cfg, closing, peer_ok, "mcp-socket", Arc::new(move |c, cfg| serve_token_conn(c, cfg, &token, &handler)))
+    serve_core(name, cfg, closing, peer_ok, "mcp-socket", {
+        let turn = Mutex::new(());
+        Arc::new(move |c, cfg| serve_token_conn(c, cfg, &token, &handler, &turn))
+    })
 }
 
 /// The command socket: same directory, mode, peer and frame rules, no token (there is no agent; the peer uid is the credential).
 pub fn serve_local(name: &str, handler: LocalHandler, cfg: Config, closing: Arc<AtomicBool>) -> Result<Server, String> {
-    serve_core(name, cfg, closing, peer_is_me, "ui-socket", Arc::new(move |c, cfg| serve_local_conn(c, cfg, &handler)))
+    serve_core(name, cfg, closing, peer_is_me, "ui-socket", {
+        let turn = Mutex::new(());
+        Arc::new(move |c, cfg| serve_local_conn(c, cfg, &handler, &turn))
+    })
 }
 
 fn connect(name: &str) -> Result<UnixStream, String> {
@@ -861,6 +928,104 @@ mod tests {
         let waited = t.elapsed();
         assert!(waited >= Duration::from_millis(300) && waited < Duration::from_secs(2), "{waited:?}");
         assert_eq!(call(&n, TOKEN, &Request::Status, Duration::from_secs(2)), Ok(status()));
+        s.stop().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn silent(name: &str, n: usize) -> Vec<UnixStream> {
+        (0..n).map(|_| UnixStream::connect(name).unwrap()).collect()
+    }
+
+    /// S2: serving used to be one thread, so three connections that never send a byte starved everybody for 3 x frame.
+    #[test]
+    fn silent_connections_do_not_starve_a_cli_call() {
+        let (d, n) = sock("starve");
+        let s = serve_local(&n, Arc::new(|_| r#"{"Ok":"x"}"#.into()), Config::default(), cl()).unwrap();
+        let _hold = silent(&n, 3);
+        let t = Instant::now();
+        assert_eq!(call_local(&n, "{\"cmd\":\"status\"}", Duration::from_millis(700)).unwrap(), r#"{"Ok":"x"}"#);
+        assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
+        s.stop().unwrap();
+        assert_eq!(Config::default().frame, Duration::from_secs(1), "pre-auth first-frame deadline");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn connections_beyond_the_cap_are_refused_at_once() {
+        let (d, n) = sock("cap");
+        let s = serve_local(&n, Arc::new(|_| r#"{"Ok":"x"}"#.into()), Config { frame: Duration::from_secs(5), ..cfg() }, cl()).unwrap();
+        let hold = silent(&n, MAX_CONNS);
+        std::thread::sleep(Duration::from_millis(150)); // let the server pick them up
+        let mut extra = UnixStream::connect(&n).unwrap();
+        extra.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let t = Instant::now();
+        let mut out = Vec::new();
+        let _ = extra.read_to_end(&mut out);
+        assert_eq!(String::from_utf8_lossy(&out), "{\"Err\":\"busy\"}\n");
+        assert!(t.elapsed() < Duration::from_millis(400), "{:?}", t.elapsed());
+        drop(hold);
+        s.stop().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn handlers_still_run_one_at_a_time() {
+        let (d, n) = sock("serial");
+        let (now, max) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (n2, m2) = (now.clone(), max.clone());
+        let h: LocalHandler = Arc::new(move |_| {
+            let c = n2.fetch_add(1, Ordering::SeqCst) + 1;
+            m2.fetch_max(c, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(150));
+            n2.fetch_sub(1, Ordering::SeqCst);
+            r#"{"Ok":"x"}"#.into()
+        });
+        let s = serve_local(&n, h, Config { idle: Duration::from_secs(5), frame: Duration::from_secs(5), ..cfg() }, cl()).unwrap();
+        let ts: Vec<_> = (0..3)
+            .map(|_| {
+                let n = n.clone();
+                std::thread::spawn(move || call_local(&n, "{\"cmd\":\"status\"}", Duration::from_secs(5)))
+            })
+            .collect();
+        for t in ts {
+            assert_eq!(t.join().unwrap().unwrap(), r#"{"Ok":"x"}"#);
+        }
+        assert_eq!(max.load(Ordering::SeqCst), 1, "the consent flow assumes one handler at a time");
+        s.stop().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// N3: a timeout or a shutdown is a close, not a bogus `{"Err":"bad request"}`.
+    #[test]
+    fn timeout_and_shutdown_close_without_a_reply() {
+        let (d, n) = sock("close");
+        let (s, _) = start(&n);
+        let mut c = UnixStream::connect(&n).unwrap();
+        let mut out = Vec::new();
+        let _ = c.read_to_end(&mut out);
+        assert_eq!(String::from_utf8_lossy(&out), "", "a silent client timed out and got a reply");
+        let mut c = UnixStream::connect(&n).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        s.stop().unwrap();
+        let mut out = Vec::new();
+        let _ = c.read_to_end(&mut out);
+        assert_eq!(String::from_utf8_lossy(&out), "", "shutdown sent a reply to an idle connection");
+        // a real malformed frame still gets its refusal
+        let (s, _) = start(&n);
+        assert_eq!(exchange(&n, b"not json\n"), "{\"Err\":\"bad request\"}\n");
+        s.stop().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// N4: a `Bound` dropped before its thread runs (spawn failed) must not leave the socket file behind.
+    #[test]
+    fn dropping_a_bound_instance_removes_its_socket() {
+        let (d, n) = sock("bound");
+        let b = bind_instance(&n).unwrap();
+        assert!(std::path::Path::new(&n).exists());
+        drop(b);
+        assert!(!std::path::Path::new(&n).exists(), "an unserved socket file was left behind");
+        let (s, _) = start(&n); // and the name is usable again
         s.stop().unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
