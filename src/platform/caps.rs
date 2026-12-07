@@ -80,6 +80,8 @@ fn reason(c: Capability) -> &'static str {
 pub fn support(c: Capability) -> Support {
     if cfg!(windows) {
         Support::Yes
+    } else if cfg!(target_os = "macos") {
+        Support::No(super::macos::caps_reason(c))
     } else {
         Support::No(reason(c))
     }
@@ -114,6 +116,14 @@ mod tests {
         // the table itself is complete on every OS, Windows included
         for c in ALL {
             assert!(!reason(c).trim().is_empty(), "{c:?}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_answers_with_its_own_reasons() {
+        for c in ALL {
+            assert_eq!(support(c), Support::No(crate::platform::macos::caps_reason(c)), "{c:?}");
         }
     }
 
