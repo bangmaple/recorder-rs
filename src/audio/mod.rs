@@ -2,8 +2,10 @@ pub mod meter;
 pub mod capture;
 pub mod mixer;
 // Compiled everywhere so its test runs on every OS; only non-Windows builds use it outside tests.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
 pub(crate) mod unsupported;
+#[cfg(target_os = "linux")]
+pub mod pulse;
 #[cfg(windows)]
 pub(crate) mod wasapi;
 
@@ -12,7 +14,12 @@ pub(crate) fn real_opener() -> Box<dyn capture::Opener> {
     Box::new(wasapi::WasapiOpener)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub(crate) fn real_opener() -> Box<dyn capture::Opener> {
+    pulse::real_opener()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn real_opener() -> Box<dyn capture::Opener> {
     Box::new(unsupported::UnsupportedOpener)
 }
