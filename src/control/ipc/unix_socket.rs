@@ -1,0 +1,854 @@
+//! Per-user control transport over Unix domain sockets (design 8): server (one serving thread) and client.
+//!
+//! Security model, in the order an attacker would try things:
+//! * Where: `$XDG_RUNTIME_DIR/recorder-rs/` only. `XDG_RUNTIME_DIR` unset, relative, not ours or not `0700` means the
+//!   socket is not created and the reason is shown; there is no `/tmp` fallback anywhere.
+//! * Creation: the directory is made `0700` (`DirBuilder::mode`), then checked with `lstat` (no symlinks, ours, no
+//!   group/other bits). The socket is bound under a scoped `umask(0o177)` so it is born `0600`: there is no window
+//!   between `bind` and a `chmod`, and the result is verified with `lstat` afterwards. The guard holds a process-wide
+//!   lock so two binds cannot interleave their save/restore of the (process-global) mask.
+//! * One server per name: an `flock` on `<name>.lock` is held for the server's life. A stale socket file is removed
+//!   only when it is a socket we own, we hold the lock, and `connect` is refused (ECONNREFUSED); a socket that
+//!   answers is a live instance and is never stolen; anything else at the path is left alone.
+//! * Peers: the server reads `SO_PEERCRED` (`getpeereid` on macOS) of every connection and drops a peer whose uid is not
+//!   ours before reading a byte; the client checks the server's uid before it writes the token.
+//! * Frames: at most 64 KiB, one reply, deadlines (`Config`), one connection served at a time.
+//!
+//! Shutdown contract (same as the Windows pipe): `stop`/`Drop` set `closing` FIRST, then wait up to
+//! `Config::stop_timeout` for the serving thread; a handler that ignores `closing` is detached (`stop` returns
+//! `Err("handler still running")`). The thread removes the socket file on its way out, but only if the path still is
+//! the socket it created.
+
+use crate::control::wire::{read_frame, token_eq, write_frame, Envelope, MAX_FRAME};
+use crate::control::{Reply, Request, NOT_RUNNING};
+use crate::platform::paths::{resolve, Dir, Os};
+use nix::fcntl::{Flock, FlockArg};
+use nix::sys::socket::{recv, MsgFlags};
+use nix::sys::stat::{umask, Mode};
+use nix::unistd::geteuid;
+use std::cell::Cell;
+use std::fs::{File, Metadata};
+use std::io::{self, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// Server-side deadlines: `frame` bounds the first frame of a connection, `idle` every later one.
+#[derive(Clone, Copy)]
+pub struct Config {
+    pub frame: Duration,
+    pub idle: Duration,
+    pub stop_timeout: Duration,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { frame: Duration::from_secs(5), idle: Duration::from_secs(30), stop_timeout: Duration::from_secs(3) }
+    }
+}
+
+pub type Handler = Arc<dyn Fn(Request) -> Reply + Send + Sync>;
+/// For `ui.sock`: gets the request frame as text, returns the reply frame (one line of JSON).
+pub type LocalHandler = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
+const POLL: Duration = Duration::from_millis(50);
+const ACCEPT_POLL: Duration = Duration::from_millis(5);
+const ALREADY: &str = "control socket already served by another instance";
+
+/// True when `meta` (from `symlink_metadata`) describes a real directory owned by `euid` that nobody else can enter.
+pub fn runtime_dir_is_safe(meta: &Metadata, euid: u32) -> bool {
+    meta.file_type().is_dir() && meta.uid() == euid && meta.permissions().mode() & 0o077 == 0
+}
+
+/// A peer may talk to us only when it runs as the same user.
+pub fn peer_uid_matches(peer: u32, me: u32) -> bool {
+    peer == me
+}
+
+fn euid() -> u32 {
+    geteuid().as_raw()
+}
+
+fn unsafe_dir(what: &Path) -> String {
+    format!("{} must be a directory owned by you with mode 0700 (no symlink); the control socket is not created", what.display())
+}
+
+fn dir_is_safe(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| runtime_dir_is_safe(&m, euid()))
+}
+
+/// The socket path for `file` under `$XDG_RUNTIME_DIR/recorder-rs`, or why there is none. Nothing is created here.
+fn socket_in(env: &dyn Fn(&str) -> Option<String>, file: &str) -> Result<PathBuf, String> {
+    let app = resolve(Os::HOST, env, Dir::Runtime).ok_or("XDG_RUNTIME_DIR is not set to an absolute path, so there is no safe place for the control socket")?;
+    let root = app.parent().ok_or("XDG_RUNTIME_DIR is not usable")?;
+    if !dir_is_safe(root) {
+        return Err(format!("XDG_RUNTIME_DIR ({}) must be a directory owned by you with mode 0700; the control socket is not created", root.display()));
+    }
+    match std::fs::symlink_metadata(&app) {
+        Ok(m) if !runtime_dir_is_safe(&m, euid()) => return Err(unsafe_dir(&app)),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", app.display())),
+    }
+    Ok(app.join(file))
+}
+
+fn real_socket(file: &str) -> Result<String, String> {
+    let p = socket_in(&|k| std::env::var(k).ok(), file)?;
+    p.into_os_string().into_string().map_err(|_| "XDG_RUNTIME_DIR is not valid UTF-8".to_string())
+}
+
+/// The agent (MCP) socket.
+pub fn pipe_name() -> Result<String, String> {
+    real_socket("control.sock")
+}
+
+/// The user's own command socket (`--toggle` and friends).
+pub fn ui_socket_name() -> Result<String, String> {
+    real_socket("ui.sock")
+}
+
+/// Creates the socket's directory (`0700`) when missing, then insists it is safe.
+fn prepare_parent(path: &Path) -> Result<(), String> {
+    let dir = path.parent().ok_or("socket path has no folder")?;
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        // a bind on another thread may hold a tightened umask at this very moment (0700 & !0o177 = 0600): say 0700 again
+        Ok(()) => std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", dir.display()))?,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    }
+    if dir_is_safe(dir) { Ok(()) } else { Err(unsafe_dir(dir)) }
+}
+
+/// Held while the process umask is tightened; the umask is process-global, so binds must not overlap.
+static UMASK_LOCK: Mutex<()> = Mutex::new(());
+
+fn with_private_umask<T>(_proof: &MutexGuard<'_, ()>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Mode);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            umask(self.0);
+        }
+    }
+    let _restore = Restore(umask(Mode::from_bits_truncate(0o177)));
+    f()
+}
+
+/// Binds `path` so that it is created `0600` and verifies it. Returns the listener and the (device, inode) of the socket file.
+fn bind_private_locked(proof: &MutexGuard<'_, ()>, path: &Path) -> Result<(UnixListener, (u64, u64)), String> {
+    let listener = with_private_umask(proof, || UnixListener::bind(path)).map_err(|e| format!("{}: {e}", path.display()))?;
+    let verify = || -> Result<(u64, u64), String> {
+        let m = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        if !m.file_type().is_socket() || m.uid() != euid() || m.permissions().mode() & 0o777 != 0o600 {
+            return Err("the control socket was not created with mode 0600 for this user".into());
+        }
+        Ok((m.dev(), m.ino()))
+    };
+    match verify() {
+        Ok(id) => Ok((listener, id)),
+        Err(e) => {
+            let _ = std::fs::remove_file(path);
+            Err(e)
+        }
+    }
+}
+
+fn bind_private(path: &Path) -> Result<(UnixListener, (u64, u64)), String> {
+    let g = UMASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    bind_private_locked(&g, path)
+}
+
+/// Takes `<name>.lock`; failing to get it means another instance serves this name.
+fn lock_instance(path: &Path) -> Result<Flock<File>, String> {
+    let mut lock = path.as_os_str().to_os_string();
+    lock.push(".lock");
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&lock).map_err(|e| format!("{}: {e}", Path::new(&lock).display()))?;
+    if f.metadata().map_err(|e| e.to_string())?.uid() != euid() {
+        return Err("the lock file belongs to another user".into());
+    }
+    Flock::lock(f, FlockArg::LockExclusiveNonblock).map_err(|(_, e)| if e == nix::errno::Errno::EWOULDBLOCK { ALREADY.to_string() } else { e.to_string() })
+}
+
+/// What is at `path` before we bind: nothing, a stale socket of ours (removed), or a reason to refuse.
+fn clear_stale(path: &Path) -> Result<(), String> {
+    let m = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    if !m.file_type().is_socket() {
+        return Err(format!("{} exists and is not a socket; refusing to remove it", path.display()));
+    }
+    if m.uid() != euid() {
+        return Err(format!("{} belongs to another user; refusing to remove it", path.display()));
+    }
+    match UnixStream::connect(path) {
+        Ok(_) => Err(ALREADY.into()),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn peer_uid(s: &UnixStream) -> Result<u32, String> {
+    nix::sys::socket::getsockopt(s, nix::sys::socket::sockopt::PeerCredentials).map(|c| c.uid()).map_err(|e| e.to_string())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn peer_uid(s: &UnixStream) -> Result<u32, String> {
+    nix::unistd::getpeereid(s).map(|(u, _)| u.as_raw()).map_err(|e| e.to_string())
+}
+
+type PeerOk = fn(&UnixStream) -> bool;
+
+fn peer_is_me(s: &UnixStream) -> bool {
+    peer_uid(s).is_ok_and(|u| peer_uid_matches(u, euid()))
+}
+
+/// A connection with deadlines: every wait is cut into short slices that look at `stop` and the deadline.
+struct Conn {
+    s: UnixStream,
+    deadline: Cell<Option<Instant>>,
+    stop: Option<Arc<AtomicBool>>,
+    /// Set while a reply is written: shutdown must not swallow the answer ("not running") a waiting client is owed.
+    replying: Cell<bool>,
+}
+
+impl Conn {
+    fn new(s: UnixStream, stop: Option<Arc<AtomicBool>>) -> Conn {
+        Conn { s, deadline: Cell::new(None), stop, replying: Cell::new(false) }
+    }
+
+    fn set_deadline(&self, d: Duration) {
+        self.deadline.set(Some(Instant::now() + d));
+    }
+
+    /// The next slice to wait, or the reason to give up.
+    fn slice(&self) -> io::Result<Duration> {
+        if !self.replying.get() && self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "stopped"));
+        }
+        match self.deadline.get().map(|d| d.saturating_duration_since(Instant::now())) {
+            Some(left) if left.is_zero() => Err(io::Error::new(io::ErrorKind::TimedOut, "timed out")),
+            Some(left) => Ok(left.min(POLL)),
+            None => Ok(POLL),
+        }
+    }
+}
+
+fn retry(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted)
+}
+
+impl Read for &Conn {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            self.s.set_read_timeout(Some(self.slice()?.max(Duration::from_millis(1))))?;
+            match (&self.s).read(buf) {
+                Err(e) if retry(&e) => continue,
+                Err(e) if matches!(e.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe) => return Ok(0),
+                r => return r,
+            }
+        }
+    }
+}
+
+impl Write for &Conn {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        loop {
+            self.s.set_write_timeout(Some(self.slice()?.max(Duration::from_millis(1))))?;
+            match (&self.s).write(buf) {
+                Err(e) if retry(&e) => continue,
+                r => return r,
+            }
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn reply_frame(c: &Conn, json: &str) -> io::Result<()> {
+    c.replying.set(true);
+    let r = write_frame(&mut &*c, json);
+    c.replying.set(false);
+    r
+}
+
+fn reply_value(c: &Conn, r: &Reply) -> io::Result<()> {
+    reply_frame(c, &serde_json::to_string(r).unwrap_or_else(|_| r#"{"Err":"internal error"}"#.into()))
+}
+
+fn refuse(c: &Conn, cfg: Config, text: &str) {
+    c.set_deadline(cfg.frame);
+    let _ = reply_value(c, &Err(text.to_string()));
+}
+
+thread_local! {
+    /// The connection the handler on this thread is serving (-1 = none), for `client_gone`.
+    static PEER: Cell<i32> = const { Cell::new(-1) };
+}
+
+/// True when the client of the request the calling handler is serving has closed its end. A handler that waits for the
+/// user polls this so that it does not act for a client that is no longer there. False off the serving thread.
+pub fn client_gone() -> bool {
+    let fd = PEER.get();
+    if fd < 0 {
+        return false;
+    }
+    match recv(fd, &mut [0u8; 1], MsgFlags::MSG_PEEK | MsgFlags::MSG_DONTWAIT) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(nix::errno::Errno::EAGAIN) => false,
+        Err(_) => true,
+    }
+}
+
+/// Reads one frame under `limit`; `Err(text)` is the fixed refusal to send.
+fn next_frame(rd: &mut BufReader<&Conn>) -> Result<Option<String>, &'static str> {
+    read_frame(rd).map_err(|e| if e == "frame too large" { "frame too large" } else { "bad request" })
+}
+
+fn serve_token_conn(c: &Conn, cfg: Config, token: &Mutex<String>, handler: &Handler) {
+    let mut rd = BufReader::new(c);
+    let mut limit = cfg.frame;
+    loop {
+        c.set_deadline(limit);
+        limit = cfg.idle;
+        let frame = match next_frame(&mut rd) {
+            Ok(Some(f)) => f,
+            Ok(None) => return,
+            Err(e) => return refuse(c, cfg, e),
+        };
+        let Ok(env) = serde_json::from_str::<Envelope>(&frame) else { return refuse(c, cfg, "bad request") };
+        if !token_eq(&env.token, &token.lock().unwrap_or_else(|e| e.into_inner())) {
+            return refuse(c, cfg, "bad token");
+        }
+        PEER.set(c.s.as_raw_fd());
+        let reply = catch_unwind(AssertUnwindSafe(|| handler(env.request))).unwrap_or_else(|_| Err("internal error".into()));
+        PEER.set(-1);
+        c.set_deadline(cfg.frame);
+        if reply_value(c, &reply).is_err() {
+            return;
+        }
+    }
+}
+
+fn serve_local_conn(c: &Conn, cfg: Config, handler: &LocalHandler) {
+    let mut rd = BufReader::new(c);
+    let mut limit = cfg.frame;
+    loop {
+        c.set_deadline(limit);
+        limit = cfg.idle;
+        let frame = match next_frame(&mut rd) {
+            Ok(Some(f)) => f,
+            Ok(None) => return,
+            Err(e) => return refuse(c, cfg, e),
+        };
+        PEER.set(c.s.as_raw_fd());
+        let reply = catch_unwind(AssertUnwindSafe(|| handler(&frame))).unwrap_or_else(|_| r#"{"Err":"internal error"}"#.into());
+        PEER.set(-1);
+        c.set_deadline(cfg.frame);
+        if reply_frame(c, &reply).is_err() {
+            return;
+        }
+    }
+}
+
+type PerConn = Arc<dyn Fn(&Conn, Config) + Send + Sync>;
+
+struct Bound {
+    listener: UnixListener,
+    id: (u64, u64),
+    path: PathBuf,
+    // dropped last: while it is held no other instance may take the name
+    _lock: Flock<File>,
+}
+
+impl Bound {
+    /// Removes the socket file unless the path has been taken over by something else in the meantime.
+    fn unlink_if_ours(&self) {
+        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) == self.id) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn bind_instance(name: &str) -> Result<Bound, String> {
+    let path = PathBuf::from(name);
+    prepare_parent(&path)?;
+    let lock = lock_instance(&path)?;
+    clear_stale(&path)?;
+    let (listener, id) = bind_private(&path)?;
+    Ok(Bound { listener, id, path, _lock: lock })
+}
+
+fn run(b: Bound, stop: Arc<AtomicBool>, cfg: Config, peer_ok: PeerOk, per_conn: PerConn) {
+    let _ = b.listener.set_nonblocking(true);
+    while !stop.load(Ordering::SeqCst) {
+        match b.listener.accept() {
+            Ok((s, _)) => {
+                let _ = s.set_nonblocking(false);
+                if peer_ok(&s) {
+                    per_conn(&Conn::new(s, Some(stop.clone())), cfg);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(ACCEPT_POLL),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    b.unlink_if_ours();
+}
+
+pub struct Server {
+    closing: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    stop_timeout: Duration,
+}
+
+impl Server {
+    /// Set as soon as shutdown begins; handlers that wait must poll it.
+    pub fn closing(&self) -> Arc<AtomicBool> {
+        self.closing.clone()
+    }
+
+    pub fn stop(mut self) -> Result<(), String> {
+        self.shutdown()
+    }
+
+    fn shutdown(&mut self) -> Result<(), String> {
+        self.closing.store(true, Ordering::SeqCst);
+        let Some(t) = self.thread.take() else { return Ok(()) };
+        let end = Instant::now() + self.stop_timeout;
+        while !self.done.load(Ordering::SeqCst) {
+            if Instant::now() >= end {
+                return Err("handler still running".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = t.join();
+        Ok(())
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
+    }
+}
+
+fn serve_core(name: &str, cfg: Config, closing: Arc<AtomicBool>, peer_ok: PeerOk, thread: &str, per_conn: PerConn) -> Result<Server, String> {
+    let bound = bind_instance(name)?;
+    let done = Arc::new(AtomicBool::new(false));
+    let (s, d) = (closing.clone(), done.clone());
+    let t = std::thread::Builder::new()
+        .name(thread.into())
+        .spawn(move || {
+            run(bound, s, cfg, peer_ok, per_conn);
+            d.store(true, Ordering::SeqCst);
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(Server { closing, done, thread: Some(t), stop_timeout: cfg.stop_timeout })
+}
+
+pub fn serve(name: &str, token: Arc<Mutex<String>>, handler: Handler) -> Result<Server, String> {
+    serve_with(name, token, handler, Config::default(), Arc::new(AtomicBool::new(false)))
+}
+
+/// `closing` is shared with the caller so a handler built before `serve_with` can poll it.
+pub fn serve_with(name: &str, token: Arc<Mutex<String>>, handler: Handler, cfg: Config, closing: Arc<AtomicBool>) -> Result<Server, String> {
+    serve_checked(name, token, handler, cfg, closing, peer_is_me)
+}
+
+fn serve_checked(name: &str, token: Arc<Mutex<String>>, handler: Handler, cfg: Config, closing: Arc<AtomicBool>, peer_ok: PeerOk) -> Result<Server, String> {
+    serve_core(name, cfg, closing, peer_ok, "mcp-socket", Arc::new(move |c, cfg| serve_token_conn(c, cfg, &token, &handler)))
+}
+
+/// The command socket: same directory, mode, peer and frame rules, no token (there is no agent; the peer uid is the credential).
+pub fn serve_local(name: &str, handler: LocalHandler, cfg: Config, closing: Arc<AtomicBool>) -> Result<Server, String> {
+    serve_core(name, cfg, closing, peer_is_me, "ui-socket", Arc::new(move |c, cfg| serve_local_conn(c, cfg, &handler)))
+}
+
+fn connect(name: &str) -> Result<UnixStream, String> {
+    UnixStream::connect(name).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => NOT_RUNNING.to_string(),
+        _ => e.to_string(),
+    })
+}
+
+/// Opens the socket and checks that the process serving it runs as us BEFORE anything is written.
+fn open_verified(name: &str, verify: &dyn Fn(&UnixStream) -> bool, cancel: Option<Arc<AtomicBool>>, deadline: Instant) -> Result<Conn, String> {
+    let s = connect(name)?;
+    if !verify(&s) {
+        return Err("socket not owned by this user".into());
+    }
+    let c = Conn::new(s, cancel);
+    c.deadline.set(Some(deadline));
+    Ok(c)
+}
+
+pub fn call(name: &str, token: &str, req: &Request, timeout: Duration) -> Result<Reply, String> {
+    call_checked(name, token, req, timeout, &peer_is_me, None)
+}
+
+/// Like `call`, but setting `cancel` ends the wait within ~50 ms: the socket is closed, so the server sees a client
+/// that left (and a consent answered later does nothing). Err contains "cancelled".
+pub fn call_cancellable(name: &str, token: &str, req: &Request, timeout: Duration, cancel: Arc<AtomicBool>) -> Result<Reply, String> {
+    call_checked(name, token, req, timeout, &peer_is_me, Some(cancel))
+}
+
+fn exchange(c: &Conn, json: &str, cancel: &Option<Arc<AtomicBool>>) -> Result<Option<String>, String> {
+    let cancelled = || cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst));
+    if cancelled() {
+        return Err("cancelled".into());
+    }
+    write_frame(&mut &*c, json).map_err(|e| if cancelled() { "cancelled".to_string() } else { e.to_string() })?;
+    read_frame(&mut BufReader::new(c)).map_err(|e| if cancelled() { "cancelled".to_string() } else { e })
+}
+
+fn call_checked(name: &str, token: &str, req: &Request, timeout: Duration, verify: &dyn Fn(&UnixStream) -> bool, cancel: Option<Arc<AtomicBool>>) -> Result<Reply, String> {
+    let c = open_verified(name, verify, cancel.clone(), Instant::now() + timeout)?;
+    let env = Envelope { token: token.to_string(), request: req.clone() };
+    match exchange(&c, &serde_json::to_string(&env).map_err(|e| e.to_string())?, &cancel)? {
+        Some(f) => serde_json::from_str(&f).map_err(|_| "bad reply".to_string()),
+        None => Err("recorder closed the connection".into()),
+    }
+}
+
+/// One request frame to a command socket, one reply frame back (text as is).
+pub fn call_local(name: &str, req: &str, timeout: Duration) -> Result<String, String> {
+    let c = open_verified(name, &peer_is_me, None, Instant::now() + timeout)?;
+    exchange(&c, req, &None)?.ok_or_else(|| "recorder closed the connection".to_string())
+}
+
+/// A token file is never world-readable: `create_new` (no clobbering, no following a planted symlink) with mode 0600.
+/// The folder's mode and ownership are the caller's business (`write_token`).
+pub(in crate::control) fn create_private_file(path: &Path) -> Result<File, String> {
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|e| e.to_string())
+}
+
+const _: () = assert!(MAX_FRAME == 64 * 1024);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::{Response, Status};
+    use std::io::{Read, Write};
+    use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    static N: AtomicUsize = AtomicUsize::new(0);
+
+    fn euid() -> u32 {
+        nix::unistd::geteuid().as_raw()
+    }
+    /// A fresh 0700 directory we own (the stand-in for `$XDG_RUNTIME_DIR/recorder-rs`).
+    fn tdir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rs-unix-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        std::fs::DirBuilder::new().mode(0o700).create(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap(); // a parallel bind may hold a tight umask
+        d
+    }
+    fn mode(p: &std::path::Path) -> u32 {
+        std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777
+    }
+    fn sock(tag: &str) -> (PathBuf, String) {
+        let d = tdir(tag);
+        let n = d.join("c.sock").to_string_lossy().into_owned();
+        (d, n)
+    }
+    fn cfg() -> Config {
+        Config { frame: Duration::from_millis(400), idle: Duration::from_millis(400), stop_timeout: Duration::from_secs(2) }
+    }
+    fn cl() -> Arc<AtomicBool> {
+        Arc::new(AtomicBool::new(false))
+    }
+    fn status() -> Reply {
+        Ok(Response::Status(Status { gui_running: true, recording: false, elapsed_s: 0, engine: "t".into(), output_name: None, started_by_agent: false, game: None, recording_game: false }))
+    }
+    fn counting(n: Arc<AtomicUsize>) -> Handler {
+        Arc::new(move |_| {
+            n.fetch_add(1, Ordering::SeqCst);
+            status()
+        })
+    }
+    fn start(name: &str) -> (Server, Arc<AtomicUsize>) {
+        let n = Arc::new(AtomicUsize::new(0));
+        (serve_with(name, Arc::new(Mutex::new(TOKEN.into())), counting(n.clone()), cfg(), cl()).unwrap(), n)
+    }
+    fn env_of(pairs: Vec<(&'static str, String)>) -> impl Fn(&str) -> Option<String> {
+        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())
+    }
+    fn exchange(name: &str, bytes: &[u8]) -> String {
+        let mut s = UnixStream::connect(name).unwrap();
+        let _ = s.write_all(bytes);
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out);
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn runtime_dir_unset_refuses_to_start() {
+        let e = socket_in(&env_of(vec![("HOME", "/home/x".into()), ("TMPDIR", "/tmp".into())]), "control.sock").unwrap_err();
+        assert!(e.contains("XDG_RUNTIME_DIR"), "{e}");
+        assert!(!e.contains("/tmp"), "never a /tmp fallback: {e}");
+        let e = socket_in(&env_of(vec![("XDG_RUNTIME_DIR", "relative/dir".into())]), "control.sock").unwrap_err();
+        assert!(e.contains("XDG_RUNTIME_DIR"), "{e}");
+    }
+
+    #[test]
+    fn runtime_dir_0755_refused() {
+        let root = tdir("rt0755");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let e = socket_in(&env_of(vec![("XDG_RUNTIME_DIR", root.to_string_lossy().into_owned())]), "control.sock").unwrap_err();
+        assert!(e.contains("XDG_RUNTIME_DIR") && e.contains("0700"), "{e}");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let ok = socket_in(&env_of(vec![("XDG_RUNTIME_DIR", root.to_string_lossy().into_owned())]), "control.sock").unwrap();
+        assert_eq!(ok, root.join("recorder-rs").join("control.sock"));
+        // an existing app dir that is group-readable is refused as well
+        std::fs::DirBuilder::new().mode(0o700).create(root.join("recorder-rs")).unwrap();
+        std::fs::set_permissions(root.join("recorder-rs"), std::fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(socket_in(&env_of(vec![("XDG_RUNTIME_DIR", root.to_string_lossy().into_owned())]), "control.sock").is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn runtime_dir_foreign_owner_refused() {
+        let d = tdir("foreign");
+        let m = std::fs::symlink_metadata(&d).unwrap();
+        assert!(runtime_dir_is_safe(&m, euid()));
+        assert!(!runtime_dir_is_safe(&m, euid() + 1), "owned by someone else");
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!runtime_dir_is_safe(&std::fs::symlink_metadata(&d).unwrap(), euid()), "0755");
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o710)).unwrap();
+        assert!(!runtime_dir_is_safe(&std::fs::symlink_metadata(&d).unwrap(), euid()), "group bit");
+        let f = d.join("f");
+        std::fs::write(&f, b"x").unwrap();
+        assert!(!runtime_dir_is_safe(&std::fs::symlink_metadata(&f).unwrap(), euid()), "a file is not a directory");
+        let l = d.join("l");
+        std::os::unix::fs::symlink(&d, &l).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!runtime_dir_is_safe(&std::fs::symlink_metadata(&l).unwrap(), euid()), "a symlink is not trusted");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn serve_refuses_an_unsafe_parent_and_creates_a_missing_one_0700() {
+        let d = tdir("parent");
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let e = serve(&d.join("c.sock").to_string_lossy(), Arc::new(Mutex::new(TOKEN.into())), Arc::new(|_| status())).err().unwrap();
+        assert!(e.contains("0700"), "{e}");
+        assert!(!d.join("c.sock").exists());
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let sub = d.join("recorder-rs");
+        let s = serve(&sub.join("c.sock").to_string_lossy(), Arc::new(Mutex::new(TOKEN.into())), Arc::new(|_| status())).unwrap();
+        assert_eq!(mode(&sub), 0o700);
+        s.stop().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn socket_is_0600_after_bind() {
+        let (d, n) = sock("mode");
+        let (s, _) = start(&n);
+        let m = std::fs::symlink_metadata(&n).unwrap();
+        assert!(m.file_type().is_socket());
+        assert_eq!(m.permissions().mode() & 0o777, 0o600);
+        assert_eq!(m.uid(), euid());
+        s.stop().unwrap();
+        // a process mask of 0 would give 0777 without the scoped guard
+        let g = UMASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = umask(Mode::from_bits_truncate(0));
+        let r = bind_private_locked(&g, &d.join("raw.sock"));
+        umask(prev);
+        r.unwrap();
+        assert_eq!(mode(&d.join("raw.sock")), 0o600);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn umask_guard_restores_the_previous_mask() {
+        let g = UMASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = umask(Mode::from_bits_truncate(0o027));
+        let inside = with_private_umask(&g, || umask(Mode::from_bits_truncate(0o177)));
+        let after = umask(prev);
+        assert_eq!(inside.bits() as u32, 0o177, "the guard did not tighten the mask");
+        assert_eq!(after.bits() as u32, 0o027, "the guard left a changed process umask behind");
+    }
+
+    #[test]
+    fn stale_socket_is_removed_only_when_refused() {
+        let (d, n) = sock("stale");
+        drop(UnixListener::bind(&n).unwrap()); // the file stays, nobody listens: ECONNREFUSED
+        assert!(std::fs::symlink_metadata(&n).unwrap().file_type().is_socket());
+        let (s, calls) = start(&n);
+        assert_eq!(call(&n, TOKEN, &Request::Status, Duration::from_secs(3)), Ok(status()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        s.stop().unwrap();
+        // not a socket (a file somebody else put there): refused, left alone
+        std::fs::write(&n, b"precious").unwrap();
+        let e = serve(&n, Arc::new(Mutex::new(TOKEN.into())), Arc::new(|_| status())).err().unwrap();
+        assert!(e.contains("not a socket"), "{e}");
+        assert_eq!(std::fs::read(&n).unwrap(), b"precious");
+        // a symlink at the path is never followed or removed
+        std::fs::remove_file(&n).unwrap();
+        let target = d.join("target");
+        std::fs::write(&target, b"t").unwrap();
+        std::os::unix::fs::symlink(&target, &n).unwrap();
+        assert!(serve(&n, Arc::new(Mutex::new(TOKEN.into())), Arc::new(|_| status())).is_err());
+        assert!(std::fs::symlink_metadata(&n).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"t");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn live_socket_of_another_instance_is_not_stolen() {
+        let (d, n) = sock("live");
+        // a live listener that does not hold our lock file (an older build, another program): connect succeeds, so we refuse
+        let live = UnixListener::bind(&n).unwrap();
+        let ino = std::fs::symlink_metadata(&n).unwrap().ino();
+        let e = serve(&n, Arc::new(Mutex::new(TOKEN.into())), Arc::new(|_| status())).err().unwrap();
+        assert!(e.contains("already"), "{e}");
+        assert_eq!(std::fs::symlink_metadata(&n).unwrap().ino(), ino, "the live socket file was replaced");
+        assert!(UnixStream::connect(&n).is_ok());
+        drop(live);
+        // and two of our own instances: the second refuses politely, the first keeps working
+        std::fs::remove_file(&n).unwrap();
+        let (s, _) = start(&n);
+        let e = serve(&n, Arc::new(Mutex::new(TOKEN.into())), Arc::new(|_| status())).err().unwrap();
+        assert!(e.contains("already"), "{e}");
+        assert_eq!(call(&n, TOKEN, &Request::Status, Duration::from_secs(3)), Ok(status()));
+        s.stop().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn stop_removes_its_socket_but_never_a_successors() {
+        let (d, n) = sock("stop");
+        let (s, _) = start(&n);
+        s.stop().unwrap();
+        assert!(!std::path::Path::new(&n).exists(), "stop leaves the socket file behind");
+        let (s, _) = start(&n); // the name is free again
+        std::fs::remove_file(&n).unwrap();
+        let other = UnixListener::bind(&n).unwrap(); // somebody else owns the path now
+        let ino = std::fs::symlink_metadata(&n).unwrap().ino();
+        s.stop().unwrap();
+        assert_eq!(std::fs::symlink_metadata(&n).unwrap().ino(), ino, "stop removed a socket that is not ours");
+        drop(other);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn peer_uid_mismatch_refused() {
+        assert!(peer_uid_matches(1000, 1000));
+        assert!(!peer_uid_matches(1001, 1000));
+        assert!(!peer_uid_matches(0, 1000), "root is not us either");
+        // the server end: a peer that fails the check gets no handler call, even with the right token
+        let (d, n) = sock("peer");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let s = serve_checked(&n, Arc::new(Mutex::new(TOKEN.into())), counting(calls.clone()), cfg(), cl(), |_| false).unwrap();
+        let r = exchange(&n, format!("{{\"token\":\"{TOKEN}\",\"request\":{{\"op\":\"status\"}}}}\n").as_bytes());
+        assert!(!r.contains("gui_running"), "{r}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        s.stop().unwrap();
+        // and the real check admits a peer of our own uid
+        let (s, calls) = start(&n);
+        assert_eq!(call(&n, TOKEN, &Request::Status, Duration::from_secs(3)), Ok(status()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        s.stop().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn token_is_never_sent_when_the_server_fails_verification() {
+        let (d, n) = sock("noverify");
+        let (s, calls) = start(&n);
+        let e = call_checked(&n, TOKEN, &Request::Status, Duration::from_secs(2), &|_| false, None).unwrap_err();
+        assert_eq!(e, "socket not owned by this user");
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        s.stop().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn call_without_server_says_not_running_also_for_a_stale_file() {
+        let (d, n) = sock("norun");
+        assert_eq!(call(&n, TOKEN, &Request::Status, Duration::from_secs(1)), Err(crate::control::NOT_RUNNING.to_string()));
+        drop(UnixListener::bind(&n).unwrap());
+        assert_eq!(call(&n, TOKEN, &Request::Status, Duration::from_secs(1)), Err(crate::control::NOT_RUNNING.to_string()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn token_required_for_mcp_socket_but_not_ui_socket() {
+        let (d, n) = sock("tok");
+        let (s, calls) = start(&n);
+        assert_eq!(call(&n, &"f".repeat(64), &Request::Status, Duration::from_secs(2)), Ok(Err("bad token".to_string())));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        s.stop().unwrap();
+        let u = d.join("ui.sock").to_string_lossy().into_owned();
+        let s = serve_local(&u, Arc::new(|req| format!("{{\"echo\":{req}}}")), cfg(), cl()).unwrap();
+        assert_eq!(call_local(&u, "{\"cmd\":\"toggle\"}", Duration::from_secs(2)).unwrap(), "{\"echo\":{\"cmd\":\"toggle\"}}");
+        s.stop().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn frame_over_64k_is_rejected() {
+        let (d, n) = sock("big");
+        let (s, calls) = start(&n);
+        assert_eq!(exchange(&n, &vec![b'x'; 70 * 1024]), "{\"Err\":\"frame too large\"}\n");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(call(&n, TOKEN, &Request::Status, Duration::from_secs(2)), Ok(status()));
+        s.stop().unwrap();
+        // the local socket has the same cap
+        let u = d.join("ui.sock").to_string_lossy().into_owned();
+        let s = serve_local(&u, Arc::new(|_| "ok".into()), cfg(), cl()).unwrap();
+        assert_eq!(exchange(&u, &vec![b'x'; 70 * 1024]), "{\"Err\":\"frame too large\"}\n");
+        s.stop().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn idle_connection_is_closed() {
+        let (d, n) = sock("idle");
+        let (s, _) = start(&n);
+        let mut c = UnixStream::connect(&n).unwrap();
+        let t = Instant::now();
+        let mut out = Vec::new();
+        let _ = c.read_to_end(&mut out);
+        let waited = t.elapsed();
+        assert!(waited >= Duration::from_millis(300) && waited < Duration::from_secs(2), "{waited:?}");
+        assert_eq!(call(&n, TOKEN, &Request::Status, Duration::from_secs(2)), Ok(status()));
+        s.stop().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn private_file_is_0600_new_only_and_refuses_a_symlink() {
+        let d = tdir("priv");
+        let p = d.join("t");
+        let f = create_private_file(&p).unwrap();
+        assert_eq!(f.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(create_private_file(&p).is_err());
+        let l = d.join("l");
+        std::os::unix::fs::symlink(&p, &l).unwrap();
+        assert!(create_private_file(&l).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

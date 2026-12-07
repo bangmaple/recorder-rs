@@ -140,7 +140,3 @@ harness = false
 [[test]]
 name = "pulse_fake"
 harness = false
-
-# nix is declared for the Unix control transport (L3.1) and is unused until then.
-[lints.cargo]
-unused_dependencies = "allow"

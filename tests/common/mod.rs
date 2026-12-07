@@ -13,6 +13,40 @@ use recorder::editor::probe::probe;
 use recorder::editor::project::{Clip, EditProject, Output, SubtitleMode};
 use recorder::settings::{Codec, Quality};
 
+/// Base path for control-socket test names: the real pipe name on Windows; on Unix a private `0700` directory of this
+/// test process (never the user's runtime directory), so a test can append its own suffix as it does for pipe names.
+pub fn control_base() -> String {
+    #[cfg(windows)]
+    {
+        recorder::control::pipe::pipe_name().unwrap()
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        let d = DIR.get_or_init(|| {
+            let d = std::env::temp_dir().join(format!("rs-sock-{}", std::process::id()));
+            let _ = std::fs::DirBuilder::new().mode(0o700).create(&d);
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+            d
+        });
+        d.join("c").to_string_lossy().into_owned()
+    }
+}
+
+/// `create_dir_all` that cannot be spoiled by a socket bind on another test thread: the control socket is bound under a
+/// tightened process umask for an instant (design 8), and a directory created at that moment would come out `0600`.
+pub fn mkdirs(d: &Path) {
+    assert!(std::fs::create_dir_all(d).is_ok(), "cannot create {d:?}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for a in d.ancestors().take_while(|a| *a != std::env::temp_dir() && a.starts_with(std::env::temp_dir())) {
+            let _ = std::fs::set_permissions(a, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+}
+
 /// A scratch directory that deletes itself when dropped, also while a failed assertion unwinds, and then removes the
 /// per-process parent `editor-behavior-<pid>` if it is empty (so parallel tests of the same run do not delete each other's).
 pub struct Scratch(PathBuf);
@@ -36,7 +70,7 @@ impl Drop for Scratch {
 pub fn scratch(tag: &str) -> Scratch {
     let d = std::env::temp_dir().join(format!("editor-behavior-{}", std::process::id())).join(tag);
     let _ = std::fs::remove_dir_all(&d);
-    assert!(std::fs::create_dir_all(&d).is_ok(), "cannot create {d:?}");
+    mkdirs(&d);
     Scratch(d)
 }
 

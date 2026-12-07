@@ -715,8 +715,23 @@ mod tests {
 
     static N: AtomicUsize = AtomicUsize::new(0);
 
+    #[cfg(windows)]
     fn pipe_name() -> String {
         format!(r"\\.\pipe\recorder-rs-test-ui-mcp-{}-{}", std::process::id(), N.fetch_add(1, SeqCst))
+    }
+
+    /// A socket in a private `0700` folder of this test process (never the user's runtime directory).
+    #[cfg(unix)]
+    fn pipe_name() -> String {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        let d = DIR.get_or_init(|| {
+            let d = std::env::temp_dir().join(format!("rs-ui-mcp-{}", std::process::id()));
+            let _ = std::fs::DirBuilder::new().mode(0o700).create(&d);
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+            d
+        });
+        d.join(format!("s{}", N.fetch_add(1, SeqCst))).to_string_lossy().into_owned()
     }
 
     type Held = Rc<RefCell<Vec<(Request, Answer)>>>;
@@ -925,7 +940,6 @@ mod tests {
 
     // R3: one limiter for all connections, checked before decide, kept across a server restart.
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn rate_limit_is_shared_by_connections_and_restarts() {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
@@ -1029,7 +1043,6 @@ mod tests {
 
     // R7: no token, no server, no panic; a busy name writes no token file; a stale temp file is removed.
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn token_failure_and_second_window_write_no_token_file() {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
@@ -1054,7 +1067,6 @@ mod tests {
 
     // An update relaunch: the old instance still holds the pipe for a moment; the new one waits on a timer, never sleeping.
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn startup_waits_then_takes_the_pipe_once_the_old_instance_lets_go() {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
@@ -1077,7 +1089,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn startup_gives_up_after_five_seconds() {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
@@ -1098,7 +1109,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn switching_access_off_cancels_the_startup_wait() {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
@@ -1117,7 +1127,6 @@ mod tests {
 
     // R8 + default off + runtime toggle.
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn default_off_then_toggled_on_and_off_at_runtime() {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
@@ -1135,7 +1144,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn shutdown_with_pending_consent_and_blocked_handler_is_fast_and_late_allow_does_nothing() {
         let _g = pump_lock();
         let held: Held = Default::default();
@@ -1209,7 +1217,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn dispatch_refusal_is_logged() {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
@@ -1225,7 +1232,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn restart_while_the_old_server_is_detached_is_not_another_window() {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
@@ -1242,7 +1248,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn regenerate_token_swaps_file_and_memory() {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
@@ -1326,7 +1331,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn a_consent_dialog_open_when_the_main_window_closes_is_denied_and_the_stop_is_quick() {
         let _g = pump_lock();
         let (h, d) = dialog_harness();
@@ -1348,7 +1352,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn toggling_access_starts_and_stops_the_server_and_off_mid_consent_denies() {
         let _g = pump_lock();
         let (h, d) = dialog_harness();
@@ -1373,7 +1376,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn switching_off_forgets_a_failure_shown_on_the_page() {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
@@ -1434,7 +1436,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn a_request_refreshes_the_activity_list() {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
@@ -1496,7 +1497,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn regenerate_button_swaps_the_token_only_while_access_is_on_and_shows_no_secret() {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
@@ -2269,7 +2269,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
     fn job_polls_are_not_limited_nor_logged_while_running_but_mutations_still_are() {
         let _g = pump_lock();
         let (h, steps) = session_harness(Box::new(Allow));
@@ -2305,7 +2304,6 @@ mod tests {
         use super::*;
 
         #[test]
-        #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
         fn no_safe_token_location_keeps_access_off_with_a_message() {
             let _g = pump_lock();
             let h = harness(Box::new(DenyAll));
@@ -2376,7 +2374,6 @@ mod tests {
         }
 
         #[test]
-        #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
         fn a_failed_start_or_stop_tells_the_agent_no_path_and_no_engine_text() {
             let _g = pump_lock();
             let start_fail = "cannot create C:\\Users\\victim\\Videos\\secret-dir: access denied";
@@ -2469,7 +2466,6 @@ mod tests {
         }
 
         #[test]
-        #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
         fn traversal_matrix_through_the_pipe_touches_nothing_outside() {
             let _g = pump_lock();
             let (h, steps, outer) = jail(Box::new(Allow));
@@ -2534,7 +2530,6 @@ mod tests {
         }
 
         #[test]
-        #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
         fn a_client_that_left_during_consent_starts_no_recording() {
             client_leaves_then_allow(start(), |h| {
                 assert_eq!((h.counts.starts(), h.ui.get_recording()), (0, false), "a recording started for nobody");
@@ -2542,7 +2537,6 @@ mod tests {
         }
 
         #[test]
-        #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
         fn a_client_that_left_during_consent_deletes_nothing() {
             client_leaves_then_allow(del("b.mp4"), |h| {
                 assert!(vid(&h.ui).join("b.mp4").exists() && TRASHED.lock().unwrap().is_empty(), "a file was deleted for nobody");
@@ -2550,7 +2544,6 @@ mod tests {
         }
 
         #[test]
-        #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
         fn twenty_mutating_calls_in_a_tight_loop_reach_the_ui_once() {
             let _g = pump_lock();
             let h = harness(Box::new(DenyAll));
@@ -2595,7 +2588,6 @@ mod tests {
         }
 
         #[test]
-        #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
         fn names_with_controls_and_bidi_are_inert_in_the_activity_log() {
             let _g = pump_lock();
             let (h, _, _) = jail(Box::new(DenyAll));
@@ -2615,7 +2607,6 @@ mod tests {
         }
 
         #[test]
-        #[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
         fn the_token_is_in_no_reply_and_no_log_line() {
             let _g = pump_lock();
             let (h, _, _) = jail(Box::new(Allow));

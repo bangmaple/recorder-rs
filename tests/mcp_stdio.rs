@@ -27,7 +27,7 @@ const TOKEN2: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876
 static N: AtomicUsize = AtomicUsize::new(0);
 
 fn pipe_name() -> String {
-    format!("{}-stdio-{}-{}", pipe::pipe_name().unwrap(), std::process::id(), N.fetch_add(1, Ordering::SeqCst))
+    format!("{}-stdio-{}-{}", common::control_base(), std::process::id(), N.fetch_add(1, Ordering::SeqCst))
 }
 
 /// A fake GUI: serves `reply` on a unique pipe and records every request it was given.

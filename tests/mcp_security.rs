@@ -7,7 +7,7 @@ use common::scratch;
 use recorder::control::activity::sanitize;
 #[cfg(windows)]
 use recorder::control::pipe::current_sid;
-use recorder::control::pipe::{pipe_name, serve_with, Config, Server};
+use recorder::control::pipe::{serve_with, Config, Server};
 use recorder::control::wire::{self, Envelope, MAX_FRAME};
 use recorder::control::{jobs, names, ExportArgs, RecInfo, Reply, Request, Response, Status, BAD_NAME};
 use std::io::{Read, Write};
@@ -17,11 +17,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(windows)]
+type Raw = std::fs::File;
+#[cfg(unix)]
+type Raw = std::os::unix::net::UnixStream;
+
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 static N: AtomicUsize = AtomicUsize::new(0);
 
 fn name() -> String {
-    format!("{}-sec-{}-{}", pipe_name().unwrap(), std::process::id(), N.fetch_add(1, Ordering::SeqCst))
+    format!("{}-sec-{}-{}", common::control_base(), std::process::id(), N.fetch_add(1, Ordering::SeqCst))
 }
 
 fn cfg() -> Config {
@@ -57,8 +62,11 @@ impl Rig {
     fn reached(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
-    fn raw(&self) -> std::fs::File {
-        std::fs::OpenOptions::new().read(true).write(true).open(&self.name).unwrap()
+    fn raw(&self) -> Raw {
+        #[cfg(windows)]
+        return std::fs::OpenOptions::new().read(true).write(true).open(&self.name).unwrap();
+        #[cfg(unix)]
+        return std::os::unix::net::UnixStream::connect(&self.name).unwrap();
     }
     /// Sends `bytes` (a write error is fine: the server may close first) and returns everything the server answers.
     fn exchange(&self, bytes: &[u8]) -> String {
@@ -89,7 +97,6 @@ fn envelope(token: &str) -> String {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
 fn token_matrix_never_reaches_the_handler() {
     let rig = Rig::new();
     let one_mib = "a".repeat(1 << 20);
@@ -115,7 +122,6 @@ fn token_matrix_never_reaches_the_handler() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
 fn frame_one_byte_over_the_limit_without_a_newline_is_refused_and_closed() {
     let rig = Rig::new();
     assert_eq!(rig.exchange(&vec![b'x'; MAX_FRAME + 1]), "{\"Err\":\"frame too large\"}\n");
@@ -125,7 +131,6 @@ fn frame_one_byte_over_the_limit_without_a_newline_is_refused_and_closed() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
 fn ten_thousand_tiny_junk_frames_get_one_reply_and_no_handler_call() {
     let rig = Rig::new();
     let r = rig.exchange("{}\n".repeat(10_000).as_bytes());
@@ -137,7 +142,6 @@ fn ten_thousand_tiny_junk_frames_get_one_reply_and_no_handler_call() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
 fn ten_thousand_valid_frames_on_one_connection_are_all_answered() {
     let rig = Rig::new();
     let mut f = rig.raw();
@@ -162,7 +166,6 @@ fn ten_thousand_valid_frames_on_one_connection_are_all_answered() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
 fn invalid_utf8_gets_the_fixed_reply() {
     let rig = Rig::new();
     for bytes in [&b"\xff\xfe\xfd\n"[..], b"{\"token\":\"\xc3\x28\",\"request\":{\"op\":\"status\"}}\n", b"\x80\n"] {
@@ -173,7 +176,6 @@ fn invalid_utf8_gets_the_fixed_reply() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
 fn json_nested_ten_thousand_deep_is_an_error_not_a_stack_overflow() {
     let rig = Rig::new();
     let deep = |open: &str, close: &str| format!("{}{}", open.repeat(10_000), close.repeat(10_000));
@@ -327,11 +329,10 @@ fn args(f: impl FnOnce(&mut ExportArgs)) -> Request {
 
 /// The same read/name-check code the GUI runs, behind a real pipe: nothing is created or removed outside the folder.
 #[test]
-#[cfg_attr(not(windows), ignore = "needs unix transport (L3.1)")]
 fn name_matrix_through_the_pipe_refuses_everything_and_touches_nothing() {
     let outer = scratch("sec-names");
     let videos = outer.join("videos");
-    std::fs::create_dir_all(&videos).unwrap();
+    common::mkdirs(&videos);
     std::fs::write(videos.join("a.mp4"), b"a").unwrap();
     std::fs::write(outer.join("outside.mp4"), b"o").unwrap();
     let dir = videos.clone();

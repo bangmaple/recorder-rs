@@ -1,5 +1,5 @@
-//! Control transports behind the `control::pipe` facade: the Windows named pipe, or the "unavailable" stub where no
-//! transport exists yet. One of the two is compiled; both export the same names.
+//! Control transports behind the `control::pipe` facade: the Windows named pipe, the Unix domain socket, or the
+//! "unavailable" stub for any other system. Exactly one is compiled; all export the same names.
 
 #[cfg(windows)]
 mod windows_pipe;
@@ -8,9 +8,18 @@ pub use windows_pipe::{call, call_cancellable, client_gone, current_sid, pipe_fl
 #[cfg(windows)]
 pub(in crate::control) use windows_pipe::create_private_file;
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+mod unix_socket;
+#[cfg(unix)]
+pub use unix_socket::{
+    call, call_cancellable, call_local, client_gone, peer_uid_matches, pipe_name, runtime_dir_is_safe, serve, serve_local, serve_with, ui_socket_name, Config, Handler, LocalHandler, Server,
+};
+#[cfg(unix)]
+pub(in crate::control) use unix_socket::create_private_file;
+
+#[cfg(not(any(windows, unix)))]
 mod unsupported;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 pub use unsupported::{call, call_cancellable, client_gone, pipe_name, serve, serve_with, Config, Handler, Server};
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 pub(in crate::control) use unsupported::create_private_file;

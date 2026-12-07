@@ -1,3 +1,5 @@
+#[cfg(unix)]
+mod cli;
 mod ui;
 
 use slint::ComponentHandle;
@@ -5,6 +7,11 @@ use slint::ComponentHandle;
 slint::include_modules!();
 
 fn main() -> Result<(), slint::PlatformError> {
+    // `recorder-rs --toggle|--pause|--screenshot|--status`: talk to the running app and exit, no window
+    #[cfg(unix)]
+    if let Some(code) = cli::run(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let ui = App::new()?;
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     let load_report = ui::settings::load(&ui);
@@ -29,6 +36,8 @@ fn main() -> Result<(), slint::PlatformError> {
     // after the startup status: an agent-access failure (off by default) replaces it
     ui::record::sweep_on_start(&ui); // parts of a recording interrupted while paused become visible files
     let mcp = ui::mcp::wire(&ui, &ctx);
+    #[cfg(unix)]
+    let _local_ctl = ui::local_ctl::wire(&ui); // the user's own commands; independent of the agent-access switch
     let _meeting_timer = ui::meeting::wire(&ui, &ctx);
     // after settings load (the update keys) and the recording/export wiring the busy gate reads
     let _update_timer = ui::update::wire(&ui, ui::update::real_deps(), ui::update::spawn_thread, chrono::Utc::now());
