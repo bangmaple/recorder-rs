@@ -176,17 +176,24 @@ pub fn input_args(src: &CaptureSource, fps: u32, caps: &InputCaps) -> Result<Vec
 const FRAG: [&str; 4] = ["-frag_duration", "1000000", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"];
 
 pub fn build_args(s: &Settings, enc: Encoder, with_audio: bool, out: &Path, caps: &InputCaps) -> Result<Vec<String>, String> {
-    build_args_with(cfg!(windows), super::video_input::x11_display().as_deref(), s, enc, with_audio, out, caps)
+    build_args_with(cfg!(windows), super::video_input::x11_display().as_deref(), s, enc, with_audio, out, caps, None)
+}
+
+/// `build_args` for a frame source that feeds ffmpeg itself (the PipeWire raw pipe on fd 3): `video_in` replaces the
+/// capture input (see `video_input::pipe::args`); everything after the inputs is the usual argv.
+pub fn build_args_piped(s: &Settings, enc: Encoder, with_audio: bool, out: &Path, video_in: Vec<String>) -> Result<Vec<String>, String> {
+    build_args_with(cfg!(windows), None, s, enc, with_audio, out, &InputCaps::default(), Some(video_in))
 }
 
 /// `build_args` for a chosen capture backend family: the tests pin the Windows argv on every OS.
 #[cfg(test)]
 fn build_args_on(windows: bool, s: &Settings, enc: Encoder, with_audio: bool, out: &Path, caps: &InputCaps) -> Result<Vec<String>, String> {
-    build_args_with(windows, None, s, enc, with_audio, out, caps)
+    build_args_with(windows, None, s, enc, with_audio, out, caps, None)
 }
 
 /// `build_args_on` with the X display of the session (None: no X server).
-fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Encoder, with_audio: bool, out: &Path, caps: &InputCaps) -> Result<Vec<String>, String> {
+#[allow(clippy::too_many_arguments)]
+fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Encoder, with_audio: bool, out: &Path, caps: &InputCaps, video_in: Option<Vec<String>>) -> Result<Vec<String>, String> {
     let out = out.to_string_lossy().into_owned();
     let mut a: Vec<String> = vec!["-y".into()];
     if s.source == CaptureSource::AudioOnly {
@@ -201,9 +208,10 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     }
     let device = matches!(s.source, CaptureSource::Device { .. });
     let device_audio = matches!(&s.source, CaptureSource::Device { audio: Some(_), .. });
-    a.extend(match &s.game {
-        Some(g) => for_game_on(windows, g, s.fps.min(60), caps)?,
-        None => for_source_with(windows, display, &s.source, s.fps, caps)?,
+    a.extend(match (video_in, &s.game) {
+        (Some(v), _) => v,
+        (None, Some(g)) => for_game_on(windows, g, s.fps.min(60), caps)?,
+        (None, None) => for_source_with(windows, display, &s.source, s.fps, caps)?,
     });
     // a dshow device that has audio brings its own sound in the same input: no pipe then; one without gets the user's sound piped
     let pipe = with_audio && !device_audio;
@@ -541,12 +549,27 @@ mod tests {
     #[test]
     fn linux_nvenc_recording_does_not_hold_frames_back() {
         let s = Settings::default();
-        let lin = |enc| build_args_with(false, Some(":0"), &s, enc, true, Path::new("out.mp4"), &GFX).unwrap();
+        let lin = |enc| build_args_with(false, Some(":0"), &s, enc, true, Path::new("out.mp4"), &GFX, None).unwrap();
         assert!(in_order(&lin(Encoder::Nvenc), &["-c:v hevc_nvenc", "-bf 0", "-delay 0", "-c:a aac"]), "{:?}", lin(Encoder::Nvenc));
         for enc in [Encoder::Amf, Encoder::Software] {
             assert!(!lin(enc).iter().any(|x| x == "-delay"), "{enc:?}");
         }
         assert!(!ba(&s, Encoder::Nvenc, true).iter().any(|x| x == "-delay"), "the Windows argv is unchanged");
+    }
+
+    // The raw pipe input (PipeWire frames on fd 3) replaces the capture input; the rest of the argv is the Linux one.
+    #[test]
+    fn piped_video_input_replaces_the_capture_input() {
+        let s = Settings::default();
+        let pipe_in = crate::engine::video_input::pipe::args(1920, 1080, crate::capture::pacer::PixFmt::Bgrx, 60);
+        let piped = |enc, audio| build_args_with(false, None, &s, enc, audio, Path::new("out.mp4"), &GFX, Some(pipe_in.clone())).unwrap();
+        let a = piped(Encoder::Nvenc, true);
+        let j = a.join(" ");
+        assert!(j.starts_with("-y -f rawvideo -pix_fmt bgra -video_size 1920x1080 -framerate 60 -use_wallclock_as_timestamps 0 -i pipe:3 -f f32le"), "{j}");
+        assert!(in_order(&a, &["-i pipe:3", "-i pipe:0", "-map 0:v", "-map 1:a", "-c:v hevc_nvenc", "-bf 0", "-delay 0", "-c:a aac", "-shortest"]), "{j}");
+        assert!(!j.contains("ddagrab") && !j.contains("x11grab"), "{j}");
+        let a = piped(Encoder::Software, false).join(" ");
+        assert!(a.starts_with("-y -f rawvideo") && a.contains("-map 0:v") && !a.contains("-map 1:a") && !a.contains("-vf"), "{a}");
     }
 
     #[test]

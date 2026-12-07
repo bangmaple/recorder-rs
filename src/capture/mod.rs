@@ -3,6 +3,7 @@
 pub mod area;
 pub mod clicks;
 pub mod dshow;
+pub mod pacer;
 pub mod pixels;
 pub mod screenshot;
 pub mod text;
