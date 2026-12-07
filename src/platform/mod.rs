@@ -7,6 +7,7 @@ pub mod hotkey;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod locale;
+pub mod macos;
 pub mod net;
 pub mod open;
 pub mod paths;

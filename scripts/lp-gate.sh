@@ -5,8 +5,8 @@
 #   linux  Gate L: until L0.9 only `cargo check --lib`; LP_LINUX_MODE=all runs `cargo check --all-targets`
 #          (default `lib`; switch the default once L0.9 lands).
 #   linuxtest  Gate L tests: runs the `cargo test` lines of scripts/lp-linux-tests.txt (needs ffmpeg on PATH).
-#   mac    Gate M: check --lib --bins for both Apple targets. Expected to fail until M0.1; exits non-zero
-#          only when LP_MAC_STRICT=1.
+#   mac    Gate M: check --all-targets for both Apple targets (compile only; no Mac here). Strict since M0.1;
+#          LP_MAC_STRICT=0 makes it advisory.
 #   tree   Gate T: no tokio|rmcp|schemars in the default-feature normal dependency tree.
 # Every cargo run is logged to /home/claude-tmp/recorder-rs-linux/gate-<name>-<timestamp>.log and fails the gate
 # on a non-zero exit, a `warning:` line or an `error` line.
@@ -71,11 +71,10 @@ gate_linuxtest() {
 }
 
 gate_mac() {
-    echo "NOTE: gate mac is expected to fail until M0.1 (set LP_MAC_STRICT=1 to make it fail the script)"
     local before=$FAILED
-    run_cargo mac-arm check --lib --bins --target aarch64-apple-darwin --locked || true
-    run_cargo mac-x86 check --lib --bins --target x86_64-apple-darwin --locked || true
-    if [ "${LP_MAC_STRICT:-0}" != 1 ]; then
+    run_cargo mac-arm check --all-targets --target aarch64-apple-darwin --locked || true
+    run_cargo mac-x86 check --all-targets --target x86_64-apple-darwin --locked || true
+    if [ "${LP_MAC_STRICT:-1}" = 0 ]; then
         FAILED=$before
     fi
 }

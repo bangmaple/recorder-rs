@@ -86,8 +86,16 @@ mod imp {
 mod imp {
     use crate::i18n::Lang;
 
-    /// Environment only for now; macOS `AppleLanguages` is a later refinement (M tasks).
+    /// Environment first; on macOS (GUI apps have no `LANG`) the `AppleLanguages` default when the environment says nothing.
     pub fn ui_languages() -> Vec<String> {
+        let env = env_languages();
+        if env.is_empty() && cfg!(target_os = "macos") {
+            return crate::platform::macos::apple_languages();
+        }
+        env
+    }
+
+    fn env_languages() -> Vec<String> {
         super::parse_unix_locale(&|k| std::env::var_os(k).map(|v| v.to_string_lossy().into_owned()))
     }
 
