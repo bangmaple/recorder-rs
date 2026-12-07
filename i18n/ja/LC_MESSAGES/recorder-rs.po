@@ -179,3 +179,55 @@ msgstr "スクリーンショットがキャンセルされました"
 msgctxt "rs"
 msgid "The screenshot service returned no usable image"
 msgstr "スクリーンショットサービスが使用できる画像を返しませんでした"
+
+msgctxt "rs"
+msgid "The native engine is not available on macOS"
+msgstr "ネイティブエンジンは macOS では利用できません"
+
+msgctxt "rs"
+msgid "Camera and HDMI capture is not available on macOS yet"
+msgstr "カメラと HDMI のキャプチャは macOS ではまだ利用できません"
+
+msgctxt "rs"
+msgid "The webcam bubble is not available on macOS yet"
+msgstr "ウェブカメラのバブルは macOS ではまだ利用できません"
+
+msgctxt "rs"
+msgid "Mouse highlights are not available on macOS yet"
+msgstr "マウスのハイライトは macOS ではまだ利用できません"
+
+msgctxt "rs"
+msgid "Text overlays are not available on macOS yet"
+msgstr "テキストオーバーレイは macOS ではまだ利用できません"
+
+msgctxt "rs"
+msgid "Recording an area is not available on macOS yet"
+msgstr "範囲の録画は macOS ではまだ利用できません"
+
+msgctxt "rs"
+msgid "Recording a single window is not available on macOS yet"
+msgstr "単一ウィンドウの録画は macOS ではまだ利用できません"
+
+msgctxt "rs"
+msgid "Region screenshots are not available on macOS yet"
+msgstr "範囲のスクリーンショットは macOS ではまだ利用できません"
+
+msgctxt "rs"
+msgid "Meeting recording is not available on macOS yet"
+msgstr "会議の録画は macOS ではまだ利用できません"
+
+msgctxt "rs"
+msgid "Per-app audio is not available on macOS yet"
+msgstr "アプリごとの音声は macOS ではまだ利用できません"
+
+msgctxt "rs"
+msgid "The game library is not available on macOS"
+msgstr "ゲームライブラリは macOS では利用できません"
+
+msgctxt "rs"
+msgid "Self-update is not available on macOS yet"
+msgstr "自動更新は macOS ではまだ利用できません"
+
+msgctxt "rs"
+msgid "The recording indicator is not available on macOS yet"
+msgstr "録画インジケーターは macOS ではまだ利用できません"

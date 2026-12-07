@@ -179,3 +179,55 @@ msgstr "La capture d'écran a été annulée"
 msgctxt "rs"
 msgid "The screenshot service returned no usable image"
 msgstr "Le service de capture d'écran n'a pas renvoyé d'image utilisable"
+
+msgctxt "rs"
+msgid "The native engine is not available on macOS"
+msgstr "Le moteur natif n'est pas disponible sous macOS"
+
+msgctxt "rs"
+msgid "Camera and HDMI capture is not available on macOS yet"
+msgstr "La capture caméra et HDMI n'est pas encore disponible sous macOS"
+
+msgctxt "rs"
+msgid "The webcam bubble is not available on macOS yet"
+msgstr "La bulle webcam n'est pas encore disponible sous macOS"
+
+msgctxt "rs"
+msgid "Mouse highlights are not available on macOS yet"
+msgstr "La mise en évidence de la souris n'est pas encore disponible sous macOS"
+
+msgctxt "rs"
+msgid "Text overlays are not available on macOS yet"
+msgstr "Les incrustations de texte ne sont pas encore disponibles sous macOS"
+
+msgctxt "rs"
+msgid "Recording an area is not available on macOS yet"
+msgstr "L'enregistrement d'une zone n'est pas encore disponible sous macOS"
+
+msgctxt "rs"
+msgid "Recording a single window is not available on macOS yet"
+msgstr "L'enregistrement d'une seule fenêtre n'est pas encore disponible sous macOS"
+
+msgctxt "rs"
+msgid "Region screenshots are not available on macOS yet"
+msgstr "Les captures d'écran d'une zone ne sont pas encore disponibles sous macOS"
+
+msgctxt "rs"
+msgid "Meeting recording is not available on macOS yet"
+msgstr "L'enregistrement de réunion n'est pas encore disponible sous macOS"
+
+msgctxt "rs"
+msgid "Per-app audio is not available on macOS yet"
+msgstr "L'audio par application n'est pas encore disponible sous macOS"
+
+msgctxt "rs"
+msgid "The game library is not available on macOS"
+msgstr "La bibliothèque de jeux n'est pas disponible sous macOS"
+
+msgctxt "rs"
+msgid "Self-update is not available on macOS yet"
+msgstr "La mise à jour automatique n'est pas encore disponible sous macOS"
+
+msgctxt "rs"
+msgid "The recording indicator is not available on macOS yet"
+msgstr "L'indicateur d'enregistrement n'est pas encore disponible sous macOS"

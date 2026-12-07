@@ -179,3 +179,55 @@ msgstr "Đã hủy chụp màn hình"
 msgctxt "rs"
 msgid "The screenshot service returned no usable image"
 msgstr "Dịch vụ chụp màn hình không trả về ảnh hợp lệ"
+
+msgctxt "rs"
+msgid "The native engine is not available on macOS"
+msgstr "Công cụ gốc không khả dụng trên macOS"
+
+msgctxt "rs"
+msgid "Camera and HDMI capture is not available on macOS yet"
+msgstr "Thu hình từ camera và HDMI chưa khả dụng trên macOS"
+
+msgctxt "rs"
+msgid "The webcam bubble is not available on macOS yet"
+msgstr "Bong bóng webcam chưa khả dụng trên macOS"
+
+msgctxt "rs"
+msgid "Mouse highlights are not available on macOS yet"
+msgstr "Làm nổi bật chuột chưa khả dụng trên macOS"
+
+msgctxt "rs"
+msgid "Text overlays are not available on macOS yet"
+msgstr "Lớp phủ văn bản chưa khả dụng trên macOS"
+
+msgctxt "rs"
+msgid "Recording an area is not available on macOS yet"
+msgstr "Ghi một vùng chưa khả dụng trên macOS"
+
+msgctxt "rs"
+msgid "Recording a single window is not available on macOS yet"
+msgstr "Ghi một cửa sổ riêng chưa khả dụng trên macOS"
+
+msgctxt "rs"
+msgid "Region screenshots are not available on macOS yet"
+msgstr "Chụp màn hình theo vùng chưa khả dụng trên macOS"
+
+msgctxt "rs"
+msgid "Meeting recording is not available on macOS yet"
+msgstr "Ghi cuộc họp chưa khả dụng trên macOS"
+
+msgctxt "rs"
+msgid "Per-app audio is not available on macOS yet"
+msgstr "Âm thanh theo ứng dụng chưa khả dụng trên macOS"
+
+msgctxt "rs"
+msgid "The game library is not available on macOS"
+msgstr "Thư viện trò chơi không khả dụng trên macOS"
+
+msgctxt "rs"
+msgid "Self-update is not available on macOS yet"
+msgstr "Tự cập nhật chưa khả dụng trên macOS"
+
+msgctxt "rs"
+msgid "The recording indicator is not available on macOS yet"
+msgstr "Chỉ báo ghi hình chưa khả dụng trên macOS"
