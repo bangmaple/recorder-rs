@@ -2,7 +2,9 @@
 //!
 //! Security model, in the order an attacker would try things:
 //! * Where: `$XDG_RUNTIME_DIR/recorder-rs/` only. `XDG_RUNTIME_DIR` unset, relative, not ours or not `0700` means the
-//!   socket is not created and the reason is shown; there is no `/tmp` fallback anywhere.
+//!   socket is not created and the reason is shown; there is no `/tmp` fallback anywhere. macOS has no such variable:
+//!   it uses `$TMPDIR/rs/` (`TMPDIR` is the per-user private `/var/folders/..../T`, which must pass the same checks)
+//!   with the short names `c.sock`/`u.sock`, and every path must fit `sun_path` (104 bytes there, 108 on Linux).
 //! * Creation: the directory is made `0700` (`DirBuilder::mode`), then checked with `lstat` (no symlinks, ours, no
 //!   group/other bits). The socket is bound, `chmod`ed `0600` and verified with `lstat`. The process umask is never
 //!   touched (it is process-global and would change what other threads and child processes create); the `0700` parent
@@ -86,12 +88,59 @@ fn dir_is_safe(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok_and(|m| runtime_dir_is_safe(&m, euid()))
 }
 
-/// The socket path for `file` under `$XDG_RUNTIME_DIR/recorder-rs`, or why there is none. Nothing is created here.
-fn socket_in(env: &dyn Fn(&str) -> Option<String>, file: &str) -> Result<PathBuf, String> {
-    let app = resolve(Os::HOST, env, Dir::Runtime).ok_or("XDG_RUNTIME_DIR is not set to an absolute path, so there is no safe place for the control socket")?;
-    let root = app.parent().ok_or("XDG_RUNTIME_DIR is not usable")?;
+/// `sockaddr_un.sun_path` capacity in bytes, NUL included: 104 on macOS (BSD), 108 on Linux.
+pub fn sun_path_capacity(os: Os) -> usize {
+    match os {
+        Os::Macos => 104,
+        _ => 108,
+    }
+}
+
+/// Which of our two sockets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sock {
+    Control,
+    Ui,
+}
+
+impl Sock {
+    /// Linux keeps the long names; macOS gets short ones because `$TMPDIR` (`/var/folders/xx/yyyy.../T`) already eats half of `sun_path`.
+    fn file(self, os: Os) -> &'static str {
+        match (os, self) {
+            (Os::Macos, Sock::Control) => "c.sock",
+            (Os::Macos, Sock::Ui) => "u.sock",
+            (_, Sock::Control) => "control.sock",
+            (_, Sock::Ui) => "ui.sock",
+        }
+    }
+}
+
+/// The variable the per-user private folder comes from on `os`.
+fn root_var(os: Os) -> &'static str {
+    if os == Os::Macos { "TMPDIR" } else { "XDG_RUNTIME_DIR" }
+}
+
+/// Pure: `path` must fit in `sun_path` of `os` (with its NUL), else a message saying how long it is and what to do.
+pub fn check_socket_len(os: Os, path: &Path) -> Result<(), String> {
+    let (n, cap) = (path.as_os_str().len(), sun_path_capacity(os));
+    if n < cap {
+        return Ok(());
+    }
+    let var = root_var(os);
+    Err(format!(
+        "the socket path {} is {n} bytes but the system allows at most {} bytes; point {var} at a shorter folder. The control socket is not created",
+        path.display(),
+        cap - 1
+    ))
+}
+
+/// The socket path for `which` under the per-user private folder of `os` (`$XDG_RUNTIME_DIR/recorder-rs`, or `$TMPDIR/rs` on macOS), or why there is none. Nothing is created here.
+fn socket_in(os: Os, env: &dyn Fn(&str) -> Option<String>, which: Sock) -> Result<PathBuf, String> {
+    let var = root_var(os);
+    let app = resolve(os, env, Dir::Runtime).ok_or_else(|| format!("{var} is not set to an absolute path, so there is no safe place for the control socket"))?;
+    let root = app.parent().ok_or_else(|| format!("{var} is not usable"))?;
     if !dir_is_safe(root) {
-        return Err(format!("XDG_RUNTIME_DIR ({}) must be a directory owned by you with mode 0700; the control socket is not created", root.display()));
+        return Err(format!("{var} ({}) must be a directory owned by you with mode 0700; the control socket is not created", root.display()));
     }
     match std::fs::symlink_metadata(&app) {
         Ok(m) if !runtime_dir_is_safe(&m, euid()) => return Err(unsafe_dir(&app)),
@@ -99,22 +148,24 @@ fn socket_in(env: &dyn Fn(&str) -> Option<String>, file: &str) -> Result<PathBuf
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("{}: {e}", app.display())),
     }
-    Ok(app.join(file))
+    let p = app.join(which.file(os));
+    check_socket_len(os, &p)?;
+    Ok(p)
 }
 
-fn real_socket(file: &str) -> Result<String, String> {
-    let p = socket_in(&|k| std::env::var(k).ok(), file)?;
-    p.into_os_string().into_string().map_err(|_| "XDG_RUNTIME_DIR is not valid UTF-8".to_string())
+fn real_socket(which: Sock) -> Result<String, String> {
+    let p = socket_in(Os::HOST, &|k| std::env::var(k).ok(), which)?;
+    p.into_os_string().into_string().map_err(|_| format!("{} is not valid UTF-8", root_var(Os::HOST)))
 }
 
 /// The agent (MCP) socket.
 pub fn pipe_name() -> Result<String, String> {
-    real_socket("control.sock")
+    real_socket(Sock::Control)
 }
 
 /// The user's own command socket (`--toggle` and friends).
 pub fn ui_socket_name() -> Result<String, String> {
-    real_socket("ui.sock")
+    real_socket(Sock::Ui)
 }
 
 /// Creates the socket's directory (`0700`) when missing, then insists it is safe.
@@ -678,10 +729,10 @@ mod tests {
 
     #[test]
     fn runtime_dir_unset_refuses_to_start() {
-        let e = socket_in(&env_of(vec![("HOME", "/home/x".into()), ("TMPDIR", "/tmp".into())]), "control.sock").unwrap_err();
+        let e = socket_in(Os::Linux, &env_of(vec![("HOME", "/home/x".into()), ("TMPDIR", "/tmp".into())]), Sock::Control).unwrap_err();
         assert!(e.contains("XDG_RUNTIME_DIR"), "{e}");
         assert!(!e.contains("/tmp"), "never a /tmp fallback: {e}");
-        let e = socket_in(&env_of(vec![("XDG_RUNTIME_DIR", "relative/dir".into())]), "control.sock").unwrap_err();
+        let e = socket_in(Os::Linux, &env_of(vec![("XDG_RUNTIME_DIR", "relative/dir".into())]), Sock::Control).unwrap_err();
         assert!(e.contains("XDG_RUNTIME_DIR"), "{e}");
     }
 
@@ -689,16 +740,112 @@ mod tests {
     fn runtime_dir_0755_refused() {
         let root = tdir("rt0755");
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let e = socket_in(&env_of(vec![("XDG_RUNTIME_DIR", root.to_string_lossy().into_owned())]), "control.sock").unwrap_err();
+        let e = socket_in(Os::Linux, &env_of(vec![("XDG_RUNTIME_DIR", root.to_string_lossy().into_owned())]), Sock::Control).unwrap_err();
         assert!(e.contains("XDG_RUNTIME_DIR") && e.contains("0700"), "{e}");
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let ok = socket_in(&env_of(vec![("XDG_RUNTIME_DIR", root.to_string_lossy().into_owned())]), "control.sock").unwrap();
+        let ok = socket_in(Os::Linux, &env_of(vec![("XDG_RUNTIME_DIR", root.to_string_lossy().into_owned())]), Sock::Control).unwrap();
         assert_eq!(ok, root.join("recorder-rs").join("control.sock"));
         // an existing app dir that is group-readable is refused as well
         std::fs::DirBuilder::new().mode(0o700).create(root.join("recorder-rs")).unwrap();
         std::fs::set_permissions(root.join("recorder-rs"), std::fs::Permissions::from_mode(0o750)).unwrap();
-        assert!(socket_in(&env_of(vec![("XDG_RUNTIME_DIR", root.to_string_lossy().into_owned())]), "control.sock").is_err());
+        assert!(socket_in(Os::Linux, &env_of(vec![("XDG_RUNTIME_DIR", root.to_string_lossy().into_owned())]), Sock::Control).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn tmpdir_env(root: &std::path::Path) -> impl Fn(&str) -> Option<String> {
+        env_of(vec![("TMPDIR", root.to_string_lossy().into_owned()), ("HOME", "/Users/x".into())])
+    }
+
+    #[test]
+    fn macos_uses_tmpdir_rs_with_short_names_and_linux_names_stay() {
+        let root = tdir("mac-ok");
+        let e = tmpdir_env(&root);
+        assert_eq!(socket_in(Os::Macos, &e, Sock::Control).unwrap(), root.join("rs").join("c.sock"));
+        assert_eq!(socket_in(Os::Macos, &e, Sock::Ui).unwrap(), root.join("rs").join("u.sock"));
+        let x = env_of(vec![("XDG_RUNTIME_DIR", root.to_string_lossy().into_owned())]);
+        assert_eq!(socket_in(Os::Linux, &x, Sock::Control).unwrap(), root.join("recorder-rs").join("control.sock"));
+        assert_eq!(socket_in(Os::Linux, &x, Sock::Ui).unwrap(), root.join("recorder-rs").join("ui.sock"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn macos_without_a_private_tmpdir_refuses_and_never_uses_tmp() {
+        for pairs in [vec![("HOME", "/Users/x".to_string())], vec![("TMPDIR", "relative/T".into())], vec![("TMPDIR", String::new())]] {
+            let pairs: Vec<(&'static str, String)> = pairs.into_iter().collect();
+            let e = socket_in(Os::Macos, &env_of(pairs), Sock::Control).unwrap_err();
+            assert!(e.contains("TMPDIR") && !e.contains("XDG_RUNTIME_DIR"), "{e}");
+        }
+        // a shared /tmp is not 0700 and ours, so it is refused even when TMPDIR points at it
+        if let Ok(m) = std::fs::symlink_metadata("/tmp") {
+            if !runtime_dir_is_safe(&m, euid()) {
+                let e = socket_in(Os::Macos, &env_of(vec![("TMPDIR", "/tmp".into())]), Sock::Control).unwrap_err();
+                assert!(e.contains("TMPDIR") && e.contains("0700"), "{e}");
+            }
+        }
+    }
+
+    #[test]
+    fn macos_tmpdir_0755_and_group_readable_app_dir_refused() {
+        let root = tdir("mac-0755");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let e = socket_in(Os::Macos, &tmpdir_env(&root), Sock::Control).unwrap_err();
+        assert!(e.contains("TMPDIR") && e.contains("0700"), "{e}");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::DirBuilder::new().mode(0o700).create(root.join("rs")).unwrap();
+        std::fs::set_permissions(root.join("rs"), std::fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(socket_in(Os::Macos, &tmpdir_env(&root), Sock::Control).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn macos_app_dir_symlink_refused() {
+        let root = tdir("mac-link");
+        let elsewhere = tdir("mac-link-target");
+        std::os::unix::fs::symlink(&elsewhere, root.join("rs")).unwrap();
+        let e = socket_in(Os::Macos, &tmpdir_env(&root), Sock::Control).unwrap_err();
+        assert!(e.contains("0700"), "{e}");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&elsewhere);
+    }
+
+    #[test]
+    fn socket_path_length_limits_are_per_os() {
+        let of = |n: usize| PathBuf::from(format!("/{}", "a".repeat(n - 1)));
+        assert_eq!(sun_path_capacity(Os::Macos), 104);
+        assert_eq!(sun_path_capacity(Os::Linux), 108);
+        assert!(check_socket_len(Os::Macos, &of(103)).is_ok());
+        assert!(check_socket_len(Os::Macos, &of(104)).is_err(), "104 bytes + NUL does not fit");
+        assert!(check_socket_len(Os::Linux, &of(104)).is_ok());
+        assert!(check_socket_len(Os::Linux, &of(107)).is_ok());
+        assert!(check_socket_len(Os::Linux, &of(108)).is_err());
+    }
+
+    #[test]
+    fn macos_like_prefixes_fit_with_short_names_but_not_with_long_ones() {
+        let tmp = "/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T";
+        let short = PathBuf::from(tmp).join("rs").join("c.sock");
+        assert!(check_socket_len(Os::Macos, &short).is_ok(), "{} bytes", short.as_os_str().len());
+        // a longer, still plausible prefix (a per-user TMPDIR under a long home): only the short names fit
+        let tmp = format!("/private/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/{}/T", "x".repeat(24));
+        let short = PathBuf::from(&tmp).join("rs").join("c.sock");
+        let long = PathBuf::from(&tmp).join("recorder-rs").join("control.sock");
+        assert!(check_socket_len(Os::Macos, &short).is_ok(), "{} bytes", short.as_os_str().len());
+        let e = check_socket_len(Os::Macos, &long).unwrap_err();
+        assert!(e.contains("TMPDIR") && e.contains("103") && e.contains(&long.as_os_str().len().to_string()), "{e}");
+    }
+
+    #[test]
+    fn macos_too_long_tmpdir_is_refused_with_the_length_and_the_fix() {
+        let mut root = tdir("mac-long");
+        let base = root.clone();
+        while root.as_os_str().len() < 100 {
+            root = root.join("d".repeat(20));
+        }
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let e = socket_in(Os::Macos, &tmpdir_env(&root), Sock::Control).unwrap_err();
+        assert!(e.contains("at most 103") && e.contains("TMPDIR"), "{e}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

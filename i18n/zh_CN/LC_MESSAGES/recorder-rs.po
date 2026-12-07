@@ -179,3 +179,55 @@ msgstr "截图已取消"
 msgctxt "rs"
 msgid "The screenshot service returned no usable image"
 msgstr "截图服务没有返回可用的图像"
+
+msgctxt "rs"
+msgid "The native engine is not available on macOS"
+msgstr "macOS 上无法使用原生引擎"
+
+msgctxt "rs"
+msgid "Camera and HDMI capture is not available on macOS yet"
+msgstr "macOS 上暂不支持摄像头和 HDMI 采集"
+
+msgctxt "rs"
+msgid "The webcam bubble is not available on macOS yet"
+msgstr "macOS 上暂不支持摄像头气泡"
+
+msgctxt "rs"
+msgid "Mouse highlights are not available on macOS yet"
+msgstr "macOS 上暂不支持鼠标高亮"
+
+msgctxt "rs"
+msgid "Text overlays are not available on macOS yet"
+msgstr "macOS 上暂不支持文字叠加"
+
+msgctxt "rs"
+msgid "Recording an area is not available on macOS yet"
+msgstr "macOS 上暂不支持录制区域"
+
+msgctxt "rs"
+msgid "Recording a single window is not available on macOS yet"
+msgstr "macOS 上暂不支持录制单个窗口"
+
+msgctxt "rs"
+msgid "Region screenshots are not available on macOS yet"
+msgstr "macOS 上暂不支持区域截图"
+
+msgctxt "rs"
+msgid "Meeting recording is not available on macOS yet"
+msgstr "macOS 上暂不支持会议录制"
+
+msgctxt "rs"
+msgid "Per-app audio is not available on macOS yet"
+msgstr "macOS 上暂不支持按应用采集音频"
+
+msgctxt "rs"
+msgid "The game library is not available on macOS"
+msgstr "macOS 上无法使用游戏库"
+
+msgctxt "rs"
+msgid "Self-update is not available on macOS yet"
+msgstr "macOS 上暂不支持自动更新"
+
+msgctxt "rs"
+msgid "The recording indicator is not available on macOS yet"
+msgstr "macOS 上暂不支持录制指示器"

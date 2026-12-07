@@ -42,7 +42,7 @@ fn var(env: &dyn Fn(&str) -> Option<String>, k: &str, absolute: bool) -> Option<
 }
 
 /// The directory for `kind` under `env` on `os`, or `None` when the variables it needs are missing or unusable.
-/// `Config`, `Data`, `State` and `Runtime` end in `recorder-rs`; `Video` is the user's videos folder itself.
+/// `Config`, `Data`, `State` and `Runtime` end in `recorder-rs` (the macOS `Runtime` in `rs`, for the socket path limit); `Video` is the user's videos folder itself.
 pub fn resolve(os: Os, env: &dyn Fn(&str) -> Option<String>, kind: Dir) -> Option<PathBuf> {
     match os {
         Os::Windows => match kind {
@@ -67,10 +67,16 @@ pub fn resolve(os: Os, env: &dyn Fn(&str) -> Option<String>, kind: Dir) -> Optio
             }
         }
         Os::Macos => {
+            // macOS has no XDG_RUNTIME_DIR; `$TMPDIR` is the per-user private /var/folders/../T (0700, ours; the user of the
+            // directory checks that). The folder is `rs`, not `recorder-rs`: a unix socket path must fit in 104 bytes there.
+            // No fallback to a shared /tmp.
+            if kind == Dir::Runtime {
+                return var(env, "TMPDIR", true).map(|p| p.join("rs"));
+            }
             let home = var(env, "HOME", true)?;
             match kind {
                 Dir::Config | Dir::Data | Dir::State => Some(home.join("Library").join("Application Support").join(APP)),
-                Dir::Runtime => None,
+                Dir::Runtime => None, // handled above
                 Dir::Video => Some(home.join("Movies")),
             }
         }
@@ -107,7 +113,7 @@ pub fn state_dir() -> Option<PathBuf> {
     resolve(Os::HOST, &real_env, Dir::State)
 }
 
-/// Linux `$XDG_RUNTIME_DIR/recorder-rs` (ownership and mode are checked by the user of the directory); Windows `None`.
+/// Linux `$XDG_RUNTIME_DIR/recorder-rs`, macOS `$TMPDIR/rs` (ownership and mode are checked by the user of the directory); Windows `None`.
 pub fn runtime_dir() -> Option<PathBuf> {
     resolve(Os::HOST, &real_env, Dir::Runtime)
 }
@@ -205,6 +211,27 @@ mod tests {
         assert_eq!(resolve(Os::Macos, &e, Dir::Video), Some(PathBuf::from("/Users/u/Movies")));
         assert_eq!(resolve(Os::Macos, &e, Dir::Runtime), None);
         assert_eq!(resolve(Os::Macos, &env(&[]), Dir::Config), None);
+    }
+
+    #[test]
+    fn macos_runtime_dir_is_a_short_folder_in_the_private_tmpdir() {
+        let t = "/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T";
+        let pairs = [("HOME", "/Users/u"), ("TMPDIR", t)];
+        let e = env(&pairs);
+        assert_eq!(resolve(Os::Macos, &e, Dir::Runtime), Some(PathBuf::from(t).join("rs")));
+        // a trailing slash (macOS sets one) gives the same folder
+        let slash = [("TMPDIR", "/var/folders/zz/yy/T/")];
+        let e = env(&slash);
+        assert_eq!(resolve(Os::Macos, &e, Dir::Runtime), Some(PathBuf::from("/var/folders/zz/yy/T/rs")));
+        // no TMPDIR, empty or relative: no folder, and never a guessed /tmp
+        for bad in [env(&[("HOME", "/Users/u")]), env(&[("TMPDIR", "")]), env(&[("TMPDIR", "T")])] {
+            assert_eq!(resolve(Os::Macos, &bad, Dir::Runtime), None);
+        }
+        // the other kinds still need HOME and ignore TMPDIR
+        assert_eq!(resolve(Os::Macos, &env(&[("TMPDIR", t)]), Dir::Config), None);
+        // Linux and Windows ignore TMPDIR for the runtime dir
+        assert_eq!(resolve(Os::Linux, &env(&[("TMPDIR", t), ("HOME", "/home/u")]), Dir::Runtime), None);
+        assert_eq!(resolve(Os::Windows, &env(&[("TMPDIR", t)]), Dir::Runtime), None);
     }
 
     #[test]
