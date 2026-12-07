@@ -1,0 +1,106 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  RUSTFLAGS: -D warnings
+  # scripts/lp-gate.sh writes logs and its target dir under this fixed path.
+  LP_DIR: /home/claude-tmp/recorder-rs-linux
+
+jobs:
+  # Real Windows build and tests (the only job that runs the Windows code).
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-
+      - run: cargo test --locked
+      - run: cargo check --locked --features mcp
+
+  # Gates L (check + tests under Xvfb) and T (dependency tree), same commands as scripts/lp-gate.sh.
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libasound2-dev libfontconfig-dev \
+            libxkbcommon-dev libwayland-dev xvfb ffmpeg
+      - name: Prepare gate directory
+        run: |
+          sudo mkdir -p "$LP_DIR"
+          sudo chown "$USER" "$LP_DIR"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ env.LP_DIR }}/target
+          key: linux-${{ hashFiles('Cargo.lock') }}
+          restore-keys: linux-
+      - run: scripts/lp-gate.sh tree
+      - run: scripts/lp-gate.sh linux
+      - run: xvfb-run -a scripts/lp-gate.sh linuxtest
+
+  # Gate M is expected to fail until task M0.1 lands (see scripts/lp-gate.sh), so it does not block the run.
+  macos:
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: macos-${{ hashFiles('Cargo.lock') }}
+          restore-keys: macos-
+      - run: cargo check --lib --bins --locked --target aarch64-apple-darwin
+      - run: cargo check --lib --bins --locked --target x86_64-apple-darwin
+
+  # Gate W: the Windows code must keep compiling and linking for the GNU target from Linux.
+  cross-windows-gnu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - name: Install mingw
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64
+      - name: Prepare gate directory
+        run: |
+          sudo mkdir -p "$LP_DIR"
+          sudo chown "$USER" "$LP_DIR"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ env.LP_DIR }}/target
+          key: cross-win-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cross-win-
+      - run: scripts/lp-gate.sh win
+      - run: scripts/lp-gate.sh winlink
