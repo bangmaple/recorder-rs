@@ -26,6 +26,22 @@ pub fn spawn(cmd: Command) -> std::io::Result<Child> {
     imp::spawn(cmd)
 }
 
+/// `Command::spawn` that ties the child to this *process*: `spawn_tied` is the drop-in for the `.spawn()` at the end of
+/// a builder chain. Linux: via `spawn` (the child dies on SIGTERM when the process dies, even a SIGKILLed one). Windows:
+/// a plain spawn; the caller then calls `assign_to_kill_on_close_job`. macOS: plain spawn, UNVERIFIED/no orphan
+/// protection yet (no `PDEATHSIG`; a kqueue `EVFILT_PROC` or pipe-EOF watcher would be needed).
+///
+/// On Linux the builder is consumed: `self` is left as an empty `Command` and must not be reused.
+pub trait SpawnTied {
+    fn spawn_tied(&mut self) -> std::io::Result<Child>;
+}
+
+impl SpawnTied for Command {
+    fn spawn_tied(&mut self) -> std::io::Result<Child> {
+        imp::spawn_tied(self)
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use std::os::windows::process::CommandExt;
@@ -42,6 +58,10 @@ mod imp {
 
     pub fn spawn(mut cmd: Command) -> std::io::Result<std::process::Child> {
         cmd.spawn()
+    }
+
+    pub fn spawn_tied(c: &mut Command) -> std::io::Result<std::process::Child> {
+        c.spawn()
     }
 }
 
@@ -82,6 +102,17 @@ mod imp {
     #[cfg(not(target_os = "linux"))]
     pub fn spawn(mut cmd: Command) -> std::io::Result<std::process::Child> {
         cmd.spawn()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn spawn_tied(c: &mut Command) -> std::io::Result<std::process::Child> {
+        c.spawn()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn spawn_tied(c: &mut Command) -> std::io::Result<std::process::Child> {
+        // the spawner thread needs an owned Command; leave an inert placeholder behind
+        spawn(std::mem::replace(c, Command::new("")))
     }
 
     #[cfg(target_os = "linux")]
@@ -199,6 +230,61 @@ mod tests {
         assert!(alive, "the child must outlive the thread that asked for it");
         // Not testable in-process: that the child dies when the *process* exits (the spawner thread ends with it); the
         // control for the signal itself is `child_gets_sigterm_when_its_spawning_thread_dies` above.
+    }
+
+    /// Re-invoked by `a_sigkilled_parent_takes_its_spawn_tied_child_with_it` as the doomed parent; a no-op otherwise.
+    /// Spawns from a short-lived thread on purpose: `spawn_tied` must not depend on the caller's thread.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn orphan_helper_spawns_a_tied_child() {
+        let Some(pidfile) = std::env::var_os("PROCESS_ORPHAN_PIDFILE") else {
+            return;
+        };
+        let child = std::thread::spawn(|| Command::new("sh").args(["-c", "sleep 60"]).spawn_tied().unwrap()).join().unwrap();
+        std::fs::write(&pidfile, child.id().to_string()).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(120));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn alive(pid: i32) -> bool {
+        // a killed child waiting for init to reap it is a zombie: gone for our purposes
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| !r.trim_start().starts_with('Z')))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sigkilled_parent_takes_its_spawn_tied_child_with_it() {
+        let dir = std::env::temp_dir().join(format!("proc_orphan_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pidfile = dir.join("pid");
+        let mut parent = Command::new(std::env::current_exe().unwrap())
+            .args(["platform::process::tests::orphan_helper_spawns_a_tied_child", "--exact", "--nocapture"])
+            .env("PROCESS_ORPHAN_PIDFILE", &pidfile)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = std::time::Instant::now();
+        let pid: i32 = loop {
+            if let Some(p) = std::fs::read_to_string(&pidfile).ok().and_then(|s| s.parse().ok()) {
+                break p;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(20), "helper never spawned its child");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert!(alive(pid), "control: the child runs while its parent lives");
+        parent.kill().unwrap();
+        parent.wait().unwrap();
+        let killed = std::time::Instant::now();
+        while alive(pid) {
+            if killed.elapsed() > std::time::Duration::from_secs(3) {
+                // SAFETY: signals only the pid this test recorded
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                panic!("the child survived its SIGKILLed parent");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Hardened fetch of Steam metadata and images with the system `curl.exe` (no HTTP stack in this binary).
 //! Pattern shared with the updater: absolute System32 path, `-q` (no .curlrc), https only, redirects followed here
 //! by hand and only to allow-listed hosts, size caps, timeouts, proxy and CA environment removed, no credentials.
+use crate::platform::process::SpawnTied;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -152,7 +153,7 @@ impl CurlFetch {
         for k in SCRUBBED_ENV {
             c.env_remove(k);
         }
-        let mut child = c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| {
+        let mut child = c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn_tied().map_err(|e| {
             NetError::Other(if e.kind() == std::io::ErrorKind::NotFound { "curl.exe not found".into() } else { "cannot start curl.exe".into() })
         })?;
         crate::engine::ffmpeg::assign_to_kill_on_close_job(&child);

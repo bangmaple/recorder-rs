@@ -2,7 +2,7 @@ use super::ffmpeg_args::{build_args, encoder_name, cached_software, SoftwareCach
 use super::CaptureSource;
 use super::Recorder;
 use crate::audio::capture::AudioPipeline;
-use crate::platform::process::no_window;
+use crate::platform::process::{no_window, SpawnTied};
 use crate::settings::{AudioSource, Codec, Settings};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
@@ -18,7 +18,7 @@ const NOT_FOUND: &str = "ffmpeg not found on PATH";
 fn command(program: &str) -> Command {
     let mut c = Command::new(program);
     no_window(&mut c);
-    // kill-on-parent-exit comes from platform::process::spawn (spawner thread), see the Linux port ledger
+    // kill-on-parent-exit comes from platform::process::SpawnTied (spawner thread), see the Linux port ledger
     c
 }
 
@@ -89,7 +89,7 @@ mod job {
 #[cfg(windows)]
 pub(crate) use job::assign_to_kill_on_close_job;
 
-/// No job object off Windows: children are tied to us by `platform::process::spawn`; callers ignore the result.
+/// No job object off Windows: children are tied to us by `platform::process::spawn_tied`; callers ignore the result.
 #[cfg(not(windows))]
 pub(crate) fn assign_to_kill_on_close_job(_child: &Child) -> bool {
     false
@@ -183,7 +183,7 @@ fn run_trial(program: &str, args: Vec<String>, timeout: Duration) -> Result<bool
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn_tied()
         .map_err(spawn_err)?;
     assign_to_kill_on_close_job(&child);
     let deadline = Instant::now() + timeout;
@@ -378,7 +378,7 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_tied()
         .map_err(spawn_err)?;
 
     assign_to_kill_on_close_job(&child);
@@ -456,7 +456,7 @@ pub fn concat(list: &Path, out: &Path, bytes: u64) -> Result<(), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_tied()
         .map_err(spawn_err)?;
     assign_to_kill_on_close_job(&child);
     let child = Arc::new(Mutex::new(child));

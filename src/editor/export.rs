@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use crate::platform::process::SpawnTied;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -174,7 +175,7 @@ fn run_export_owned(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_tied()
         .map_err(|e| {
             let _ = std::fs::remove_file(out);
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -283,7 +284,7 @@ fn encoder_works_with(program: &str, codec: Codec, enc: Encoder) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn_tied()
     else {
         return false;
     };
