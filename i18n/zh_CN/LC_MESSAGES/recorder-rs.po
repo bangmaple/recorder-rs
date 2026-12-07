@@ -135,3 +135,39 @@ msgstr "截图"
 msgctxt "rs"
 msgid "Region screenshot"
 msgstr "区域截图"
+
+msgctxt "rs"
+msgid "Screen selection was cancelled; nothing was recorded"
+msgstr "已取消选择屏幕；未录制任何内容"
+
+msgctxt "rs"
+msgid "The saved screen permission expired; the screen was chosen again"
+msgstr "已保存的屏幕权限已过期，已重新选择屏幕"
+
+msgctxt "rs"
+msgid "Screen sharing was stopped by the system; the recording up to that point was saved"
+msgstr "系统已停止屏幕共享；此前的录制内容已保存"
+
+msgctxt "rs"
+msgid "No screen sharing service found. Install xdg-desktop-portal and the portal for your desktop"
+msgstr "未找到屏幕共享服务。请安装 xdg-desktop-portal 及您桌面环境对应的 portal"
+
+msgctxt "rs"
+msgid "Screen chosen. Recordings reuse it and will not ask again"
+msgstr "已选择屏幕。之后的录制将沿用此选择，不再询问"
+
+msgctxt "GeneralPage"
+msgid "Shortcuts"
+msgstr "快捷键"
+
+msgctxt "GeneralPage"
+msgid "Screen sharing"
+msgstr "屏幕共享"
+
+msgctxt "GeneralPage"
+msgid "Select screen"
+msgstr "选择屏幕"
+
+msgctxt "GeneralPage"
+msgid "Your desktop asks which screen to share. Choose it once here and recordings reuse the choice."
+msgstr "桌面会询问要共享哪个屏幕。在此选择一次，之后的录制将沿用该选择。"

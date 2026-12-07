@@ -16,9 +16,21 @@ pub mod single_instance;
 pub mod thread;
 pub mod volume;
 
+/// The size of the first PipeWire stream the app received (Wayland); `primary_size` reports it from then on.
+#[cfg(not(windows))]
+pub fn note_stream_size(size: (u32, u32)) {
+    let mut g = STREAM_SIZE.lock().unwrap_or_else(|e| e.into_inner());
+    if g.is_none() && size.0 > 0 && size.1 > 0 {
+        *g = Some(size);
+    }
+}
+
+#[cfg(not(windows))]
+static STREAM_SIZE: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
+
 /// Pixel size of the display the app records (for the settings summary); `None` when it cannot be found. Windows asks
-/// the native engine (the one place here that looks at `engine`); elsewhere a 1920x1080 stand-in until the portal/
-/// PipeWire backend can report the real size (L2.4).
+/// the native engine (the one place here that looks at `engine`); elsewhere a 1920x1080 stand-in until the first
+/// PipeWire stream reports the real size (`note_stream_size`).
 pub fn primary_size() -> Option<(u32, u32)> {
     #[cfg(windows)]
     {
@@ -26,6 +38,18 @@ pub fn primary_size() -> Option<(u32, u32)> {
     }
     #[cfg(not(windows))]
     {
-        Some((1920, 1080))
+        STREAM_SIZE.lock().unwrap_or_else(|e| e.into_inner()).or(Some((1920, 1080)))
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    #[test]
+    fn primary_size_follows_the_first_stream_size() {
+        assert_eq!(super::primary_size(), Some((1920, 1080)), "the stand-in until a stream was seen");
+        super::note_stream_size((2560, 1440));
+        assert_eq!(super::primary_size(), Some((2560, 1440)));
+        super::note_stream_size((800, 600));
+        assert_eq!(super::primary_size(), Some((2560, 1440)), "only the first stream counts: a resized window is not the display");
     }
 }

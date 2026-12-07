@@ -23,6 +23,29 @@ pub fn x11_display() -> Option<String> {
     }
 }
 
+/// Whether this process runs in a Wayland session (Linux only): `$XDG_SESSION_TYPE`, else a `$WAYLAND_DISPLAY` socket.
+pub fn wayland_session() -> bool {
+    cfg!(target_os = "linux")
+        && forced_wayland(std::env::var("RECORDER_CAPTURE").ok().as_deref()).unwrap_or_else(|| wayland_session_from(std::env::var("XDG_SESSION_TYPE").ok().as_deref(), std::env::var("WAYLAND_DISPLAY").ok().as_deref()))
+}
+
+/// `$RECORDER_CAPTURE`: `x11` records the screen through X (Xwayland) even in a Wayland session, `portal` forces the portal.
+pub(crate) fn forced_wayland(v: Option<&str>) -> Option<bool> {
+    match v {
+        Some("x11") => Some(false),
+        Some("portal") => Some(true),
+        _ => None,
+    }
+}
+
+pub(crate) fn wayland_session_from(session_type: Option<&str>, wayland_display: Option<&str>) -> bool {
+    match session_type {
+        Some("wayland") => true,
+        Some(t) if !t.is_empty() => false,
+        _ => wayland_display.is_some_and(|d| !d.is_empty()),
+    }
+}
+
 pub const BAD_DISPLAY: &str = "The X display name is not usable for capture"; // tr
 
 /// A display ffmpeg can take as `-i host:D.S`: no `+` (that starts the offset), no whitespace or control characters.
@@ -71,6 +94,27 @@ pub(crate) fn for_game_on(windows: bool, g: &GameCapture, fps: u32, caps: &Input
 mod tests {
     use super::*;
     use crate::settings::DevFmt;
+
+    #[test]
+    fn wayland_session_detection() {
+        assert!(wayland_session_from(Some("wayland"), None), "the session type decides first");
+        assert!(wayland_session_from(Some("wayland"), Some("wayland-0")));
+        assert!(!wayland_session_from(Some("x11"), Some("wayland-0")), "an X11 session with a stray socket is X11");
+        assert!(!wayland_session_from(Some("x11"), None));
+        assert!(wayland_session_from(None, Some("wayland-0")), "no session type: the socket tells");
+        assert!(!wayland_session_from(None, Some("")));
+        assert!(!wayland_session_from(None, None));
+        assert!(!wayland_session_from(Some("tty"), None));
+    }
+
+    #[test]
+    fn recorder_capture_overrides_the_session() {
+        assert_eq!(forced_wayland(Some("x11")), Some(false));
+        assert_eq!(forced_wayland(Some("portal")), Some(true));
+        assert_eq!(forced_wayland(Some("")), None);
+        assert_eq!(forced_wayland(Some("nonsense")), None);
+        assert_eq!(forced_wayland(None), None);
+    }
 
     const GFX: InputCaps = InputCaps { gfxcapture: true, window_on_primary: Some((8, 16, 640, 480)) };
     const FALLBACK: InputCaps = InputCaps { gfxcapture: false, window_on_primary: Some((100, 50, 1281, 721)) };

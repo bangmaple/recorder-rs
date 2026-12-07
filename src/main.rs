@@ -24,6 +24,8 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let ctx = ui::record::Ctx::default();
     let _record_timers = ui::record::wire(&ui, &ctx);
+    #[cfg(target_os = "linux")]
+    ui::record::wire_linux(&ui, &ctx);
     ui::videos::wire(&ui);
     ui::screenshot::wire(&ui);
     ui::visible::wire(&ui);

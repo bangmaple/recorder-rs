@@ -1,0 +1,9 @@
+// Wayland (xdg-desktop-portal) state the settings page shows. Rust fills it (src/ui/record.rs, src/ui/hotkey.rs).
+export global Portal {
+    // The screen picker exists here: show the Select screen button.
+    in-out property <bool> available;
+    // What the compositor bound for the global shortcuts, one "<action>: <trigger>" per line; or why there are none.
+    // Empty until the portal answered (and on systems without one).
+    in-out property <string> shortcuts-text;
+    callback select-screen();
+}

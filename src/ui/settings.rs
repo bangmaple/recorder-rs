@@ -293,7 +293,8 @@ fn settings_changed(ui: &App, display: Option<(u32, u32)>, path: &Path) {
     if LAST_PREF.with(Cell::get) != Some(pick(&LANGUAGES, ui.get_language_index())) {
         apply_language(ui);
     }
-    refresh_summary(ui, display);
+    // the display size may have been learned since `wire` (first PipeWire stream)
+    refresh_summary(ui, DISPLAY.with(Cell::get).or(display));
     let s = read_settings(ui);
     recorder::transcript::set_choice(s.transcript_model, &s.transcript_language);
     super::output::push_settings(ui);
@@ -309,6 +310,12 @@ fn refresh_summary(ui: &App, size: Option<(u32, u32)>) {
     let s = read_settings(ui);
     ui.set_area_link_visible(s.record_mode == RecordMode::Area);
     ui.set_summary(summary_text(&s, size, &SummaryExtra { device_name: super::device::shown_name(), ..SummaryExtra::default() }).into());
+}
+
+/// The summary with a display size learned after `wire` (the first PipeWire stream on Wayland).
+#[cfg(target_os = "linux")]
+pub fn refresh_display(ui: &App, size: Option<(u32, u32)>) {
+    refresh_summary(ui, size);
 }
 
 /// The summary with the display size `wire` was given (for `ui::i18n::relocalize`).
