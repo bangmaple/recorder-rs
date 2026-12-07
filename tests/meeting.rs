@@ -99,6 +99,7 @@ fn meet_title_on_a_non_browser_window_is_ignored() {
 
 mod win_tests {
     use recorder::meeting::win::*;
+    #[cfg(windows)]
     use recorder::meeting::Sources;
 
     #[test]
@@ -158,6 +159,8 @@ mod win_tests {
         assert_eq!(mean_luma_bgra(&[]), None);
     }
 
+    // Off Windows `WinSources` reads nothing (pinned by `stub_sources_see_no_meeting_on_non_windows` in the library).
+    #[cfg(windows)]
     #[test]
     fn real_sources_do_not_panic_and_list_this_process() {
         let s = WinSources;

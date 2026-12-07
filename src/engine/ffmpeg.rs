@@ -522,22 +522,52 @@ mod tests {
 
     #[test]
     fn missing_ffmpeg_is_clear_error() {
-        let r = start_with("ffmpeg-does-not-exist", Encoder::Software, &Settings::default(), Path::new("x.mp4"));
+        // off Windows the screen sources have no capture backend yet (L1.1), which would fail before the spawn
+        #[cfg(windows)]
+        let s = Settings::default();
+        #[cfg(not(windows))]
+        let s = Settings { source: CaptureSource::AudioOnly, audio: crate::settings::AudioSource::Mic, ..Settings::default() };
+        let r = start_with("ffmpeg-does-not-exist", Encoder::Software, &s, Path::new("x.mp4"));
         assert!(matches!(r, Err(e) if e.contains("ffmpeg not found on PATH")));
     }
 
-    /// A batch file standing in for ffmpeg: `body` is its script.
-    fn fake_program(tag: &str, body: &str) -> String {
+    /// A program standing in for ffmpeg: a batch file on Windows (`win` is its script), a `sh` script elsewhere (`unix`).
+    fn fake_program(tag: &str, win: &str, unix: &str) -> String {
         let d = std::env::temp_dir().join(format!("rs-forced-probe-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        let bat = d.join("ffmpeg.bat");
-        std::fs::write(&bat, format!("@echo off\r\n{body}\r\n")).unwrap();
-        bat.to_string_lossy().into_owned()
+        #[cfg(windows)]
+        let (prog, body) = (d.join("ffmpeg.bat"), format!("@echo off\r\n{win}\r\n"));
+        #[cfg(not(windows))]
+        let (prog, body) = (d.join("ffmpeg.sh"), format!("#!/bin/sh\n{unix}\n"));
+        #[cfg(windows)]
+        let _ = unix;
+        #[cfg(not(windows))]
+        let _ = win;
+        std::fs::write(&prog, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        prog.to_string_lossy().into_owned()
+    }
+
+    /// A child that lives for 30 s: `ping` on Windows (no `sleep` there), `sleep` elsewhere.
+    fn sleeper() -> Child {
+        #[cfg(windows)]
+        let mut c = command("ping");
+        #[cfg(windows)]
+        c.args(["-n", "30", "127.0.0.1"]);
+        #[cfg(not(windows))]
+        let mut c = command("sleep");
+        #[cfg(not(windows))]
+        c.arg("30");
+        c.stdout(Stdio::null()).spawn().expect("spawn a long-lived child")
     }
 
     #[test]
     fn a_hanging_forced_probe_times_out_and_falls_back_with_the_notice() {
-        let hang = fake_program("hang", "ping -n 6 127.0.0.1 >nul");
+        let hang = fake_program("hang", "ping -n 6 127.0.0.1 >nul", "sleep 6");
         let s = Settings { encoder: crate::settings::EncoderPref::Nvenc, ..Settings::default() };
         let t = Instant::now();
         let r = pick_forced(&hang, &s, Duration::from_millis(200), &Mutex::new(Vec::new()));
@@ -547,7 +577,7 @@ mod tests {
 
     #[test]
     fn a_working_forced_probe_is_cached_so_the_second_start_does_not_probe() {
-        let ok = fake_program("ok", "exit /b 0");
+        let ok = fake_program("ok", "exit /b 0", "exit 0");
         let s = Settings { encoder: crate::settings::EncoderPref::Amf, ..Settings::default() };
         let cache = Mutex::new(Vec::new());
         assert_eq!(pick_forced(&ok, &s, Duration::from_secs(5), &cache), Ok((Encoder::Amf, None)));
@@ -589,7 +619,7 @@ mod tests {
         extern "system" {
             fn GetPriorityClass(process: *mut std::ffi::c_void) -> u32;
         }
-        let mut c = command("ping").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().expect("spawn ping");
+        let mut c = sleeper();
         let got = unsafe { GetPriorityClass(c.as_raw_handle()) };
         let _ = c.kill();
         let _ = c.wait();
@@ -598,7 +628,7 @@ mod tests {
 
     #[test]
     fn child_alive_flips_when_process_exits() {
-        let child = command("ping").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().expect("spawn ping");
+        let child = sleeper();
         let child = Arc::new(Mutex::new(child));
         assert!(child_alive(&child));
         child.lock().expect("lock").kill().expect("kill");
@@ -634,7 +664,7 @@ mod tests {
 
     #[test]
     fn wedged_child_is_killed_even_if_steps_block() {
-        let child = command("ping").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().expect("spawn ping");
+        let child = sleeper();
         let child = Arc::new(Mutex::new(child));
         let c2 = child.clone();
         let t = Instant::now();

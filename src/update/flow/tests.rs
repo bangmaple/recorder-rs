@@ -166,12 +166,23 @@ fn happy_path_end_to_end_with_real_signature() {
     assert_eq!((ver.as_str(), sha.as_str()), ("0.2.0", sha256_hex(EXE_BYTES).unwrap().as_str()));
     assert_eq!(std::fs::read(new_path(&exe)).unwrap(), EXE_BYTES);
     assert!(!part_path(&exe).exists());
-    h.run_install(&not_busy, &FileInstaller { exe: exe.clone() }, &exe, CUR).unwrap();
-    assert_eq!(h.state(), UpdateState::RestartRequired);
-    assert_eq!(std::fs::read(&exe).unwrap(), EXE_BYTES);
-    let mut old = exe.as_os_str().to_owned();
-    old.push(".old");
-    assert_eq!(std::fs::read(PathBuf::from(old)).unwrap(), OLD);
+    #[cfg(windows)]
+    {
+        h.run_install(&not_busy, &FileInstaller { exe: exe.clone() }, &exe, CUR).unwrap();
+        assert_eq!(h.state(), UpdateState::RestartRequired);
+        assert_eq!(std::fs::read(&exe).unwrap(), EXE_BYTES);
+        let mut old = exe.as_os_str().to_owned();
+        old.push(".old");
+        assert_eq!(std::fs::read(PathBuf::from(old)).unwrap(), OLD);
+    }
+    // off Windows the app does not replace itself: the installer is a stub that says updates come from the package manager
+    #[cfg(not(windows))]
+    {
+        h.run_install(&not_busy, &FileInstaller { exe: exe.clone() }, &exe, CUR).unwrap();
+        assert!(matches!(h.state(), UpdateState::Error { kind: ErrKind::Install, .. }), "{:?}", h.state());
+        assert_eq!(std::fs::read(&exe).unwrap(), OLD, "the running exe is untouched");
+        let _ = std::fs::remove_file(new_path(&exe));
+    }
     no_files(&exe);
     std::fs::remove_dir_all(d).unwrap();
 }

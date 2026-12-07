@@ -453,6 +453,9 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows and default macOS volumes fold case in file names; Linux ones do not.
+    const CASE_INSENSITIVE_FS: bool = cfg!(any(windows, target_os = "macos"));
     use crate::control::Cut;
     use crate::editor::export::Exported;
     use std::sync::atomic::AtomicUsize;
@@ -644,7 +647,8 @@ mod tests {
         a.cuts = vec![cut(1.0, 2.0), cut(3.0, 10.0)];
         a.height = Some(720);
         a.fps = Some(30);
-        a.join = vec!["B.MP4".into()];
+        // the file is b.mp4: only case-insensitive volumes (Windows, default macOS) find it as B.MP4
+        a.join = vec![if CASE_INSENSITIVE_FS { "B.MP4" } else { "b.mp4" }.into()];
         let p = project_for_with(&t.0, &a, &probe_1080).unwrap();
         assert_eq!(p.clips.len(), 2);
         assert_eq!(p.clips[0].segments, [(1.0, 2.0), (3.0, 10.0)]);
@@ -761,13 +765,14 @@ mod tests {
         assert_eq!(r2.file_name().unwrap(), "x-1.mp4");
         a.out_name = Some("X.MP4".into());
         let r3 = run_export(&t.0, &a, &steps, &plenty, &AtomicBool::new(false), &mut |_| {}).unwrap();
-        assert_eq!(r3.file_name().unwrap(), "X-2.mp4", "the same name in another case is taken on Windows");
+        let r3_name = if CASE_INSENSITIVE_FS { "X-2.mp4" } else { "X.mp4" };
+        assert_eq!(r3.file_name().unwrap(), r3_name, "the same name in another case is taken on Windows and macOS only");
         // the source name as out_name: the source is never replaced
         a.out_name = Some("a".into());
         let r4 = run_export(&t.0, &a, &steps, &plenty, &AtomicBool::new(false), &mut |_| {}).unwrap();
         assert_eq!(r4.file_name().unwrap(), "a-1.mp4");
         assert_eq!(std::fs::read(t.0.join("a.mp4")).unwrap(), b"x", "source untouched");
-        assert_eq!(names_in(&t.0), ["X-2.mp4", "a-1.mp4", "a.mp4", "x-1.mp4", "x.mp4"]);
+        assert_eq!(names_in(&t.0), [r3_name, "a-1.mp4", "a.mp4", "x-1.mp4", "x.mp4"]);
         assert_eq!(std::fs::read(t.0.join("x.mp4")).unwrap(), b"video", "no empty placeholder is left anywhere");
         assert!(names_in(&t.0).iter().all(|n| std::fs::metadata(t.0.join(n)).unwrap().len() > 0));
         // a user file already sitting on the wanted name is never replaced
@@ -891,7 +896,7 @@ mod tests {
                 progress(0.7);
                 seen_tx.send(()).unwrap();
                 go_rx.recv().unwrap();
-                Ok(PathBuf::from(r"C:\videos\deep\out.mp4"))
+                Ok(PathBuf::from("videos").join("deep").join("out.mp4"))
             })
             .unwrap();
         seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();

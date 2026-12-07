@@ -307,18 +307,22 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
+    /// ERROR_ACCESS_DENIED on Windows, EACCES elsewhere.
+    const DENIED: i32 = if cfg!(windows) { 5 } else { 13 };
+
     #[test]
     fn install_into_readonly_dir_reports_manual_download() {
         let (d, exe) = setup("readonly");
         let mut sleeps = 0;
         let r = inst(&exe).install_with(
             &new_path(&exe),
-            &mut |_, _| Err(io::Error::from_raw_os_error(5)),
+            &mut |_, _| Err(io::Error::from_raw_os_error(DENIED)),
             &mut |_| sleeps += 1,
         );
         let Err(UpdateError::NoWriteAccess(m)) = r else { panic!("{r:?}") };
         assert!(m.contains(&d.display().to_string()), "{m}");
-        assert_eq!(sleeps, RETRIES);
+        // Windows retries "access denied" (an AV scanner may hold the file); EACCES on unix is final
+        assert_eq!(sleeps, if cfg!(windows) { RETRIES } else { 0 });
         assert_eq!(fs::read(&exe).unwrap(), OLD);
         assert_eq!(fs::read(new_path(&exe)).unwrap(), NEW);
         fs::remove_dir_all(d).unwrap();
