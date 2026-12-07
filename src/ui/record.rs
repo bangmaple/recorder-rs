@@ -1417,6 +1417,7 @@ mod tests {
 
     #[test]
     fn typed_overlay_text_is_used_when_recording_starts_before_enter() {
+        let _lang = test_support::lang_lock(); // `wire_at` applies a language (process-wide)
         let _o = test_support::overlay_lock();
         let _g = test_support::pump_lock();
         let (ui, dir) = game_app();
@@ -1437,6 +1438,7 @@ mod tests {
 
     #[test]
     fn typed_overlay_text_is_committed_for_agent_starts_too() {
+        let _lang = test_support::lang_lock(); // `wire_at` applies a language (process-wide)
         let _o = test_support::overlay_lock();
         let _g = test_support::pump_lock();
         let (ui, dir) = game_app();

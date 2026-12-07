@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Portability gates for the Linux port. Usage: scripts/lp-gate.sh {win|winlink|linux|mac|tree|all}
+# Portability gates for the Linux port. Usage: scripts/lp-gate.sh {win|winlink|linux|linuxtest|mac|tree|all}
 #   win    Gate W: check --all-targets for x86_64-pc-windows-gnu, default features then --features mcp.
 #   winlink  test --lib --no-run for x86_64-pc-windows-gnu: the Windows test binary links (not a runtime check).
 #   linux  Gate L: until L0.9 only `cargo check --lib`; LP_LINUX_MODE=all runs `cargo check --all-targets`
 #          (default `lib`; switch the default once L0.9 lands).
+#   linuxtest  Gate L tests: runs the `cargo test` lines of scripts/lp-linux-tests.txt (needs ffmpeg on PATH).
 #   mac    Gate M: check --lib --bins for both Apple targets. Expected to fail until M0.1; exits non-zero
 #          only when LP_MAC_STRICT=1.
 #   tree   Gate T: no tokio|rmcp|schemars in the default-feature normal dependency tree.
@@ -53,6 +54,22 @@ gate_linux() {
     fi
 }
 
+gate_linuxtest() {
+    # Gate L tests: every non-comment line of scripts/lp-linux-tests.txt is the argument list of one `cargo test`.
+    # Test output legitimately contains "error"/"warning" text, so only the exit code decides here.
+    local line n=0 start rc log
+    while IFS= read -r line; do
+        case "$line" in ''|'#'*) continue ;; esac
+        n=$((n + 1)); rc=0; start=$(date +%s); log="$LOGDIR/gate-linux-test-$n-$STAMP.log"
+        echo ">> [linux-test-$n] cargo test --locked --no-fail-fast $line"
+        # shellcheck disable=SC2086
+        nice -n 10 cargo test --locked --no-fail-fast $line >"$log" 2>&1 || rc=$?
+        echo "   wall: $(( $(date +%s) - start )) s, exit: $rc, $(grep -E '^test result' "$log" | awk '{p+=$4; f+=$6; i+=$8} END{printf "passed %d failed %d ignored %d", p, f, i}')"
+        echo "   log:  $log"
+        [ "$rc" -eq 0 ] || FAILED=1
+    done < scripts/lp-linux-tests.txt
+}
+
 gate_mac() {
     echo "NOTE: gate mac is expected to fail until M0.1 (set LP_MAC_STRICT=1 to make it fail the script)"
     local before=$FAILED
@@ -76,10 +93,11 @@ case "${1:-}" in
     win) gate_win ;;
     winlink) gate_winlink ;;
     linux) gate_linux ;;
+    linuxtest) gate_linuxtest ;;
     mac) gate_mac ;;
     tree) gate_tree ;;
     all) gate_win; gate_linux; gate_mac; gate_tree ;;
-    *) echo "usage: $0 {win|winlink|linux|mac|tree|all}" >&2; exit 2 ;;
+    *) echo "usage: $0 {win|winlink|linux|linuxtest|mac|tree|all}" >&2; exit 2 ;;
 esac
 echo "total wall: $(( $(date +%s) - START )) s, result: $([ "$FAILED" -eq 0 ] && echo PASS || echo FAIL)"
 exit "$FAILED"
