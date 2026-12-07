@@ -1,6 +1,8 @@
-use super::ffmpeg_args::{build_args, encoder_name, cached_software, SoftwareCache, SOFTWARE, software_name, Encoder, InputCaps};
+use super::ffmpeg_args::{build_args, build_args_piped, encoder_name, cached_software, SoftwareCache, SOFTWARE, software_name, Encoder, InputCaps};
 use super::CaptureSource;
 use super::Recorder;
+#[cfg(unix)]
+use super::video_input::pipe::attach_fd3;
 use crate::audio::capture::AudioPipeline;
 use crate::platform::process::{no_window, SpawnTied};
 use crate::settings::{AudioSource, Codec, Settings};
@@ -373,18 +375,40 @@ fn input_caps(s: &Settings) -> InputCaps {
 }
 
 pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
+    start_inner(program, enc, s, out, None).map(|(r, _)| r)
+}
+
+/// `start_with` for a frame source that feeds ffmpeg itself: `video_in` (see `video_input::pipe::args`) replaces the
+/// capture input and reads fd 3. Returns the recorder and the write end of that pipe; the caller's writer thread owns
+/// it, and dropping it ends the video input (so a clean stop is: stop writing, drop the writer, `Recorder::stop`).
+#[cfg(unix)]
+pub fn start_with_pipe(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: Vec<String>) -> Result<(FfmpegRecorder, std::fs::File), String> {
+    let (rec, writer) = start_inner(program, enc, s, out, Some(video_in))?;
+    Ok((rec, writer.ok_or("the video pipe was not created")?))
+}
+
+fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: Option<Vec<String>>) -> Result<(FfmpegRecorder, Option<std::fs::File>), String> {
     let with_audio = s.audio != AudioSource::None || s.source == CaptureSource::AudioOnly;
-    let args = build_args(s, enc, with_audio, out, &input_caps(s))?;
+    let args = match &video_in {
+        Some(v) => build_args_piped(s, enc, with_audio, out, v.clone())?,
+        None => build_args(s, enc, with_audio, out, &input_caps(s))?,
+    };
     // a dshow device that carries its own sound needs no pipe
     let with_audio = with_audio && !matches!(s.source, CaptureSource::Device { audio: Some(_), .. });
-    let mut child = command(program)
-        .args(["-hide_banner", "-nostats"])
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn_tied()
-        .map_err(spawn_err)?;
+    let mut cmd = command(program);
+    cmd.args(["-hide_banner", "-nostats"]).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    // the read end becomes fd 3 of the child (through the spawner thread of `spawn_tied`, which moves the Command)
+    #[cfg(unix)]
+    let mut fd3 = match video_in {
+        Some(_) => Some(attach_fd3(&mut cmd).map_err(|e| format!("cannot create the video pipe: {e}"))?),
+        None => None,
+    };
+    let spawned = cmd.spawn_tied();
+    #[cfg(unix)]
+    if let Some(p) = fd3.as_mut() {
+        p.close_read_end(); // only ffmpeg reads now: its exit turns our writes into EPIPE instead of a stall
+    }
+    let mut child = spawned.map_err(spawn_err)?;
 
     assign_to_kill_on_close_job(&child);
 
@@ -451,7 +475,11 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
     };
 
     let info = with_note(info_text(s.codec, enc, s.fps), audio.as_ref().and_then(AudioPipeline::note));
-    Ok(FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, dropped, info })
+    #[cfg(unix)]
+    let writer = fd3.map(|p| p.writer);
+    #[cfg(not(unix))]
+    let writer = None;
+    Ok((FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, dropped, info }, writer))
 }
 
 /// `concat -c copy` of the listed parts into `out` (runs on the stop worker; bounded like a stop).
@@ -622,6 +650,42 @@ mod tests {
             assert!(st.success(), "cannot write the fake program");
         }
         prog.to_string_lossy().into_owned()
+    }
+
+    /// The raw video pipe on fd 3 through the real spawn path, with a `sh` script as ffmpeg: every byte written arrives on
+    /// fd 3, dropping the writer ends the input, and the stderr reader (the "Stream mapping:" gate for the audio pipe) and
+    /// the stop path behave as for any other source.
+    #[cfg(unix)]
+    #[test]
+    fn video_pipe_reaches_fd3_and_stop_keeps_the_stderr_gate() {
+        let d = std::env::temp_dir().join(format!("rs-fd3-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (count, argv) = (d.join("count"), d.join("argv"));
+        let script = format!(
+            "echo 'Stream mapping:' >&2; echo \"$@\" > '{}'; wc -c <&3 > '{}'; echo 'late line' >&2; exit $(cat '{}')",
+            argv.display(),
+            count.display(),
+            d.join("code").display()
+        );
+        let s = Settings { audio: crate::settings::AudioSource::None, ..Settings::default() };
+        let pipe_in = super::super::video_input::pipe::args(64, 64, crate::capture::pacer::PixFmt::Bgrx, 60);
+        for (code, tag) in [("0", "ok"), ("3", "fail")] {
+            std::fs::write(d.join("code"), code).unwrap();
+            let prog = fake_program(&format!("fd3-{tag}"), "exit 0", &script);
+            let (rec, mut w) = start_with_pipe(&prog, Encoder::Software, &s, Path::new("x.mp4"), pipe_in.clone()).unwrap();
+            w.write_all(&vec![1u8; 100_000]).unwrap();
+            drop(w);
+            let r = Box::new(rec).stop();
+            let got: usize = std::fs::read_to_string(&count).unwrap().trim().parse().unwrap();
+            assert_eq!(got, 100_000, "every byte reaches fd 3");
+            assert!(std::fs::read_to_string(&argv).unwrap().contains("-i pipe:3"));
+            match (code, r) {
+                ("0", r) => assert!(r.is_ok(), "{r:?}"),
+                (_, Err(e)) => assert!(e.contains("Stream mapping:") && e.contains("late line"), "stderr tail reaches the error: {e}"),
+                (_, Ok(())) => panic!("a failing ffmpeg must report"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Forking threads inherit a half-written script's write fd until their own exec: a script written by this process

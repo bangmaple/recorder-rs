@@ -1,6 +1,7 @@
 //! Per-source ffmpeg input argv. `ddagrab` holds the Windows strings (pure, compiled on every OS); the other
 //! backends join as they land (X11 in L1.1, the PipeWire pipe in L2.4).
 pub mod ddagrab;
+pub mod pipe;
 pub mod x11;
 
 use super::ffmpeg_args::InputCaps;
