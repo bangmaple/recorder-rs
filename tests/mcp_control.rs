@@ -458,7 +458,7 @@ mod jobs {
         assert_eq!(out.file_name().unwrap(), "cut.mp4");
         let got = probe(&out).unwrap();
         assert!((got.duration_s - 3.5).abs() < 0.4, "kept 3.5 s, got {}", got.duration_s);
-        assert_eq!((got.height, got.width, got.vcodec.as_str()), (480, 852, "h264"), "480 high, even width, libx264");
+        assert_eq!((got.height, got.width, got.vcodec.as_str()), (480, 852, "h264"), "480 high, even width, H.264");
         assert_eq!(stamp(&src), before, "the source bytes and mtime are unchanged");
         assert_eq!(names(&d), ["cut.mp4", "in.mp4"], "one new file, no .part.mp4");
         assert!(progress.windows(2).all(|w| w[0] <= w[1]) && progress.last() == Some(&1.0), "{progress:?}");

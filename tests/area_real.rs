@@ -1,4 +1,7 @@
 //! Real gfxcapture of a 640×360 area on the first monitor (needs ffmpeg 8+ with gfxcapture and a desktop session).
+#![cfg(windows)] // gfxcapture is the Windows Graphics Capture filter
+mod common;
+
 use recorder::capture::{area, RectPx};
 use recorder::engine::ffmpeg_args::{input_args, InputCaps};
 use recorder::engine::CaptureSource;
@@ -15,7 +18,9 @@ fn area_real_gfxcapture_fps_after_source() {
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("a.mp4");
     let mut args = input_args(&src, 30, &InputCaps { gfxcapture: true, window_on_primary: None }).unwrap();
-    args.extend(["-t", "3", "-vf", "hwdownload,format=bgra", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y"].map(String::from));
+    args.extend(["-t", "3", "-vf", "hwdownload,format=bgra"].map(String::from));
+    args.extend(common::h264_args().into_iter().map(String::from));
+    args.extend(["-pix_fmt", "yuv420p", "-y"].map(String::from));
     let ok = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error"]).args(&args).arg(&out).status().unwrap().success();
     let probe = Command::new("ffprobe")
         .args(["-v", "error", "-show_entries", "stream=width,height:format=duration", "-of", "csv=p=0"])

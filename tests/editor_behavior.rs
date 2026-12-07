@@ -240,6 +240,8 @@ fn graph_alone_keeps_colour_adjusted_export_420() {
     let src = gen(&dir, "in.mp4", Spec::new(640, 360, 25, 2));
     let p = project(&[&src], colour_adjust());
     let out = dir.join("out.mp4");
+    // Resolve what `Software` means on this ffmpeg first (libx264, else libopenh264), as the exporter does.
+    recorder::engine::ffmpeg::software_encoder(p.output.codec).unwrap_or_else(|e| panic!("software encoder: {e}"));
     let mut args = build_export_args(&p, Encoder::Software, &out);
     let at = args.iter().position(|a| a == "-pix_fmt").unwrap_or_else(|| panic!("no -pix_fmt in {args:?}"));
     args.drain(at..at + 2);
@@ -314,6 +316,24 @@ fn preview_vs_export_colour_matches_on_a_bt709_source() {
 
 /// Removed noise after noise_reduction 50, preview (960 px) divided by export (3840 px), on the same noisy source.
 /// "Removed" = 1 - sigma_after/sigma_before, measured as luma std dev of a flat noisy gray source, so it is pure noise.
+/// The export graph of `export_with`, written lossless (FFV1 in Matroska, no audio) instead of through the product's
+/// H.264 encoder: the measurement then sees only the filter graph, not how much of the noise this host's encoder
+/// (libx264 CRF vs libopenh264 at a bitrate) happens to keep.
+fn export_graph_lossless(src: &std::path::Path, adjust: Adjustments, out: &std::path::Path) -> std::path::PathBuf {
+    use recorder::editor::project::build_export_args;
+    use recorder::engine::ffmpeg_args::Encoder;
+    let mut p = project(&[src], adjust);
+    p.output.scale = Some((p.clips[0].info.width, p.clips[0].info.height));
+    let mut args = build_export_args(&p, Encoder::Software, out);
+    args.retain(|x| x != "-n"); // the helper passes -y
+    let from = args.iter().position(|a| a == "-c:v").unwrap_or_else(|| panic!("no -c:v in {args:?}"));
+    let to = args.iter().position(|a| a == "-movflags").unwrap_or_else(|| panic!("no -movflags in {args:?}"));
+    args.splice(from..to + 4, ["-c:v", "ffv1", "-pix_fmt", "yuv420p", "-f", "matroska"].map(String::from));
+    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+    ffmpeg(&argv);
+    out.to_path_buf()
+}
+
 fn noise_removed_ratio(dir: &std::path::Path, src: &std::path::Path, label: &str) -> f64 {
     let nr = Adjustments { noise_reduction: 50, ..adj() };
     let t = 0.4;
@@ -327,9 +347,9 @@ fn noise_removed_ratio(dir: &std::path::Path, src: &std::path::Path, label: &str
     let (_, sp0) = gray_mean_std(&before_p, 0.0);
     let (_, sp1) = gray_mean_std(&after_p, 0.0);
 
-    // Export at 3840: both through the same re-encode path (brightness 1 is a visually neutral pass-through).
-    let e0 = export_with(src, Adjustments { brightness: 1, ..adj() });
-    let e1 = export_with(src, Adjustments { brightness: 1, noise_reduction: 50, ..adj() });
+    // Export at 3840: both through the same export graph, written lossless (brightness 1 is a visually neutral pass-through).
+    let e0 = export_graph_lossless(src, Adjustments { brightness: 1, ..adj() }, &dir.join("e0.mkv"));
+    let e1 = export_graph_lossless(src, Adjustments { brightness: 1, noise_reduction: 50, ..adj() }, &dir.join("e1.mkv"));
     let (_, se0) = gray_mean_std(&e0, t);
     let (_, se1) = gray_mean_std(&e1, t);
     // The same exports as seen at preview size.
@@ -350,7 +370,7 @@ fn noise_removed_ratio(dir: &std::path::Path, src: &std::path::Path, label: &str
 #[ignore = "runs ffmpeg"]
 fn noise_reduction_preview_vs_export_similar_effect() {
     let dir = scratch("noise");
-    let src = gen_noisy_gray(&dir, "noisy.mp4", 3840, 2160, 5, 1);
+    let src = gen_noisy_gray(&dir, "noisy.mkv", 3840, 2160, 5, 1);
     let ratio = noise_removed_ratio(&dir, &src, "white noise, noise_reduction 50");
     assert!((0.7..=1.4).contains(&ratio), "preview removes {ratio:.2}x the noise the export does");
 }
@@ -362,7 +382,7 @@ fn noise_reduction_preview_vs_export_similar_effect() {
 #[ignore = "runs ffmpeg"]
 fn noise_reduction_preview_vs_export_similar_effect_blotchy() {
     let dir = scratch("noise_blotchy");
-    let src = gen_blotchy_gray(&dir, "blotchy.mp4", 3840, 2160, 5, 1);
+    let src = gen_blotchy_gray(&dir, "blotchy.mkv", 3840, 2160, 5, 1);
     let ratio = noise_removed_ratio(&dir, &src, "blotchy noise, noise_reduction 50");
     assert!(ratio <= 1.4, "preview overstates: removes {ratio:.2}x the noise the export does");
 }
