@@ -9,6 +9,8 @@ mod errlog;
 pub mod export;
 pub mod games;
 mod hotkey;
+#[cfg(unix)]
+pub mod local_ctl;
 pub mod i18n;
 pub mod indicator;
 pub mod mcp;

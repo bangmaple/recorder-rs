@@ -5,3 +5,5 @@
 pub use super::ipc::{call, call_cancellable, client_gone, pipe_name, serve, serve_with, Config, Handler, Server};
 #[cfg(windows)]
 pub use super::ipc::{current_sid, pipe_flags, qos_flags, sddl_for};
+#[cfg(unix)]
+pub use super::ipc::{call_local, peer_uid_matches, runtime_dir_is_safe, serve_local, ui_socket_name, LocalHandler};

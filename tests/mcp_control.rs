@@ -37,10 +37,12 @@ fn info_error_does_not_leak_probe_output() {
     assert_eq!(e, "could not read recording info");
 }
 
-// The control transport is the Windows named pipe; Linux/macOS have only the unavailable stub until L3.1.
-#[cfg(windows)]
+// The control transport: the Windows named pipe, or the Unix domain socket (`raw` clients are then plain `UnixStream`s).
+#[cfg(any(windows, unix))]
 mod pipe {
-    use recorder::control::pipe::{call, current_sid, pipe_flags, pipe_name, sddl_for, serve_with, Config, Server};
+    #[cfg(windows)]
+    use recorder::control::pipe::{current_sid, pipe_flags, pipe_name, sddl_for};
+    use recorder::control::pipe::{call, serve_with, Config, Server};
     use recorder::control::wire::Envelope;
     use recorder::control::{Reply, Request, Response, Status, NOT_RUNNING};
     use std::io::{Read, Write};
@@ -51,8 +53,13 @@ mod pipe {
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     static N: AtomicUsize = AtomicUsize::new(0);
 
+    #[cfg(windows)]
+    type Raw = std::fs::File;
+    #[cfg(unix)]
+    type Raw = std::os::unix::net::UnixStream;
+
     fn name() -> String {
-        format!("{}-test-{}-{}", pipe_name().unwrap(), std::process::id(), N.fetch_add(1, Ordering::SeqCst))
+        format!("{}-test-{}-{}", super::common::control_base(), std::process::id(), N.fetch_add(1, Ordering::SeqCst))
     }
     fn cl() -> Arc<AtomicBool> {
         Arc::new(AtomicBool::new(false))
@@ -78,10 +85,13 @@ mod pipe {
         });
         (serve_with(name, Arc::new(Mutex::new(TOKEN.into())), h, cfg(), cl()).unwrap(), calls)
     }
-    fn raw(name: &str) -> std::fs::File {
-        std::fs::OpenOptions::new().read(true).write(true).open(name).unwrap()
+    fn raw(name: &str) -> Raw {
+        #[cfg(windows)]
+        return std::fs::OpenOptions::new().read(true).write(true).open(name).unwrap();
+        #[cfg(unix)]
+        return std::os::unix::net::UnixStream::connect(name).unwrap();
     }
-    fn read_all(f: &mut std::fs::File) -> String {
+    fn read_all(f: &mut Raw) -> String {
         let mut s = Vec::new();
         f.read_to_end(&mut s).ok();
         String::from_utf8_lossy(&s).into_owned()
@@ -293,6 +303,23 @@ mod pipe {
         let _ = t.join().unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn socket_is_0600_in_a_0700_folder_and_its_peer_is_this_user() {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+        let n = name();
+        let (s, _) = start(&n);
+        let m = std::fs::symlink_metadata(&n).unwrap();
+        assert!(m.file_type().is_socket());
+        assert_eq!(m.permissions().mode() & 0o777, 0o600);
+        let dir = std::fs::symlink_metadata(std::path::Path::new(&n).parent().unwrap()).unwrap();
+        assert_eq!((dir.permissions().mode() & 0o777, dir.uid(), m.uid()), (0o700, m.uid(), dir.uid()));
+        assert!(recorder::control::pipe::runtime_dir_is_safe(&dir, dir.uid()));
+        assert_eq!(ok_call(&n), Ok(status()));
+        stop(s);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn dacl_is_current_user_only_built_from_the_real_sid() {
         let out = std::process::Command::new("whoami").args(["/user", "/fo", "csv", "/nh"]).output().unwrap();
@@ -309,6 +336,7 @@ mod pipe {
         assert_eq!(d.matches("(A;").count(), 1);
     }
 
+    #[cfg(windows)]
     #[test]
     fn creation_flags_reject_remote_and_only_the_first_instance_is_exclusive() {
         const DUPLEX: u32 = 3;
@@ -326,6 +354,43 @@ mod pipe {
             assert_eq!(m & 0x7, 0);
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelling_a_call_returns_fast_and_closes_the_socket() {
+    use recorder::control::pipe::call_cancellable;
+    use recorder::control::Request;
+    use std::io::Read;
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    let name = format!("{}-cancel-{}", common::control_base(), std::process::id());
+    // a bare "GUI": accepts one connection, reads the request line, never answers, notes when the client end closes
+    let l = UnixListener::bind(&name).unwrap();
+    let (got_tx, got) = std::sync::mpsc::channel();
+    let (gone_tx, gone) = std::sync::mpsc::channel();
+    let gui = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let mut b = [0u8; 1];
+        while s.read(&mut b).map(|n| n == 1 && b[0] != b'\n').unwrap_or(false) {}
+        got_tx.send(()).unwrap();
+        let mut rest = Vec::new();
+        let _ = s.read_to_end(&mut rest); // returns when the client closes
+        gone_tx.send(Instant::now()).unwrap();
+    });
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (c, n) = (cancel.clone(), name.clone());
+    let t = std::thread::spawn(move || call_cancellable(&n, &"a".repeat(64), &Request::StopRecording, Duration::from_secs(30), c));
+    got.recv_timeout(Duration::from_secs(10)).expect("the request never arrived");
+    let t0 = Instant::now();
+    cancel.store(true, Ordering::SeqCst);
+    assert_eq!(t.join().unwrap(), Err("cancelled".to_string()));
+    assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+    assert!(gone.recv_timeout(Duration::from_secs(2)).is_ok(), "socket still open");
+    gui.join().unwrap();
+    let _ = std::fs::remove_file(&name);
 }
 
 #[cfg(windows)]
