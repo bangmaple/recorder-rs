@@ -10,8 +10,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
   RUSTFLAGS: -D warnings
-  # scripts/lp-gate.sh writes logs and its target dir under this fixed path.
-  LP_DIR: /home/claude-tmp/recorder-rs-linux
 
 jobs:
   # Real Windows build and tests (the only job that runs the Windows code).
@@ -34,6 +32,9 @@ jobs:
   # Gates L (check + tests under Xvfb) and T (dependency tree), same commands as scripts/lp-gate.sh.
   linux:
     runs-on: ubuntu-latest
+    env:
+      # scripts/lp-gate.sh writes its logs and cargo target under LP_DIR.
+      LP_DIR: ${{ github.workspace }}/.lp
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -42,10 +43,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libpipewire-0.3-dev libasound2-dev libfontconfig-dev \
             libxkbcommon-dev libwayland-dev xvfb ffmpeg
-      - name: Prepare gate directory
-        run: |
-          sudo mkdir -p "$LP_DIR"
-          sudo chown "$USER" "$LP_DIR"
       - uses: actions/cache@v4
         with:
           path: |
@@ -58,10 +55,9 @@ jobs:
       - run: scripts/lp-gate.sh linux
       - run: xvfb-run -a scripts/lp-gate.sh linuxtest
 
-  # Gate M is expected to fail until task M0.1 lands (see scripts/lp-gate.sh), so it does not block the run.
+  # Gate M, strict since M0.1: both Apple targets must compile.
   macos:
     runs-on: macos-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -81,6 +77,8 @@ jobs:
   # Gate W: the Windows code must keep compiling and linking for the GNU target from Linux.
   cross-windows-gnu:
     runs-on: ubuntu-latest
+    env:
+      LP_DIR: ${{ github.workspace }}/.lp
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -90,10 +88,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-mingw-w64-x86-64
-      - name: Prepare gate directory
-        run: |
-          sudo mkdir -p "$LP_DIR"
-          sudo chown "$USER" "$LP_DIR"
       - uses: actions/cache@v4
         with:
           path: |
