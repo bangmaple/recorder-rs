@@ -1051,17 +1051,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// A close-on-exec unix stream socket (macOS has no `SOCK_CLOEXEC`: set `FD_CLOEXEC` after creating it).
+    fn cloexec_socket() -> std::os::fd::OwnedFd {
+        use nix::sys::socket::{socket, AddressFamily, SockFlag, SockType};
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        return socket(AddressFamily::Unix, SockType::Stream, SockFlag::SOCK_CLOEXEC, None).unwrap();
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let fd = socket(AddressFamily::Unix, SockType::Stream, SockFlag::empty(), None).unwrap();
+            nix::fcntl::fcntl(&fd, nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::FD_CLOEXEC)).unwrap();
+            fd
+        }
+    }
+
     /// A listener with backlog 1 that never accepts, with its queue filled by non-blocking connects.
     fn jammed(tag: &str) -> (PathBuf, String, Vec<UnixStream>, std::os::fd::OwnedFd) {
-        use nix::sys::socket::{bind, listen, socket, AddressFamily, Backlog, SockFlag, SockType, UnixAddr};
+        use nix::sys::socket::{bind, listen, Backlog, UnixAddr};
         let (d, name) = sock(tag);
-        let fd = socket(AddressFamily::Unix, SockType::Stream, SockFlag::SOCK_CLOEXEC, None).unwrap();
+        let fd = cloexec_socket();
         bind(fd.as_raw_fd(), &UnixAddr::new(name.as_str()).unwrap()).unwrap();
         listen(&fd, Backlog::new(1).unwrap()).unwrap();
         let mut held = Vec::new();
         for _ in 0..16 {
-            let s = nix::sys::socket::socket(AddressFamily::Unix, SockType::Stream, SockFlag::SOCK_CLOEXEC, None).unwrap();
-            let st = UnixStream::from(s);
+            let st = UnixStream::from(cloexec_socket());
             st.set_nonblocking(true).unwrap();
             match nix::sys::socket::connect(st.as_raw_fd(), &UnixAddr::new(name.as_str()).unwrap()) {
                 Ok(()) => held.push(st),
