@@ -3866,6 +3866,7 @@ dependencies = [
  "dirs",
  "getrandom 0.3.4",
  "image",
+ "ksni",
  "libc",
  "minisign-verify",
  "nix",

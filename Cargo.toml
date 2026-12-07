@@ -95,8 +95,10 @@ nix = { version = "0.31", default-features = false, features = ["fs", "socket", 
 # Linux-only: xdg-desktop-portal client (ScreenCast, GlobalShortcuts, Screenshot). async-io runtime (no tokio) and
 # pollster to block on it, both only in this target table so the Windows/macOS graphs never see them.
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "screencast", "global_shortcuts", "screenshot"] }
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "screencast", "global_shortcuts", "screenshot", "notification"] }
 pollster = "0.4"
+# StatusNotifierItem tray (blocking API on the async-io runtime: no tokio). Stock GNOME has no watcher: the tray then stays absent.
+ksni = { version = "0.3.7", default-features = false, features = ["blocking", "async-io"] }
 # PipeWire frame reader for portal ScreenCast streams (needs libpipewire-devel + clang for bindgen).
 pipewire = "0.10"
 

@@ -26,6 +26,11 @@ fn main() -> Result<(), slint::PlatformError> {
     let _record_timers = ui::record::wire(&ui, &ctx);
     #[cfg(target_os = "linux")]
     ui::record::wire_linux(&ui, &ctx);
+    // Stock GNOME has no tray: `None` there, and closing the window then quits (see `close_action`)
+    #[cfg(target_os = "linux")]
+    let _tray = ui::record::wire_tray(&ui, &ctx);
+    #[cfg(target_os = "linux")]
+    let tray_active = _tray.is_some();
     ui::videos::wire(&ui);
     ui::screenshot::wire(&ui);
     ui::visible::wire(&ui);
@@ -49,8 +54,25 @@ fn main() -> Result<(), slint::PlatformError> {
         ui::update::schedule_cleanup(exe, |d, f| slint::Timer::single_shot(d, f));
     }
 
+    #[cfg(not(target_os = "linux"))]
     ui.window().on_close_requested(|| ui::on_main_close(|| drop(slint::quit_event_loop())));
+    #[cfg(target_os = "linux")]
+    {
+        use recorder::platform::linux::tray::{close_action, CloseAction};
+        ui.window().on_close_requested(move || match close_action(tray_active) {
+            CloseAction::Quit => ui::on_main_close(|| drop(slint::quit_event_loop())),
+            // the tray's "Show window" brings it back; the event loop keeps running without a visible window
+            CloseAction::HideToTray => slint::CloseRequestResponse::HideWindow,
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
     ui.run()?;
+    #[cfg(target_os = "linux")]
+    {
+        ui.show()?;
+        slint::run_event_loop_until_quit()?;
+        ui.hide()?;
+    }
     ui::hide_outline_at_exit();
     ui::session_hooks::exit();
     ui::settings::save_at_exit(&ui);
