@@ -279,6 +279,11 @@ impl Drop for CancelOnDrop {
 /// A missing token file means the app never ran (`NOT_RUNNING`); any other refusal (symlink, wide mode, foreign owner,
 /// not a regular file) is a distinct error, so a same-user `chmod 644` cannot make the agent believe the app is gone.
 pub fn read_token_or_gone(path: &std::path::Path) -> Result<String, String> {
+    // Windows keeps its original behaviour: its token file lives in the user's private data folder and the pipe is
+    // ACL-protected, so every failure there still reads as "app not running".
+    #[cfg(windows)]
+    return wire::read_token(path).map_err(|_| NOT_RUNNING.to_string());
+    #[cfg(not(windows))]
     wire::read_token(path).map_err(|e| match std::fs::symlink_metadata(path) {
         Err(m) if m.kind() == std::io::ErrorKind::NotFound => NOT_RUNNING.to_string(),
         _ => {
