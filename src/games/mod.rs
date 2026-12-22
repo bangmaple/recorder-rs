@@ -203,7 +203,7 @@ pub fn norm(title: &str, ds: &Dataset) -> String {
     let mut best: Option<&str> = None;
     for suf in &ds.edition_suffixes {
         let hit = s == *suf || s.ends_with(&format!(" {suf}"));
-        if hit && best.map_or(true, |b| suf.len() > b.len()) {
+        if hit && best.is_none_or(|b| suf.len() > b.len()) {
             best = Some(suf);
         }
     }

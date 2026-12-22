@@ -105,6 +105,7 @@ impl ParecStream {
     }
 
     /// Samples that arrived within 100 ms (empty on timeout); `Err` once parec has ended.
+    #[allow(clippy::result_unit_err, reason = "Err(()) only means parec has ended; the caller needs no detail")]
     pub fn read(&mut self) -> Result<Vec<f32>, ()> {
         match self.rx.recv_timeout(READ_TIMEOUT) {
             Ok(chunk) => self.carry.extend_from_slice(&chunk),
@@ -115,7 +116,7 @@ impl ParecStream {
             self.carry.extend_from_slice(&chunk);
         }
         let whole = self.carry.len() / 4 * 4;
-        let samples = self.carry[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let samples = self.carry[..whole].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
         self.carry.drain(..whole);
         Ok(samples)
     }

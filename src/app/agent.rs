@@ -50,6 +50,7 @@ pub trait AgentHost: Host {
     /// The title of the game being recorded.
     fn status_game(&self, ctx: &Ctx) -> Option<String>;
     /// Moves `path` to the Recycle Bin with `trash` off the UI thread; `done` gets the outcome on the worker.
+    #[allow(clippy::type_complexity, reason = "boxed or Arc callback types, used once each")]
     fn trash(&self, name: String, path: PathBuf, trash: Box<dyn FnOnce(&Path) -> Result<(), String> + Send>, done: Box<dyn FnOnce(Result<(), String>) + Send>);
     /// Why access does not work, on the Agents page (empty: fine).
     fn set_agent_state(&self, s: &str);

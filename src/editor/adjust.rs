@@ -180,7 +180,7 @@ fn unsharp_filter(a: &Adjustments, frame_width: u32) -> Option<String> {
     }
     // ffmpeg 9 rejects (lx/2+ly/2)*2 > 25, so a square matrix tops out at 13.
     let mut m = (13.0 * f64::from(frame_width) / 3840.0).round() as u32;
-    if m % 2 == 0 {
+    if m.is_multiple_of(2) {
         m += 1;
     }
     let m = m.clamp(3, 13);

@@ -17,7 +17,7 @@ pub fn copy_payload(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     if w as u64 * h as u64 * 4 > max_bytes {
         return Err(tr("Image too large to copy").into_owned()); // tr
     }
-    px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+    px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
     Ok(crate::platform::clipboard::image_payload(w, h, &px))
 }
 

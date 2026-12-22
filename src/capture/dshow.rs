@@ -109,7 +109,7 @@ pub fn parse_list_options(stderr: &str) -> Vec<DevFmt> {
             out.push(f);
         }
     }
-    out.sort_by(|a, b| (b.w as u64 * b.h as u64, b.fps).cmp(&(a.w as u64 * a.h as u64, a.fps)));
+    out.sort_by_key(|f| std::cmp::Reverse((f.w as u64 * f.h as u64, f.fps)));
     out
 }
 

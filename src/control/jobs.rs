@@ -228,6 +228,7 @@ pub fn run_export(
 
 /// The transcribe job body: whisper through the editor's own steps, into a free `<stem>.srt` next to the video.
 /// The model must already be in `models` (nothing is downloaded). `Ok` is the `.srt`.
+#[allow(clippy::too_many_arguments, reason = "the job inputs are passed flat from one caller")]
 pub fn run_transcribe(
     dir: &Path,
     models: &Path,

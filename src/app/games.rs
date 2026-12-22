@@ -40,6 +40,7 @@ pub const SYNC_WAIT: &str = "Art update waits until the game or recording ends."
 pub const SYNC_ARM: Duration = Duration::from_millis(500);
 
 /// Everything the page needs from the machine, injectable for tests.
+#[allow(clippy::type_complexity, reason = "boxed or Arc callback types, used once each")]
 pub struct GamesDeps {
     pub library_path: PathBuf,
     /// Empty when there is no per-user data folder.

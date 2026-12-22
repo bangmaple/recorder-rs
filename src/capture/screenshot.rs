@@ -99,7 +99,7 @@ pub fn encode_png(w: u32, h: u32, px: &mut [u8]) -> Vec<u8> {
     if w == 0 || h == 0 || px.len() as u64 != w as u64 * h as u64 * 4 {
         return Vec::new();
     }
-    for p in px.chunks_exact_mut(4) {
+    for p in px.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
         p[3] = 255;
     }

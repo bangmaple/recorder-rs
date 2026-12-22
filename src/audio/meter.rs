@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 /// Peak of each channel of interleaved stereo samples: non-finite counts as 0, result clamped to 0..=1.
 pub fn peaks(interleaved_stereo: &[f32]) -> (f32, f32) {
     let (mut l, mut r) = (0f32, 0f32);
-    for f in interleaved_stereo.chunks_exact(2) {
+    for f in interleaved_stereo.as_chunks::<2>().0 {
         let (a, b) = (f[0].abs(), f[1].abs());
         if a.is_finite() { l = l.max(a) }
         if b.is_finite() { r = r.max(b) }
