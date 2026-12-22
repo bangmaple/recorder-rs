@@ -7,6 +7,7 @@ use gpui::{
 use gpui_component::{scroll::ScrollableElement, ActiveTheme, Root, TitleBar};
 
 use crate::{
+    editor::EditorPage,
     nav,
     pages::{about::about, audio::AudioPage, general::GeneralPage, video::VideoPage},
     state::{AppState, Page},
@@ -19,6 +20,7 @@ pub struct Shell {
     general: Entity<GeneralPage>,
     video: Entity<VideoPage>,
     audio: Entity<AudioPage>,
+    editor: Entity<EditorPage>,
     _observe: Subscription,
 }
 
@@ -27,12 +29,14 @@ impl Shell {
         let general = cx.new(|cx| GeneralPage::new(state.clone(), window, cx));
         let video = cx.new(|cx| VideoPage::new(state.clone(), window, cx));
         let audio = cx.new(|cx| AudioPage::new(state.clone(), window, cx));
+        let editor = cx.new(|cx| EditorPage::new(state.clone(), window, cx));
         let observe = cx.observe(&state, |_, _, cx| cx.notify());
         Shell {
             state,
             general,
             video,
             audio,
+            editor,
             _observe: observe,
         }
     }
@@ -103,12 +107,16 @@ impl Render for Shell {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(div().size_full().overflow_y_scrollbar().id(name).children(match page {
-                                Page::General => Some(self.general.clone().into_any_element()),
-                                Page::Video => Some(self.video.clone().into_any_element()),
-                                Page::Audio => Some(self.audio.clone().into_any_element()),
-                                Page::About => Some(about(s, &t).into_any_element()),
-                                _ => None,
+                            // the editor fills the page and scrolls only its side column
+                            .children((page == Page::Editor).then(|| self.editor.clone()))
+                            .children((page != Page::Editor).then(|| {
+                                div().size_full().overflow_y_scrollbar().id(name).children(match page {
+                                    Page::General => Some(self.general.clone().into_any_element()),
+                                    Page::Video => Some(self.video.clone().into_any_element()),
+                                    Page::Audio => Some(self.audio.clone().into_any_element()),
+                                    Page::About => Some(about(s, &t).into_any_element()),
+                                    _ => None,
+                                })
                             })),
                     ),
             )

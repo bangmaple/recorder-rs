@@ -23,7 +23,7 @@ use recorder::i18n::trf;
 use recorder::platform::caps::{Capability, Support};
 use recorder::settings::{LanguagePref, RecordMode};
 
-use crate::lang;
+use crate::{editor::model::EditorModel, lang};
 
 /// What the download worker reports.
 enum Download {
@@ -89,6 +89,7 @@ pub struct AppState {
     pub no_whisper: &'static str,
     /// Fetches a model from the network; tests put a fake here.
     pub downloader: Downloader,
+    pub ed: EditorModel,
     store: Store,
     path: PathBuf,
     display: Option<(u32, u32)>,
@@ -131,6 +132,7 @@ impl AppState {
             model_folder: subtitles::model_dir(),
             no_whisper: "",
             downloader: subtitles::download_model,
+            ed: EditorModel::default(),
             store,
             path,
             display,
@@ -258,6 +260,12 @@ impl AppState {
         while working.load(Ordering::SeqCst) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// The encoder picked in Settings, for the editor's export.
+    #[allow(dead_code)] // read by the export bar
+    pub fn encoder_pref(&self) -> recorder::settings::EncoderPref {
+        self.store.read(&self.controls).encoder
     }
 
     pub fn lock_hint(&self) -> Option<&'static str> {
