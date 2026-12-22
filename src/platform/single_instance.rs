@@ -6,6 +6,16 @@ pub fn lock(name: &str) -> bool {
     imp::lock(name)
 }
 
+/// The lock that lets only one instance of the app named `app` sweep leftover recording parts.
+pub fn parts_sweep_name_for(app: &str) -> String {
+    format!("Local\\{app}-parts-sweep")
+}
+
+/// `parts_sweep_name_for` this process's app name.
+pub fn parts_sweep_name() -> String {
+    parts_sweep_name_for(super::paths::app_name())
+}
+
 #[cfg(windows)]
 mod imp {
     /// Takes a named mutex for the life of the process; false when another process (a second instance) holds it.
@@ -80,6 +90,11 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_parts_sweep_lock_follows_the_app_name() {
+        assert_eq!(super::parts_sweep_name_for("recorder-rs"), "Local\\recorder-rs-parts-sweep");
+    }
+
     use super::*;
 
     #[cfg(windows)]

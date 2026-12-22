@@ -1,6 +1,7 @@
 //! StatusNotifierItem tray and desktop notifications. Stock GNOME has no `org.kde.StatusNotifierWatcher` (it needs the
 //! AppIndicator extension), so everything here degrades silently: no watcher -> `start` returns `None` and the app runs on its
 //! window, the CLI and notifications alone. Nothing in this file may panic on a D-Bus error.
+use crate::platform::paths::app_name;
 use super::shortcuts::HotAction;
 use crate::i18n::tr;
 use std::sync::{Arc, Mutex};
@@ -72,7 +73,7 @@ pub fn menu_action(id: MenuId) -> TrayAction {
 /// Tooltip/title: the app name, plus "Recording hh:mm:ss" while recording.
 pub fn tray_title(v: TrayView) -> String {
     if !v.recording {
-        return "recorder-rs".to_string();
+        return app_name().to_string();
     }
     let s = v.elapsed;
     format!("{} {:02}:{:02}:{:02}", tr(T_RECORDING), s / 3600, s / 60 % 60, s % 60)
@@ -115,7 +116,7 @@ pub fn note_text(n: Note) -> (String, String) {
         Note::Started => N_STARTED,
         Note::Stopped => N_STOPPED,
     };
-    (tr(t).into_owned(), "recorder-rs".to_string())
+    (tr(t).into_owned(), app_name().to_string())
 }
 
 /// A running tray the view can be pushed to.
@@ -181,7 +182,7 @@ struct KsniTray {
 
 impl ksni::Tray for KsniTray {
     fn id(&self) -> String {
-        "recorder-rs".into()
+        app_name().into()
     }
     fn title(&self) -> String {
         tray_title(self.view)
@@ -233,7 +234,7 @@ pub fn notify(title: &str, body: &str) {
         let _ = pollster::block_on(async {
             use ashpd::desktop::notification::{Notification, NotificationProxy};
             let p = NotificationProxy::new().await?;
-            p.add_notification("recorder-rs", Notification::new(&title).body(body.as_str())).await
+            p.add_notification(app_name(), Notification::new(&title).body(body.as_str())).await
         });
     });
 }

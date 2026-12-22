@@ -1,6 +1,11 @@
 //! Control transports behind the `control::pipe` facade: the Windows named pipe, the Unix domain socket, or the
 //! "unavailable" stub for any other system. Exactly one is compiled; all export the same names.
 
+/// The Windows pipe name of the app named `app` for the user `sid` (pure, so it is tested on every OS).
+pub fn windows_pipe_name(app: &str, sid: &str) -> String {
+    format!(r"\\.\pipe\{app}-{sid}")
+}
+
 #[cfg(windows)]
 mod windows_pipe;
 #[cfg(windows)]
@@ -21,3 +26,12 @@ mod unsupported;
 pub use unsupported::{call, call_cancellable, client_gone, pipe_name, serve, serve_with, Config, Handler, Server};
 #[cfg(not(any(windows, unix)))]
 pub(in crate::control) use unsupported::create_private_file;
+
+#[cfg(test)]
+mod name_tests {
+    #[test]
+    fn the_windows_pipe_name_follows_the_app_name() {
+        assert_eq!(super::windows_pipe_name("recorder-rs", "S-1"), r"\\.\pipe\recorder-rs-S-1");
+        assert_eq!(super::windows_pipe_name("recorder-gpui", "S-1"), r"\\.\pipe\recorder-gpui-S-1");
+    }
+}

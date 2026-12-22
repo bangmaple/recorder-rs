@@ -364,7 +364,7 @@ fn sweep_dirs(configured: PathBuf) -> Vec<PathBuf> {
 /// Startup: parts left by a crash or a kill while paused become visible files (worker thread; one folder, bounded).
 /// Only the first instance sweeps: a second one would rename the parts of the first one's paused recording.
 pub fn sweep_on_start(ui: &App) {
-    if !recorder::platform::single_instance::lock("Local\\recorder-rs-parts-sweep") {
+    if !recorder::platform::single_instance::lock(&recorder::platform::single_instance::parts_sweep_name()) {
         return;
     }
     let dirs = sweep_dirs(read_settings(ui).output_dir);

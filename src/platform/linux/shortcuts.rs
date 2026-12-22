@@ -1,5 +1,6 @@
 //! xdg-desktop-portal GlobalShortcuts backend: binds record/pause/shot/region and turns `Activated` signals into
 //! `HotAction`s. Wayland has no global key grab, so the compositor owns the trigger and tells the user which one it chose.
+use crate::platform::paths::app_name;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 
@@ -28,7 +29,18 @@ const ACTIONS: [(&str, HotAction, &str, &str); 4] = [
     ("region", HotAction::RegionShot, L_REGION, "CTRL+SHIFT+F12"),
 ];
 
+/// The id a shortcut is bound under: the Slint app keeps the plain ids it has always bound, any other app name
+/// prefixes its own so the two do not share triggers.
+pub fn portal_id(app: &str, id: &str) -> String {
+    if app == "recorder-rs" {
+        id.to_string()
+    } else {
+        format!("{app}-{id}")
+    }
+}
+
 pub fn action_for_id(id: &str) -> Option<HotAction> {
+    let id = id.strip_prefix(app_name()).and_then(|r| r.strip_prefix('-')).unwrap_or(id);
     ACTIONS.iter().find(|a| a.0 == id).map(|a| a.1)
 }
 
@@ -81,7 +93,8 @@ impl PortalShortcuts {
 
 impl ShortcutBackend for PortalShortcuts {
     fn bind(&mut self) -> Result<Vec<Bound>, String> {
-        let wanted: Vec<(&str, &str, &str)> = ACTIONS.iter().map(|a| (a.0, a.2, a.3)).collect();
+        let ids: Vec<String> = ACTIONS.iter().map(|a| portal_id(app_name(), a.0)).collect();
+        let wanted: Vec<(&str, &str, &str)> = ids.iter().zip(&ACTIONS).map(|(id, a)| (id.as_str(), a.2, a.3)).collect();
         let accepted = self.client.bind(&wanted)?;
         let act = self.client.activations();
         let tx = self.tx.clone();
@@ -239,6 +252,12 @@ mod tests {
         assert_eq!(ev.recv_timeout(Duration::from_secs(2)), Ok(HotAction::Pause));
         // the second call does not steal the live stream
         assert!(p.events().try_recv().is_err());
+    }
+
+    #[test]
+    fn portal_ids_carry_the_app_name_except_for_the_slint_app() {
+        assert_eq!(portal_id("recorder-rs", "record"), "record");
+        assert_eq!(portal_id("recorder-gpui", "record"), "recorder-gpui-record");
     }
 
     #[test]
