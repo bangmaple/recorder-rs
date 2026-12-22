@@ -444,8 +444,8 @@ mod tests {
     thread_local! {
         static PERSISTED: RefCell<Option<Option<AreaSel>>> = const { RefCell::new(None) };
     }
-    fn persist_probe(ui: &App) -> Result<bool, String> {
-        PERSISTED.with(|p| *p.borrow_mut() = Some(super::super::settings::read_settings(ui).area));
+    fn persist_probe(h: &dyn super::super::record::Host) -> Result<bool, String> {
+        PERSISTED.with(|p| *p.borrow_mut() = Some(h.settings().area));
         Ok(false)
     }
 

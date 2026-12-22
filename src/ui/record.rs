@@ -1,661 +1,161 @@
 //! Record page glue: start/stop (REC button, F12 poll), the elapsed/size tick, and the shutdown wait.
 
-use super::settings::{effective_dir, persist_settings, read_settings};
+use super::settings::{persist_settings, read_settings};
 use super::indicator;
 use super::set_status;
 use super::session_hooks;
-use super::source::{self, Need};
+use super::source;
 use super::videos::{refresh_videos, set_active, shell_off_ui, shell_open_worker};
 use crate::App;
-pub use recorder::control::policy::Origin;
-use recorder::app::record::{after_action, effective_after, elapsed_excluding, opens_after_record, stop_status, sweep_dirs};
-use recorder::app::record::game::{drop_empty, next_game_part};
-pub use recorder::app::record::game::{GameHooks, GameStart};
-pub use recorder::app::record::NOT_RECORDING;
-use recorder::control::{Reply, Response, BUSY};
-use recorder::engine::{self, CaptureSource, Recorder};
-use recorder::games::record::{cap_size, game_file_name, FULLSCREEN_WARNING};
+use recorder::app::record::{effective_after, Job, Post};
+pub use recorder::app::record::{pause_toggle, start_from, start_game, stop_from, stop_when_ready, sweep_on_start, tick, toggle, Ctx, Host, Origin, NOT_RECORDING};
 #[cfg(test)]
-use recorder::games::run::{GameWin, Stamp};
+pub use recorder::app::record::StartFn;
+pub use recorder::app::record::game::GameStart;
 #[cfg(test)]
-use recorder::app::record::game::MIN_PART;
+pub use recorder::app::record::game::GameHooks;
+#[cfg(test)]
+use recorder::control::BUSY;
+use recorder::engine::{self, CaptureSource};
 use recorder::games::GameKey;
-use recorder::settings::{ensure_output_dir, file_name_for, AfterRecord, AudioSource, Codec, Engine as EngineKind, GameCapture, Settings};
-use slint::{ComponentHandle, Timer, TimerMode, Weak};
+use recorder::settings::{AfterRecord, Settings};
+use slint::{ComponentHandle, Timer, TimerMode};
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime};
+use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::atomic::Ordering::SeqCst;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-thread_local! {
-    /// The source of the running recording (UI thread), for `source::end_note`.
-    static SOURCE: std::cell::RefCell<Option<CaptureSource>> = const { std::cell::RefCell::new(None) };
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-type Rec = Box<dyn Recorder>;
-/// Starts the capture (the real engine, or a fake in tests).
-pub type StartFn = Arc<dyn Fn(&Settings, &Path) -> Result<Rec, String> + Send + Sync>;
-/// Answers the agent request that started or stopped the recording in flight.
-pub type ReplyFn = Box<dyn FnOnce(Reply) + Send>;
-
-/// Runs on the UI thread when a start has landed (origin set), only for a meeting recording; dropped otherwise.
-pub type Landed = Box<dyn FnOnce(&App, &Ctx) + Send>;
-
-const CONTINUING: &str = "Game window changed — continuing in a new file";
-/// Why a game window that no longer exists is not recorded.
-const WINDOW_GONE: &str = "The game window is gone";
-
-/// `busy` gates the UI (cleared on the UI thread); `working` marks a live worker so shutdown can wait for it.
-#[derive(Clone)]
-pub struct Ctx {
-    rec: Arc<Mutex<Option<Rec>>>,
-    busy: Arc<AtomicBool>,
-    working: Arc<AtomicBool>,
-    /// A pause/resume part switch is in flight (only `pause_toggle` sets it); an indicator Stop is queued meanwhile.
-    switching: Arc<AtomicBool>,
-    session: Arc<Mutex<Option<(Instant, PathBuf)>>>,
-    /// Who started the running recording and its `max_seconds` deadline; None while idle.
-    origin: Arc<Mutex<Option<(Origin, Option<Instant>)>>>,
-    reply: Arc<Mutex<Option<ReplyFn>>>,
-    /// Stop was asked for while a start was still in flight; honoured when the start lands.
-    stop_requested: Arc<AtomicBool>,
-    /// Bumped when a meeting recording is scheduled and when any recording stops; a capture check that finished under
-    /// an older value is stale and dropped.
-    epoch: Arc<AtomicU64>,
-    on_landed: Arc<Mutex<Option<Landed>>>,
-    /// The game recording in flight (or running), kept across the files of one session.
-    game: Arc<Mutex<Option<GameStart>>>,
-    hooks: Arc<Mutex<GameHooks>>,
-    /// Why a recording must not start now (the updater), None when free.
-    gate: Arc<Mutex<fn() -> Option<&'static str>>>,
-    /// Pause clock of the running recording: (paused since, total paused before that).
-    pause: Arc<Mutex<(Option<Instant>, Duration)>>,
-    start: StartFn,
-    persist: fn(&App) -> Result<bool, String>,
-}
-
-impl Default for Ctx {
-    fn default() -> Self {
-        Ctx::with_engine(Arc::new(engine::start), persist_settings)
-    }
-}
-
-impl Ctx {
-    pub fn with_engine(start: StartFn, persist: fn(&App) -> Result<bool, String>) -> Self {
-        Ctx {
-            rec: Default::default(),
-            busy: Default::default(),
-            working: Default::default(),
-            switching: Default::default(),
-            session: Default::default(),
-            origin: Default::default(),
-            reply: Default::default(),
-            stop_requested: Default::default(),
-            epoch: Default::default(),
-            on_landed: Default::default(),
-            game: Default::default(),
-            hooks: Default::default(),
-            gate: Arc::new(Mutex::new(updater_blocks_start)),
-            pause: Default::default(),
-            start,
-            persist,
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn stop_requested(&self, on: Option<bool>) -> bool {
-        on.map_or_else(|| self.stop_requested.load(SeqCst), |v| {
-            self.stop_requested.store(v, SeqCst);
-            v
+impl Host for App {
+    fn post(&self) -> Post {
+        let weak = Mutex::new(self.as_weak());
+        Arc::new(move |job: Job| {
+            let weak = weak.lock().unwrap_or_else(|e| e.into_inner());
+            weak.upgrade_in_event_loop(move |ui| job(&ui)).is_ok()
         })
     }
-
-    pub fn game(&self) -> Option<GameStart> {
-        lock(&self.game).clone()
+    fn recording(&self) -> bool {
+        self.get_recording()
     }
-
-    pub fn hooks(&self) -> GameHooks {
-        lock(&self.hooks).clone()
+    fn set_recording(&self, v: bool) {
+        self.set_recording(v);
     }
-
-    #[cfg(test)]
-    pub fn set_game_hooks(&self, h: GameHooks) {
-        *lock(&self.hooks) = h;
+    fn set_busy(&self, v: bool) {
+        self.set_busy(v);
     }
-
-    #[cfg(test)]
-    pub fn set_gate(&self, g: fn() -> Option<&'static str>) {
-        *lock(&self.gate) = g;
+    fn set_paused(&self, v: bool) {
+        self.set_paused(v);
     }
-
-    pub fn origin(&self) -> Option<Origin> {
-        lock(&self.origin).map(|(o, _)| o)
+    fn record_mode(&self) -> i32 {
+        self.get_record_mode()
     }
-
-    pub fn set_origin(&self, o: Origin, max_seconds: Option<u32>, now: Instant) {
-        *lock(&self.origin) = Some((o, max_seconds.map(|s| now + Duration::from_secs(s.into()))));
-    }
-
-    pub fn clear_origin(&self) {
-        lock(&self.origin).take();
-        lock(&self.on_landed).take();
-        self.next_epoch();
-    }
-
-    /// Work to do once the start in flight lands as a meeting recording; None discards it.
-    pub fn set_landed(&self, f: Option<Landed>) {
-        *lock(&self.on_landed) = f;
-    }
-
-    /// Runs the armed work as a landing would.
-    #[cfg(test)]
-    pub(super) fn land(&self, ui: &App) {
-        let f = lock(&self.on_landed).take();
-        if let Some(f) = f {
-            f(ui, self);
+    fn set_meter(&self, levels: Option<(f32, f32)>) {
+        self.set_meter_visible(levels.is_some());
+        if let Some((l, r)) = levels {
+            self.set_meter_left(l);
+            self.set_meter_right(r);
         }
     }
-
-    #[cfg(test)]
-    pub(super) fn has_landed(&self) -> bool {
-        lock(&self.on_landed).is_some()
+    fn set_elapsed(&self, s: String) {
+        self.set_elapsed(s.into());
     }
-
-    pub fn next_epoch(&self) -> u64 {
-        self.epoch.fetch_add(1, SeqCst) + 1
+    fn set_file_size(&self, s: String) {
+        self.set_file_size(s.into());
     }
-
-    pub fn epoch(&self) -> u64 {
-        self.epoch.load(SeqCst)
+    fn set_recording_name(&self, s: String) {
+        self.set_recording_name(s.into());
     }
-
-    pub fn max_reached(&self, now: Instant) -> bool {
-        lock(&self.origin).is_some_and(|(_, d)| d.is_some_and(|d| now >= d))
+    fn set_encoder_line(&self, s: String) {
+        self.set_encoder_line(s.into());
     }
-
-    /// Saves the live settings through the same path REC uses (a no-op writer in tests).
-    pub fn persist(&self, ui: &App) -> Result<bool, String> {
-        (self.persist)(ui)
+    fn set_status(&self, s: String) {
+        set_status(self, s);
     }
-
-    pub fn paused(&self) -> bool {
-        lock(&self.pause).0.is_some()
+    fn settings(&self) -> Settings {
+        read_settings(self)
     }
-
-    pub fn is_busy(&self) -> bool {
-        self.busy.load(SeqCst)
+    fn persist(&self) -> Result<bool, String> {
+        persist_settings(self)
     }
-
-    /// Seconds recorded and the file name of the running recording.
-    pub fn session(&self) -> Option<(u64, String)> {
-        lock(&self.session).as_ref().map(|(t, p)| (t.elapsed().as_secs(), file_name_of(p)))
+    fn commit_overlay_text(&self) {
+        self.invoke_overlay_text_committed();
     }
-
-    /// Set right after a successful `start_from`/`stop_from` (same UI step); taken by `finish_start`/`finish_stop`.
-    pub fn set_reply(&self, f: ReplyFn) {
-        *lock(&self.reply) = Some(f);
+    fn source_sys(&self) -> &'static (dyn source::SourceSys + Sync) {
+        &source::RealSys
     }
-
-    fn answer(&self, r: Reply) {
-        let f = lock(&self.reply).take();
-        if let Some(f) = f {
-            f(r);
-        }
+    fn start_note(&self) -> fn(&CaptureSource) -> Option<String> {
+        source::start_note
     }
-
-    /// Closing mid-start/stop: let the worker finish so no ffmpeg child is orphaned.
-    pub fn shutdown(&self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while self.working.load(SeqCst) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(100));
-        }
+    fn target_alive(&self, src: &CaptureSource) -> bool {
+        source::target_alive(src)
+    }
+    fn start_blocked(&self) -> Option<&'static str> {
+        super::update::start_blocked()
+    }
+    fn open_device(&self) {
+        super::device::open(self);
+    }
+    fn open_games(&self) {
+        super::games::record_running(self);
+    }
+    fn open_picker(&self) {
+        let _ = self.show(); // hotkey or tray while hidden
+        super::consent::bring_to_front(self);
+        super::window_pick::open(self);
+    }
+    fn open_area_selector(&self, ctx: &Ctx) {
+        super::area_select::pick(self, Some(ctx.clone()));
+    }
+    fn cancel_art_sync(&self) {
+        super::games::cancel_sync();
+    }
+    fn games_changed(&self, key: Option<GameKey>) {
+        super::games::recording_changed(self, key);
+    }
+    fn indicator_shown(&self) -> bool {
+        indicator::is_shown()
+    }
+    fn hide_indicator(&self) {
         indicator::hide();
-        let rec = lock(&self.rec).take();
-        if let Some(rec) = rec {
-            let _ = rec.stop();
-        }
     }
-}
-
-/// Pause button and Shift+F12: ends the running part (or starts the next) on a worker; refused while busy and for
-/// agent or game recordings. A stop asked for meanwhile is applied when the switch lands.
-pub fn pause_toggle(ui: &App, c: &Ctx) -> Result<(), String> {
-    if !ui.get_recording() {
-        return Err(NOT_RECORDING.into());
+    fn tick_indicator(&self, secs: u64, paused: bool) {
+        indicator::tick(secs, paused);
     }
-    // fail closed: a recording whose starter is unknown might be an agent's
-    if let Err(why) = c.origin().map_or(Err(recorder::control::policy::UNKNOWN_NO_PAUSE), recorder::control::policy::can_pause) {
-        let e = recorder::i18n::tr_known(why).into_owned();
-        set_status(ui, e.clone());
-        return Err(e);
+    fn close_capture_warning(&self) {
+        self.set_capture_warning_open(false);
     }
-    if c.busy.swap(true, SeqCst) {
-        return Err(BUSY.into());
+    fn hook_started(&self, s: &Settings, origin: Origin) {
+        session_hooks::started(self, s, origin);
     }
-    // taken out so the 500 ms tick never waits on the lock while a part ends (up to 10 s)
-    let Some(mut rec) = lock(&c.rec).take() else {
-        c.busy.store(false, SeqCst);
-        return Err(NOT_RECORDING.into());
-    };
-    let resume = c.paused();
-    ui.set_busy(true);
-    c.working.store(true, SeqCst);
-    let (weak, c) = (ui.as_weak(), c.clone());
-    c.switching.store(true, SeqCst);
-    std::thread::spawn(move || {
-        let _clear = ClearOnDrop(c.switching.clone()); // also on a panic
-        let r = if resume { rec.resume() } else { rec.pause() };
-        *lock(&c.rec) = Some(rec);
-        c.working.store(false, SeqCst);
-        let _ = weak.upgrade_in_event_loop(move |ui| {
-            c.busy.store(false, SeqCst);
-            ui.set_busy(false);
-            match r {
-                Ok(()) => {
-                    let now = Instant::now();
-                    let mut p = lock(&c.pause);
-                    *p = match (resume, p.0) {
-                        (true, Some(t)) => (None, p.1 + now.saturating_duration_since(t)),
-                        (false, None) => (Some(now), p.1),
-                        _ => *p,
-                    };
-                    drop(p);
-                    ui.set_paused(!resume);
-                    if resume { session_hooks::resumed(&ui) } else { session_hooks::paused() }
-                    set_status(&ui, if resume { recorder::i18n::tr("Recording resumed") } else { recorder::i18n::tr("Paused") }.into_owned());
-                }
-                Err(e) => set_status(&ui, e),
-            }
-            if c.stop_requested.swap(false, SeqCst) {
-                let _ = stop_from(&ui, &c);
-            }
-        });
-    });
-    Ok(())
-}
-
-/// Clears the flag when dropped (every exit path of a worker, panics included).
-struct ClearOnDrop(Arc<AtomicBool>);
-impl Drop for ClearOnDrop {
-    fn drop(&mut self) {
-        self.0.store(false, SeqCst);
+    fn hook_paused(&self) {
+        session_hooks::paused();
     }
-}
-
-/// Startup: parts left by a crash or a kill while paused become visible files (worker thread; one folder, bounded).
-/// Only the first instance sweeps: a second one would rename the parts of the first one's paused recording.
-pub fn sweep_on_start(ui: &App) {
-    if !recorder::platform::single_instance::lock(&recorder::platform::single_instance::parts_sweep_name()) {
-        return;
+    fn hook_resumed(&self) {
+        session_hooks::resumed(self);
     }
-    let dirs = sweep_dirs(read_settings(ui).output_dir);
-    let weak = ui.as_weak();
-    std::thread::spawn(move || {
-        let n: usize = dirs.iter().map(|d| engine::segments::sweep_orphans(d).len()).sum();
-        if n > 0 {
-            let _ = weak.upgrade_in_event_loop(move |ui| {
-                set_status(&ui, recorder::i18n::trf("Recovered {0} parts of an interrupted recording", &[&n]));
-                refresh_videos(&ui, None);
-            });
-        }
-    });
-}
-
-fn file_name_of(p: &Path) -> String {
-    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-/// REC button and F12: always a user recording.
-fn toggle(ui: &App, c: &Ctx) {
-    if lock(&c.rec).is_some() {
-        let _ = stop_from(ui, c);
-    } else {
-        let _ = start_from(ui, c, Origin::User, None, None, None);
+    fn hook_stopped(&self) {
+        session_hooks::stopped(self);
     }
-}
-
-/// Spawns the start worker; `finish_start` records `origin` in the UI step that sets recording=true.
-/// `audio` overrides the saved audio source and `loopback_pid` limits system sound to one process tree, for this
-/// recording only (never saved).
-pub fn start_from(
-    ui: &App,
-    c: &Ctx,
-    origin: Origin,
-    audio: Option<AudioSource>,
-    max_seconds: Option<u32>,
-    loopback_pid: Option<u32>,
-) -> Result<(), String> {
-    ui.invoke_overlay_text_committed(); // text typed but not yet committed (no Enter, no focus loss) is part of this recording, whoever starts it
-    if let Some(m) = super::update::start_blocked() {
-        set_status(ui, m);
-        return Err(m.into());
+    fn set_active_video(&self, p: Option<PathBuf>) {
+        set_active(p);
     }
-    if origin == Origin::Meeting && !indicator::is_shown() {
-        return Err("A meeting recording needs its indicator".into());
+    fn refresh_videos(&self, select: Option<PathBuf>) {
+        refresh_videos(self, select);
     }
-    start_with(
-        ui,
-        c,
-        origin,
-        max_seconds,
-        None,
-        Box::new(move |s| {
-            if let Some(a) = audio {
-                s.audio = a;
-            }
-            s.loopback_pid = loopback_pid;
-            Ok((s.output_dir.join(file_name_for(s.record_mode, SystemTime::now())), source::start_note(&s.source)))
-        }),
-    )
-}
-
-/// Record the game window (UI thread). The settings, the capture probe and the file name are made on the start worker.
-pub fn start_game(ui: &App, c: &Ctx, g: GameStart) -> Result<(), String> {
-    let h = c.hooks();
-    let g2 = g.clone();
-    start_with(
-        ui,
-        c,
-        Origin::Game,
-        None,
-        Some(g),
-        Box::new(move |s| {
-            // a window that is gone must not start a capture of nothing
-            let Some((w, ht, monitor_idx)) = (h.window_facts)(g2.hwnd) else { return Err(WINDOW_GONE.into()) };
-            s.audio = AudioSource::Both;
-            s.loopback_pid = Some(g2.pid);
-            s.codec = Codec::H264;
-            s.engine = EngineKind::Ffmpeg;
-            s.game = Some(GameCapture { hwnd: g2.hwnd, window: (h.gfxcapture)(), monitor_idx, out_size: cap_size(w.max(0) as u32, ht.max(0) as u32) });
-            let mut notes = Vec::new();
-            if g2.part > 1 {
-                notes.push(CONTINUING);
-            }
-            if (h.fullscreen)(&g2.pids.iter().map(|s| s.0).collect::<Vec<_>>()) {
-                notes.push(FULLSCREEN_WARNING);
-            }
-            Ok((s.output_dir.join(game_file_name(&g2.title, SystemTime::now(), g2.part)), (!notes.is_empty()).then(|| notes.join(" · "))))
-        }),
-    )
-}
-
-/// Makes the settings of one recording and returns its path and a note for the status line.
-type Prepare = Box<dyn FnOnce(&mut Settings) -> Result<(PathBuf, Option<String>), String> + Send>;
-
-/// A recording (any origin, games included) must not start while an update installs.
-fn updater_blocks_start() -> Option<&'static str> {
-    super::update::start_blocked()
-}
-
-fn start_with(ui: &App, c: &Ctx, origin: Origin, max_seconds: Option<u32>, game: Option<GameStart>, prepare: Prepare) -> Result<(), String> {
-    let gate = *lock(&c.gate);
-    if let Some(why) = gate() {
-        return Err(why.into());
+    fn refresh_display(&self) {
+        #[cfg(target_os = "linux")]
+        super::settings::refresh_display(self, recorder::platform::primary_size());
     }
-    if c.busy.swap(true, SeqCst) {
-        return Err(BUSY.into());
+    fn enqueue_transcript(&self, p: PathBuf) {
+        super::transcript::enqueue(p);
     }
-    if lock(&c.rec).is_some() {
-        c.busy.store(false, SeqCst);
-        return Err(BUSY.into());
+    fn poll_transcript(&self) {
+        super::transcript::poll(self);
     }
-    // origin rules first (agents and meetings: Fullscreen, no camera), then the user's mode
-    let mut s = read_settings(ui);
-    source::apply_origin_rules(&mut s, origin);
-    if origin == Origin::User {
-        let need = source::resolve(s.record_mode, &s, &source::RealSys);
-        match need.clone() {
-            Need::Ready(src) => {
-                if let Some(n) = source::audio_note(&s, &source::RealSys) {
-                    set_status(ui, n.to_string());
-                }
-                // only the ffmpeg engine takes AudioOnly (the native one records Fullscreen only)
-                if src == CaptureSource::AudioOnly {
-                    s.engine = EngineKind::Ffmpeg;
-                }
-                s.source = src
-            }
-            Need::Refuse(t) => {
-                c.busy.store(false, SeqCst);
-                set_status(ui, t.clone());
-                return Err(t);
-            }
-            // the selector, picker, device dialog and Games page arrive with their tasks. This User branch is reached by
-            // `toggle` (REC button, hotkey, tray), which never registers a reply slot (only mcp.rs does, for Agent, which
-            // records Fullscreen), so `answer` is a no-op today and keeps a future caller from hanging.
-            Need::OpenDevice => {
-                c.busy.store(false, SeqCst);
-                set_status(ui, recorder::i18n::tr("Choose a capture device first").into_owned());
-                super::device::open(ui);
-                c.answer(Err("Choose what to record first".into())); // tr
-                return Ok(());
-            }
-            Need::OpenGames => {
-                c.busy.store(false, SeqCst);
-                c.answer(Err("Choose what to record first".into())); // tr
-                super::games::record_running(ui);
-                return Ok(());
-            }
-            need @ (Need::OpenSelector | Need::OpenPicker) => {
-                c.busy.store(false, SeqCst);
-                set_status(ui, recorder::i18n::tr("Choose what to record first").as_ref());
-                if need == Need::OpenPicker {
-                    let _ = ui.show(); // hotkey or tray while hidden
-                    super::consent::bring_to_front(ui);
-                    super::window_pick::open(ui);
-                }
-                c.answer(Err("Choose what to record first".into())); // tr
-                set_status(ui, recorder::i18n::tr("Choose what to record first").into_owned());
-                if need == Need::OpenSelector {
-                    super::area_select::pick(ui, Some(c.clone()));
-                }
-                return Ok(());
-            }
-        }
+    fn after_record(&self, action: AfterRecord, path: PathBuf, saved: String) {
+        route_after_record(self, action, path, saved, super::editor::open_editor_with, play_off_ui);
     }
-    c.stop_requested.store(false, SeqCst);
-    recorder::audio::meter::METER.take(); // a stale peak from the last recording must not show
-    // a running art sync must not compete with the recording
-    super::games::cancel_sync();
-    *lock(&c.game) = game;
-    ui.set_busy(true);
-    let weak = ui.as_weak();
-    let c = c.clone();
-    c.working.store(true, SeqCst);
-    set_status(ui, "Starting…");
-    if let Err(e) = c.persist(ui) {
-        eprintln!("{e}"); // not fatal for recording; the same save is retried on the next change and at exit
-    }
-    s.output_dir = effective_dir(s.output_dir);
-    let src = s.source.clone();
-    std::thread::spawn(move || {
-        let res = ensure_output_dir(&s.output_dir)
-            .and_then(|_| {
-                let (path, note) = prepare(&mut s)?;
-                (c.start)(&s, &path).map(|r| (r, path, note))
-            })
-            .map(|(r, path, note)| {
-                let mut info = r.info();
-                if let Some(n) = note {
-                    info.push_str(" · ");
-                    info.push_str(&n);
-                }
-                *lock(&c.rec) = Some(r);
-                (path, info)
-            });
-        c.working.store(false, SeqCst);
-        finish_start(weak, c, res, origin, max_seconds, src);
-    });
-    Ok(())
-}
-
-/// Stop from the indicator: a stop that arrives while the start is still in flight is kept and applied when it lands.
-pub fn stop_when_ready(ui: &App, c: &Ctx) {
-    if stop_from(ui, c).is_err_and(|e| e == BUSY) && (!ui.get_recording() || c.switching.load(SeqCst)) {
-        c.stop_requested.store(true, SeqCst);
-        set_status(ui, "Starting… Stop will apply when ready");
-    }
-}
-
-/// Spawns the stop worker; `Err(NOT_RECORDING)` (nothing touched) when no capture runs.
-pub fn stop_from(ui: &App, c: &Ctx) -> Result<(), String> {
-    stop_inner(ui, c, false)
-}
-
-/// `capture_ended`: the capture died by itself (not a user stop), so a game recording may continue in a new file.
-fn stop_inner(ui: &App, c: &Ctx, capture_ended: bool) -> Result<(), String> {
-    if c.busy.swap(true, SeqCst) {
-        return Err(BUSY.into());
-    }
-    let Some(rec) = lock(&c.rec).take() else {
-        c.busy.store(false, SeqCst);
-        return Err(NOT_RECORDING.into());
-    };
-    ui.set_busy(true);
-    let weak = ui.as_weak();
-    let c = c.clone();
-    c.working.store(true, SeqCst);
-    set_status(ui, "Saving…");
-    let game = (c.origin() == Some(Origin::Game)).then(|| c.game()).flatten();
-    let (ran, path) = lock(&c.session).as_ref().map(|(t, p)| (t.elapsed(), p.clone())).unzip();
-    let dropped = rec.dropped_flag();
-    let warning = rec.warning_slot();
-    std::thread::spawn(move || {
-        let res = rec.stop();
-        let dropped = dropped.is_some_and(|d| d.load(SeqCst));
-        // the process snapshot and window enumeration of the next part stay off the UI thread
-        let next = game.as_ref().filter(|_| capture_ended).and_then(|g| next_game_part(&c.hooks(), g.clone(), ran.unwrap_or_default()));
-        if game.is_some() {
-            drop_empty(path.as_deref());
-        }
-        c.working.store(false, SeqCst);
-        let warning = warning.and_then(|w| w.lock().unwrap_or_else(|e| e.into_inner()).take());
-        finish_stop(weak, c, res, next, dropped, warning);
-    });
-    Ok(())
-}
-
-fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>, origin: Origin, max_seconds: Option<u32>, src: CaptureSource) {
-    let _ = weak.upgrade_in_event_loop(move |ui| {
-        c.busy.store(false, SeqCst);
-        ui.set_busy(false);
-        match res {
-            Ok((path, info)) => {
-                let name = file_name_of(&path);
-                *lock(&c.session) = Some((Instant::now(), path.clone()));
-                *lock(&c.pause) = Default::default();
-                ui.set_paused(false);
-                set_active(Some(path.clone()));
-                ui.set_recording_name(name.clone().into());
-                ui.set_elapsed("00:00:00".into());
-                ui.set_file_size("0.0".into());
-                c.set_origin(origin, max_seconds, Instant::now());
-                let landed = lock(&c.on_landed).take();
-                if let (Origin::Meeting, Some(f)) = (origin, landed) {
-                    f(&ui, &c);
-                }
-                ui.set_recording(true);
-                #[cfg(target_os = "linux")]
-                super::settings::refresh_display(&ui, recorder::platform::primary_size());
-                set_status(&ui, format!("Recording {} · {info}", path.display()));
-                ui.set_encoder_line(info.into());
-                session_hooks::started(&ui, &Settings { source: src.clone(), ..read_settings(&ui) }, origin);
-                SOURCE.with(|x| *x.borrow_mut() = Some(src));
-                c.answer(Ok(Response::Started { name }));
-                sync_games(&ui, &c);
-                if c.stop_requested.swap(false, SeqCst) {
-                    let _ = stop_from(&ui, &c);
-                }
-            }
-            Err(e) => {
-                c.stop_requested.store(false, SeqCst);
-                lock(&c.game).take();
-                sync_games(&ui, &c);
-                lock(&c.on_landed).take();
-                if origin == Origin::Meeting {
-                    indicator::hide();
-                }
-                set_status(&ui, e.clone());
-                c.answer(Err(e));
-            }
-        }
-    });
-}
-
-/// The Games page shows REC on the game being recorded and polls no processes meanwhile.
-fn sync_games(ui: &App, c: &Ctx) {
-    super::games::recording_changed(ui, c.game().and_then(|g| GameKey::parse(&g.key)));
-}
-
-fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<GameStart>, dropped: bool, warning: Option<String>) {
-    let _ = weak.upgrade_in_event_loop(move |ui| {
-        session_hooks::stopped(&ui);
-        indicator::hide();
-        ui.set_capture_warning_open(false);
-        c.stop_requested.store(false, SeqCst);
-        c.busy.store(false, SeqCst);
-        ui.set_busy(false);
-        ui.set_recording(false);
-        ui.set_paused(false);
-        *lock(&c.pause) = Default::default();
-        ui.set_recording_name("".into());
-        set_active(None);
-        let origin = c.origin();
-        c.clear_origin();
-        if next.is_none() {
-            lock(&c.game).take();
-        }
-        let session = lock(&c.session).take();
-        let Some((_, path)) = session else {
-            sync_games(&ui, &c);
-            match res {
-                Err(e) => {
-                    set_status(&ui, e.clone());
-                    c.answer(Err(e));
-                }
-                Ok(()) => c.answer(Err(NOT_RECORDING.into())),
-            }
-            return;
-        };
-        let len = std::fs::metadata(&path).ok().map(|m| m.len());
-        let status = stop_status(&res, &path, len);
-        let src = SOURCE.with(|x| x.borrow_mut().take());
-        let note = src.as_ref().and_then(|src| source::end_note(src, source::target_alive(src)));
-        let shown = note.map_or_else(|| status.clone(), String::from);
-        let shown = source::with_dropped(shown, src.as_ref(), dropped);
-        // a failed join: every part is saved; the editor/player get part 1, a transcript of part 1 alone would mislead
-        let shown = match &warning {
-            Some(w) if read_settings(&ui).auto_transcript => format!("{shown} · {w} · {}", recorder::i18n::tr("Transcript skipped: the recording is in parts")),
-            Some(w) => format!("{shown} · {w}"),
-            None => shown,
-        };
-        set_status(&ui, shown);
-        let usable = res.is_ok() || len.is_some_and(|n| n > 0);
-        c.answer(if usable { Ok(Response::Stopped { name: file_name_of(&path) }) } else { Err(status) });
-        if len.is_some_and(|n| n > 0) {
-            refresh_videos(&ui, Some(path.clone()));
-        }
-        if res.is_ok() && warning.is_none() && len.is_some_and(|n| n > 0) && read_settings(&ui).auto_transcript {
-            super::transcript::enqueue(path.clone());
-        }
-        // only the last file of a game session opens the editor or plays
-        if opens_after_record(res.is_ok(), next.is_some()) {
-            let saved = stop_status(&res, &path, len);
-            route_after_record(&ui, after_action(origin, &read_settings(&ui)), path, saved, super::editor::open_editor_with, play_off_ui);
-        }
-        if let Some(g) = next {
-            if let Err(e) = start_game(&ui, &c, g) {
-                lock(&c.game).take();
-                set_status(&ui, e);
-            }
-        }
-        sync_games(&ui, &c);
-    });
 }
 
 fn play_off_ui(ui: &App, path: PathBuf, saved: String) {
@@ -713,7 +213,7 @@ pub fn wire_select_screen(ui: &App, c: &Ctx, authorize: fn() -> Result<(), Strin
     let (weak, c) = (ui.as_weak(), c.clone());
     ui.global::<Portal>().on_select_screen(move || {
         let Some(ui) = weak.upgrade() else { return };
-        if ui.get_recording() || c.busy.swap(true, SeqCst) {
+        if ui.get_recording() || !c.claim() {
             return;
         }
         ui.set_busy(true);
@@ -722,7 +222,7 @@ pub fn wire_select_screen(ui: &App, c: &Ctx, authorize: fn() -> Result<(), Strin
         std::thread::spawn(move || {
             let res = authorize();
             let _ = weak.upgrade_in_event_loop(move |ui| {
-                c.busy.store(false, SeqCst);
+                c.release();
                 ui.set_busy(false);
                 set_status(&ui, select_status(&res));
             });
@@ -768,8 +268,7 @@ pub fn wire_tray(ui: &App, ctx: &Ctx) -> Option<Timer> {
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
         let Some(ui) = weak.upgrade() else { return };
         let recording = ui.get_recording();
-        let pause = *lock(&c.pause);
-        let secs = lock(&c.session).as_ref().map_or(0, |(start, _)| elapsed_excluding(start.elapsed(), pause, Instant::now()).as_secs());
+        let secs = c.recorded_secs();
         handle.set_recording(recording, secs);
         if let Some(n) = tray::transition(was.replace(recording), recording) {
             let (title, body) = tray::note_text(n);
@@ -777,36 +276,6 @@ pub fn wire_tray(ui: &App, ctx: &Ctx) -> Option<Timer> {
         }
     });
     Some(timer)
-}
-
-pub(super) fn tick(ui: &App, c: &Ctx) {
-    super::transcript::poll(ui);
-    // Capture died by itself (ffmpeg exited, native worker ended): take the normal stop path so the reason is shown.
-    if lock(&c.rec).as_ref().is_some_and(|r| !r.alive()) {
-        // a game window that closed or changed may continue in a new file; any other capture just stops
-        let _ = stop_inner(ui, c, c.origin() == Some(Origin::Game));
-        return;
-    }
-    // `max_seconds` reached: the normal stop path, as if the user pressed REC.
-    if ui.get_recording() && c.max_reached(Instant::now()) {
-        let _ = stop_from(ui, c);
-        return;
-    }
-    let (ml, mr) = recorder::audio::meter::METER.take();
-    let vis = ui.get_recording() && ui.get_record_mode() == 5;
-    ui.set_meter_visible(vis);
-    if vis {
-        ui.set_meter_left(ml);
-        ui.set_meter_right(mr);
-    }
-    let pause = *lock(&c.pause);
-    if let Some((start, path)) = lock(&c.session).as_ref() {
-        let s = elapsed_excluding(start.elapsed(), pause, Instant::now()).as_secs();
-        ui.set_elapsed(format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60).into());
-        indicator::tick(s, pause.0.is_some());
-        let mb = std::fs::metadata(path).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0);
-        ui.set_file_size(format!("{mb:.1}").into());
-    }
 }
 
 /// Wires REC, the 500 ms tick and the F12 poll; the returned timers must live as long as the UI runs.
@@ -865,92 +334,23 @@ pub fn wire(ui: &App, ctx: &Ctx) -> [Timer; 2] {
     [timer, key_timer]
 }
 
-/// A recorder that captures nothing, for tests that drive start/stop without GPU or devices.
+/// The test stand-ins: an offscreen App and the core's fake recorder.
 #[cfg(test)]
 pub(in crate::ui) mod fake {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
-
-    static N: AtomicUsize = AtomicUsize::new(0);
-
-    /// A unique temp folder, removed on drop.
-    pub struct TempDir(pub PathBuf);
-    impl TempDir {
-        pub fn new(tag: &str) -> Self {
-            let d = std::env::temp_dir().join(format!("rec-{tag}-{}-{}", std::process::id(), N.fetch_add(1, SeqCst)));
-            std::fs::create_dir_all(&d).unwrap();
-            TempDir(d)
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    /// Start/stop counters; the last clone also removes the App's recording folder.
-    #[derive(Clone, Default)]
-    pub struct Counts {
-        starts: Arc<AtomicUsize>,
-        stops: Arc<AtomicUsize>,
-        dir: Option<Arc<TempDir>>,
-        last: Arc<Mutex<Option<Settings>>>,
-    }
-    impl Counts {
-        pub fn last_settings(&self) -> Option<Settings> {
-            lock(&self.last).clone()
-        }
-        pub fn starts(&self) -> usize {
-            self.starts.load(SeqCst)
-        }
-        pub fn stops(&self) -> usize {
-            self.stops.load(SeqCst)
-        }
-    }
-
-    struct Fake(Arc<AtomicUsize>, Option<&'static str>);
-    impl Recorder for Fake {
-        fn stop(self: Box<Self>) -> Result<(), String> {
-            self.0.fetch_add(1, SeqCst);
-            self.1.map_or(Ok(()), |e| Err(e.to_string()))
-        }
-        fn alive(&self) -> bool {
-            true
-        }
-        fn info(&self) -> String {
-            "fake".into()
-        }
-        fn pause(&mut self) -> Result<(), String> {
-            Ok(())
-        }
-        fn resume(&mut self) -> Result<(), String> {
-            Ok(())
-        }
-    }
-
-    /// Never writes settings.json.
-    fn no_persist(_: &App) -> Result<bool, String> {
-        Ok(false)
-    }
+    pub use recorder::app::record::testkit::{Counts, TempDir};
+    use recorder::app::record::testkit::{engine, failing_engine, no_persist};
+    use recorder::games::run::GameWin;
+    use std::time::Instant;
 
     pub fn ctx() -> (Ctx, Counts) {
-        let c = Counts::default();
-        let cc = c.clone();
-        let start: StartFn = Arc::new(move |s, _| {
-            cc.starts.fetch_add(1, SeqCst);
-            *lock(&cc.last) = Some(s.clone());
-            Ok(Box::new(Fake(cc.stops.clone(), None)) as Rec)
-        });
+        let (start, c) = engine();
         (Ctx::with_engine(start, no_persist), c)
     }
 
     /// An engine that fails to start (`start_err`) or whose stop fails (`stop_err`) with the given message.
     pub fn failing_ctx(start_err: Option<&'static str>, stop_err: Option<&'static str>) -> Ctx {
-        let start: StartFn = Arc::new(move |_, _| match start_err {
-            Some(e) => Err(e.to_string()),
-            None => Ok(Box::new(Fake(Arc::default(), stop_err)) as Rec),
-        });
-        Ctx::with_engine(start, no_persist)
+        Ctx::with_engine(failing_engine(start_err, stop_err), no_persist)
     }
 
     /// Offscreen App whose recordings go to a temp folder and trigger nothing after stop.
@@ -1002,6 +402,20 @@ pub(in crate::ui) mod fake {
 mod tests {
     use super::super::test_support;
     use super::*;
+    use recorder::app::record::game::{next_game_part, MIN_PART};
+    use recorder::app::record::{file_name_of, WINDOW_GONE};
+    use recorder::engine::Recorder;
+    use recorder::games::run::{GameWin, Stamp};
+    use recorder::settings::{AudioSource, Codec, Engine as EngineKind, GameCapture};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::MutexGuard;
+    use std::time::Instant;
+
+    type Rec = Box<dyn Recorder>;
+
+    fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     /// Recorder whose pause/resume waits for `release`, then fails (`fail`) or panics (`boom`) or succeeds.
     struct Switchy {
@@ -1038,7 +452,7 @@ mod tests {
         }
     }
 
-    fn quiet_persist(_: &App) -> Result<bool, String> {
+    fn quiet_persist(_: &dyn Host) -> Result<bool, String> {
         Ok(false)
     }
 
@@ -1118,10 +532,10 @@ mod tests {
         let _g = test_support::pump_lock();
         let (ui, ctx, release, _stops, _d) = switchy(true, false);
         pause_toggle(&ui, &ctx).unwrap();
-        assert!(ctx.switching.load(SeqCst));
+        assert!(ctx.switching());
         release.store(true, SeqCst);
         fake::pump_until(|| !ui.get_busy());
-        assert!(!ctx.switching.load(SeqCst));
+        assert!(!ctx.switching());
     }
 
     #[test]
@@ -1129,10 +543,10 @@ mod tests {
         let _g = test_support::pump_lock();
         let (ui, ctx, release, _stops, _d) = switchy(false, true);
         pause_toggle(&ui, &ctx).unwrap();
-        assert!(ctx.switching.load(SeqCst));
+        assert!(ctx.switching());
         release.store(true, SeqCst);
         let end = Instant::now() + Duration::from_secs(5);
-        while ctx.switching.load(SeqCst) {
+        while ctx.switching() {
             assert!(Instant::now() < end, "switching stayed set after a panic");
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -1221,10 +635,8 @@ mod tests {
             let dir = fake::TempDir::new("dropped");
             let path = dir.0.join("a.mp4");
             std::fs::write(&path, "v").unwrap();
-            *lock(&ctx.session) = Some((Instant::now(), path));
-            SOURCE.with(|x| *x.borrow_mut() = Some(src.clone()));
             ui.set_recording(true);
-            finish_stop(ui.as_weak(), ctx, Ok(()), None, dropped, None);
+            ctx.finish_stop_for_test(&ui, path, Some(src.clone()), dropped, None);
             fake::pump_until(|| !ui.get_recording());
             let note = recorder::capture::dshow::DROPPED_NOTE;
             assert_eq!(ui.get_status().contains(note), want, "{src:?} dropped={dropped}: {}", ui.get_status());
@@ -1240,10 +652,9 @@ mod tests {
         let dir = fake::TempDir::new("joinwarn");
         let path = dir.0.join("a.mp4");
         std::fs::write(&path, "v").unwrap();
-        *lock(&ctx.session) = Some((Instant::now(), path));
         ui.set_recording(true);
         let queued = super::super::transcript::queued();
-        finish_stop(ui.as_weak(), ctx, Ok(()), None, false, Some("Saved as 2 parts (joining failed: boom)".into()));
+        ctx.finish_stop_for_test(&ui, path, None, false, Some("Saved as 2 parts (joining failed: boom)".into()));
         fake::pump_until(|| !ui.get_recording());
         let st = ui.get_status().to_string();
         assert!(st.contains("Saved as 2 parts (joining failed: boom)"), "{st}");

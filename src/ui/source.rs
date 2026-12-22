@@ -1,10 +1,13 @@
 //! The desktop side of `recorder::app::source`: the real system facts, the start note and the test stand-in.
 
+#[cfg(test)]
 use recorder::capture::windows::WINDOW_BLOCKS;
 use recorder::engine::CaptureSource;
 use recorder::settings::AreaSel;
 
-pub use recorder::app::source::{apply_origin_rules, audio_note, end_note, resolve, with_dropped, Need, SourceSys};
+pub use recorder::app::source::SourceSys;
+#[cfg(test)]
+pub use recorder::app::source::{audio_note, resolve, Need};
 use recorder::app::source::{window_alive, window_start_note};
 
 pub struct RealSys;

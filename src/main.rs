@@ -79,7 +79,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // (at most 5 s)
     ui::export::shutdown_around(|| {
         mcp.borrow_mut().shutdown();
-        ctx.shutdown();
+        ctx.shutdown(&ui);
         ui::update::shutdown();
     });
     // the pipe and everything holding the recorder go before the updated app starts and serves the pipe
