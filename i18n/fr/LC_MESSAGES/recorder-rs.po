@@ -336,3 +336,13 @@ msgstr "Fichier copié"
 msgctxt "rs"
 msgid "Path copied"
 msgstr "Chemin copié"
+
+#: src/workflow/shrink.rs
+msgctxt "rs"
+msgid "This file has no video with a known length to shrink"
+msgstr "Cette vidéo n'a pas d'image de durée connue à réduire"
+
+#: src/workflow/shrink.rs
+msgctxt "rs"
+msgid "Cannot fit in {0} MB: the smallest possible size is about {1} MB"
+msgstr "Impossible de tenir dans {0} Mo : la plus petite taille possible est d'environ {1} Mo"

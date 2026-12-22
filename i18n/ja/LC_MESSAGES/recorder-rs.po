@@ -336,3 +336,13 @@ msgstr "ファイルをコピーしました"
 msgctxt "rs"
 msgid "Path copied"
 msgstr "パスをコピーしました"
+
+#: src/workflow/shrink.rs
+msgctxt "rs"
+msgid "This file has no video with a known length to shrink"
+msgstr "このファイルには圧縮できる長さの分かる映像がありません"
+
+#: src/workflow/shrink.rs
+msgctxt "rs"
+msgid "Cannot fit in {0} MB: the smallest possible size is about {1} MB"
+msgstr "{0} MB には収まりません。可能な最小サイズは約 {1} MB です"

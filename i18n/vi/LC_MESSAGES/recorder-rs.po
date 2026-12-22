@@ -336,3 +336,13 @@ msgstr "Đã sao chép tệp"
 msgctxt "rs"
 msgid "Path copied"
 msgstr "Đã sao chép đường dẫn"
+
+#: src/workflow/shrink.rs
+msgctxt "rs"
+msgid "This file has no video with a known length to shrink"
+msgstr "Tệp này không có video với thời lượng xác định để thu nhỏ"
+
+#: src/workflow/shrink.rs
+msgctxt "rs"
+msgid "Cannot fit in {0} MB: the smallest possible size is about {1} MB"
+msgstr "Không thể vừa trong {0} MB: dung lượng nhỏ nhất có thể là khoảng {1} MB"
