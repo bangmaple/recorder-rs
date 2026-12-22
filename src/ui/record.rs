@@ -8,9 +8,9 @@ use super::source;
 use super::videos::{refresh_videos, set_active, shell_off_ui, shell_open_worker};
 use crate::App;
 use recorder::app::record::{effective_after, Job, Post};
-pub use recorder::app::record::{pause_toggle, start_from, start_game, stop_from, stop_when_ready, sweep_on_start, tick, toggle, Ctx, Host, Origin, NOT_RECORDING};
+pub use recorder::app::record::{pause_toggle, start_from, start_game, stop_from, stop_when_ready, sweep_on_start, tick, toggle, Ctx, Host, Origin};
 #[cfg(test)]
-pub use recorder::app::record::StartFn;
+pub use recorder::app::record::{StartFn, NOT_RECORDING};
 pub use recorder::app::record::game::GameStart;
 #[cfg(test)]
 pub use recorder::app::record::game::GameHooks;

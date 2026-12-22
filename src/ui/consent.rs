@@ -6,6 +6,7 @@ use super::settings::read_settings;
 use super::dialogs;
 use super::editor;
 use crate::App;
+use recorder::app::agent::AgentHost;
 use recorder::app::consent::{ConsentCore, Tick};
 pub use recorder::app::consent::{TIMEOUT, WITHDREW};
 use recorder::control::{Request, BUSY, TIMED_OUT};
@@ -117,11 +118,17 @@ impl DialogConsent {
 }
 
 impl Consent for DialogConsent {
-    fn ask(&self, ui: &App, req: &Request, answer: Answer, withdrawn: Rc<dyn Fn() -> bool>) {
-        self.ask_at(ui, req, answer, withdrawn, Instant::now());
+    fn ask(&self, h: &dyn AgentHost, req: &Request, answer: Answer, withdrawn: Rc<dyn Fn() -> bool>) {
+        // no window left to ask in: refused
+        match self.0.weak.upgrade() {
+            Some(ui) => self.ask_at(&ui, req, answer, withdrawn, Instant::now()),
+            None => answer(h, Err(recorder::control::DENIED)),
+        }
     }
 
-    fn cancel(&self, ui: &App, why: &'static str) {
+    fn cancel(&self, _: &dyn AgentHost, why: &'static str) {
+        let Some(ui) = self.0.weak.upgrade() else { return };
+        let ui = &ui;
         let pending = self.0.core.borrow_mut().cancel();
         self.close(ui);
         if let Some(answer) = pending {

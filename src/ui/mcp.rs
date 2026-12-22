@@ -1,149 +1,69 @@
-//! Agent access: serves the control pipe while `mcp_enabled` is on and runs every request on the UI thread through
-//! the same record paths as REC/F12, behind `policy::decide` and the user's consent.
-//!
-//! Threads: the pipe thread applies the rate limit, posts the request to the UI thread, waits for the reply and
-//! writes the activity log. The UI thread decides and acts in one step; disk and ffprobe reads go to a worker.
+//! Slint's side of agent access (`recorder::app::agent`): the `AgentHost`, the thread's dispatcher, the retry timer and
+//! the Agents page's callbacks.
 
 use super::consent::DialogConsent;
-use super::record::{self, Ctx, Origin};
-use super::settings::{effective_dir, read_settings};
+#[cfg(test)]
+use super::record::{self, Origin};
+use super::record::Ctx;
+use super::settings::read_settings;
 use super::{clipboard, dialogs, editor, set_status, videos};
 use crate::App;
-use recorder::control::activity::{entry, ActivityLog};
-use recorder::control::jobs::{self, JobKind, JobState, Jobs, MODEL_MISSING, NO_JOB};
-use recorder::control::pipe::{self, Config, Server};
-use recorder::control::volume;
-use recorder::control::policy::{decide, is_mutating, Decision, GuiState, RateLimit, EDITOR_DIRTY};
-use recorder::control::{names, wire, RecInfo, Reply, Request, Response, Status, BAD_NAME, BUSY, DENIED, NOT_RUNNING, RATE, TIMED_OUT};
-use recorder::editor::flow::{Real, Steps};
-use recorder::editor::output_ui::model_present_in;
-use recorder::editor::subtitles::model_dir;
+pub use recorder::app::agent::{Answer, Consent};
+use recorder::app::agent::{self as core, AgentHost, AgentPost, Dispatcher as Disp, EditorState};
+use recorder::control::activity::ActivityLog;
+use recorder::control::{names, pipe, wire};
+// what the tests (all of agent access, over the real window) name through `super::*`
+#[cfg(test)]
+use recorder::app::agent::*;
+#[cfg(test)]
+use recorder::control::jobs::{self, JobKind, JobState, Jobs};
+#[cfg(test)]
+use recorder::control::policy::{GuiState, RateLimit};
+#[cfg(test)]
+use recorder::control::{volume, RecInfo, Reply, Request, Response, DENIED, NOT_RUNNING, RATE, TIMED_OUT};
+#[cfg(test)]
+use recorder::editor::flow::Steps;
+#[cfg(test)]
+use std::sync::mpsc::channel;
+#[cfg(test)]
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+#[cfg(test)]
+#[cfg(test)]
+use std::time::Duration;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
-pub const TRASH_FAILED: &str = "Could not move the recording to the Recycle Bin";
-/// What an agent is told when a start or stop fails: the app's own message holds folder paths and engine text.
-pub const RECORD_FAILED: &str = "Recording failed; see the app";
-pub const NO_BIN: &str = "This volume has no Recycle Bin; the recording was not deleted";
-pub const ANOTHER: &str = "Another recorder window serves agents";
-pub const STILL_STOPPING: &str = "Agent access is still stopping; turn it on again in a few seconds";
-/// Activity lines the Agents page shows, newest first.
-const SHOWN_LINES: usize = 50;
-/// Longer than the 60 s consent so the dialog's own timeout answers first.
-const WAIT: Duration = Duration::from_secs(70);
-const TICK: Duration = Duration::from_millis(100);
 const LOG_LINES: usize = 500;
-const DEFAULT_LIMIT: u32 = 50;
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// The user's answer: `Ok` = allowed, `Err` = `DENIED` or `TIMED_OUT`. Called at most once, on the UI thread.
-pub type Answer = Box<dyn FnOnce(&App, Result<(), &'static str>)>;
-
-/// Asks the user about a request that `policy::decide` marked `AskConsent`. The consent dialog implements this.
-pub trait Consent {
-    /// `withdrawn` turns true when nobody waits for the answer any more (the client left, the server is closing).
-    fn ask(&self, ui: &App, req: &Request, answer: Answer, withdrawn: Rc<dyn Fn() -> bool>);
-    /// Answers the open question, if any, with `Err(why)` and closes it (access switched off, the app closing).
-    fn cancel(&self, _ui: &App, _why: &'static str) {}
-}
 
 /// Refuses every consent request (the tests' stand-in for the dialog).
 #[cfg(test)]
 pub struct DenyAll;
 #[cfg(test)]
 impl Consent for DenyAll {
-    fn ask(&self, ui: &App, _: &Request, answer: Answer, _: Rc<dyn Fn() -> bool>) {
-        answer(ui, Err(DENIED));
-    }
-}
-
-/// Reply channel of one request. Dead once the pipe handler stopped waiting or the server is closing: a late
-/// consent must then do nothing.
-pub struct ReplyTx {
-    tx: Sender<Reply>,
-    gone: Arc<AtomicBool>,
-    closing: Arc<AtomicBool>,
-}
-
-impl ReplyTx {
-    fn dead(&self) -> bool {
-        self.gone.load(SeqCst) || self.closing.load(SeqCst)
-    }
-    /// The same test for a dialog's timer.
-    fn watcher(&self) -> Rc<dyn Fn() -> bool> {
-        let (g, c) = (self.gone.clone(), self.closing.clone());
-        Rc::new(move || g.load(SeqCst) || c.load(SeqCst))
-    }
-    fn send(self, r: Reply) {
-        let _ = self.tx.send(r);
-    }
-}
-
-type Lister = fn(&Path, u32) -> Vec<RecInfo>;
-type Prober = fn(&Path, &str) -> Result<serde_json::Value, String>;
-type Poller = fn(&Jobs, u64) -> Option<JobState>;
-
-/// The steps for one agent job: the real ones with the user's encoder setting read now (agents cannot change it).
-fn job_steps(ui: &App, d: &Disp) -> Arc<dyn Steps + Send + Sync> {
-    d.steps.clone().unwrap_or_else(|| Arc::new(Real::with_pref(read_settings(ui).encoder)))
-}
-
-/// UI-thread side of agent access. The function and engine fields are what the app really does; tests replace them.
-struct Disp {
-    ctx: Ctx,
-    consent: Box<dyn Consent>,
-    /// True while an agent export/transcribe job runs: `jobs` owns the flag, the policy and the editor's Export read it.
-    agent_job: Arc<AtomicBool>,
-    jobs: Jobs,
-    /// Test double; `None` in the app: the real steps are built per job so they see the current encoder setting.
-    steps: Option<Arc<dyn Steps + Send + Sync>>,
-    models: fn() -> PathBuf,
-    trash: fn(&Path) -> Result<(), String>,
-    /// Whether the file's volume has a Recycle Bin (the trash call may delete for good elsewhere).
-    recycle: fn(&Path) -> bool,
-    free: fn(&Path) -> Option<u64>,
-    opener: fn(&App, Vec<PathBuf>),
-    list: Lister,
-    info: Prober,
-    poll: Poller,
-}
-
-impl Disp {
-    fn new(ctx: Ctx, consent: Box<dyn Consent>, list: Lister, info: Prober) -> Disp {
-        let jobs = Jobs::default();
-        Disp {
-            ctx,
-            consent,
-            agent_job: jobs.flag(),
-            jobs,
-            steps: None,
-            models: model_dir,
-            trash: recorder::videos::delete_to_trash,
-            recycle: volume::has_recycle_bin,
-            free: volume::free_bytes,
-            opener: editor::open_editor_with,
-            list,
-            info,
-            poll: Jobs::state,
-        }
+    fn ask(&self, h: &dyn AgentHost, _: &Request, answer: Answer, _: Rc<dyn Fn() -> bool>) {
+        answer(h, Err(DENIED));
     }
 }
 
 thread_local! {
     static DISP: RefCell<Option<Rc<Disp>>> = const { RefCell::new(None) };
+    /// Runs `retry_tick` while a startup "already served" is retried.
+    static RETRY: slint::Timer = slint::Timer::default();
 }
 
 fn install(d: Disp) {
     DISP.with(|x| *x.borrow_mut() = Some(Rc::new(d)));
+}
+
+fn dispatcher() -> Option<Rc<Disp>> {
+    DISP.with(|x| x.borrow().clone())
 }
 
 #[cfg(test)]
@@ -151,223 +71,6 @@ pub(super) fn set_agent_job_for_test(ctx: &Ctx, on: bool) {
     let d = Disp::new(ctx.clone(), Box::new(DenyAll), names::list, names::info);
     d.agent_job.store(on, SeqCst);
     install(d);
-}
-
-/// Live state for `decide`; every field comes from the flag that really guards that action.
-fn gui_state(ui: &App, d: &Disp) -> GuiState {
-    let (editor_dirty, editor_name, editor_clips) = editor::with_session(|s| {
-        (s.is_dirty(), s.selected_path().file_name().map(|n| n.to_string_lossy().into_owned()), s.clip_list().into_iter().map(|(n, _)| n).collect())
-    })
-    .unwrap_or((false, None, Vec::new()));
-    GuiState {
-        recording: ui.get_recording(),
-        busy: ui.get_busy() || d.ctx.is_busy(),
-        exporting: ui.get_exporting(),
-        agent_job: d.agent_job.load(SeqCst),
-        current_origin: d.ctx.origin(),
-        can_stop_user: read_settings(ui).mcp_can_stop_user_recordings,
-        // the name the recorder generated in the Videos folder: already the canonical bare name
-        active_name: d.ctx.session().map(|(_, n)| n),
-        editor_dirty,
-        editor_name,
-        editor_clips,
-    }
-}
-
-/// UI thread: decide and act in one step. After consent the state is read and decided again, so a change while
-/// the dialog was open (a user recording started, the editor became dirty) refuses instead of acting.
-fn dispatch(ui: &App, req: Request, rt: ReplyTx) {
-    let Some(d) = DISP.with(|x| x.borrow().clone()) else { return rt.send(Err(NOT_RUNNING.into())) };
-    if rt.dead() {
-        return;
-    }
-    // a name that breaks the rules is refused before the policy and before any consent dialog is opened for it
-    let bad_name = match &req {
-        Request::DeleteRecording { name, .. } => !jobs::is_mp4(name),
-        Request::OpenInEditor { name } => !names::name_ok(name),
-        _ => false,
-    };
-    if bad_name {
-        return rt.send(Err(BAD_NAME.into()));
-    }
-    match decide(&req, &gui_state(ui, &d)) {
-        Decision::Refuse(e) => rt.send(Err(e.into())),
-        Decision::Run => act(ui, &d, req, rt, false),
-        Decision::AskConsent => {
-            let again = d.clone();
-            let r = req.clone();
-            let watch = rt.watcher();
-            d.consent.ask(
-                ui,
-                &req,
-                Box::new(move |ui, answer| {
-                    if rt.dead() {
-                        return;
-                    }
-                    match answer.map(|()| decide(&r, &gui_state(ui, &again))) {
-                        Err(e) | Ok(Decision::Refuse(e)) => rt.send(Err(e.into())),
-                        Ok(Decision::AskConsent | Decision::Run) => act(ui, &again, r, rt, true),
-                    }
-                }),
-                watch,
-            );
-        }
-    }
-}
-
-fn off_ui(rt: ReplyTx, f: impl FnOnce() -> Reply + Send + 'static) {
-    // a failed spawn drops `rt`: the waiting handler sees the channel close
-    let _ = std::thread::Builder::new().name("mcp-read".into()).spawn(move || rt.send(f()));
-}
-
-/// `names::resolve` on a worker (it touches the disk), then `then` on the UI thread with the canonical path. A request
-/// that cannot be resolved is answered with `resolve`'s constant error; a worker that cannot start drops `rt`.
-fn resolve_then(ui: &App, dir: PathBuf, name: String, rt: ReplyTx, consented: bool, then: fn(&App, PathBuf, ReplyTx, bool)) {
-    let weak = ui.as_weak();
-    let _ = std::thread::Builder::new().name("mcp-resolve".into()).spawn(move || match names::resolve(&dir, &name) {
-        Err(e) => rt.send(Err(e)),
-        Ok(path) => {
-            let _ = weak.upgrade_in_event_loop(move |ui| then(&ui, path, rt, consented));
-        }
-    });
-}
-
-fn bare_name(p: &Path) -> String {
-    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-/// The last UI-thread step of open/delete: the request again, with the canonical name, against the state of this
-/// moment. `Run` and (after consent) `AskConsent` go on; an `AskConsent` nobody was asked about is refused.
-fn final_check(ui: &App, d: &Disp, req: &Request, consented: bool) -> Result<(), &'static str> {
-    match decide(req, &gui_state(ui, d)) {
-        Decision::Refuse(e) => Err(e),
-        Decision::Run => Ok(()),
-        Decision::AskConsent if consented => Ok(()),
-        Decision::AskConsent => Err(EDITOR_DIRTY),
-    }
-}
-
-fn finish_open(ui: &App, path: PathBuf, rt: ReplyTx, consented: bool) {
-    let Some(d) = DISP.with(|x| x.borrow().clone()) else { return rt.send(Err(NOT_RUNNING.into())) };
-    if rt.dead() {
-        return;
-    }
-    match final_check(ui, &d, &Request::OpenInEditor { name: bare_name(&path) }, consented) {
-        Err(e) => rt.send(Err(e.into())),
-        Ok(()) => {
-            (d.opener)(ui, vec![jobs::plain(path)]);
-            rt.send(Ok(Response::Opened));
-        }
-    }
-}
-
-fn finish_delete(ui: &App, path: PathBuf, rt: ReplyTx, consented: bool) {
-    let Some(d) = DISP.with(|x| x.borrow().clone()) else { return rt.send(Err(NOT_RUNNING.into())) };
-    if rt.dead() {
-        return;
-    }
-    let name = bare_name(&path);
-    match final_check(ui, &d, &Request::DeleteRecording { name: name.clone(), confirm: true }, consented) {
-        Err(e) => rt.send(Err(e.into())),
-        // the shell's trash API does not take the verbatim form that `resolve` returns; the Recycle Bin check asks
-        // the shell too, so it runs on the worker with the trash call, never on the UI thread
-        Ok(()) => {
-            let (trash, recycle) = (d.trash, d.recycle);
-            let guarded = move |p: &Path| if recycle(p) { trash(p) } else { Err(NO_BIN.to_string()) };
-            videos::trash_in_background(ui, name, jobs::plain(path), guarded, move |r| {
-                rt.send(match r {
-                    Ok(()) => Ok(Response::Deleted),
-                    Err(e) if e == NO_BIN => Err(NO_BIN.to_string()),
-                    Err(_) => Err(TRASH_FAILED.to_string()),
-                })
-            })
-        }
-    }
-}
-
-/// Starts an agent job; the Videos list is refreshed when it ends (best effort: nobody waits for the UI thread).
-fn start_job(ui: &App, d: &Disp, kind: JobKind, run: impl FnOnce(&AtomicBool, &mut dyn FnMut(f64)) -> Result<PathBuf, String> + Send + 'static) -> Reply {
-    if let Some(m) = super::update::start_blocked() {
-        return Err(m.into());
-    }
-    let weak = ui.as_weak();
-    d.jobs
-        .start(kind, move |c, p| {
-            let r = run(c, p);
-            let _ = weak.upgrade_in_event_loop(|ui| videos::refresh_videos(&ui, None));
-            r
-        })
-        .map(|id| Response::Job { id })
-}
-
-/// The agent's view of a start/stop outcome: constant refusals pass, any other error is `RECORD_FAILED`.
-fn scrub(r: Reply) -> Reply {
-    r.map_err(|e| if e == record::NOT_RECORDING || e == BUSY || e == super::update::UPDATING { e } else { RECORD_FAILED.to_string() })
-}
-
-/// `consented`: the user answered Allow to this very request (it is the second run of `act` after the dialog).
-fn act(ui: &App, d: &Disp, req: Request, rt: ReplyTx, consented: bool) {
-    let dir = || effective_dir(read_settings(ui).output_dir);
-    match req {
-        Request::Status => {
-            let s = d.ctx.session();
-            let engine = serde_json::to_value(read_settings(ui).engine).ok().and_then(|v| v.as_str().map(String::from));
-            rt.send(Ok(Response::Status(Status {
-                gui_running: true,
-                recording: ui.get_recording(),
-                elapsed_s: s.as_ref().map_or(0, |s| s.0),
-                engine: engine.unwrap_or_default(),
-                output_name: s.map(|s| s.1),
-                started_by_agent: d.ctx.origin() == Some(Origin::Agent),
-                game: super::games::status_game(&d.ctx),
-                recording_game: d.ctx.origin() == Some(Origin::Game),
-            })))
-        }
-        Request::ListRecordings { limit } => {
-            let (dir, list) = (dir(), d.list);
-            off_ui(rt, move || Ok(Response::Recordings(list(&dir, limit.unwrap_or(DEFAULT_LIMIT)))));
-        }
-        Request::GetRecordingInfo { name } => {
-            let (dir, info) = (dir(), d.info);
-            off_ui(rt, move || info(&dir, &name).map(Response::Info));
-        }
-        Request::StartRecording { audio, max_seconds } => {
-            match record::start_from(ui, &d.ctx, Origin::Agent, audio.map(Into::into), max_seconds, None) {
-                Ok(()) => d.ctx.set_reply(Box::new(move |r| rt.send(scrub(r)))),
-                Err(e) => rt.send(scrub(Err(e))),
-            }
-        }
-        // Not recording: `stop_from` answers NOT_RECORDING and touches nothing.
-        Request::StopRecording => match record::stop_from(ui, &d.ctx) {
-            Ok(()) => d.ctx.set_reply(Box::new(move |r| rt.send(scrub(r)))),
-            Err(e) => rt.send(scrub(Err(e))),
-        },
-        // pure checks here, so a bad argument is answered at once; the disk and ffprobe work is the job's own
-        Request::ExportVideo(a) => {
-            let (dir, steps, free) = (dir(), job_steps(ui, d), d.free);
-            let r = jobs::check_args(&a).and_then(|()| start_job(ui, d, JobKind::Export, move |c, p| jobs::run_export(&dir, &a, &*steps, &free, c, p)));
-            rt.send(r)
-        }
-        Request::TranscribeToSrt { name, language } => {
-            let (dir, models, steps, model) = (dir(), (d.models)(), job_steps(ui, d), read_settings(ui).transcript_model);
-            let r = jobs::check_transcribe(&name, &language)
-                .and_then(|()| model_present_in(&models, model).map(drop).ok_or_else(|| MODEL_MISSING.to_string()))
-                .and_then(|()| {
-                    start_job(ui, d, JobKind::Transcribe, move |c, p| jobs::run_transcribe(&dir, &models, model, &name, &language, &*steps, c, p))
-                });
-            rt.send(r)
-        }
-        Request::JobStatus { id } => {
-            let (jobs, poll) = (d.jobs.clone(), d.poll);
-            off_ui(rt, move || match poll(&jobs, id) {
-                Some(s) => Ok(Response::JobState { id, done: s.result.is_some(), progress: s.progress, result: s.result }),
-                None => Err(NO_JOB.into()),
-            });
-        }
-        Request::OpenInEditor { name } => resolve_then(ui, dir(), name, rt, consented, finish_open),
-        Request::DeleteRecording { name, .. } if !jobs::is_mp4(&name) => rt.send(Err(BAD_NAME.into())),
-        Request::DeleteRecording { name, .. } => resolve_then(ui, dir(), name, rt, consented, finish_delete),
-    }
 }
 
 /// UI thread: an agent job runs (the editor's Export refuses meanwhile).
@@ -380,113 +83,85 @@ pub(super) fn agent_job_handles() -> Option<(Arc<AtomicBool>, Arc<AtomicBool>)> 
     DISP.with(|x| x.borrow().as_ref().and_then(|d| d.jobs.handles()))
 }
 
-/// Pipe thread: post to the UI thread and wait, polling `closing` so shutdown never waits on the UI thread.
-fn ask_ui(weak: &slint::Weak<App>, closing: &Arc<AtomicBool>, req: Request) -> Reply {
-    struct Gone(Arc<AtomicBool>);
-    impl Drop for Gone {
-        fn drop(&mut self) {
-            self.0.store(true, SeqCst);
-        }
+impl AgentHost for App {
+    fn dispatcher(&self) -> Option<Rc<Disp>> {
+        dispatcher()
     }
-    let (tx, rx) = channel();
-    let gone = Gone(Arc::new(AtomicBool::new(false)));
-    let rt = ReplyTx { tx, gone: gone.0.clone(), closing: closing.clone() };
-    if weak.upgrade_in_event_loop(move |ui| dispatch(&ui, req, rt)).is_err() {
-        return Err(NOT_RUNNING.into());
+    fn agent_post(&self) -> AgentPost {
+        let weak = Mutex::new(self.as_weak());
+        Arc::new(move |job| {
+            let weak = weak.lock().unwrap_or_else(|e| e.into_inner());
+            weak.upgrade_in_event_loop(move |ui| job(&ui)).is_ok()
+        })
     }
-    let end = Instant::now() + WAIT;
-    loop {
-        // the agent left (closed its end of the pipe): nobody is waiting for an answer, so nothing may be done for it
-        if closing.load(SeqCst) || pipe::client_gone() {
-            return Err(NOT_RUNNING.into());
-        }
-        match rx.recv_timeout(TICK) {
-            Ok(r) => return r,
-            Err(RecvTimeoutError::Timeout) if Instant::now() >= end => return Err(TIMED_OUT.into()),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return Err(NOT_RUNNING.into()),
-        }
+    fn exporting(&self) -> bool {
+        self.get_exporting()
+    }
+    fn mcp_enabled(&self) -> bool {
+        self.get_mcp_enabled()
+    }
+    fn editor(&self) -> EditorState {
+        editor::with_session(|s| EditorState {
+            dirty: s.is_dirty(),
+            name: s.selected_path().file_name().map(|n| n.to_string_lossy().into_owned()),
+            clips: s.clip_list().into_iter().map(|(n, _)| n).collect(),
+        })
+        .unwrap_or_default()
+    }
+    fn open_editor(&self, paths: Vec<PathBuf>) -> Result<(), String> {
+        editor::open_editor_with(self, paths);
+        Ok(())
+    }
+    fn status_game(&self, ctx: &Ctx) -> Option<String> {
+        super::games::status_game(ctx)
+    }
+    fn trash(&self, name: String, path: PathBuf, trash: Box<dyn FnOnce(&Path) -> Result<(), String> + Send>, done: Box<dyn FnOnce(Result<(), String>) + Send>) {
+        videos::trash_in_background(self, name, path, trash, done);
+    }
+    fn set_agent_state(&self, s: &str) {
+        self.set_mcp_state(s.into());
+    }
+    fn set_agent_activity(&self, lines: Vec<String>) {
+        self.set_agent_activity(ModelRc::new(VecModel::from(lines.into_iter().map(SharedString::from).collect::<Vec<_>>())));
+    }
+    fn copy_text(&self, s: &str) -> Result<(), String> {
+        clipboard::set_text(dialogs::native_hwnd(self), s)
     }
 }
 
-/// One limiter for every connection and every server start: rate check, then the UI step, then the log line.
-fn handler(weak: slint::Weak<App>, rate: Arc<Mutex<RateLimit>>, log: Arc<ActivityLog>, gen: Arc<AtomicU64>, closing: Arc<AtomicBool>) -> pipe::Handler {
-    let weak = Mutex::new(weak);
-    Arc::new(move |req: Request| {
-        let reply = if is_mutating(&req) && !lock(&rate).allow(Instant::now()) {
-            Err(RATE.into())
-        } else {
-            let w = lock(&weak).clone();
-            ask_ui(&w, &closing, req.clone())
-        };
-        // a poll that finds the job still running is not worth a line: agents poll every few seconds
-        let polling = matches!((&req, &reply), (Request::JobStatus { .. }, Ok(Response::JobState { done: false, .. })));
-        if !polling {
-            let g0 = gen.load(SeqCst);
-            let _ = log.append(&entry(chrono::Local::now(), &req, &reply)); // best-effort
-            let lines = log.lines();
-            let gen = gen.clone();
-            let _ = lock(&weak).upgrade_in_event_loop(move |ui| show_if_current(&ui, &gen, g0, lines));
-        }
-        reply
-    })
-}
-
+/// `core::Mcp` bound to the window.
 pub struct Mcp {
+    core: core::Mcp,
     weak: slint::Weak<App>,
-    pipe: Result<String, String>,
-    token_file: PathBuf,
-    /// No safe token file location (`platform::paths::NO_STATE_DIR` says why): access stays off and the page says why.
-    token_error: Option<String>,
-    new_token: fn() -> Result<String, String>,
-    token: Arc<Mutex<String>>,
-    rate: Arc<Mutex<RateLimit>>,
-    log: Arc<ActivityLog>,
-    /// Bumped by Clear: a refresh that read the log before it must not put the cleared lines back.
-    gen: Arc<AtomicU64>,
-    server: Option<(Server, Arc<AtomicBool>)>,
-    /// The last stop timed out and left its thread holding the pipe name: "already" then means ours, not another window.
-    detached: bool,
-    /// App start: set while "already" is retried (every `RETRY_STEP`, by `retry`, for `STARTUP_RETRY` from this
-    /// instant), as the instance an update just closed can hold the name a moment longer. Never sleeps.
-    retry_from: Option<Instant>,
-    retry: slint::Timer,
 }
 
-const STARTUP_RETRY: Duration = Duration::from_secs(5);
-const RETRY_STEP: Duration = Duration::from_millis(250);
-pub const WAITING: &str = "Waiting for the previous recorder instance to let go";
-
-/// The newest `SHOWN_LINES` log lines, newest first, on the Agents page (UI thread; the lines are already sanitised).
-fn show_activity(ui: &App, mut lines: Vec<String>) {
-    lines.reverse();
-    lines.truncate(SHOWN_LINES);
-    ui.set_agent_activity(ModelRc::new(VecModel::from(lines.into_iter().map(SharedString::from).collect::<Vec<_>>())));
-}
-
-/// Shows `lines` unless a Clear happened since `g0` was read (UI thread).
-fn show_if_current(ui: &App, gen: &AtomicU64, g0: u64, lines: Vec<String>) {
-    if gen.load(SeqCst) == g0 {
-        show_activity(ui, lines);
+impl std::ops::Deref for Mcp {
+    type Target = core::Mcp;
+    fn deref(&self) -> &core::Mcp {
+        &self.core
     }
 }
 
-/// The Claude Code command that registers `recorder-mcp` (`.exe` on Windows) in `exe_dir` for the user (not just this folder); it
-/// holds no secret. Options come before the server name, the command after `--` (code.claude.com/docs/en/mcp).
-pub fn copy_command_text(exe_dir: &Path) -> Result<String, String> {
-    let exe = exe_dir.join(format!("recorder-mcp{}", recorder::platform::exe_suffix()));
-    let exe = exe.to_str().ok_or("The program folder is not valid UTF-8, so the setup command cannot be copied safely")?;
-    #[cfg(windows)]
-    let arg = format!("\"{exe}\"");
-    // single quotes: a shell expands nothing inside them; an embedded `'` is closed, escaped and reopened
-    #[cfg(not(windows))]
-    let arg = format!("'{}'", exe.replace('\'', r"'\''"));
-    Ok(format!("claude mcp add --transport stdio --scope user recorder -- {arg}"))
+impl std::ops::DerefMut for Mcp {
+    fn deref_mut(&mut self) -> &mut core::Mcp {
+        &mut self.core
+    }
 }
 
-fn copy_command_for_this_exe() -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("Cannot find this program: {e}"))?;
-    copy_command_text(exe.parent().ok_or("Cannot find this program's folder")?)
+impl Mcp {
+    fn new(ui: &App, pipe: Result<String, String>, token_file: PathBuf, log: ActivityLog, new_token: fn() -> Result<String, String>) -> Self {
+        Mcp { core: core::Mcp::new(ui, pipe, token_file, log, new_token), weak: ui.as_weak() }
+    }
+
+    pub fn set_enabled(&mut self, ui: &App, on: bool) {
+        self.core.set_enabled(ui, on);
+    }
+
+    /// App exit (and tests): stops serving and denies an open question. Safe to call twice.
+    pub fn shutdown(&mut self) {
+        let ui = self.weak.upgrade();
+        self.core.shutdown(dispatcher().as_deref(), ui.as_ref().map(|u| u as &dyn AgentHost));
+    }
 }
 
 type Copier = fn(&App, &str) -> Result<(), String>;
@@ -511,19 +186,24 @@ pub fn wire(ui: &App, ctx: &Ctx) -> Rc<RefCell<Mcp>> {
     if waiting {
         arm_retry(&m);
     }
-    wire_page(ui, m, |ui, t| clipboard::set_text(dialogs::native_hwnd(ui), t))
+    wire_page(ui, m, |ui, t| ui.copy_text(t))
 }
 
 /// Retries a startup "already served" on the UI thread's event loop (a weak ref: the timer must not keep `Mcp` alive).
 fn arm_retry(m: &Rc<RefCell<Mcp>>) {
     let weak = Rc::downgrade(m);
-    m.borrow().retry.start(slint::TimerMode::Repeated, RETRY_STEP, move || {
-        let Some(m) = weak.upgrade() else { return };
-        let ui = m.borrow().weak.upgrade();
-        match ui {
-            Some(ui) => m.borrow_mut().retry_tick(&ui, Instant::now()),
-            None => m.borrow_mut().stop_retry(),
-        }
+    RETRY.with(|timer| {
+        timer.start(slint::TimerMode::Repeated, core::RETRY_STEP, move || {
+            let Some(m) = weak.upgrade() else { return RETRY.with(slint::Timer::stop) };
+            let ui = m.borrow().weak.upgrade();
+            match ui {
+                Some(ui) => m.borrow_mut().retry_tick(&ui, Instant::now()),
+                None => m.borrow_mut().stop_retry(),
+            }
+            if m.borrow().retry_from.is_none() {
+                RETRY.with(slint::Timer::stop);
+            }
+        })
     });
 }
 
@@ -532,11 +212,11 @@ fn wire_page(ui: &App, m: Rc<RefCell<Mcp>>, copy: Copier) -> Rc<RefCell<Mcp>> {
     ui.set_mcp_token_path(m.borrow().token_file.display().to_string().into());
     {
         // the file is read off the UI thread like every other refresh
-        let (weak, log, gen) = (m.borrow().weak.clone(), m.borrow().log.clone(), m.borrow().gen.clone());
+        let (weak, log, gen) = (ui.as_weak(), m.borrow().log.clone(), m.borrow().gen.clone());
         let g0 = gen.load(SeqCst);
         let _ = std::thread::Builder::new().name("mcp-activity".into()).spawn(move || {
             let lines = log.lines();
-            let _ = weak.upgrade_in_event_loop(move |ui| show_if_current(&ui, &gen, g0, lines));
+            let _ = weak.upgrade_in_event_loop(move |ui| core::show_if_current(&ui, &gen, g0, lines));
         });
     }
     let mm = m.clone();
@@ -559,152 +239,19 @@ fn wire_page(ui: &App, m: Rc<RefCell<Mcp>>, copy: Copier) -> Rc<RefCell<Mcp>> {
         let Some(ui) = m.weak.upgrade() else { return };
         m.gen.fetch_add(1, SeqCst); // before the file is emptied: refreshes read earlier are now stale
         match m.log.clear() {
-            Ok(()) => show_activity(&ui, Vec::new()),
+            Ok(()) => core::show_activity(&ui, Vec::new()),
             Err(e) => set_status(&ui, format!("Could not clear the agent activity: {e}")),
         }
     });
     let mm = m.clone();
     ui.on_copy_mcp_command(move || {
         let Some(ui) = mm.borrow().weak.upgrade() else { return };
-        match copy_command_for_this_exe().and_then(|t| copy(&ui, &t)) {
+        match core::copy_command_for_this_exe().and_then(|t| copy(&ui, &t)) {
             Ok(()) => set_status(&ui, "Setup command copied"),
             Err(e) => set_status(&ui, e),
         }
     });
     m
-}
-
-impl Mcp {
-    fn new(ui: &App, pipe: Result<String, String>, token_file: PathBuf, log: ActivityLog, new_token: fn() -> Result<String, String>) -> Self {
-        let _ = std::fs::remove_file(token_file.with_extension("token.tmp")); // left by a crash mid-write
-        Mcp {
-            weak: ui.as_weak(),
-            pipe,
-            token_file,
-            token_error: None,
-            new_token,
-            token: Default::default(),
-            rate: Default::default(),
-            log: Arc::new(log),
-            gen: Default::default(),
-            server: None,
-            detached: false,
-            retry_from: None,
-            retry: Default::default(),
-        }
-    }
-
-    /// Why access does not work, on the Agents page (empty: fine).
-    fn set_state(&self, ui: &App, s: &str) {
-        ui.set_mcp_state(s.into());
-    }
-
-    /// UI thread. On: serve and write the token file; off: stop and remove it, deny an open question and forget
-    /// an earlier failure. No restart needed.
-    pub fn set_enabled(&mut self, ui: &App, on: bool) {
-        match (on, self.server.is_some()) {
-            (true, false) => self.start(ui),
-            (false, _) => {
-                self.stop_retry();
-                self.stop();
-                self.set_state(ui, "");
-            }
-            _ => {}
-        }
-    }
-
-    fn start(&mut self, ui: &App) {
-        self.set_state(ui, "");
-        if let Some(e) = &self.token_error {
-            return self.set_state(ui, &format!("Agent access is off: {e}"));
-        }
-        let token = match (self.new_token)() {
-            Ok(t) => t,
-            Err(e) => return self.set_state(ui, &format!("Agent access is off: {e}")),
-        };
-        let name = match &self.pipe {
-            Ok(n) => n.clone(),
-            Err(e) => return self.set_state(ui, &format!("Agent access is off: {e}")),
-        };
-        *lock(&self.token) = token.clone();
-        let closing = Arc::new(AtomicBool::new(false));
-        let h = handler(self.weak.clone(), self.rate.clone(), self.log.clone(), self.gen.clone(), closing.clone());
-        match pipe::serve_with(&name, self.token.clone(), h, Config::default(), closing.clone()) {
-            // the token file only after the pipe is ours: a second window must not overwrite the first's token
-            Ok(s) => match wire::write_token(&self.token_file, &token) {
-                Ok(()) => {
-                    self.detached = false;
-                    self.stop_retry();
-                    self.server = Some((s, closing));
-                }
-                Err(e) => {
-                    closing.store(true, SeqCst);
-                    let _ = s.stop();
-                    self.set_state(ui, &format!("Agent access is off: {e}"));
-                }
-            },
-            Err(e) if e.contains("already") && self.retry_from.is_some() => self.set_state(ui, WAITING),
-            Err(e) if e.contains("already") => self.set_state(ui, if self.detached { STILL_STOPPING } else { ANOTHER }),
-            Err(e) => self.set_state(ui, &format!("Agent access is off: {e}")),
-        }
-    }
-
-    fn stop_retry(&mut self) {
-        self.retry_from = None;
-        self.retry.stop();
-    }
-
-    /// One retry step (UI thread): try again, or give up after `STARTUP_RETRY` (the plain "another window" error
-    /// then shows), or stop when access was switched off or is already served.
-    fn retry_tick(&mut self, ui: &App, now: Instant) {
-        let Some(from) = self.retry_from else { return self.retry.stop() };
-        if self.server.is_some() || !ui.get_mcp_enabled() {
-            return self.stop_retry();
-        }
-        if now.saturating_duration_since(from) >= STARTUP_RETRY {
-            self.stop_retry();
-        }
-        self.start(ui);
-        if self.retry_from.is_none() {
-            self.retry.stop();
-        }
-    }
-
-    /// Pending requests are answered `NOT_RUNNING` and late consents become no-ops (`closing`) before the
-    /// server is joined; waiting handlers notice within `TICK`, so this never waits on the UI thread. An open
-    /// consent question is closed (denied) on the way, also when no server runs any more.
-    fn stop(&mut self) {
-        if let Some((_, closing)) = &self.server {
-            closing.store(true, SeqCst);
-        }
-        self.deny_open_question();
-        // access revoked: an agent job has no one to report to any more
-        if let Some(d) = DISP.with(|x| x.borrow().clone()) {
-            d.jobs.cancel();
-        }
-        if let Some((s, _)) = self.server.take() {
-            self.detached = s.stop().is_err();
-            let _ = std::fs::remove_file(&self.token_file);
-        }
-    }
-
-    fn deny_open_question(&self) {
-        let (Some(ui), Some(d)) = (self.weak.upgrade(), DISP.with(|x| x.borrow().clone())) else { return };
-        d.consent.cancel(&ui, DENIED);
-    }
-
-    /// App exit (and tests): stops serving and denies an open question. Safe to call twice.
-    pub fn shutdown(&mut self) {
-        self.stop();
-    }
-
-    /// UI thread only. Nothing to do while access is off (the next start makes a new token anyway).
-    pub fn regenerate_token(&self) -> Result<(), String> {
-        if self.server.is_none() {
-            return Ok(());
-        }
-        wire::regenerate_token(&self.token_file, &self.token)
-    }
 }
 
 #[cfg(test)]
@@ -744,14 +291,14 @@ mod tests {
     type Held = Rc<RefCell<Vec<(Request, Answer)>>>;
     struct Hold(Held);
     impl Consent for Hold {
-        fn ask(&self, _: &App, req: &Request, answer: Answer, _: Rc<dyn Fn() -> bool>) {
+        fn ask(&self, _: &dyn AgentHost, req: &Request, answer: Answer, _: Rc<dyn Fn() -> bool>) {
             self.0.borrow_mut().push((req.clone(), answer));
         }
     }
     struct Allow;
     impl Consent for Allow {
-        fn ask(&self, ui: &App, _: &Request, answer: Answer, _: Rc<dyn Fn() -> bool>) {
-            answer(ui, Ok(()));
+        fn ask(&self, h: &dyn AgentHost, _: &Request, answer: Answer, _: Rc<dyn Fn() -> bool>) {
+            answer(h, Ok(()));
         }
     }
 
@@ -1508,61 +1055,6 @@ mod tests {
     }
 
     #[test]
-    fn copy_command_text_is_the_claude_mcp_add_line() {
-        #[cfg(windows)]
-        assert_eq!(
-            copy_command_text(Path::new(r"C:\Program Files\recorder")).unwrap(),
-            r#"claude mcp add --transport stdio --scope user recorder -- "C:\Program Files\recorder\recorder-mcp.exe""#
-        );
-        // the `.exe` is the Windows launcher only
-        #[cfg(not(windows))]
-        assert_eq!(
-            copy_command_text(Path::new("/opt/recorder")).unwrap(),
-            "claude mcp add --transport stdio --scope user recorder -- '/opt/recorder/recorder-mcp'"
-        );
-    }
-
-    /// Runs the copied command's argument through a real shell: it must come back as exactly the path, with no
-    /// expansion and no injected command.
-    #[cfg(unix)]
-    fn shell_args(cmd: &str) -> Vec<u8> {
-        let rest = cmd.strip_prefix("claude mcp add --transport stdio --scope user recorder -- ").unwrap();
-        let out = std::process::Command::new("sh").arg("-c").arg(format!("printf '%s' {rest}")).output().unwrap();
-        assert!(out.status.success() && out.stderr.is_empty(), "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
-        out.stdout
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn copy_command_survives_a_shell_for_hostile_folder_names() {
-        let marker = std::env::temp_dir().join(format!("lp-f4-inject-{}", std::process::id()));
-        let _ = std::fs::remove_file(&marker);
-        let m = marker.display();
-        for dir in [
-            "/o'pt/re corder".to_string(),
-            "/opt/it's \"quoted\"".to_string(),
-            format!("/opt/$(touch {m})"),
-            format!("/opt/`touch {m}`"),
-            format!("/opt/\"; touch {m}; \""),
-            "/opt/line\nbreak".to_string(),
-            "/opt/a b  c".to_string(),
-            "/opt/$HOME/\\n".to_string(),
-        ] {
-            let cmd = copy_command_text(Path::new(&dir)).unwrap();
-            assert_eq!(shell_args(&cmd), format!("{dir}/recorder-mcp").into_bytes(), "{cmd}");
-        }
-        assert!(!marker.exists(), "a folder name ran a command");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn copy_command_refuses_a_non_utf8_folder() {
-        use std::os::unix::ffi::OsStrExt;
-        let p = Path::new(std::ffi::OsStr::from_bytes(b"/opt/bad\xff"));
-        assert!(copy_command_text(p).unwrap_err().contains("UTF-8"));
-    }
-
-    #[test]
     fn copy_button_copies_exactly_the_command_and_reports_failure() {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
@@ -1680,8 +1172,9 @@ mod tests {
         Err(format!("cannot move {} to the trash: boom", p.display()))
     }
     static OPENED: Mutex<Vec<Vec<PathBuf>>> = Mutex::new(Vec::new());
-    fn fake_open(_: &App, p: Vec<PathBuf>) {
+    fn fake_open(_: &dyn AgentHost, p: Vec<PathBuf>) -> Result<(), String> {
         OPENED.lock().unwrap().push(p);
+        Ok(())
     }
     static POLLED: Mutex<Vec<ThreadId>> = Mutex::new(Vec::new());
     fn spy_poll(_: &Jobs, id: u64) -> Option<JobState> {
@@ -2193,7 +1686,7 @@ mod tests {
             let rest = &src[i..];
             rest[..rest.find("\n}\n").expect("end of fn")].to_string()
         }
-        let (mcp, videos_ui, lib_videos) = (include_str!("mcp.rs"), include_str!("videos.rs"), include_str!("../videos.rs"));
+        let (mcp, videos_ui, lib_videos) = (include_str!("../app/agent.rs"), include_str!("videos.rs"), include_str!("../videos.rs"));
         for (what, text) in [
             ("finish_delete", body(mcp, "finish_delete")),
             ("trash_in_background", body(videos_ui, "trash_in_background")),
@@ -2206,7 +1699,7 @@ mod tests {
         }
         assert!(body(lib_videos, "delete_to_trash").contains("trash::delete"), "the delete path still goes through the trash crate");
         // allow-list: outside the tests the dispatcher deletes only its own token files
-        let mcp = mcp.replace("\r\n", "\n");
+        let mcp = [mcp, include_str!("mcp.rs")].map(|t| t.replace("\r\n", "\n").split("\n#[cfg(test)]\nmod tests").next().unwrap().to_string()).concat();
         let prod = mcp.split("\n#[cfg(test)]\nmod tests").next().unwrap();
         let calls: Vec<&str> = prod.lines().filter(|l| l.contains("remove_file")).collect();
         assert!(!calls.is_empty() && calls.iter().all(|l| l.contains("token_file")), "{calls:?}");
@@ -2342,7 +1835,7 @@ mod tests {
         editor::with_session(|s| s.adjust.exposure = 40);
         DISP.with(|x| {
             let mut d = Disp::new(h.ctx.clone(), Box::new(Allow), names::list, names::info);
-            d.opener = editor::open_editor_with;
+            d.opener = |h, paths| h.open_editor(paths);
             *x.borrow_mut() = Some(Rc::new(d));
         });
         assert_eq!(direct(&h.ui, open("x.mp4")), Ok(Response::Opened));

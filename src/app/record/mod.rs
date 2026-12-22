@@ -903,8 +903,8 @@ pub(crate) mod host_tests {
 
     #[derive(Default)]
     pub(crate) struct State {
-        recording: bool,
-        busy: bool,
+        pub(crate) recording: bool,
+        pub(crate) busy: bool,
         paused: bool,
         elapsed: String,
         file_size: String,

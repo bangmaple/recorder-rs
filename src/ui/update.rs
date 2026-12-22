@@ -4,7 +4,9 @@
 use crate::App;
 use chrono::{DateTime, Utc};
 use recorder::app::update::{self as core, Activity, Updater, CLEANUP_DELAY};
-pub use recorder::app::update::{spawn_thread, Spawn, UPDATING};
+pub use recorder::app::update::{spawn_thread, Spawn};
+#[cfg(test)]
+pub use recorder::app::update::UPDATING;
 use recorder::update::card::notes_url_openable;
 use recorder::update::{self as up, Relauncher};
 use slint::{ComponentHandle, Timer, TimerMode};
