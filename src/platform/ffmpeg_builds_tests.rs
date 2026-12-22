@@ -235,3 +235,87 @@ fn the_download_allows_exactly_the_build_hosts() {
     assert!(matches!(fetch("https://evil.example/x"), Err(UpdateError::BadHost(_))));
     assert!(matches!(fetch("http://www.gyan.dev/x"), Err(UpdateError::BadHost(_))));
 }
+
+/// A download during which something else drops a file beside what is being installed.
+struct Planting(Vec<u8>);
+
+impl Downloader for Planting {
+    fn fetch(&self, url: &str, size: u64, dest: &Path, cancel: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Result<String, UpdateError> {
+        std::fs::write(dest.with_file_name("version.dll"), "evil").unwrap();
+        Fake(self.0.clone(), URL).fetch(url, size, dest, cancel, progress)
+    }
+}
+
+#[test]
+fn nothing_planted_in_the_work_folder_is_beside_the_new_ffmpeg_when_it_first_runs() {
+    let d = scratch("planted");
+    let script = "#!/bin/sh\n[ -e \"${0%/*}/version.dll\" ] && exit 1\necho ' A..... aac'\necho ' V..... libx264'\n";
+    let a = tar_of(&d, script, &|_| {});
+    let s = store(&d, &a, script);
+    s.install(&s.builds[0], &Planting(a), &AtomicBool::new(false), &|_| {}).unwrap();
+    assert!(!s.root().join("one/version.dll").exists());
+}
+
+#[test]
+fn the_build_in_use_is_not_downloaded_over() {
+    let d = scratch("inuse");
+    let a = tar_of(&d, GOOD, &|_| {});
+    let s = store(&d, &a, GOOD);
+    install(&s, 0, &a).unwrap();
+    // holds no program, so no other test is handed this folder's files
+    *CURRENT.lock().unwrap() = Some(Ok(Some(Active { id: "one", dir: s.root().join("one"), held: Vec::new() })));
+    let again = install(&s, 0, &a);
+    let other = install(&s, 1, &a);
+    release();
+    assert!(again.unwrap_err().contains("in use"));
+    other.unwrap();
+    assert!(s.root().join("one/ffmpeg").exists());
+}
+
+#[test]
+fn remove_deletes_leftover_work_folders() {
+    let d = scratch("leftover");
+    let a = tar_of(&d, GOOD, &|_| {});
+    let s = store(&d, &a, GOOD);
+    std::fs::create_dir_all(s.root().join("two.tmp")).unwrap();
+    std::fs::write(s.root().join("two.tmp/archive0.part"), "half").unwrap();
+    s.remove().unwrap();
+    assert!(!s.root().join("two.tmp").exists());
+}
+
+#[test]
+fn remove_deletes_nothing_behind_a_linked_folder() {
+    let d = scratch("linkedremove");
+    let a = tar_of(&d, GOOD, &|_| {});
+    let s = store(&d, &a, GOOD);
+    let elsewhere = d.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("ffmpeg/one")).unwrap();
+    std::fs::write(elsewhere.join("ffmpeg/active"), "one").unwrap();
+    std::fs::create_dir_all(&s.base).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, s.base.join("app")).unwrap();
+    assert!(s.remove().is_err());
+    assert!(elsewhere.join("ffmpeg/active").exists() && elsewhere.join("ffmpeg/one").exists());
+}
+
+#[test]
+fn a_probe_that_hangs_ends_at_its_deadline_or_on_cancel() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = scratch("hang");
+    let p = d.join("ffmpeg");
+    std::fs::write(&p, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let start = std::time::Instant::now();
+    let e = probe(&p, &AtomicBool::new(false), Duration::from_millis(200)).unwrap_err();
+    assert!(e.contains("did not answer"), "{e}");
+    let e = probe(&p, &AtomicBool::new(true), Duration::from_secs(60)).unwrap_err();
+    assert!(e.contains("cancelled"), "{e}");
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn tar_takes_the_archive_as_a_local_file_and_finds_xz_only_in_the_system_folders() {
+    let c = tar_command(Path::new("host:a.tar.xz"), "b/ffmpeg");
+    assert!(c.get_args().any(|a| a == "--force-local"));
+    assert!(c.get_envs().any(|(k, v)| k == "PATH" && v == Some("/usr/bin:/bin".as_ref())));
+}

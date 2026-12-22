@@ -12,7 +12,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Every hop of a download must be on one of these.
 pub const HOSTS: &[&str] = &[
@@ -23,6 +24,8 @@ pub const HOSTS: &[&str] = &[
     "ffmpeg.martin-riedl.de",
 ];
 const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
+/// How long a new ffmpeg may take to list its encoders (a first launch on macOS is slow).
+const PROBE_LIMIT: Duration = Duration::from_secs(30);
 
 /// One archive to download.
 #[derive(Debug)]
@@ -139,6 +142,9 @@ impl Store {
     /// selection is what it was before.
     pub fn install(&self, build: &Build, fetch: &dyn Downloader, cancel: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Result<(), String> {
         self.make("")?;
+        if matches!(&*CURRENT.lock().unwrap_or_else(|e| e.into_inner()), Some(Ok(Some(a))) if a.dir == self.root().join(build.id)) {
+            return Err("this build is in use; restart recorder-rs on another one before downloading it again".into());
+        }
         let work = self.make(&format!("{}.tmp", build.id))?;
         remove_strangers(&work, &[])?;
         let result = self.install_in(&work, build, fetch, cancel, progress);
@@ -173,7 +179,9 @@ impl Store {
         for a in archives {
             std::fs::remove_file(a).map_err(|e| format!("cannot remove the archive: {e}"))?;
         }
-        probe(&work.join(FFMPEG))?;
+        // again: whatever appeared here during the download would be beside the program when it first runs
+        remove_strangers(work, &keep(build.programs.iter().map(|p| p.name)))?;
+        probe(&work.join(FFMPEG), cancel, PROBE_LIMIT)?;
         if cancel.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
@@ -193,9 +201,13 @@ impl Store {
 
     /// Deselects and deletes every downloaded build.
     pub fn remove(&self) -> Result<(), String> {
+        self.make("")?; // refuses a linked parent folder before anything behind it is deleted
         match std::fs::remove_file(self.root().join("active")) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("cannot remove the selection: {e}")),
             _ => {}
+        }
+        for b in self.builds {
+            delete_folder(&self.root().join(format!("{}.tmp", b.id)))?;
         }
         self.delete_others(None)
     }
@@ -203,11 +215,7 @@ impl Store {
     /// Deletes the folders of the builds other than `keep`; never through a link.
     fn delete_others(&self, keep: Option<&str>) -> Result<(), String> {
         for b in self.builds.iter().filter(|b| Some(b.id) != keep) {
-            let dir = self.root().join(b.id);
-            let Ok(meta) = std::fs::symlink_metadata(&dir) else { continue };
-            if meta.is_dir() && !is_link(&meta) {
-                std::fs::remove_dir_all(&dir).map_err(|e| format!("cannot delete {} (still running?): {e}", dir.display()))?;
-            }
+            delete_folder(&self.root().join(b.id))?;
         }
         Ok(())
     }
@@ -252,6 +260,16 @@ impl Active {
     }
 }
 
+/// Deletes `dir` and its content if it is a real folder.
+fn delete_folder(dir: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() && !is_link(&meta) => {
+            std::fs::remove_dir_all(dir).map_err(|e| format!("cannot delete {} (still running?): {e}", dir.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// `path` is a plain file of exactly `size` bytes with that SHA-256.
 fn check(path: &Path, size: u64, sha256: &str) -> Result<(), String> {
     let mut f = open_plain(path).ok_or("is missing or not a plain file")?;
@@ -265,6 +283,7 @@ fn check(path: &Path, size: u64, sha256: &str) -> Result<(), String> {
 }
 
 /// The system's own tar (GNU tar, or bsdtar on Windows and macOS, which also reads zip), never one found on `PATH`.
+/// GNU tar runs `xz` for a `.tar.xz` by name, so `tar_command` also fixes the child's `PATH`.
 fn tar_program() -> PathBuf {
     #[cfg(windows)]
     {
@@ -278,6 +297,17 @@ fn tar_program() -> PathBuf {
     }
 }
 
+/// Prints the one member `member` of `archive` to stdout.
+fn tar_command(archive: &Path, member: &str) -> Command {
+    let mut cmd = Command::new(tar_program());
+    // GNU tar would read `host:file` as a file on another machine, and looks for `xz` on `PATH`
+    #[cfg(target_os = "linux")]
+    cmd.arg("--force-local").env("PATH", "/usr/bin:/bin");
+    cmd.arg("-xOf").arg(archive).arg("--").arg(member).env_remove("TAR_OPTIONS").env_remove("XZ_OPT").env_remove("XZ_DEFAULTS");
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd
+}
+
 /// Writes the one member `p.member` to the new file `out` through a pipe (`-O`): tar creates nothing on disk, so no
 /// path or link inside the archive can matter. Never more than `p.size` bytes.
 fn unpack(archive: &Path, p: &Program, out: &Path, cancel: &AtomicBool) -> Result<(), String> {
@@ -286,8 +316,7 @@ fn unpack(archive: &Path, p: &Program, out: &Path, cancel: &AtomicBool) -> Resul
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o700);
     let mut file = o.open(out).map_err(|e| format!("cannot write {}: {e}", p.name))?;
-    let mut cmd = Command::new(tar_program());
-    cmd.arg("-xOf").arg(archive).arg("--").arg(p.member).env_remove("TAR_OPTIONS").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut cmd = tar_command(archive, p.member);
     let mut child = super::process::no_window(&mut cmd).spawn().map_err(|e| format!("cannot start tar: {e}"))?;
     let mut pipe = child.stdout.take().ok_or("cannot read from tar")?.take(p.size + 1);
     let mut buf = vec![0u8; 64 * 1024];
@@ -321,25 +350,51 @@ fn unpack(archive: &Path, p: &Program, out: &Path, cancel: &AtomicBool) -> Resul
     Ok(())
 }
 
-/// The new ffmpeg has to start here and encode what the app needs.
-fn probe(ffmpeg: &Path) -> Result<(), String> {
+/// The new ffmpeg has to start here and encode what the app needs, within `limit` and unless cancelled.
+fn probe(ffmpeg: &Path, cancel: &AtomicBool, limit: Duration) -> Result<(), String> {
     let mut cmd = Command::new(ffmpeg);
-    cmd.args(["-hide_banner", "-encoders"]).stdin(Stdio::null());
+    cmd.args(["-hide_banner", "-encoders"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     super::process::no_window(&mut cmd);
     let mut tries = 0;
-    let out = loop {
-        match cmd.output() {
+    let mut child = loop {
+        match cmd.spawn() {
             // a process forked by another thread can hold the just written file open for a moment
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 20 => {
                 tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(50));
             }
             done => break done.map_err(|e| format!("the new ffmpeg does not start: {e}"))?,
         }
     };
-    let list = String::from_utf8_lossy(&out.stdout);
+    // read on a thread: a full pipe must not stall the child, and a grandchild holding it must not stall us
+    let pipe = child.stdout.take().ok_or("cannot read from the new ffmpeg")?;
+    let (send, out) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut list = Vec::new();
+        let _ = pipe.take(1 << 20).read_to_end(&mut list);
+        let _ = send.send(list);
+    });
+    let start = Instant::now();
+    let status = loop {
+        let why = if cancel.load(Ordering::SeqCst) {
+            "cancelled"
+        } else if start.elapsed() > limit {
+            "the new ffmpeg did not answer in time"
+        } else {
+            match child.try_wait().map_err(|e| e.to_string())? {
+                Some(status) => break status,
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+            continue;
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(why.into());
+    };
+    let list = out.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    let list = String::from_utf8_lossy(&list);
     let has = |name: &str| list.split_whitespace().any(|w| w == name);
-    if !out.status.success() || !has("aac") || !(has("libx264") || has("libopenh264")) {
+    if !status.success() || !has("aac") || !(has("libx264") || has("libopenh264")) {
         return Err("the new ffmpeg does not run or lacks the AAC or H.264 encoder".into());
     }
     Ok(())
@@ -383,6 +438,8 @@ pub fn release() {
 }
 
 // ---- the pins (fetched and hashed 2026-12-23; BtbN: a month-end tag, which is kept for two years) ----
+// Above each archive: the publisher's checksum file and the value it gave on 2026-12-23, equal to the pin. The sizes
+// and the program hashes are ours, from the verified archives; no publisher lists those.
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub const BUILDS: &[Build] = &[
     Build {
@@ -391,6 +448,8 @@ pub const BUILDS: &[Build] = &[
         licence: "GPL v3",
         contents: "Smaller than the full build; no transcription (whisper)",
         parts: &[
+            // https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip.sha256
+            //   b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
             Part { url: "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip", size: 119467219, sha256: "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd" },
         ],
         programs: &[
@@ -404,6 +463,8 @@ pub const BUILDS: &[Build] = &[
         licence: "LGPL v3",
         contents: "No x264 or x265: without a GPU encoder only H.264 (OpenH264) records",
         parts: &[
+            // https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/checksums.sha256
+            //   b6542fbb6d391bab3c52f77210e2403b3804b90241c3099f8497d8f4ca772536
             Part { url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-9.1.zip", size: 178485182, sha256: "b6542fbb6d391bab3c52f77210e2403b3804b90241c3099f8497d8f4ca772536" },
         ],
         programs: &[
@@ -420,6 +481,8 @@ pub const BUILDS: &[Build] = &[
         licence: "GPL v3",
         contents: "x264, x265, SVT-AV1 and GPU encoders; no transcription (whisper)",
         parts: &[
+            // https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/checksums.sha256
+            //   1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173
             Part { url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz", size: 64532092, sha256: "1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173" },
         ],
         programs: &[
@@ -433,6 +496,8 @@ pub const BUILDS: &[Build] = &[
         licence: "LGPL v3",
         contents: "No x264 or x265: without a GPU encoder only H.264 (OpenH264) records",
         parts: &[
+            // https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/checksums.sha256
+            //   bf268ec74d429d326b1aabcce78012d463f383ada0a2d1c438f9343a753cb1d6
             Part { url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-linux64-lgpl-9.1.tar.xz", size: 58722972, sha256: "bf268ec74d429d326b1aabcce78012d463f383ada0a2d1c438f9343a753cb1d6" },
         ],
         programs: &[
@@ -449,7 +514,11 @@ pub const BUILDS: &[Build] = &[
         licence: "GPL v3",
         contents: "x264, x265, SVT-AV1 and VideoToolbox; no transcription (whisper)",
         parts: &[
+            // https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffmpeg.zip.sha256
+            //   35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e
             Part { url: "https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffmpeg.zip", size: 34064287, sha256: "35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e" },
+            // https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffprobe.zip.sha256
+            //   41ca7b7cba7992e33f1da3f1bf54db8ec103a4d387b1bfac3162062e8b1074ad
             Part { url: "https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffprobe.zip", size: 33959464, sha256: "41ca7b7cba7992e33f1da3f1bf54db8ec103a4d387b1bfac3162062e8b1074ad" },
         ],
         programs: &[
@@ -466,7 +535,11 @@ pub const BUILDS: &[Build] = &[
         licence: "GPL v3",
         contents: "x264, x265, SVT-AV1 and VideoToolbox; no transcription (whisper)",
         parts: &[
+            // https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip.sha256
+            //   1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1
             Part { url: "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip", size: 28623086, sha256: "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1" },
+            // https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffprobe.zip.sha256
+            //   6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd
             Part { url: "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffprobe.zip", size: 28541295, sha256: "6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd" },
         ],
         programs: &[
