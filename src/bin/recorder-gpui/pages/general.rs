@@ -19,7 +19,7 @@ use recorder::platform::caps::Capability;
 use crate::{
     assets::Icon,
     pages::transcript_model::TranscriptModel,
-    state::AppState,
+    state::{AppState, Page},
     theme::{self, Tokens},
     widgets::{hinted, page_title, setting_row, toggle, Choice, Opt},
 };
@@ -107,15 +107,16 @@ impl GeneralPage {
     /// The state changed: push an outside folder into the field, and handle the start and end of a lock.
     fn follow(&mut self, state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) {
         let s = state.read(cx);
-        let (out_dir, locked) = (s.controls.out_dir.clone(), s.locked());
+        let (out_dir, locked, shown) = (s.controls.out_dir.clone(), s.locked(), s.page == Page::General);
         let focused = self.dir.focus_handle(cx).is_focused(window);
         if self.dir.read(cx).value().as_ref() != out_dir {
             self.dir
                 .update(cx, |input, cx| input.set_value(out_dir.clone(), window, cx));
             state.update(cx, |s, _| s.dir_commit.external(&out_dir, focused));
         }
-        // a field being edited keeps the focus: its text is saved when the user leaves it
-        if locked && !self.was_locked && !focused {
+        // Every page follows the state, only the shown one may move the focus. A field being edited keeps it: its text
+        // is saved when the user leaves it.
+        if shown && locked && !self.was_locked && !focused {
             window.focus(&self.focus, cx);
         }
         // typed while the lock began (F12 pressed, then the field was left): save it as soon as the lock ends

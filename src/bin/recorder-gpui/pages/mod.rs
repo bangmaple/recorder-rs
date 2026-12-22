@@ -2,3 +2,4 @@
 
 pub mod general;
 pub mod transcript_model;
+pub mod video;

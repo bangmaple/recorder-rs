@@ -831,3 +831,4 @@ fn change_area_shows_in_area_mode_unless_locked(cx: &mut TestAppContext) {
 
 mod general;
 mod transcript_model;
+mod video;

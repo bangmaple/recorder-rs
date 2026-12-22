@@ -49,7 +49,7 @@ impl Ui<'_> {
     }
 
     /// A switch is clicked on its track, at the left of its row.
-    fn flip(&mut self, switch: &'static str) {
+    pub(super) fn flip(&mut self, switch: &'static str) {
         let row = self.at(switch);
         let at = gpui::point(row.left() + px(18.), row.center().y);
         self.cx.simulate_click(at, gpui::Modifiers::default());
@@ -57,7 +57,7 @@ impl Ui<'_> {
     }
 
     /// Opens a dropdown with a click and confirms the row below the selected one.
-    fn pick_next(&mut self, select: &'static str) {
+    pub(super) fn pick_next(&mut self, select: &'static str) {
         self.click(select);
         self.keys("down enter");
     }
