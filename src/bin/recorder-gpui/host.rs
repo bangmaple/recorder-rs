@@ -410,7 +410,7 @@ impl Host for UiHost<'_> {
         match effective_after(action, &path) {
             // opening it needs the context: `with_host` does that
             AfterRecord::Editor => return self.0.borrow_mut().edit_next = Some(vec![path]),
-            AfterRecord::Nothing => return,
+            AfterRecord::Nothing | AfterRecord::Guide => return,
             AfterRecord::Play => {}
         }
         let (jobs, play, at) = {

@@ -266,3 +266,8 @@ msgstr "Votre bureau demande quel écran partager. Choisissez-le une fois ici et
 msgctxt "rs"
 msgid "Drag to select · Enter to record · Esc to cancel"
 msgstr "Faites glisser pour sélectionner · Entrée pour enregistrer · Échap pour annuler"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "GeneralPage"
+msgid "Show what's next"
+msgstr "Afficher la suite"

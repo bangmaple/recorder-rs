@@ -248,9 +248,9 @@ fn language_labels() -> Vec<SharedString> {
 }
 
 fn after_labels() -> Vec<SharedString> {
-    ["Open in editor", "Play in default player", "Do nothing"]
-        .map(SharedString::from)
-        .to_vec()
+    let mut v: Vec<SharedString> = ["Open in editor", "Play in default player", "Do nothing"].map(SharedString::from).to_vec();
+    v.push(tr("Show what's next").into_owned().into());
+    v
 }
 
 /// Secondary text under or beside a control.

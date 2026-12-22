@@ -266,3 +266,8 @@ msgstr "デスクトップが共有する画面を尋ねます。ここで一度
 msgctxt "rs"
 msgid "Drag to select · Enter to record · Esc to cancel"
 msgstr "ドラッグして選択 · Enter で録画 · Esc でキャンセル"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "GeneralPage"
+msgid "Show what's next"
+msgstr "次に何をするか表示"
