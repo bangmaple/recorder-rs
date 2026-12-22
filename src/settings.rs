@@ -76,8 +76,8 @@ pub struct Settings {
     pub encoder: EncoderPref,
     pub quality: Quality,
     pub fps: u32,
-    /// Nobody chose `fps`: the software encoder may record at 30 and cap its threads. Files from before this key have a
-    /// stored `fps` that cannot be told from a choice, so they count as chosen.
+    /// Nobody chose `fps`: the software encoder may record at 30 and cap its threads. Files from before this key count a
+    /// stored 60 as not chosen (60 was the default) and any other stored rate as chosen.
     pub fps_auto: bool,
     pub output_dir: PathBuf,
     pub after_record: AfterRecord,
@@ -539,7 +539,9 @@ fn migrate(mut v: serde_json::Value) -> serde_json::Value {
             o.entry("codec_auto").or_insert(false.into());
         }
         if o.contains_key("fps") {
-            o.entry("fps_auto").or_insert(false.into());
+            // 60 was the written default, so a stored 60 is not known to be a choice; any other stored rate is
+            let default = o.get("fps").and_then(|f| f.as_u64()) == Some(60);
+            o.entry("fps_auto").or_insert(default.into());
         }
         let old = o.remove("auto_play");
         if !o.contains_key("after_record") {
@@ -1362,7 +1364,9 @@ mod tests {
         let load = |j: &str| serde_json::from_value::<Settings>(migrate(serde_json::from_str(j).unwrap())).unwrap();
         assert!(Settings::default().fps_auto);
         assert!(load("{}").fps_auto);
-        assert!(!load(r#"{"fps":60}"#).fps_auto, "a stored 60 cannot be told from a choice: never override it");
+        assert!(load(r#"{"fps":60}"#).fps_auto, "a stored 60 was the written default: it counts as not chosen");
+        assert!(!load(r#"{"fps":30}"#).fps_auto, "a stored 30 is a choice");
+        assert!(!load(r#"{"fps":60,"fps_auto":false}"#).fps_auto, "a later explicit pick is kept");
         assert!(load(r#"{"fps":60,"fps_auto":true}"#).fps_auto);
     }
 }
