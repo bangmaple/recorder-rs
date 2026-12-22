@@ -1,7 +1,7 @@
 //! `%APPDATA%/recorder-rs/errors.log` and the "exit-save failed" marker that surfaces the failure at the next start.
 //! When the settings folder cannot be written (the likely reason a save failed), the temp folder is the fallback.
 
-use recorder::settings::Settings;
+use crate::settings::Settings;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;

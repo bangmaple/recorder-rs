@@ -12,3 +12,4 @@ pub mod update;
 pub mod transcript;
 pub mod games;
 pub mod platform;
+pub mod app;

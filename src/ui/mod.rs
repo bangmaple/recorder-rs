@@ -5,7 +5,6 @@ mod consent;
 mod device;
 mod dialogs;
 pub mod editor;
-mod errlog;
 pub mod export;
 pub mod games;
 mod hotkey;
@@ -47,7 +46,7 @@ pub fn on_main_close(quit: impl FnOnce()) -> slint::CloseRequestResponse {
     slint::CloseRequestResponse::HideWindow
 }
 
-pub use errlog::{record_exit_failure, record_next_start_message, startup_status, take_exit_failure};
+pub use recorder::app::errlog::{record_exit_failure, record_next_start_message, startup_status, take_exit_failure};
 
 thread_local! {
     /// Bumped by every status change (UI thread), so a late async result can tell its request is stale.
