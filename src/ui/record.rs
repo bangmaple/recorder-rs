@@ -123,6 +123,10 @@ impl Host for App {
     fn games_changed(&self, key: Option<GameKey>) {
         super::games::recording_changed(self, key);
     }
+    fn strip_required(&self) -> bool {
+        use recorder::platform::caps::{support, Capability, Support};
+        cfg!(test) || support(Capability::RecIndicator) == Support::Yes
+    }
     fn indicator_shown(&self) -> bool {
         indicator::is_shown()
     }

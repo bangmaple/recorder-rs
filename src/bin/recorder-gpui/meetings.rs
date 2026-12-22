@@ -17,7 +17,8 @@ use recorder::app::{
 };
 use recorder::i18n::tr;
 use recorder::meeting::{
-    win::{Rect, WinSources},
+    system_sources,
+    win::Rect,
     MeetingApp, Sources,
 };
 use recorder::platform::caps::Capability;
@@ -45,7 +46,7 @@ pub struct Meetings {
 
 impl Default for Meetings {
     fn default() -> Self {
-        Meetings { shared: Default::default(), src: Arc::new(WinSources), prompt: None, armed: false, warning: None }
+        Meetings { shared: Default::default(), src: system_sources(), prompt: None, armed: false, warning: None }
     }
 }
 

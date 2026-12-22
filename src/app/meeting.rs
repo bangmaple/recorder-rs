@@ -111,6 +111,10 @@ pub fn gui(h: &dyn MeetingHost, ctx: &Ctx) -> Gui {
 
 /// The prompt's line.
 pub fn prompt_text(a: MeetingApp) -> String {
+    // off Windows no window title is read, so a browser holding the mic may be Meet or anything else
+    if a == MeetingApp::Meet && !cfg!(windows) {
+        return "Your browser is using the microphone (Google Meet?) — Record?".into();
+    }
     format!("Meeting detected ({}) — Record?", a.label())
 }
 
@@ -257,6 +261,7 @@ pub fn record(h: &dyn MeetingHost, ctx: &Ctx, st: &mut State) {
     let Some(m) = st.tracker.active().filter(|m| m.app == app).cloned() else { return };
     match h.show_indicator(app, ctx) {
         Ok(()) => begin(h, ctx, st, &m),
+        Err(_) if !h.strip_required() => begin(h, ctx, st, &m),
         Err(e) => h.set_status(e),
     }
 }
@@ -358,7 +363,7 @@ mod tests {
             PROMPT.with(|p| p.set(app));
         }
         fn show_indicator(&self, _: MeetingApp, _: &Ctx) -> Result<(), String> {
-            Ok(())
+            if self.st.borrow().strip { Ok(()) } else { Err("no strip".into()) }
         }
         fn indicator_rect(&self) -> Option<Rect> {
             None
@@ -406,5 +411,36 @@ mod tests {
         record(&h, &ctx, &mut st); // the prompt is gone: a second click does nothing
         h.pump(|s| s.recording && !s.busy);
         assert_eq!((counts.starts(), ctx.origin(), PROMPT.with(Cell::get)), (1, Some(Origin::Meeting), None));
+    }
+
+    fn prompted(h: &Mem, st: &mut State, app: MeetingApp) {
+        let m = Meeting { app, pid: 5, hwnd: None };
+        st.tracker.poll(Some(m.clone()), Instant::now());
+        st.tracker.poll(Some(m), Instant::now() + Duration::from_secs(2));
+        open_prompt(h, st, app);
+    }
+
+    /// Where there is no strip (Linux) the user's own Record still records; where there is one it must be up.
+    #[test]
+    fn record_without_a_strip_starts_only_where_there_is_none() {
+        for (required, starts) in [(true, 0), (false, 1)] {
+            let h = Mem::new();
+            h.st.borrow_mut().no_strip_here = !required;
+            let (start, counts) = crate::app::record::testkit::engine();
+            let ctx = Ctx::with_engine(start, crate::app::record::testkit::no_persist);
+            let mut st = State::default();
+            prompted(&h, &mut st, MeetingApp::Zoom);
+            record(&h, &ctx, &mut st);
+            if starts == 1 {
+                h.pump(|s| s.recording && !s.busy);
+            }
+            assert_eq!(counts.starts(), starts, "strip required: {required}");
+        }
+    }
+
+    #[test]
+    fn a_browser_prompt_says_the_site_is_unknown_off_windows() {
+        assert_eq!(prompt_text(MeetingApp::Meet).contains("browser"), !cfg!(windows));
+        assert_eq!(prompt_text(MeetingApp::Zoom), "Meeting detected (Zoom) — Record?");
     }
 }

@@ -1,7 +1,11 @@
+pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod win;
 pub mod tracker;
 
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -37,7 +41,19 @@ pub struct Win {
     pub hwnd: isize,
 }
 
+/// A process recording from the microphone right now, as Linux and macOS name it: the binary (Linux) or the bundle
+/// identifier (macOS). Their sound servers say who captures, so no process or window list is needed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Capture {
+    pub pid: u32,
+    pub name: String,
+}
+
 pub trait Sources {
+    /// Some: this source answers with the capturing processes and the three Windows lists are not read.
+    fn captures(&self) -> Option<Vec<Capture>> {
+        None
+    }
     fn mic_users(&self) -> Vec<MicUser>;
     fn processes(&self) -> Vec<Proc>;
     fn windows(&self) -> Vec<Win>;
@@ -58,7 +74,55 @@ pub fn exe_of_key(key: &str) -> Option<String> {
     (exe.len() > 4 && exe.ends_with(".exe")).then_some(exe)
 }
 
+/// `id` is the bundle identifier `base` or one of its helpers (`com.google.Chrome.helper`).
+fn bundle(id: &str, base: &str) -> bool {
+    id.strip_prefix(base).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// Which meeting app a capturing process is. A browser says nothing about the site it is on, so any browser capture
+/// is reported as `Meet`. Safari captures through WebKit's GPU process, which other WebKit apps share.
+fn app_of(name: &str) -> Option<MeetingApp> {
+    const BROWSERS: &[&str] = &["chrome", "chromium", "chromium-browser", "msedge", "firefox", "firefox-bin", "brave", "opera", "vivaldi-bin"];
+    const BROWSER_IDS: &[&str] = &["com.google.Chrome", "com.microsoft.edgemac", "org.mozilla.firefox", "com.brave.Browser", "com.apple.Safari", "com.apple.WebKit.GPU"];
+    let any = |ids: &[&str]| ids.iter().any(|b| bundle(name, b));
+    if matches!(name, "teams" | "teams-for-linux") || name.starts_with("rusty-teams") || any(&["com.microsoft.teams", "com.microsoft.teams2", "org.rusty-teams.teams"]) {
+        Some(MeetingApp::Teams)
+    } else if name == "zoom" || any(&["us.zoom"]) {
+        Some(MeetingApp::Zoom)
+    } else {
+        (BROWSERS.contains(&name) || any(BROWSER_IDS)).then_some(MeetingApp::Meet)
+    }
+}
+
+/// Teams, then Zoom, then a browser: the same order as on Windows.
+fn from_captures(c: &[Capture]) -> Option<Meeting> {
+    [MeetingApp::Teams, MeetingApp::Zoom, MeetingApp::Meet].into_iter().find_map(|app| {
+        c.iter().find(|c| app_of(&c.name) == Some(app)).map(|c| Meeting { app, pid: c.pid, hwnd: None })
+    })
+}
+
+/// Official Teams, and rusty-teams under its own name or its release file name.
+fn is_teams_exe(exe: &str) -> bool {
+    matches!(exe, "ms-teams.exe" | "teams.exe") || (exe.starts_with("rusty-teams") && exe.ends_with(".exe"))
+}
+
+/// The system's microphone users. Empty where meeting recording is not offered (macOS has no capture backend yet),
+/// so detection can never offer a recording that would fail.
+pub fn system_sources() -> Arc<dyn Sources + Send + Sync> {
+    use crate::platform::caps::{support, Capability, Support};
+    if support(Capability::MeetingCapture) == Support::Yes {
+        #[cfg(target_os = "linux")]
+        return Arc::new(linux::PulseSources);
+        #[cfg(target_os = "macos")]
+        return Arc::new(macos::CoreAudioSources);
+    }
+    Arc::new(win::WinSources)
+}
+
 pub fn detect(s: &dyn Sources) -> Option<Meeting> {
+    if let Some(c) = s.captures() {
+        return from_captures(&c);
+    }
     let in_use: Vec<String> = s.mic_users().iter().filter(|u| u.in_use).filter_map(|u| exe_of_key(&u.key)).collect();
     let uses = |names: &[&str]| in_use.iter().any(|e| names.contains(&e.as_str()));
     let procs = s.processes();
@@ -66,10 +130,12 @@ pub fn detect(s: &dyn Sources) -> Option<Meeting> {
     let of = |names: &'static [&'static str]| procs.iter().filter(move |p| names.contains(&p.exe.to_lowercase().as_str()));
     let win_of = |pid: u32| wins.iter().find(|w| w.pid == pid).map(|w| w.hwnd);
 
-    const TEAMS: &[&str] = &["ms-teams.exe", "teams.exe"];
-    if uses(TEAMS) {
-        let all: Vec<&Proc> = of(TEAMS).collect();
-        if let Some(p) = all.iter().find(|p| win_of(p.pid).is_some()).or(all.first()) {
+    if in_use.iter().any(|e| is_teams_exe(e)) {
+        let mut all: Vec<&Proc> = procs.iter().filter(|p| is_teams_exe(&p.exe.to_lowercase())).collect();
+        // the client that holds the mic first: official Teams and rusty-teams may both be running
+        all.sort_by_key(|p| !in_use.contains(&p.exe.to_lowercase()));
+        let mic = |p: &&&Proc| in_use.contains(&p.exe.to_lowercase()) && win_of(p.pid).is_some();
+        if let Some(p) = all.iter().find(mic).or_else(|| all.iter().find(|p| win_of(p.pid).is_some())).or(all.first()) {
             return Some(Meeting { app: MeetingApp::Teams, pid: p.pid, hwnd: win_of(p.pid) });
         }
     }

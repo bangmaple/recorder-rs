@@ -317,3 +317,111 @@ mod decide {
         }
     }
 }
+
+/// Real `pactl -f json list source-outputs` / `list clients` output (Fedora 45, PipeWire 1.6.12): pw-record, parec,
+/// headless Chrome and headless Firefox, each recording the microphone.
+mod streams {
+    use recorder::meeting::{detect, linux::captures, Capture, MeetingApp, Proc, Sources, Win};
+
+    const OUT: &str = include_str!("fixtures/meeting/source-outputs.json");
+    const CLIENTS: &str = include_str!("fixtures/meeting/clients.json");
+
+    fn real() -> Vec<Capture> {
+        captures(OUT, || CLIENTS.to_string())
+    }
+
+    #[test]
+    fn real_streams_name_their_binary_and_pid() {
+        let got: Vec<(u32, String)> = real().into_iter().map(|c| (c.pid, c.name)).collect();
+        // the native pw-record stream carries no process properties: they come from its client
+        let want = [(20276, "pw-cat"), (20277, "pacat"), (20507, "chrome"), (20285, "firefox")];
+        assert_eq!(got, want.map(|(p, n)| (p, n.to_string())));
+    }
+
+    #[test]
+    fn corked_and_monitor_streams_are_not_the_microphone() {
+        let one = |extra: &str, corked: bool| {
+            format!(r#"[{{"client":"1","corked":{corked},"properties":{{"application.process.binary":"zoom","application.process.id":"7"{extra}}}}}]"#)
+        };
+        let n = |s: String| captures(&s, String::new).len();
+        assert_eq!(n(one("", false)), 1);
+        assert_eq!(n(one("", true)), 0);
+        assert_eq!(n(one(r#","stream.monitor":"true""#, false)), 0);
+        assert_eq!(n(one(r#","stream.capture.sink":"true""#, false)), 0);
+        assert!(captures("not json", String::new).is_empty());
+    }
+
+    struct S(Vec<(&'static str, u32)>);
+    impl Sources for S {
+        fn mic_users(&self) -> Vec<recorder::meeting::MicUser> {
+            Vec::new()
+        }
+        fn processes(&self) -> Vec<Proc> {
+            Vec::new()
+        }
+        fn windows(&self) -> Vec<Win> {
+            Vec::new()
+        }
+        fn captures(&self) -> Option<Vec<Capture>> {
+            Some(self.0.iter().map(|&(n, pid)| Capture { pid, name: n.into() }).collect())
+        }
+    }
+
+    #[test]
+    fn capturing_apps_map_to_meetings() {
+        use MeetingApp::*;
+        for (name, app) in [
+            ("zoom", Some(Zoom)),
+            ("us.zoom.xos", Some(Zoom)),
+            ("teams", Some(Teams)),
+            ("teams-for-linux", Some(Teams)),
+            ("rusty-teams-0.11.0-linux-x86_64", Some(Teams)),
+            ("com.microsoft.teams2", Some(Teams)),
+            ("org.rusty-teams.teams", Some(Teams)),
+            ("chrome", Some(Meet)),
+            ("chromium-browser", Some(Meet)),
+            ("msedge", Some(Meet)),
+            ("firefox", Some(Meet)),
+            ("com.google.Chrome.helper", Some(Meet)),
+            ("com.apple.WebKit.GPU", Some(Meet)),
+            ("pw-cat", None),
+            ("pacat", None),
+            ("com.google.Chromecast", None),
+            ("zoomer", None),
+        ] {
+            assert_eq!(detect(&S(vec![(name, 5)])).map(|m| (m.app, m.pid, m.hwnd)), app.map(|a| (a, 5, None)), "{name}");
+        }
+    }
+
+    #[test]
+    fn teams_beats_zoom_beats_browser() {
+        let app = |v| detect(&S(v)).map(|m| m.app);
+        assert_eq!(app(vec![("chrome", 1), ("zoom", 2), ("teams", 3)]), Some(MeetingApp::Teams));
+        assert_eq!(app(vec![("chrome", 1), ("zoom", 2)]), Some(MeetingApp::Zoom));
+    }
+}
+
+/// Windows: the release file name of rusty-teams, and the pid of the Teams client that holds the mic.
+mod windows_teams {
+    use recorder::meeting::{detect, MeetingApp, MicUser, Proc, Sources, Win};
+
+    struct S(&'static str);
+    impl Sources for S {
+        fn mic_users(&self) -> Vec<MicUser> {
+            vec![MicUser { key: self.0.into(), in_use: true }]
+        }
+        fn processes(&self) -> Vec<Proc> {
+            vec![Proc { pid: 1, exe: "ms-teams.exe".into() }, Proc { pid: 2, exe: "Rusty-Teams-0.11.0-windows-amd64.exe".into() }]
+        }
+        fn windows(&self) -> Vec<Win> {
+            vec![Win { pid: 1, title: "a".into(), hwnd: 10 }, Win { pid: 2, title: "b".into(), hwnd: 20 }]
+        }
+    }
+
+    #[test]
+    fn rusty_teams_release_name_is_teams_and_keeps_its_own_pid() {
+        let m = detect(&S(r"C:#x#rusty-teams-0.11.0-windows-amd64.exe")).unwrap();
+        assert_eq!((m.app, m.pid, m.hwnd), (MeetingApp::Teams, 2, Some(20)));
+        assert_eq!(detect(&S("MSTeams_8wekyb3d8bbwe")).map(|m| m.pid), Some(1));
+    }
+}

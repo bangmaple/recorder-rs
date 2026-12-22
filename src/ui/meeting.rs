@@ -6,8 +6,8 @@ use crate::App;
 #[cfg(all(not(test), windows))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use recorder::app::meeting::{self as core, never, not_now, record, tick, MeetingHost, MeetingPost, Shared, State};
-use recorder::meeting::win::{Rect, WinSources};
-use recorder::meeting::{MeetingApp, Sources};
+use recorder::meeting::win::Rect;
+use recorder::meeting::{system_sources, MeetingApp, Sources};
 use slint::{ComponentHandle, Timer, TimerMode};
 use std::sync::{Arc, Mutex};
 #[cfg(all(not(test), windows))]
@@ -150,7 +150,7 @@ fn wire_with(ui: &App, ctx: &Ctx, src: Arc<dyn Sources + Send + Sync>) -> (Timer
 
 /// Wires the prompt and the 2 s poll; the timer must live as long as the UI runs.
 pub fn wire(ui: &App, ctx: &Ctx) -> Timer {
-    wire_with(ui, ctx, Arc::new(WinSources)).0
+    wire_with(ui, ctx, system_sources()).0
 }
 
 #[cfg(test)]

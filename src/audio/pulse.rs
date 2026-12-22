@@ -136,9 +136,10 @@ impl Stream for ParecStream {
 }
 
 /// Runs `pactl` with a deadline; stdout as text.
-fn pactl(args: &[&str]) -> Result<String, String> {
+pub(crate) fn pactl(args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new(crate::platform::tools::program("pactl"));
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // a decimal-comma locale would break the JSON numbers
+    cmd.env("LC_NUMERIC", "C").args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = spawn(cmd).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound { PACTL_MISSING.to_string() } else { format!("cannot start pactl: {e}") }
     })?;

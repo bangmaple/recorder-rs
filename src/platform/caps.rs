@@ -54,7 +54,7 @@ const R_MEETING_CAPTURE: &str = "Meeting recording is only available on Windows"
 const R_PER_APP_AUDIO: &str = "Per-app audio is only available on Windows"; // tr
 const R_GAME_LIBRARY: &str = "The game library is only available on Windows"; // tr
 const R_SELF_UPDATE: &str = "Updates come from your package manager"; // tr
-const R_REC_INDICATOR: &str = "The recording indicator is only available on Windows"; // tr
+const R_REC_INDICATOR: &str = "No recording indicator here: you are always asked first, and a browser using the microphone may not be Google Meet"; // tr
 
 /// The reason shown when `c` is unavailable (also compiled on Windows so the table is tested everywhere).
 fn reason(c: Capability) -> &'static str {
@@ -75,10 +75,10 @@ fn reason(c: Capability) -> &'static str {
     }
 }
 
-/// Windows supports everything; elsewhere each feature answers with its reason. Later tasks narrow this per OS
+/// Windows supports everything; Linux also detects meetings; elsewhere each feature answers with its reason. Later tasks narrow this per OS
 /// (for example a Linux backend that implements `AreaCapture`) by changing this one function.
 pub fn support(c: Capability) -> Support {
-    if cfg!(windows) {
+    if cfg!(windows) || (cfg!(target_os = "linux") && c == Capability::MeetingCapture) {
         Support::Yes
     } else if cfg!(target_os = "macos") {
         Support::No(super::macos::caps_reason(c))
@@ -91,6 +91,20 @@ pub fn support(c: Capability) -> Support {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    fn linux_has(c: Capability) -> bool {
+        cfg!(target_os = "linux") && c == Capability::MeetingCapture
+    }
+
+    #[test]
+    fn meeting_capture_works_on_linux_but_not_on_macos() {
+        assert_eq!(support(Capability::MeetingCapture) == Support::Yes, !cfg!(target_os = "macos"));
+        // no strip there, and the page says what that and a browser call mean
+        if cfg!(target_os = "linux") {
+            let Support::No(why) = support(Capability::RecIndicator) else { panic!("no strip on Linux") };
+            assert!(why.contains("asked first") && why.contains("browser"), "{why}");
+        }
+    }
 
     #[test]
     fn windows_supports_all() {
@@ -106,7 +120,7 @@ mod tests {
     fn others_give_a_non_empty_reason_each() {
         for c in ALL {
             match support(c) {
-                Support::Yes => assert!(cfg!(windows), "{c:?} is Yes off Windows"),
+                Support::Yes => assert!(cfg!(windows) || linux_has(c), "{c:?} is Yes off Windows"),
                 Support::No(r) => {
                     assert!(!cfg!(windows), "{c:?} is No on Windows");
                     assert!(!r.trim().is_empty(), "{c:?}");

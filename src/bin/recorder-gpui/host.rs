@@ -343,6 +343,9 @@ impl Host for UiHost<'_> {
     fn open_area_selector(&self, ctx: &Ctx) {
         pick_area(&self.0.borrow(), Some(ctx.clone()));
     }
+    fn strip_required(&self) -> bool {
+        self.0.borrow().reasons.get(recorder::platform::caps::Capability::RecIndicator).is_empty()
+    }
     fn indicator_shown(&self) -> bool {
         indicator::is_shown()
     }

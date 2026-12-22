@@ -67,6 +67,11 @@ pub trait Host {
     fn indicator_shown(&self) -> bool {
         false
     }
+    /// False where the front end has no strip at all: there a meeting recording starts from the user's own Record
+    /// (never by itself).
+    fn strip_required(&self) -> bool {
+        true
+    }
     fn hide_indicator(&self) {}
     fn tick_indicator(&self, _secs: u64, _paused: bool) {}
     fn close_capture_warning(&self) {}
@@ -441,7 +446,7 @@ pub fn start_from(
         h.set_status(m.into());
         return Err(m.into());
     }
-    if origin == Origin::Meeting && !h.indicator_shown() {
+    if origin == Origin::Meeting && h.strip_required() && !h.indicator_shown() {
         return Err("A meeting recording needs its indicator".into());
     }
     let start_note = h.start_note();
@@ -913,6 +918,8 @@ pub(crate) mod host_tests {
         pub(crate) status: String,
         /// A meeting strip is up.
         pub(crate) strip: bool,
+        /// The front end has no strip at all (Linux).
+        pub(crate) no_strip_here: bool,
     }
 
     pub(crate) struct Mem {
@@ -956,6 +963,9 @@ pub(crate) mod host_tests {
     }
 
     impl Host for Mem {
+        fn strip_required(&self) -> bool {
+            !self.st.borrow().no_strip_here
+        }
         fn indicator_shown(&self) -> bool {
             self.st.borrow().strip
         }
