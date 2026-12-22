@@ -244,3 +244,16 @@ fn the_overlay_text_box_takes_the_row(cx: &mut TestAppContext) {
     let input = ui.at("overlay-text");
     assert!(input.size.width >= px(300.), "{input:?}");
 }
+
+#[gpui::test]
+fn a_long_engine_reason_wraps_instead_of_being_cut_off(cx: &mut TestAppContext) {
+    let mut ui = video(cx, "reason-wrap", ALL);
+    ui.set(|s, _| {
+        s.reasons = Reasons::new(|c| match c {
+            Capability::NativeEngine => Support::No("The native engine is not available on macOS"),
+            _ => Support::Yes,
+        })
+    });
+    let (window, reason) = (ui.cx.update(|window, _| window.viewport_size()), ui.at("engine-reason"));
+    assert!(reason.right() <= window.width - px(12.), "{reason:?} in {window:?}");
+}

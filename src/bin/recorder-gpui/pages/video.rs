@@ -441,12 +441,15 @@ impl Render for VideoPage {
                 "Engine",
                 div()
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
                     .gap(px(8.))
                     .child(self.select(Drop::Engine, "engine", lock.clone(), open))
                     .children((!engine_reason.is_empty()).then(|| {
                         note(engine_reason, &t)
                             .debug_selector(|| "engine-reason".into())
+                            .flex_1()
                             .min_w_0()
                     })),
             ))
