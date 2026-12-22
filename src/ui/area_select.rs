@@ -16,10 +16,7 @@ use std::rc::Rc;
 #[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 #[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, SetWindowDisplayAffinity, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE,
-    SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-};
+use recorder::platform::win_overlay;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
@@ -114,13 +111,6 @@ pub fn outline_shown() -> bool {
     OUTLINE.with(|o| o.borrow().is_some())
 }
 
-/// The outline's extended style: never activated, topmost, no taskbar button, and click-through (TRANSPARENT needs
-/// LAYERED) so the mouse reaches the recorded area underneath. Real click-through is manual check M-1.
-#[cfg(windows)]
-pub(crate) fn outline_ex_style(ex: isize) -> isize {
-    ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0 | WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize
-}
-
 #[cfg(windows)]
 fn hwnd_of(w: &slint::Window) -> Option<HWND> {
     match w.window_handle().window_handle().map(|h| h.as_raw()) {
@@ -163,11 +153,9 @@ fn outline_win(r: RectPx) -> Option<(Box<dyn std::any::Any>, bool)> {
     place(w.window(), RectPx { x: r.x - 2, y: r.y - 2, w: r.w + 4, h: r.h + 4 });
     w.show().ok()?;
     let h = hwnd_of(w.window())?;
-    let excluded = indicator::harden_with(h, outline_ex_style);
+    let excluded = indicator::harden_with(h, win_overlay::outline_ex_style);
     // fully opaque layered alpha: Slint keeps painting, the window stays click-through
-    unsafe {
-        let _ = windows::Win32::UI::WindowsAndMessaging::SetLayeredWindowAttributes(h, Default::default(), 255, windows::Win32::UI::WindowsAndMessaging::LWA_ALPHA);
-    }
+    win_overlay::make_opaque_layered(h.0 as isize);
     Some((Box::new(Outline(w)), excluded))
 }
 
@@ -240,13 +228,11 @@ fn real_op(w: &AreaSelectWindow, op: Op) -> bool {
         Op::Create => {
             // Slint creates the native window on the first show: hide it again before anything is painted
             let Some(h) = w.show().ok().and_then(|_| hwnd_of(w.window())) else { return false };
-            unsafe {
-                let _ = ShowWindow(h, SW_HIDE);
-                SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) | WS_EX_TOOLWINDOW.0 as isize);
-            }
+            win_overlay::hide(h.0 as isize);
+            win_overlay::add_ex_style(h.0 as isize, |ex| ex | windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW.0 as isize);
             true
         }
-        Op::Exclude => hwnd_of(w.window()).is_some_and(exclude),
+        Op::Exclude => hwnd_of(w.window()).is_some_and(|h| win_overlay::exclude_from_capture(h.0 as isize)),
         Op::Show => w.show().is_ok(),
     }
 }
@@ -255,11 +241,6 @@ fn real_op(w: &AreaSelectWindow, op: Op) -> bool {
 #[cfg(not(windows))]
 fn real_op(_w: &AreaSelectWindow, _op: Op) -> bool {
     false
-}
-
-#[cfg(windows)]
-fn exclude(h: HWND) -> bool {
-    unsafe { SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE).is_ok() }
 }
 
 fn drag(st: &Rc<RefCell<Sel>>, i: usize, a: (f32, f32), b: (f32, f32)) {
@@ -430,15 +411,6 @@ mod tests {
         }));
         assert_eq!(shown, 0, "nothing shown when one window cannot be excluded");
         assert!(!bring_up_all(1, &mut |_, op| op != Op::Show));
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn outline_is_click_through_and_stays_a_tool_window() {
-        let ex = outline_ex_style(0);
-        for (f, n) in [(WS_EX_TRANSPARENT, "TRANSPARENT"), (WS_EX_LAYERED, "LAYERED"), (WS_EX_TOOLWINDOW, "TOOLWINDOW"), (WS_EX_NOACTIVATE, "NOACTIVATE"), (WS_EX_TOPMOST, "TOPMOST")] {
-            assert!(ex & f.0 as isize != 0, "{n} missing");
-        }
     }
 
     thread_local! {

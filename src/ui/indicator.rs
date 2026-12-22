@@ -15,11 +15,9 @@ use std::cell::{Cell, RefCell};
 #[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 #[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-};
+use recorder::platform::win_overlay;
+#[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetSystemMetrics, SetForegroundWindow, SM_CXSCREEN};
 
 /// (title, elapsed) for the strip; hours are not wrapped.
 pub fn indicator_text(elapsed_secs: u64, app: MeetingApp, paused: bool) -> (String, String) {
@@ -163,21 +161,19 @@ fn open_real(app: MeetingApp, on_stop: Stop) -> Result<(Box<dyn Surface>, bool),
 /// Excluding from capture needs Windows 10 2004+; returns false when it fails (the strip is then visible in the video).
 #[cfg(windows)]
 pub(crate) fn harden(hwnd: HWND) -> bool {
-    harden_with(hwnd, |ex| ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) as isize)
+    harden_with(hwnd, |ex| ex | win_overlay::STRIP_EX as isize)
 }
 
 /// `harden` with the extended style computed by `style` (the outline adds click-through).
 #[cfg(windows)]
 pub(crate) fn harden_with(hwnd: HWND, style: fn(isize) -> isize) -> bool {
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_HIDE);
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style(ex));
-        let excluded = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
-        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        excluded
-    }
+    let h = hwnd.0 as isize;
+    win_overlay::hide(h);
+    win_overlay::add_ex_style(h, style);
+    let excluded = win_overlay::exclude_from_capture(h);
+    win_overlay::raise_topmost(h);
+    win_overlay::show_no_activate(h);
+    excluded
 }
 
 /// Off Windows the strip is a capability that is turned off (`caps::Capability::RecIndicator`): the reason is the error.
