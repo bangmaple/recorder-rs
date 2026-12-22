@@ -777,9 +777,13 @@ fn finish_stop(post: Post, c: Ctx, res: Result<(), String>, next: Option<GameSta
         let shown = if lagged { format!("{shown} · {}", crate::i18n::tr(crate::engine::ffmpeg::FELL_BEHIND)) } else { shown };
         // a failed join: every part is saved; the editor/player get part 1, a transcript of part 1 alone would mislead
         // a share the system stopped is one whole file: its note is the stop reason, not a part split
-        let stream_ended = crate::i18n::tr(crate::engine::portal_capture::PORTAL_STREAM_ENDED);
+        // only the Linux portal can end a share by itself
+        #[cfg(target_os = "linux")]
+        let ended_early = warning.as_deref() == Some(&*crate::i18n::tr(crate::engine::portal_capture::PORTAL_STREAM_ENDED));
+        #[cfg(not(target_os = "linux"))]
+        let ended_early = false;
         let shown = match &warning {
-            Some(w) if h.settings().auto_transcript && w.as_str() == &*stream_ended => format!("{shown} · {w} · {}", crate::i18n::tr("Transcript skipped: the capture ended early")),
+            Some(w) if h.settings().auto_transcript && ended_early => format!("{shown} · {w} · {}", crate::i18n::tr("Transcript skipped: the capture ended early")),
             Some(w) if h.settings().auto_transcript => format!("{shown} · {w} · {}", crate::i18n::tr("Transcript skipped: the recording is in parts")),
             Some(w) => format!("{shown} · {w}"),
             None => shown,
@@ -1143,6 +1147,7 @@ pub(crate) mod host_tests {
     }
 
     /// A share stopped from the desktop saves one file: the stop note must not say the recording is in parts.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_stopped_share_with_auto_transcript_is_one_file() {
         let mut h = Mem::new();
