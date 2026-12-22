@@ -2,8 +2,8 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, mpsc},
-    time::{Duration, Instant},
+    sync::mpsc,
+    time::Duration,
 };
 
 use gpui::{App, Context, Entity, SharedString, Window};
@@ -50,10 +50,7 @@ pub enum Page {
 pub fn save_on_quit(state: &Entity<AppState>, cx: &mut App) {
     let state = state.clone();
     cx.on_app_quit(move |cx| {
-        state.update(cx, |s, _| {
-            s.save_at_exit();
-            s.shutdown_downloads();
-        });
+        state.update(cx, |s, _| s.shutdown_around(|s| s.save_at_exit()));
         async {}
     })
     .detach();
@@ -66,6 +63,8 @@ pub struct AppState {
     pub busy: bool,
     pub camera_present: bool,
     pub page: Page,
+    /// The Home page's tab (`home-tab` in `ui/app.slint`).
+    pub home_tab: i32,
     /// The screen mode the "Screen" segment returns to (`last-screen-mode` in `ui/app.slint`).
     pub last_screen_mode: i32,
     pub status: SharedString,
@@ -116,6 +115,7 @@ impl AppState {
             busy: false,
             camera_present: true,
             page: Page::Home,
+            home_tab: 0,
             last_screen_mode: 1,
             status: errlog::startup_status(load_report, errlog::take_exit_failure()).into(),
             summary: String::new(),
@@ -263,20 +263,7 @@ impl AppState {
         cx.notify();
     }
 
-    /// Stops a running download before the app goes, waiting at most 5 s for its worker.
-    pub fn shutdown_downloads(&mut self) {
-        let Some((cancel, working)) = self.downloads.job() else {
-            return;
-        };
-        cancel.store(true, Ordering::SeqCst);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while working.load(Ordering::SeqCst) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
     /// The encoder picked in Settings, for the editor's export.
-    #[allow(dead_code)] // read by the export bar
     pub fn encoder_pref(&self) -> recorder::settings::EncoderPref {
         self.store.read(&self.controls).encoder
     }
