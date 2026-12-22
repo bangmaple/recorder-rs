@@ -49,12 +49,12 @@ pub fn decode_png(data: &[u8]) -> Result<Pixels, String> {
     }
     let raw = &raw[..frame.buffer_size()];
     let mut rgba = vec![0u8; frame.width as usize * frame.height as usize * 4];
-    let out = rgba.chunks_exact_mut(4);
+    let out = rgba.as_chunks_mut::<4>().0.iter_mut();
     match frame.color_type {
-        png::ColorType::Rgba => out.zip(raw.chunks_exact(4)).for_each(|(o, p)| o.copy_from_slice(p)),
-        png::ColorType::Rgb => out.zip(raw.chunks_exact(3)).for_each(|(o, p)| o.copy_from_slice(&[p[0], p[1], p[2], 255])),
+        png::ColorType::Rgba => out.zip(raw.as_chunks::<4>().0.iter()).for_each(|(o, p)| o.copy_from_slice(p)),
+        png::ColorType::Rgb => out.zip(raw.as_chunks::<3>().0.iter()).for_each(|(o, p)| o.copy_from_slice(&[p[0], p[1], p[2], 255])),
         png::ColorType::Grayscale => out.zip(raw.iter()).for_each(|(o, &g)| o.copy_from_slice(&[g, g, g, 255])),
-        png::ColorType::GrayscaleAlpha => out.zip(raw.chunks_exact(2)).for_each(|(o, p)| o.copy_from_slice(&[p[0], p[0], p[0], p[1]])),
+        png::ColorType::GrayscaleAlpha => out.zip(raw.as_chunks::<2>().0.iter()).for_each(|(o, p)| o.copy_from_slice(&[p[0], p[0], p[0], p[1]])),
         png::ColorType::Indexed => return Err("the picture has an unexpanded palette".to_string()),
     }
     Ok(Pixels { width: frame.width, height: frame.height, rgba })

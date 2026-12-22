@@ -33,6 +33,7 @@ impl GameStart {
 
 /// Everything a game start and a capture end ask of the machine; tests replace it.
 #[derive(Clone)]
+#[allow(clippy::type_complexity, reason = "boxed or Arc callback types, used once each")]
 pub struct GameHooks {
     /// The window to capture among these processes (those that still run as themselves). Walks the process list and
     /// the windows: worker thread only.

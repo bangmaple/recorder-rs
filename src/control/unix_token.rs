@@ -34,6 +34,7 @@ const FOLDER: &str = "the token folder must be a real folder owned by you with m
 
 /// Opens `dir` without following a link; creates it `0700` (parents with the default mode) when it is missing.
 /// An existing folder with another owner or a wider mode is refused, never "fixed".
+#[allow(clippy::unnecessary_cast, reason = "mode_t and nlink_t widths differ per unix; the cast is needed off Linux")]
 fn open_private_dir(dir: &Path, create: bool) -> Result<OwnedFd, String> {
     let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
     let mut created = false;
@@ -61,6 +62,7 @@ fn open_private_dir(dir: &Path, create: bool) -> Result<OwnedFd, String> {
 }
 
 /// Temp file (`create_new`, `0600`, no link followed) in the verified folder, then a rename over the token.
+#[allow(clippy::unnecessary_cast, reason = "mode_t and nlink_t widths differ per unix; the cast is needed off Linux")]
 pub(super) fn write(path: &Path, token: &str) -> Result<(), String> {
     if !token_ok(token) {
         return Err("malformed token".into());
@@ -95,6 +97,7 @@ pub(super) fn write(path: &Path, token: &str) -> Result<(), String> {
 }
 
 /// Refuses a symlink, a non-regular file (a FIFO is never opened for reading), another owner and a mode wider than `0600`.
+#[allow(clippy::unnecessary_cast, reason = "mode_t and nlink_t widths differ per unix; the cast is needed off Linux")]
 pub(super) fn read(path: &Path) -> Result<String, String> {
     let fd = open(path, OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC, Mode::empty()).map_err(io("open", path))?;
     let st = fstat(&fd).map_err(io("stat", path))?;

@@ -101,6 +101,7 @@ pub const WINDOW_GONE: &str = "The game window is gone";
 
 /// `busy` gates the UI (cleared on the UI thread); `working` marks a live worker so shutdown can wait for it.
 #[derive(Clone)]
+#[allow(clippy::type_complexity, reason = "boxed or Arc callback types, used once each")]
 pub struct Ctx {
     rec: Arc<Mutex<Option<Rec>>>,
     busy: Arc<AtomicBool>,

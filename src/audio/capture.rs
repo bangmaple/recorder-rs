@@ -45,6 +45,7 @@ pub struct AudioPipeline {
 }
 
 impl AudioPipeline {
+    #[allow(clippy::type_complexity, reason = "boxed or Arc callback types, used once each")]
     pub fn start(
         src: AudioSource,
         pid: Option<u32>,
@@ -57,6 +58,7 @@ impl AudioPipeline {
         self.note
     }
 
+    #[allow(clippy::type_complexity, reason = "boxed or Arc callback types, used once each")]
     pub(crate) fn start_with(
         src: AudioSource,
         pid: Option<u32>,

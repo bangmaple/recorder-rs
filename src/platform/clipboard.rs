@@ -150,7 +150,7 @@ mod imp {
         let mut v = Vec::with_capacity(8 + bgra.len());
         v.extend_from_slice(&w.to_le_bytes());
         v.extend_from_slice(&h.to_le_bytes());
-        v.extend(bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]));
+        v.extend(bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]));
         v
     }
 

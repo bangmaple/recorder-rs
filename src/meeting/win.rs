@@ -72,7 +72,7 @@ pub fn mean_luma_bgra(px: &[u8]) -> Option<f64> {
     if n == 0 {
         return None;
     }
-    let sum: f64 = px.chunks_exact(4).map(|p| 0.0722 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.2126 * p[2] as f64).sum();
+    let sum: f64 = px.as_chunks::<4>().0.iter().map(|p| 0.0722 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.2126 * p[2] as f64).sum();
     Some(sum / n as f64)
 }
 
