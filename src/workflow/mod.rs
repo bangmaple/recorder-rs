@@ -1,8 +1,10 @@
 //! After-recording workflows: an ordered list of steps the user picks for a finished recording. The steps are stored
-//! as data (`store`), turned into jobs by `plan`, and run one at a time by the runner (added later).
+//! as data (`store`), turned into jobs by `plan`, and run one at a time by `runner` (the work itself is in `steps`).
 
 pub mod fonts;
+pub mod runner;
 pub mod shrink;
+pub mod steps;
 pub mod store;
 pub mod title;
 pub mod trim;

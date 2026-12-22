@@ -4,15 +4,18 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use recorder::editor::export::export_new;
 use recorder::editor::probe::probe;
 use recorder::engine::ffmpeg::software_encoder;
 use recorder::settings::Codec;
+use recorder::workflow::runner::{Exec, Run};
+use recorder::workflow::steps::Steps;
 use recorder::workflow::fonts::{fonts_dir, Script};
 use recorder::workflow::shrink::{budget, rate_args};
 use recorder::workflow::title::{ass, encode_args, intro_lines, output_size, parse_srt, shift_srt, AssStyle, Encode, INTRO_S};
-use recorder::workflow::{Meta, Verdict};
+use recorder::workflow::{Captions, Job, Meta, TitleOpts, Verdict};
 
 #[test]
 #[ignore = "runs ffmpeg"]
@@ -141,5 +144,40 @@ fn awkward_folder_name_encodes() {
     assert!((got.duration_s - 4.0).abs() < 0.3, "duration {}", got.duration_s);
     assert_eq!(got.acodec, None);
     assert!(brightest(&out, 3.5) > 200, "no burned caption");
+    common::cleanup(&dir);
+}
+
+/// The executor itself: one pass with a card and burned captions under a limit, then the sidecar beside the output.
+#[test]
+#[ignore = "runs ffmpeg"]
+fn executor_encodes_a_card_captions_and_limit() {
+    let dir = common::scratch("executor");
+    let src = dir.join("in.mp4");
+    let src_s = src.to_string_lossy().into_owned();
+    let mut gen = vec!["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=4", "-f", "lavfi", "-i", "sine=frequency=440:d=4"];
+    gen.extend(common::h264_hq_args());
+    gen.extend(["-pix_fmt", "yuv420p", "-c:a", "aac", &src_s]);
+    common::ffmpeg(&gen);
+    let srt = dir.join("in.srt");
+    std::fs::write(&srt, "1\n00:00:01,000 --> 00:00:02,000\nhello\n").expect("srt");
+
+    let steps = Steps::new(Arc::new(recorder::transcript::Real), None);
+    let run = Run {
+        source: src.clone(),
+        media: src.clone(),
+        srt: Some(srt),
+        meta: Meta { ticket: "AB-1".into(), ..Meta::default() },
+        notes: Vec::new(),
+        confirmed: true,
+    };
+    let job = Job::Encode { limit_mb: Some(1), title: Some(TitleOpts { intro: true, captions: Captions::Burned }) };
+    let run = steps.exec(&job, run, &AtomicBool::new(false), &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+
+    assert_eq!(run.media, dir.join("in_shared.mp4"));
+    let got = probe(&run.media).unwrap_or_else(|e| panic!("probe out: {e}"));
+    assert!(got.size_bytes <= 1_000_000, "{} bytes", got.size_bytes);
+    assert!((got.duration_s - 4.0 - INTRO_S).abs() < 0.5, "duration {}", got.duration_s);
+    assert_eq!(run.srt, Some(dir.join("in_shared.srt")));
+    assert!(std::fs::read_to_string(dir.join("in_shared.srt")).expect("sidecar").contains("00:00:04,000"));
     common::cleanup(&dir);
 }

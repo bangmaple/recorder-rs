@@ -2364,3 +2364,624 @@ msgstr "Không tìm thấy micrô đã lưu: dùng micrô mặc định của h�
 msgctxt "rs"
 msgid "app audio: all system sound (app-only capture unavailable) · Saved microphone not found: using the system default"
 msgstr "âm thanh ứng dụng: toàn bộ âm thanh hệ thống (không thể chỉ thu riêng ứng dụng) · Không tìm thấy micrô đã lưu: dùng micrô mặc định của hệ thống"
+
+msgid "Nothing to trim"
+msgstr "Không có gì để cắt"
+
+msgid "Already under the limit"
+msgstr "Đã nằm trong giới hạn"
+
+msgid "Nothing to add to the video"
+msgstr "Không có gì để thêm vào video"
+
+msgid "No transcript: the recording has no audio"
+msgstr "Không có bản chép lời: bản ghi không có âm thanh"
+
+msgid "No transcript: the model is not downloaded"
+msgstr "Không có bản chép lời: chưa tải mô hình"
+
+msgid "No transcript: the recording is too short"
+msgstr "Không có bản chép lời: bản ghi quá ngắn"
+
+msgid "Transcript failed"
+msgstr "Chép lời thất bại"
+
+msgid "This step needs a newer version"
+msgstr "Bước này cần phiên bản mới hơn"
+
+msgid "The step failed"
+msgstr "Bước này thất bại"
+
+msgid "Cannot fit in {0} MB: the result is {1} MB"
+msgstr "Không thể vừa trong {0} MB: kết quả là {1} MB"
+
+msgid "Could not save the subtitle file: {0}"
+msgstr "Không lưu được tệp phụ đề: {0}"
+
+msgid "File: {0} ({1}, {2} MB)"
+msgstr "Tệp: {0} ({1}, {2} MB)"
+
+#: ui/app.slint:710
+msgctxt "App"
+msgid "Screen"
+msgstr ""
+
+#: ui/app.slint:721
+msgctxt "App"
+msgid "No camera found"
+msgstr ""
+
+#: ui/app.slint:732
+msgctxt "App"
+msgid "Device mode records the device's audio"
+msgstr ""
+
+#: ui/app.slint:791
+msgctxt "App"
+msgid "Change area"
+msgstr ""
+
+#: ui/area-select.slint:41
+msgctxt "AreaSelectWindow"
+msgid "Drag to select · Enter to record · Esc to cancel"
+msgstr ""
+
+#: ui/components/device-dialog.slint:49
+msgctxt "DeviceDialog"
+msgid "Video device"
+msgstr ""
+
+#: ui/components/device-dialog.slint:49
+msgctxt "DeviceDialog"
+msgid "No device found"
+msgstr ""
+
+#: ui/components/device-dialog.slint:50
+msgctxt "DeviceDialog"
+msgid "Format"
+msgstr ""
+
+#: ui/components/device-dialog.slint:50
+msgctxt "DeviceDialog"
+msgid "Device default"
+msgstr ""
+
+#: ui/components/device-dialog.slint:51
+msgctxt "DeviceDialog"
+msgid "Audio"
+msgstr ""
+
+#: ui/components/device-dialog.slint:85
+msgctxt "DeviceDialog"
+msgid "Device recording"
+msgstr ""
+
+#: ui/components/device-dialog.slint:97
+msgctxt "DeviceDialog"
+msgid "No preview"
+msgstr ""
+
+#: ui/components/device-dialog.slint:103
+msgctxt "DeviceDialog"
+msgid "Refresh"
+msgstr ""
+
+#: ui/components/device-dialog.slint:104
+msgctxt "DeviceDialog"
+msgid "Cancel"
+msgstr ""
+
+#: ui/components/device-dialog.slint:105
+msgctxt "DeviceDialog"
+msgid "OK"
+msgstr ""
+
+#: ui/components/mouse-section.slint:19
+msgctxt "MouseSection"
+msgid "Mouse"
+msgstr ""
+
+#: ui/components/mouse-section.slint:21
+msgctxt "MouseSection"
+msgid "Show click ripples"
+msgstr ""
+
+#: ui/components/mouse-section.slint:29
+msgctxt "MouseSection"
+msgid "Highlight the cursor"
+msgstr ""
+
+#: ui/components/mouse-section.slint:37
+msgctxt "MouseSection"
+msgid "Overlays add a little desktop work; turn them off for games."
+msgstr ""
+
+#: ui/components/mouse-section.slint:43
+msgctxt "MouseSection"
+msgid "Overlays are recorded in Screen and Area modes"
+msgstr ""
+
+#: ui/components/text-overlay-section.slint:26
+msgctxt "TextOverlaySection"
+msgid "Text"
+msgstr ""
+
+#: ui/components/text-overlay-section.slint:28
+msgctxt "TextOverlaySection"
+msgid "Show text on the recording"
+msgstr ""
+
+#: ui/components/text-overlay-section.slint:39
+msgctxt "TextOverlaySection"
+msgid "Text to show"
+msgstr ""
+
+#: ui/components/text-overlay-section.slint:53
+msgctxt "TextOverlaySection"
+msgid "Top left"
+msgstr ""
+
+#: ui/components/text-overlay-section.slint:53
+msgctxt "TextOverlaySection"
+msgid "Top right"
+msgstr ""
+
+#: ui/components/text-overlay-section.slint:53
+msgctxt "TextOverlaySection"
+msgid "Bottom left"
+msgstr ""
+
+#: ui/components/text-overlay-section.slint:53
+msgctxt "TextOverlaySection"
+msgid "Bottom right"
+msgstr ""
+
+#: ui/components/text-overlay-section.slint:60
+msgctxt "TextOverlaySection"
+msgid "Show the time"
+msgstr ""
+
+#: ui/components/transcript-model-section.slint:41
+msgctxt "TranscriptModelSection"
+msgid "Transcript model"
+msgstr ""
+
+#: ui/components/transcript-model-section.slint:67
+msgctxt "TranscriptModelSection"
+msgid "Cancel"
+msgstr ""
+
+#: ui/components/transcript-model-section.slint:67
+msgctxt "TranscriptModelSection"
+msgid "Download"
+msgstr ""
+
+#: ui/components/transcript-model-section.slint:77
+msgctxt "TranscriptModelSection"
+msgid "Delete"
+msgstr ""
+
+#: ui/components/transcript-model-section.slint:84
+msgctxt "TranscriptModelSection"
+msgid "Transcript language"
+msgstr ""
+
+#: ui/components/transcript-model-section.slint:90
+msgctxt "TranscriptModelSection"
+msgid "Auto-detect"
+msgstr ""
+
+#: ui/components/webcam-section.slint:24
+msgctxt "WebcamSection"
+msgid "Webcam"
+msgstr ""
+
+#: ui/components/webcam-section.slint:26
+msgctxt "WebcamSection"
+msgid "Show the webcam"
+msgstr ""
+
+#: ui/components/webcam-section.slint:31
+msgctxt "WebcamSection"
+msgid "No camera found"
+msgstr ""
+
+#: ui/components/webcam-section.slint:39
+msgctxt "WebcamSection"
+msgid "Top left"
+msgstr ""
+
+#: ui/components/webcam-section.slint:39
+msgctxt "WebcamSection"
+msgid "Top right"
+msgstr ""
+
+#: ui/components/webcam-section.slint:39
+msgctxt "WebcamSection"
+msgid "Bottom left"
+msgstr ""
+
+#: ui/components/webcam-section.slint:39
+msgctxt "WebcamSection"
+msgid "Bottom right"
+msgstr ""
+
+#: ui/components/webcam-section.slint:48
+msgctxt "WebcamSection"
+msgid "Small"
+msgstr ""
+
+#: ui/components/webcam-section.slint:48
+msgctxt "WebcamSection"
+msgid "Medium"
+msgstr ""
+
+#: ui/components/webcam-section.slint:48
+msgctxt "WebcamSection"
+msgid "Large"
+msgstr ""
+
+#: ui/components/webcam-section.slint:57
+msgctxt "WebcamSection"
+msgid "Circle"
+msgstr ""
+
+#: ui/components/webcam-section.slint:57
+msgctxt "WebcamSection"
+msgid "Rectangle"
+msgstr ""
+
+#: ui/components/webcam-section.slint:65
+msgctxt "WebcamSection"
+msgid "Mirror"
+msgstr ""
+
+#: ui/components/webcam-section.slint:75
+msgctxt "WebcamSection"
+msgid "Preview 10 s"
+msgstr ""
+
+#: ui/components/webcam-section.slint:82
+msgctxt "WebcamSection"
+msgid "The camera is on only while recording or previewing. Agents and meetings never use it."
+msgstr ""
+
+#: ui/components/window-picker.slint:63
+msgctxt "WindowPicker"
+msgid "Choose a window to record"
+msgstr ""
+
+#: ui/components/window-picker.slint:65
+msgctxt "WindowPicker"
+msgid "Search windows"
+msgstr ""
+
+#: ui/components/window-picker.slint:105
+msgctxt "WindowPicker"
+msgid "Restore the window to record it"
+msgstr ""
+
+#: ui/components/window-picker.slint:106
+msgctxt "WindowPicker"
+msgid "No window to record"
+msgstr ""
+
+#: ui/components/window-picker.slint:109
+msgctxt "WindowPicker"
+msgid "Cancel"
+msgstr ""
+
+#: ui/pages/editor-output.slint:354
+msgctxt "SubtitlesPanel"
+msgid "Model (74 MiB, fast)"
+msgstr ""
+
+#: ui/pages/editor-output.slint:354
+msgctxt "SubtitlesPanel"
+msgid "Model (141 MiB, better)"
+msgstr ""
+
+#: ui/pages/editor-output.slint:354
+msgctxt "SubtitlesPanel"
+msgid "Model (141 MiB, multilingual)"
+msgstr ""
+
+#: ui/pages/editor-output.slint:354
+msgctxt "SubtitlesPanel"
+msgid "Model (465 MiB, multilingual)"
+msgstr ""
+
+#: ui/pages/editor-output.slint:354
+msgctxt "SubtitlesPanel"
+msgid "Model (547 MiB, best)"
+msgstr ""
+
+#: ui/pages/general.slint:219
+msgctxt "GeneralPage"
+msgid "Audio recordings open in your player"
+msgstr ""
+
+#: ui/pages/general.slint:286
+msgctxt "GeneralPage"
+msgid "Shift+F12 pauses and resumes"
+msgstr ""
+
+#: ui/pages/general.slint:289
+msgctxt "GeneralPage"
+msgid "Screenshots"
+msgstr ""
+
+#: ui/pages/general.slint:292
+msgctxt "GeneralPage"
+msgid "Copy screenshots to the clipboard"
+msgstr ""
+
+#: ui/pages/general.slint:293
+msgctxt "GeneralPage"
+msgid "Ctrl+F12 takes a screenshot, Ctrl+Shift+F12 a region"
+msgstr ""
+
+#: ui/pages/media.slint:70
+msgctxt "MediaPage"
+msgid "No images in {}"
+msgstr ""
+
+#: ui/pages/media.slint:70
+msgctxt "MediaPage"
+msgid "No audio files in {}"
+msgstr ""
+
+#: ui/pages/media.slint:195
+msgctxt "MediaPage"
+msgid "Open"
+msgstr ""
+
+#: ui/pages/media.slint:208
+msgctxt "MediaPage"
+msgid "Copy"
+msgstr ""
+
+#: src/app/models.rs:100
+msgctxt "rs"
+msgid "{status} · {}"
+msgstr ""
+
+#: src/app/settings.rs:34
+msgctxt "rs"
+msgid "auto"
+msgstr ""
+
+#: src/app/settings.rs:37
+msgctxt "rs"
+msgid "software"
+msgstr ""
+
+#: src/bin/recorder-gpui/editor/output.rs:227
+msgctxt "rs"
+msgid "output"
+msgstr ""
+
+#: src/bin/recorder-gpui/editor/output.rs:355
+msgctxt "rs"
+msgid "subtitles"
+msgstr ""
+
+#: src/bin/recorder-gpui/finished.rs:145
+msgctxt "rs"
+msgid "finished-play"
+msgstr ""
+
+#: src/bin/recorder-gpui/finished.rs:146
+msgctxt "rs"
+msgid "finished-folder"
+msgstr ""
+
+#: src/bin/recorder-gpui/finished.rs:152
+msgctxt "rs"
+msgid "finished-edit"
+msgstr ""
+
+#: src/bin/recorder-gpui/finished.rs:154
+msgctxt "rs"
+msgid "finished-shrink"
+msgstr ""
+
+#: src/bin/recorder-gpui/finished.rs:156
+msgctxt "rs"
+msgid "finished-copy-file"
+msgstr ""
+
+#: src/bin/recorder-gpui/finished.rs:160
+msgctxt "rs"
+msgid "finished-copy-path"
+msgstr ""
+
+#: src/bin/recorder-gpui/finished.rs:164
+msgctxt "rs"
+msgid "finished-transcript"
+msgstr ""
+
+#: src/bin/recorder-gpui/finished.rs:168
+msgctxt "rs"
+msgid "finished-workflow"
+msgstr ""
+
+#: src/bin/recorder-gpui/finished.rs:169
+msgctxt "rs"
+msgid "finished-dismiss"
+msgstr ""
+
+#: src/bin/recorder-gpui/meetings.rs:274
+msgctxt "rs"
+msgid "meeting-detect"
+msgstr ""
+
+#: src/bin/recorder-gpui/meetings.rs:283
+msgctxt "rs"
+msgid "meeting-audio"
+msgstr ""
+
+#: src/bin/recorder-gpui/meetings.rs:357
+msgctxt "rs"
+msgid "meeting-not-now"
+msgstr ""
+
+#: src/bin/recorder-gpui/meetings.rs:358
+msgctxt "rs"
+msgid "meeting-record"
+msgstr ""
+
+#: src/editor/adjust_ui.rs:30
+msgctxt "rs"
+msgid "exposure"
+msgstr ""
+
+#: src/editor/adjust_ui.rs:31
+msgctxt "rs"
+msgid "highlights"
+msgstr ""
+
+#: src/editor/adjust_ui.rs:32
+msgctxt "rs"
+msgid "shadows"
+msgstr ""
+
+#: src/editor/adjust_ui.rs:33
+msgctxt "rs"
+msgid "contrast"
+msgstr ""
+
+#: src/editor/adjust_ui.rs:34
+msgctxt "rs"
+msgid "brightness"
+msgstr ""
+
+#: src/editor/adjust_ui.rs:35
+msgctxt "rs"
+msgid "black-point"
+msgstr ""
+
+#: src/editor/adjust_ui.rs:36
+msgctxt "rs"
+msgid "saturation"
+msgstr ""
+
+#: src/editor/adjust_ui.rs:37
+msgctxt "rs"
+msgid "vibrance"
+msgstr ""
+
+#: src/editor/adjust_ui.rs:38
+msgctxt "rs"
+msgid "warmth"
+msgstr ""
+
+#: src/editor/adjust_ui.rs:39
+msgctxt "rs"
+msgid "tint"
+msgstr ""
+
+#: src/editor/adjust_ui.rs:40
+msgctxt "rs"
+msgid "sharpness"
+msgstr ""
+
+#: src/editor/adjust_ui.rs:41
+msgctxt "rs"
+msgid "definition"
+msgstr ""
+
+#: src/editor/adjust_ui.rs:42
+msgctxt "rs"
+msgid "noise-reduction"
+msgstr ""
+
+#: src/editor/adjust_ui.rs:43
+msgctxt "rs"
+msgid "vignette"
+msgstr ""
+
+#: src/ui/mcp.rs:1422
+msgctxt "rs"
+msgid "a.mp4"
+msgstr ""
+
+#: src/ui/mcp.rs:1430
+msgctxt "rs"
+msgid "../a.mp4"
+msgstr ""
+
+#: src/workflow/title.rs:291
+msgctxt "rs"
+msgid "Build: {0}"
+msgstr ""
+
+#: src/workflow/title.rs:295
+msgctxt "rs"
+msgid "Result: Pass"
+msgstr ""
+
+#: src/workflow/title.rs:296
+msgctxt "rs"
+msgid "Result: Fail"
+msgstr ""
+
+#: src/workflow/runner.rs:181
+msgctxt "rs"
+msgid "The step failed"
+msgstr ""
+
+#: src/workflow/runner.rs:220
+msgctxt "rs"
+msgid "This step needs a newer version"
+msgstr ""
+
+#: src/workflow/runner.rs:308
+msgctxt "rs"
+msgid "File: {0} ({1}, {2} MB)"
+msgstr ""
+
+#: src/workflow/steps.rs:71
+msgctxt "rs"
+msgid "No transcript: the recording has no audio"
+msgstr ""
+
+#: src/workflow/steps.rs:73
+msgctxt "rs"
+msgid "No transcript: the model is not downloaded"
+msgstr ""
+
+#: src/workflow/steps.rs:80
+msgctxt "rs"
+msgid "No transcript: the recording is too short"
+msgstr ""
+
+#: src/workflow/steps.rs:81
+msgctxt "rs"
+msgid "Transcript failed"
+msgstr ""
+
+#: src/workflow/steps.rs:112
+msgctxt "rs"
+msgid "Already under the limit"
+msgstr ""
+
+#: src/workflow/steps.rs:112
+msgctxt "rs"
+msgid "Nothing to add to the video"
+msgstr ""
+
+#: src/workflow/steps.rs:177
+msgctxt "rs"
+msgid "Could not save the subtitle file: {0}"
+msgstr ""
+
+#: src/workflow/steps.rs:209
+msgctxt "rs"
+msgid "Cannot fit in {0} MB: the result is {1} MB"
+msgstr ""
+
+#: src/workflow/steps.rs:218
+msgctxt "rs"
+msgid "Nothing to trim"
+msgstr ""
