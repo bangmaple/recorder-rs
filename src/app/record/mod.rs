@@ -861,7 +861,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod host_tests {
+pub(crate) mod host_tests {
     //! The workflow against an in-memory `Host`: no toolkit, posted jobs run when the test pumps.
     use super::testkit::{self, TempDir};
     use super::*;
@@ -869,18 +869,18 @@ mod host_tests {
     use std::sync::mpsc::{channel, Receiver, Sender};
 
     #[derive(Default)]
-    struct State {
+    pub(crate) struct State {
         recording: bool,
         busy: bool,
         paused: bool,
         elapsed: String,
         file_size: String,
         name: String,
-        status: String,
+        pub(crate) status: String,
     }
 
-    struct Mem {
-        st: RefCell<State>,
+    pub(crate) struct Mem {
+        pub(crate) st: RefCell<State>,
         settings: Settings,
         block: Option<&'static str>,
         tx: Sender<Job>,
@@ -889,13 +889,13 @@ mod host_tests {
     }
 
     impl Mem {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let dir = TempDir::new("mem");
             let settings = Settings { output_dir: dir.0.clone(), after_record: AfterRecord::Nothing, auto_transcript: false, ..Settings::default() };
             let (tx, rx) = channel();
             Mem { st: Default::default(), settings, block: None, tx, rx, _dir: dir }
         }
-        fn pump(&self, done: impl Fn(&State) -> bool) {
+        pub(crate) fn pump(&self, done: impl Fn(&State) -> bool) {
             let end = Instant::now() + Duration::from_secs(5);
             while !done(&self.st.borrow()) {
                 assert!(Instant::now() < end, "timed out pumping");

@@ -7,6 +7,7 @@ pub mod hotkey;
 #[cfg(unix)]
 pub mod local_ctl;
 pub mod record;
+pub mod screenshot;
 pub mod shell_open;
 pub mod source;
 pub mod settings;
