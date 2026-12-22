@@ -7,6 +7,19 @@ use recorder::update::verify::sha256_hex;
 use recorder::update::{Asset, Release, UpdateError, EXE_ASSET, SIG_ASSET};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver};
+use recorder::update::{Downloader, Installer, ReleaseSource, Verifier};
+use std::sync::Mutex;
+use std::time::Instant;
+use recorder::app::update::RESTART_FAILED;
+use recorder::update::{flow, version};
+
+fn current() -> String {
+    flow::ver_string(version::current())
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 const BLOB: &[u8] = b"MZ new build";
 const BUSY_TEXT: &str = "Finish recording, export and agent jobs first";
@@ -141,7 +154,7 @@ struct T {
 }
 
 fn deps_with(src: &Arc<Src>, dl: &Arc<Dl>, inst: &Arc<Inst>, exe: &Path, enabled: bool) -> Deps {
-    Deps {
+    let core = core::Deps {
         source: src.clone(),
         dl: dl.clone(),
         verifier: Arc::new(Ver),
@@ -149,9 +162,8 @@ fn deps_with(src: &Arc<Src>, dl: &Arc<Dl>, inst: &Arc<Inst>, exe: &Path, enabled
         exe: exe.to_path_buf(),
         enabled,
         tmp: None,
-        persist: count_persist,
-        open: record_open,
-    }
+    };
+    Deps { core, persist: count_persist, open: record_open }
 }
 
 /// An App with update keys `last`/`backoff`, wired with fakes; `auto`: the Check automatically switch.
@@ -430,7 +442,9 @@ fn shutdown_while_downloading_cancels_in_time_and_removes_the_part() {
     let w = wired().unwrap();
     let tmp = t._dir.0.join("curl-tmp");
     std::fs::create_dir(&tmp).unwrap();
-    WIRED.with(|x| *x.borrow_mut() = Some(Rc::new(Wired { deps: Deps { tmp: Some(tmp.clone()), ..w.deps.clone() }, handle: w.handle.clone(), busy: w.busy.clone(), spawn: w.spawn, manual: Cell::new(false) })));
+    let core = Updater::new(core::Deps { tmp: Some(tmp.clone()), ..w.deps.clone() }, w.spawn, &Default::default());
+    let core = Updater { handle: w.handle.clone(), busy: w.busy.clone(), ..Arc::into_inner(core).unwrap() };
+    WIRED.with(|x| *x.borrow_mut() = Some(Rc::new(Wired { core: Arc::new(core), persist: w.persist, open: w.open })));
     let t0 = Instant::now();
     shutdown();
     assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
