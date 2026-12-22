@@ -222,6 +222,33 @@ pub fn video_codec_args_sized(codec: Codec, quality: Quality, enc: Encoder, (w, 
         .collect()
 }
 
+/// Encoder threads of the software fallback: half the cores, at most 8 (all cores starve the recorded program and take
+/// several times the memory for no more speed).
+pub fn software_threads(cores: usize) -> u32 {
+    (cores / 2).clamp(1, 8) as u32
+}
+
+/// Preset and thread cap of a software encode (hardware and game recordings have their own).
+pub(crate) fn software_load_args(s: &Settings, enc: Encoder) -> Vec<String> {
+    let mut a = Vec::new();
+    if enc != Encoder::Software {
+        return a;
+    }
+    if s.game.is_none() {
+        // real time on a CPU that has no GPU encoder to lean on
+        match encoder_name(s.codec, enc) {
+            "libx264" => a.extend(["-preset", "veryfast"].map(String::from)),
+            "libx265" => a.extend(["-preset", "superfast"].map(String::from)),
+            _ => {}
+        }
+    }
+    if s.fps_auto {
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        a.extend(["-threads".into(), software_threads(cores).to_string()]);
+    }
+    a
+}
+
 /// Game presets favour a low load on the game: the fastest encoder preset.
 pub fn game_codec_tail(enc: Encoder) -> &'static [&'static str] {
     match enc {
@@ -350,10 +377,8 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     // libopenh264 has no `-preset` (ffmpeg would refuse the option)
     if s.game.is_some() && !(enc == Encoder::Software && encoder_name(s.codec, enc) == OPENH264) {
         a.extend(game_codec_tail(enc).iter().map(|x| x.to_string()));
-    } else if enc == Encoder::Software && encoder_name(s.codec, enc) == "libx264" {
-        // real time on a CPU that has no GPU encoder to lean on
-        a.extend(["-preset", "veryfast"].map(String::from));
     }
+    a.extend(software_load_args(s, enc));
     // h264_nvenc emits B-frames by default; with an audio pipe attached that stalls the whole pipeline (4 s recording -> 0.8 s).
     a.extend(["-bf", "0"].map(String::from));
     // Real-time x11grab frames plus piped sound: NVENC's default output delay holds packets back until the muxer's
@@ -895,5 +920,18 @@ mod tests {
             let _ = std::fs::remove_file(&out);
             assert!(done.status.success(), "{name}: {}\n{args:?}", String::from_utf8_lossy(&done.stderr));
         }
+    }
+
+    #[test]
+    fn software_fallback_is_capped_only_while_fps_was_not_chosen() {
+        assert_eq!([32, 8, 4, 2, 1].map(software_threads), [8, 4, 2, 1, 1]);
+        let auto = Settings { codec: Codec::H264, ..Settings::default() };
+        let a = ba(&auto, Encoder::Software, false);
+        assert!(a.windows(2).any(|w| w[0] == "-threads" && w[1].parse::<u32>().is_ok_and(|n| (1..=8).contains(&n))), "{a:?}");
+        let chosen = Settings { fps_auto: false, ..auto.clone() };
+        assert!(!ba(&chosen, Encoder::Software, false).contains(&"-threads".to_string()));
+        assert!(!ba(&auto, Encoder::Nvenc, false).contains(&"-threads".to_string()), "a hardware encoder is left alone");
+        let hevc = ba(&Settings::default(), Encoder::Software, false);
+        assert!(in_order(&hevc, &["-c:v libx265", "-preset superfast"]), "{hevc:?}");
     }
 }

@@ -410,6 +410,17 @@ pub fn ffmpeg_program() -> &'static str {
 }
 
 pub const SOFTWARE_H264: &str = "No GPU HEVC encoder: recording H.264"; // tr
+pub const SOFTWARE_30_FPS: &str = "No GPU encoder: recording at 30 fps"; // tr
+
+/// The CPU cannot be trusted with 60 fps: a rate nobody chose drops to 30 for the software encoder.
+pub(crate) fn tune_software(s: &mut Settings, enc: Encoder) -> Option<&'static str> {
+    if enc != Encoder::Software || !s.fps_auto || s.fps <= 30 || s.source == CaptureSource::AudioOnly {
+        return None;
+    }
+    s.fps = 30;
+    Some(SOFTWARE_30_FPS)
+}
+
 pub const AV1_UNAVAILABLE: &str = "No GPU AV1 encoder: recording with the default codec"; // tr
 
 type Choice = Result<(Encoder, Option<&'static str>), String>;
@@ -477,9 +488,11 @@ pub(crate) fn fit_input_queue(program: &str, args: &mut Vec<String>) {
 }
 
 pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
-    let (s, enc, note) = choose_encoder(s)?;
+    let (mut s, enc, note) = choose_encoder(s)?;
+    let slow = tune_software(&mut s, enc);
     let mut r = start_with(ffmpeg_program(), enc, &s, out)?;
     r.add_note(note);
+    r.add_note(slow);
     Ok(r)
 }
 
@@ -1133,5 +1146,16 @@ pub(crate) mod tests {
         assert_eq!((s.codec, e, note), (Codec::Hevc, Encoder::Nvenc, Some(AV1_UNAVAILABLE)));
         let sw = |_: &Settings| Ok((Encoder::Software, None));
         assert_eq!(resolve_with(&av1, &sw).unwrap().0.codec, Codec::H264);
+    }
+
+    #[test]
+    fn software_fallback_records_30_fps_unless_the_user_chose() {
+        let mut s = Settings::default();
+        assert_eq!(tune_software(&mut s, Encoder::Software), Some(SOFTWARE_30_FPS));
+        assert_eq!(s.fps, 30);
+        let mut s = Settings { fps_auto: false, ..Settings::default() };
+        assert_eq!((tune_software(&mut s, Encoder::Software), s.fps), (None, 60));
+        let mut s = Settings::default();
+        assert_eq!((tune_software(&mut s, Encoder::Nvenc), s.fps), (None, 60));
     }
 }

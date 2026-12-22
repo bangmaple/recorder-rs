@@ -161,11 +161,13 @@ pub fn start(s: &Settings, out: &Path) -> Result<Box<dyn Recorder>, String> {
 #[cfg(target_os = "linux")]
 fn start_portal(s: &Settings, out: &Path, note: Option<&'static str>) -> Result<Box<dyn Recorder>, String> {
     let CaptureSource::Portal { kind } = s.source else { return Err(video_input::NO_CAPTURE_BACKEND.into()) };
-    let (s, enc, enc_note) = ffmpeg::choose_encoder(s)?;
+    let (mut s, enc, enc_note) = ffmpeg::choose_encoder(s)?;
+    let slow = ffmpeg::tune_software(&mut s, enc);
     let s = &s;
     let cap = portal_capture::portal_source(kind)?;
     let mut r = portal_capture::start_with(ffmpeg::ffmpeg_program(), enc, s, out, cap)?;
     r.add_note(enc_note);
+    r.add_note(slow);
     r.add_note(note);
     Ok(Box::new(r))
 }
