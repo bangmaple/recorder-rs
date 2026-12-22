@@ -2,17 +2,24 @@ use std::{
     cell::Cell,
     rc::Rc,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 // Items are named one by one: `use gpui::*` would shadow `#[test]`.
-use gpui::{px, rgb, size, AnyWindowHandle, App, AppContext, HeadlessAppContext, Hsla};
-use gpui_component::{ActiveTheme, Root};
+use gpui::{
+    div, px, rgb, size, AnyWindowHandle, App, AppContext, AssetSource, Context, Entity, FocusHandle,
+    HeadlessAppContext, Hsla, InteractiveElement, IntoElement, Modifiers, ParentElement, Pixels, Point, Render, Styled,
+    Subscription, TestAppContext, VisualTestContext, Window,
+};
+use gpui_component::{searchable_list::SearchableVec, select::SelectEvent, ActiveTheme, IconName, IconNamed, Root};
 use recorder::i18n::{font_for, Lang};
 
 use crate::{
+    assets::{Assets, Icon},
     lang,
     shell::{self, Shell},
     theme::{self, Tokens},
+    widgets::{self, Choice, Opt},
 };
 
 #[test]
@@ -96,7 +103,16 @@ fn top_left(cx: &mut HeadlessAppContext, window: AnyWindowHandle) -> [u8; 3] {
 #[test]
 fn tokens_match_the_slint_palette() {
     let all = |t: Tokens| {
-        [t.background, t.foreground, t.card, t.primary, t.primary_foreground, t.muted_foreground, t.destructive, t.rec]
+        [
+            t.background,
+            t.foreground,
+            t.card,
+            t.primary,
+            t.primary_foreground,
+            t.muted_foreground,
+            t.destructive,
+            t.rec,
+        ]
     };
     assert_eq!(
         all(theme::tokens(false)),
@@ -148,9 +164,62 @@ fn switching_to_dark_repaints() {
 fn following_a_window_takes_its_appearance() {
     let (mut cx, window) = shell_window();
     act(&mut cx, window, |cx| theme::apply(cx, true));
-    cx.update_window(window, |_, window, cx| theme::follow(window, cx)).expect("window");
+    cx.update_window(window, |_, window, cx| theme::follow(window, cx))
+        .expect("window");
     cx.run_until_parked();
     assert_eq!(top_left(&mut cx, window), [0xfa; 3]);
+}
+
+#[test]
+fn every_icon_and_component_icon_loads() {
+    // the names gpui-component's widgets ask for; the crate is built without its own icons
+    let component = [
+        IconName::ChevronDown,
+        IconName::ChevronRight,
+        IconName::Check,
+        IconName::Eye,
+        IconName::EyeOff,
+        IconName::Inbox,
+        IconName::Close,
+        IconName::WindowClose,
+        IconName::WindowMaximize,
+        IconName::WindowMinimize,
+        IconName::WindowRestore,
+    ]
+    .map(IconNamed::path);
+    let paths = Icon::ALL.iter().map(|icon| icon.path().into()).chain(component);
+    for path in paths {
+        let bytes = Assets
+            .load(&path)
+            .expect("load")
+            .unwrap_or_else(|| panic!("no asset {path}"));
+        assert!(!bytes.is_empty(), "{path} is empty");
+    }
+    assert!(Assets.load("icons/no-such.svg").expect("load").is_none());
+    assert_eq!(
+        Assets
+            .list("icons/")
+            .expect("list")
+            .iter()
+            .filter(|p| *p == "icons/mic.svg")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn surface_and_rec_tokens() {
+    assert_eq!(theme::tokens(false).surface_2.a, 0.08);
+    assert_eq!(
+        theme::tokens(true).surface_2,
+        gpui::Rgba {
+            r: 1.,
+            g: 1.,
+            b: 1.,
+            a: 0.08
+        }
+    );
+    assert_eq!(theme::tokens(true).rec, rgb(0xdc2626));
 }
 
 /// The UI language is process-wide.
@@ -176,4 +245,259 @@ fn language_switch_sets_the_cjk_font() {
     act(&mut cx, window, |cx| lang::apply(Lang::En, cx));
     assert_eq!(recorder::i18n::lang(), Lang::En);
     assert_eq!(family(&mut cx), default);
+}
+
+/// What a page does with the widgets: keep the value, ignore picks while locked, take the focus on lock.
+struct Harness {
+    choice: Choice,
+    index: usize,
+    on: bool,
+    locked: bool,
+    disabled: bool,
+    root: FocusHandle,
+    picks: Vec<usize>,
+    toggles: Vec<bool>,
+    _confirm: Subscription,
+}
+
+fn labels(texts: [&str; 3]) -> Vec<gpui::SharedString> {
+    texts.iter().map(|t| gpui::SharedString::from(t.to_string())).collect()
+}
+
+impl Harness {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let choice = Choice::new(labels(["a", "b", "c"]), 0, window, cx);
+        let confirm = cx.subscribe_in(
+            &choice.state,
+            window,
+            |this, _, event: &SelectEvent<SearchableVec<Opt>>, _, cx| {
+                let SelectEvent::Confirm(Some(index)) = event else {
+                    return;
+                };
+                if !this.locked && *index != this.index {
+                    this.index = *index;
+                    this.picks.push(*index);
+                    cx.notify();
+                }
+            },
+        );
+        Harness {
+            choice,
+            index: 0,
+            on: false,
+            locked: false,
+            disabled: false,
+            root: cx.focus_handle(),
+            picks: Vec::new(),
+            toggles: Vec::new(),
+            _confirm: confirm,
+        }
+    }
+}
+
+impl Render for Harness {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        div()
+            .track_focus(&self.root)
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(widgets::page_title("Title"))
+            .child(widgets::setting_row(
+                "Choice",
+                widgets::hinted(
+                    "choice",
+                    self.locked.then(|| "Locked while recording".into()),
+                    self.choice.render(self.locked),
+                ),
+            ))
+            .child(widgets::hinted(
+                "switch",
+                None,
+                widgets::toggle("toggle", self.on, self.disabled, move |on, _, cx| {
+                    let on = *on;
+                    this.update(cx, |this, cx| {
+                        this.on = on;
+                        this.toggles.push(on);
+                        cx.notify();
+                    })
+                }),
+            ))
+    }
+}
+
+struct Page<'a> {
+    cx: &'a mut VisualTestContext,
+    view: Entity<Harness>,
+}
+
+impl<'a> Page<'a> {
+    fn new(cx: &'a mut TestAppContext) -> Page<'a> {
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let harness = cx.new(|cx| Harness::new(window, cx));
+            view = Some(harness.clone());
+            Root::new(harness, window, cx)
+        });
+        // focus listeners (an open menu closing on blur) only fire in an active window
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        Page {
+            cx,
+            view: view.expect("view"),
+        }
+    }
+
+    fn bounds_center(&mut self, selector: &'static str) -> Option<Point<Pixels>> {
+        self.cx.debug_bounds(selector).map(|b| b.center())
+    }
+
+    fn click(&mut self, at: Point<Pixels>) {
+        self.cx.simulate_click(at, Modifiers::default());
+        self.cx.run_until_parked();
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.cx.run_until_parked();
+    }
+
+    /// Space down and up: a focused control is activated on release, which `keys` never sends.
+    fn space(&mut self) {
+        let keystroke = gpui::Keystroke::parse("space").expect("keystroke");
+        self.cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        self.cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        self.cx.run_until_parked();
+    }
+
+    fn set<R>(&mut self, f: impl FnOnce(&mut Harness, &mut Window, &mut Context<Harness>) -> R) -> R {
+        let view = self.view.clone();
+        let result = self.cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                cx.notify();
+                f(this, window, cx)
+            })
+        });
+        self.cx.run_until_parked();
+        result
+    }
+
+    fn picks(&mut self) -> Vec<usize> {
+        self.set(|h, _, _| h.picks.clone())
+    }
+
+    fn toggles(&mut self) -> Vec<bool> {
+        self.set(|h, _, _| h.toggles.clone())
+    }
+
+    /// The page's side of locking: take the focus, so an open menu closes.
+    fn lock(&mut self) {
+        self.set(|h, window, cx| {
+            h.locked = true;
+            h.root.focus(window, cx);
+        });
+    }
+}
+
+#[gpui::test]
+fn programmatic_changes_call_nothing(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.set(|h, window, cx| {
+        h.on = true;
+        h.index = 2;
+        h.choice.sync(labels(["a", "b", "c"]), 2, window, cx);
+    });
+    page.set(|h, window, cx| h.choice.sync(labels(["x", "y", "z"]), 1, window, cx));
+    let shown = page.set(|h, _, cx| h.choice.state.read(cx).selected_value().copied());
+    assert_eq!(shown, Some(1));
+    assert_eq!((page.picks(), page.toggles()), (vec![], vec![]));
+}
+
+#[gpui::test]
+fn picking_calls_once_and_the_current_value_calls_nothing(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let trigger = page.bounds_center("choice").expect("trigger");
+    page.click(trigger);
+    page.keys("down enter");
+    assert_eq!(page.picks(), [1]);
+    page.click(trigger);
+    page.keys("enter");
+    assert_eq!(page.picks(), [1]);
+    page.click(trigger);
+    let row = page.bounds_center("row-1").expect("open menu");
+    page.click(row);
+    assert_eq!(page.picks(), [1]);
+}
+
+#[gpui::test]
+fn a_menu_open_at_lock_time_commits_nothing(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let trigger = page.bounds_center("choice").expect("trigger");
+    page.click(trigger);
+    let row = page.bounds_center("row-1").expect("open menu");
+    page.lock();
+    // The menu closes from a focus listener, which runs after the frame it changes; a real window draws the next
+    // frame by itself, the test window only when something else dirties it.
+    page.set(|_, _, _| ());
+    assert_eq!(page.bounds_center("row-1"), None, "the menu stayed open");
+    page.keys("down enter");
+    page.click(row);
+    assert_eq!(
+        page.set(|h, _, cx| (h.index, h.choice.state.read(cx).selected_value().copied())),
+        (0, Some(0))
+    );
+    assert_eq!(page.picks(), Vec::<usize>::new());
+}
+
+#[gpui::test]
+fn a_disabled_switch_ignores_click_and_space(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let switch = page.bounds_center("switch").expect("switch");
+    page.click(switch);
+    // from the page's root, Tab goes to the Select and then to the switch
+    page.set(|h, window, cx| h.root.focus(window, cx));
+    page.keys("tab tab");
+    page.space();
+    assert_eq!(page.toggles(), [true, false], "space does not reach the enabled switch");
+    page.set(|h, _, _| h.disabled = true);
+    page.click(switch);
+    page.space();
+    assert_eq!(page.toggles(), [true, false]);
+}
+
+#[gpui::test]
+fn choice_trigger_is_36px_tall(cx: &mut TestAppContext) {
+    let page = Page::new(cx);
+    let bounds = page.cx.debug_bounds("choice").expect("choice");
+    assert_eq!(bounds.size.height, px(36.));
+}
+
+#[gpui::test]
+fn hint_box_hugs_the_control(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.lock();
+    let choice = page.cx.debug_bounds("choice").expect("choice");
+    let frame = page.cx.debug_bounds("choice-box").expect("choice-box");
+    // the hint's box hugs the control, so its hover area stops at the control's edge
+    assert_eq!(frame.size.width, choice.size.width);
+    assert_eq!(frame.size.height, choice.size.height);
+}
+
+#[gpui::test]
+fn a_locked_control_shows_its_hint_on_hover(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.lock();
+    let trigger = page.bounds_center("choice").expect("trigger");
+    assert_eq!(page.bounds_center("hint"), None);
+    page.cx.simulate_mouse_move(trigger, None, Modifiers::default());
+    page.cx.executor().advance_clock(Duration::from_secs(1));
+    page.cx.run_until_parked();
+    assert!(page.bounds_center("hint").is_some(), "no hint");
 }
