@@ -16,6 +16,7 @@ use recorder::app::{
     },
 };
 use recorder::engine::Recorder;
+use recorder::i18n::Lang;
 use recorder::platform::caps::{Capability, Support};
 use recorder::settings::{AfterRecord, AudioSource, RecordMode, Settings};
 
@@ -24,6 +25,7 @@ use crate::{
     host::{self, with_host},
     lifecycle, shortcuts,
     state::{AppState, Page},
+    theme,
 };
 
 fn no(_: Capability) -> Support {
@@ -425,4 +427,35 @@ fn quitting_finalises_a_recording_and_saves(cx: &mut TestAppContext) {
 fn without_a_tray_closing_the_window_quits() {
     assert!(matches!(lifecycle::quit_mode(false), gpui::QuitMode::LastWindowClosed));
     assert!(matches!(lifecycle::quit_mode(true), gpui::QuitMode::Explicit));
+}
+
+#[test]
+fn home_renders_in_every_state_theme_size_and_language() {
+    for (w, h) in [(720., 520.), (640., 480.)] {
+        let (mut cx, window, fx) = super::shell_window_sized(w, h);
+        for language in ["en", "fr"] {
+            for (recording, paused) in [(false, false), (true, false), (true, true)] {
+                for dark in [false, true] {
+                    super::act(&mut cx, window, |cx| {
+                        let lang = if language == "fr" { Lang::Fr } else { Lang::En };
+                        crate::lang::apply(lang, cx);
+                        theme::apply(cx, dark);
+                        fx.state.update(cx, |s, cx| {
+                            (s.recording, s.paused) = (recording, paused);
+                            s.meter = recording.then_some((0.5, 0.5));
+                            cx.notify();
+                        });
+                    });
+                    let case = format!("{w}x{h} {language} recording={recording} paused={paused} dark={dark}");
+                    let image = cx.capture_screenshot(window).expect("screenshot");
+                    let first = *image.get_pixel(0, 0);
+                    assert!(image.pixels().any(|p| *p != first), "{case}: blank");
+                    // the round red button, on its right half so the label is not sampled
+                    let red = image.pixels().filter(|p| p[0] > 180 && p[1] < 60 && p[2] < 60).count();
+                    assert!(red > 500, "{case}: no record button in the window ({red})");
+                }
+            }
+        }
+        super::act(&mut cx, window, |cx| crate::lang::apply(Lang::En, cx));
+    }
 }
