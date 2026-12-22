@@ -261,3 +261,8 @@ msgstr "Partage d'écran"
 msgctxt "rs"
 msgid "Your desktop asks which screen to share. Choose it once here and recordings reuse the choice."
 msgstr "Votre bureau demande quel écran partager. Choisissez-le une fois ici et les enregistrements réutilisent ce choix."
+
+#: src/bin/recorder-gpui/win/select.rs
+msgctxt "rs"
+msgid "Drag to select · Enter to record · Esc to cancel"
+msgstr "Faites glisser pour sélectionner · Entrée pour enregistrer · Échap pour annuler"

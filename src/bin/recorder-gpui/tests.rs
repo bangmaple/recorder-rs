@@ -37,6 +37,8 @@ use crate::{
 mod record;
 #[path = "tests_state.rs"]
 mod app_state;
+#[path = "tests_win.rs"]
+mod overlay_windows;
 
 /// Tests never touch the folders of an installed app.
 pub(crate) fn app_names() {

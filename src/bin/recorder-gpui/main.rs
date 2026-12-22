@@ -20,6 +20,8 @@ mod toolbar;
 #[cfg(target_os = "linux")]
 mod tray;
 mod widgets;
+#[cfg(any(windows, all(test, feature = "gpui-test", target_os = "linux")))]
+mod win;
 
 use gpui::AppContext;
 use recorder::settings::Settings;
@@ -60,6 +62,8 @@ fn main() {
         host::with_host(&state, cx, |h, _| recorder::app::record::sweep_on_start(h));
         #[cfg(unix)]
         local_ctl::wire(&state, cx);
+        #[cfg(windows)]
+        win::install(cx);
         let window = shell::open(state.clone(), cx);
         state.update(cx, |s, _| s.opening = true);
         cx.spawn(async move |cx| match window.await {
