@@ -145,6 +145,10 @@ msgid "The saved screen permission expired; the screen was chosen again"
 msgstr "已保存的屏幕权限已过期，已重新选择屏幕"
 
 msgctxt "rs"
+msgid "Direct3D screen capture is not available: recording with GDI capture"
+msgstr "无法使用 Direct3D 屏幕捕获：改用 GDI 捕获录制"
+
+msgctxt "rs"
 msgid "Screen sharing was stopped by the system; the recording up to that point was saved"
 msgstr "系统已停止屏幕共享；此前的录制内容已保存"
 

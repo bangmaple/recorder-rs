@@ -268,13 +268,15 @@ pub struct Segmented {
     lagged: Arc<AtomicBool>,
     warning: Warning,
     probe: Probe,
+    /// Why the running part could not be ended for a pause: the recording is over, and `stop` says so.
+    failed: Option<String>,
     /// Held from the first resume (before it there is no part to protect) until the parts are joined.
     live: Option<Live>,
 }
 
 impl Segmented {
     pub fn new(first: Box<dyn Recorder>, base: &Path, start: StartPart, join: Join) -> Segmented {
-        Segmented { info: first.info(), parts: vec![base.to_path_buf()], cur: Some(first), start, join, dropped: Arc::default(), lagged: Arc::default(), warning: Arc::default(), probe: Box::new(probe_facts), live: None }
+        Segmented { info: first.info(), parts: vec![base.to_path_buf()], cur: Some(first), start, join, dropped: Arc::default(), lagged: Arc::default(), warning: Arc::default(), probe: Box::new(probe_facts), live: None, failed: None }
     }
 
     fn end_part(&mut self) -> Result<(), String> {
@@ -291,7 +293,10 @@ impl Segmented {
 
 impl Recorder for Segmented {
     fn stop(mut self: Box<Self>) -> Result<(), String> {
-        let last = self.end_part();
+        let mut last = self.end_part();
+        if let Some(e) = self.failed.take() {
+            last = Err(e);
+        }
         let missing = self.parts.iter().skip(1).filter(|p| matches!(p.try_exists(), Ok(false))).count();
         // a failed join kept every part on disk: a warning, not a failed recording
         let mut warn = join_parts(&self.parts, &self.join, &self.probe).err();
@@ -310,7 +315,7 @@ impl Recorder for Segmented {
 
     /// Paused counts as alive: nothing is running that could die.
     fn alive(&self) -> bool {
-        self.cur.as_ref().is_none_or(|r| r.alive())
+        self.failed.is_none() && self.cur.as_ref().is_none_or(|r| r.alive())
     }
 
     fn info(&self) -> String {
@@ -330,10 +335,14 @@ impl Recorder for Segmented {
     }
 
     fn pause(&mut self) -> Result<(), String> {
-        self.end_part()
+        // an encoder that already died shows here too, as the exit status its stop reports
+        self.end_part().inspect_err(|e| self.failed = Some(e.clone()))
     }
 
     fn resume(&mut self) -> Result<(), String> {
+        if let Some(e) = &self.failed {
+            return Err(e.clone());
+        }
         if self.cur.is_some() {
             return Ok(());
         }
@@ -456,6 +465,34 @@ mod tests {
         let mut seg = Segmented::new(Box::new(Part(base.clone(), stops.clone())), &base, start, join);
         seg.probe = Box::new(|_| Ok(None));
         (seg, stops, base)
+    }
+
+    /// ffmpeg died under the recording: stopping the part reports its exit.
+    struct Dead;
+    impl Recorder for Dead {
+        fn stop(self: Box<Self>) -> Result<(), String> {
+            Err("ffmpeg exited with signal 9".into())
+        }
+        fn alive(&self) -> bool {
+            false
+        }
+        fn info(&self) -> String {
+            String::new()
+        }
+    }
+
+    #[test]
+    fn pausing_a_dead_encoder_is_reported_not_shown_as_recording() {
+        let d = tmp("dead");
+        let base = d.join("rec.mp4");
+        std::fs::write(&base, b"one").unwrap();
+        let start: StartPart = Box::new(|_| panic!("a dead recording is not resumed"));
+        let mut seg = Segmented::new(Box::new(Dead), &base, start, Box::new(|_, _, _| Ok(())));
+        assert!(seg.pause().unwrap_err().contains("signal 9"));
+        assert!(!seg.alive(), "the tick must take the stop path");
+        assert!(seg.resume().is_err());
+        assert!(Box::new(seg).stop().unwrap_err().contains("signal 9"), "stop says why, not \"Saved\"");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

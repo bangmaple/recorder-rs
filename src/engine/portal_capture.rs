@@ -1,6 +1,6 @@
 //! Wayland screen recording: the portal picks the screen, PipeWire delivers frames, the pacer samples them at the frame
 //! rate and a writer thread feeds the changed ones, with their times, to ffmpeg on fd 3. `portal_source` hides all of that behind one call.
-use super::ffmpeg::{self, FfmpegRecorder};
+use super::ffmpeg::{self, Cuts, FfmpegRecorder};
 use super::{Recorder, SourceKindSetting, Warning};
 use crate::capture::mkv;
 use crate::capture::pacer::{Frame, Pacer};
@@ -166,6 +166,7 @@ const GATE_FALLBACK: Duration = Duration::from_secs(5);
 /// ffmpeg started pulling frames. The first one goes out at once, at time zero, so ffmpeg can open the input.
 struct Sink<'a, W> {
     out: W,
+    cuts: &'a Cuts,
     gate: &'a OnceLock<Instant>,
     start: Instant,
     fps: u32,
@@ -185,7 +186,7 @@ impl<W: Write> Sink<'_, W> {
                 if !last && Arc::ptr_eq(sent, f) && now.duration_since(*at) < KEEPALIVE {
                     return Ok(());
                 }
-                let t = now.saturating_duration_since(zero).as_millis() as u64;
+                let t = now.saturating_duration_since(zero).saturating_sub(self.cuts.cut_since(zero, now)).as_millis() as u64;
                 if t <= *ms && !last {
                     return Ok(());
                 }
@@ -200,10 +201,12 @@ impl<W: Write> Sink<'_, W> {
 
 /// Frames in, timed video out, until `stop`, the end of the stream or a write error (ffmpeg gone). The last picture is
 /// written once more so the video lasts as long as the recording; dropping `out` on return ends ffmpeg's video input.
+/// While paused nothing is written (see `Cuts`): the picture at the pause closes the span before it.
 #[allow(clippy::too_many_arguments)]
-fn pump(frames: Box<dyn FrameSource>, first: Option<Frame>, size: (u32, u32), fps: u32, out: impl Write, stop: &AtomicBool, ended: &AtomicBool, gate: &OnceLock<Instant>) {
+fn pump(frames: Box<dyn FrameSource>, first: Option<Frame>, size: (u32, u32), fps: u32, out: impl Write, stop: &AtomicBool, ended: &AtomicBool, gate: &OnceLock<Instant>, cuts: &Cuts) {
     let mut pacer = Pacer::new(fps, Instant::now());
-    let mut sink = Sink { out, gate, start: Instant::now(), fps, sent: None };
+    let mut sink = Sink { out, cuts, gate, start: Instant::now(), fps, sent: None };
+    let mut paused = false;
     let mut pending = first;
     while !stop.load(SeqCst) {
         let emits = match pending.take() {
@@ -222,15 +225,24 @@ fn pump(frames: Box<dyn FrameSource>, first: Option<Frame>, size: (u32, u32), fp
             }
         };
         // ticks that were missed (a slow write) need no pictures of their own: the times tell ffmpeg what to repeat
-        if let Some(e) = emits.last() {
-            if sink.put(&e.0, Instant::now(), false).is_err() {
+        let was = std::mem::replace(&mut paused, cuts.paused());
+        let due = if was != paused {
+            pacer.held().map(|f| (f, true)) // the picture at the pause, and the first one after it
+        } else if paused {
+            None
+        } else {
+            emits.last().map(|e| (&e.0, false))
+        };
+        if let Some((f, forced)) = due {
+            if sink.put(f, Instant::now(), forced).is_err() {
                 return;
             }
         }
     }
     // three pictures one tick apart: at end of input ffmpeg repeats the last one by the median of the recent gaps, so a
     // still screen would otherwise run up to `KEEPALIVE` past the stop
-    if let Some(f) = pacer.held() {
+    // nothing when stopped while paused: the held picture is from the cut span
+    if let Some(f) = pacer.held().filter(|_| !cuts.paused()) {
         for _ in 0..3 {
             let _ = sink.put(f, Instant::now(), true);
             std::thread::sleep(Duration::from_secs(1) / fps.max(1));
@@ -249,10 +261,10 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path, cap: Po
     let (stop, ended) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (st, en, fps) = (stop.clone(), ended.clone(), s.fps);
     let PortalCapture { frames, size, first, keepalive, .. } = cap;
-    let gate = rec.gate();
+    let (gate, cuts) = (rec.gate(), rec.cuts());
     let pump = std::thread::Builder::new()
         .name("portal-pump".into())
-        .spawn(move || pump(frames, first, size, fps, writer, &st, &en, &gate))
+        .spawn(move || pump(frames, first, size, fps, writer, &st, &en, &gate, &cuts))
         .map_err(|e| format!("cannot start the frame writer: {e}"))?;
     Ok(PortalRecorder { inner: Some(rec), stop, ended, pump: Some(pump), warning: Warning::default(), keepalive: Some(keepalive) })
 }
@@ -263,6 +275,12 @@ impl PortalRecorder {
         if let Some(r) = self.inner.as_mut() {
             r.add_note(note);
         }
+    }
+
+    /// The pause switch of a recording that still runs.
+    fn cuts(&self) -> Result<Arc<Cuts>, String> {
+        let alive = self.alive();
+        self.inner.as_ref().filter(|_| alive).map(|r| r.cuts()).ok_or_else(|| super::CANNOT_PAUSE.to_string())
     }
 
     fn join_pump(&mut self) {
@@ -292,8 +310,17 @@ impl Recorder for PortalRecorder {
         self.keepalive = None; // the portal session ends after the file is closed
         r
     }
+    /// A lost stream counts at once: ffmpeg may still be busy with the sound.
     fn alive(&self) -> bool {
-        self.inner.as_ref().is_some_and(|r| r.alive())
+        !self.ended.load(SeqCst) && self.inner.as_ref().is_some_and(|r| r.alive())
+    }
+    fn pause(&mut self) -> Result<(), String> {
+        self.cuts()?.pause(Instant::now());
+        Ok(())
+    }
+    fn resume(&mut self) -> Result<(), String> {
+        self.cuts()?.resume(Instant::now());
+        Ok(())
     }
     fn info(&self) -> String {
         self.inner.as_ref().map(|r| r.info()).unwrap_or_default()
@@ -488,6 +515,27 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_stopped_share_ends_the_recording_while_ffmpeg_is_still_busy() {
+        let d = scratch("gone");
+        std::fs::create_dir_all(&d).unwrap();
+        // like ffmpeg with sound still coming in: it outlives the end of the video
+        let prog = fake_ffmpeg("l24-gone", "echo 'Stream mapping:' >&2; cat <&3 >/dev/null; read x; exit 0");
+        let cap = PortalCapture { frames: Box::new(FakeFrames(Mutex::new([FrameEvent::Ended].into()))), size: (4, 2), first: Some(frame(4, 2, 1)), token_rejected: false, keepalive: Box::new(()) };
+        let s = Settings { audio: crate::settings::AudioSource::None, fps: 30, ..Settings::default() };
+        let rec = start_with(&prog, Encoder::Software, &s, &d.join("out.mp4"), cap).unwrap();
+        let t = Instant::now();
+        while rec.alive() && t.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!rec.alive(), "the lost stream must be noticed without waiting for ffmpeg");
+        let slot = rec.warning_slot().unwrap();
+        Box::new(rec).stop().unwrap();
+        assert_eq!(slot.lock().unwrap().as_deref(), Some(&*crate::i18n::tr(PORTAL_STREAM_ENDED)));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn user_stop_closes_the_pipe_and_leaves_no_end_note() {
         let d = scratch("stop");
         std::fs::create_dir_all(&d).unwrap();
@@ -513,6 +561,110 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// A synthetic screen that changes all the time and never ends.
+    struct Moving(std::sync::atomic::AtomicU8);
+
+    impl FrameSource for Moving {
+        fn recv(&self, t: Duration) -> FrameEvent {
+            std::thread::sleep(t.min(Duration::from_millis(30)));
+            FrameEvent::Frame(frame(64, 48, self.0.fetch_add(3, SeqCst)))
+        }
+    }
+
+    /// Real ffmpeg, synthetic pictures, no sound: the paused second is not in the file.
+    #[test]
+    fn a_paused_span_is_not_in_the_saved_file() {
+        let d = scratch("pause");
+        std::fs::create_dir_all(&d).unwrap();
+        for stop_paused in [false, true] {
+            let out = d.join(format!("p{stop_paused}.mp4"));
+            let cap = PortalCapture { frames: Box::new(Moving(Default::default())), size: (64, 48), first: Some(frame(64, 48, 1)), token_rejected: false, keepalive: Box::new(()) };
+            let s = Settings { audio: crate::settings::AudioSource::None, fps: 30, codec: crate::settings::Codec::H264, ..Settings::default() };
+            let mut rec = crate::engine::ffmpeg_args::with_software("libopenh264", || start_with("ffmpeg", Encoder::Software, &s, &out, cap)).unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            rec.pause().unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            if !stop_paused {
+                rec.resume().unwrap();
+                std::thread::sleep(Duration::from_millis(1000));
+            }
+            assert!(rec.alive());
+            let slow = rec.lag_flag().unwrap();
+            Box::new(rec).stop().unwrap();
+            assert!(!slow.load(SeqCst), "a pause is not the encoder falling behind");
+            let secs = crate::editor::probe::probe_lenient(&out).unwrap().duration_s;
+            let want = if stop_paused { 1.5 } else { 2.5 };
+            assert!((want - 0.5..want + 0.4).contains(&secs), "stop_paused={stop_paused}: {secs} s, wanted about {want}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The recording's argv, pump and sound writer on synthetic pictures and a synthetic tone, paused in the middle: picture
+    /// and sound lose the same span, so they end together.
+    #[test]
+    fn sound_and_picture_stay_together_across_a_pause() {
+        use std::io::{BufRead, BufReader};
+        let d = scratch("avsync");
+        std::fs::create_dir_all(&d).unwrap();
+        let out = d.join("av.mp4");
+        let s = Settings { fps: 30, codec: crate::settings::Codec::H264, capture_size: Some((64, 48)), ..Settings::default() };
+        let args = crate::engine::ffmpeg_args::with_software("libopenh264", || {
+            crate::engine::ffmpeg_args::build_args_piped(&s, Encoder::Software, true, &out, crate::engine::video_input::pipe::args()).unwrap()
+        });
+        let mut cmd = std::process::Command::new("ffmpeg");
+        cmd.args(["-hide_banner", "-nostats"]).args(args).stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut fd3 = crate::engine::video_input::pipe::attach_fd3(&mut cmd).unwrap();
+        let mut child = cmd.spawn().unwrap();
+        fd3.close_read_end();
+        let (gate, cuts, stop) = (Arc::new(OnceLock::new()), Arc::new(Cuts::default()), Arc::new(AtomicBool::new(false)));
+        let (err, g) = (child.stderr.take().unwrap(), gate.clone());
+        let reader = std::thread::spawn(move || {
+            for l in BufReader::new(err).split(b'\n').map_while(Result::ok) {
+                if l.starts_with(b"Stream mapping:") {
+                    let _ = g.set(Instant::now());
+                }
+            }
+        });
+        let video = {
+            let (gate, cuts, stop, out) = (gate.clone(), cuts.clone(), stop.clone(), fd3.writer);
+            let frames = Box::new(Moving(Default::default()));
+            std::thread::spawn(move || pump(frames, Some(frame(64, 48, 1)), (64, 48), 30, out, &stop, &AtomicBool::new(false), &gate, &cuts))
+        };
+        let sound = {
+            let (pipe, gate, cuts, stop) = (std::sync::Mutex::new(child.stdin.take()), gate.clone(), cuts.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut sent = None;
+                while !stop.load(SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                    let Some(zero) = gate.get() else { continue };
+                    // 10 ms blocks of 48 kHz stereo, as many as the clock says are due
+                    let due = zero.elapsed().as_millis() as u64 / 10;
+                    for _ in sent.replace(due).unwrap_or(0)..due {
+                        ffmpeg::write_samples(&pipe, &cuts, &[0.1f32; 960]);
+                    }
+                }
+            })
+        };
+        std::thread::sleep(Duration::from_millis(1500));
+        cuts.pause(Instant::now());
+        std::thread::sleep(Duration::from_millis(1500));
+        cuts.resume(Instant::now());
+        std::thread::sleep(Duration::from_millis(1500));
+        stop.store(true, SeqCst);
+        video.join().unwrap();
+        sound.join().unwrap();
+        assert!(child.wait().unwrap().success());
+        reader.join().unwrap();
+        let secs = |stream: &str| -> f64 {
+            let o = std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", stream, "-show_entries", "stream=duration", "-of", "csv=p=0"]).arg(&out).output().unwrap();
+            String::from_utf8_lossy(&o.stdout).trim().parse().unwrap()
+        };
+        let (v, a) = (secs("v:0"), secs("a:0"));
+        assert!((v - a).abs() < 0.25, "picture {v} s, sound {a} s");
+        assert!((2.4..3.4).contains(&v), "about 3 of the 4.5 s were recorded: {v} s");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// Runs the pump for `secs` over `frames`; returns what ffmpeg would read.
     fn pumped(frames: Box<dyn FrameSource>, secs: f64) -> Vec<(u64, Vec<u8>)> {
         let stop = Arc::new(AtomicBool::new(false));
@@ -523,7 +675,7 @@ mod tests {
             std::thread::sleep(Duration::from_secs_f64(secs));
             st.store(true, SeqCst);
         });
-        pump(frames, Some(frame(4, 2, 1)), (4, 2), 30, &mut got, &stop, &AtomicBool::new(false), &gate);
+        pump(frames, Some(frame(4, 2, 1)), (4, 2), 30, &mut got, &stop, &AtomicBool::new(false), &gate, &Cuts::default());
         timer.join().unwrap();
         crate::capture::mkv::frames(&got)
     }

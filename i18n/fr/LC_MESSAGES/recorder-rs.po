@@ -145,6 +145,10 @@ msgid "The saved screen permission expired; the screen was chosen again"
 msgstr "L'autorisation d'écran enregistrée a expiré ; l'écran a été choisi à nouveau"
 
 msgctxt "rs"
+msgid "Direct3D screen capture is not available: recording with GDI capture"
+msgstr "La capture d'écran Direct3D n'est pas disponible : enregistrement avec la capture GDI"
+
+msgctxt "rs"
 msgid "Screen sharing was stopped by the system; the recording up to that point was saved"
 msgstr "Le partage d'écran a été arrêté par le système ; l'enregistrement jusqu'à ce point a été sauvegardé"
 

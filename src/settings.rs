@@ -229,6 +229,9 @@ pub struct Settings {
     /// QSV may take the Windows capture's GPU frames as they are (a trial passed). Per recording, never saved.
     #[serde(skip)]
     pub qsv_zero_copy: bool,
+    /// Record through GDI: Direct3D 11 capture does not work here. Per recording, never saved.
+    #[serde(skip)]
+    pub gdi: Option<crate::engine::ffmpeg_args::Gdi>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -529,6 +532,7 @@ impl Default for Settings {
             capture_size: None,
             scale_to: None,
             qsv_zero_copy: false,
+            gdi: None,
         }
     }
 }
@@ -1032,6 +1036,7 @@ mod tests {
             simple_target: RecordMode::Window,
             advanced_hint_seen: true,
             mic: Some(MicChoice { id: "{abc}".into(), name: "Desk mic".into() }),
+            gdi: None,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

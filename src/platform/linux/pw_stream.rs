@@ -220,13 +220,15 @@ fn run(
         .map_err(|e| format!("pw listener: {e}"))?;
 
     let bytes = format_pod();
+    // DONT_RECONNECT: when the node goes (the user stopped sharing) the stream ends, instead of waiting in silence for
+    // the session manager to link it to some other video source (a camera).
     let mut params = [spa::pod::Pod::from_bytes(&bytes).ok_or("format pod")?];
     // No modifier property in the pod: producers then offer SHM/MemFd buffers, never DMA-BUF.
     stream
         .connect(
             spa::utils::Direction::Input,
             Some(node_id),
-            pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
+            pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::DONT_RECONNECT,
             &mut params,
         )
         .map_err(|e| format!("pw connect: {e}"))?;
@@ -378,5 +380,28 @@ mod tests {
         }
         eprintln!("frames={frames} in {:.2}s first={first:?}", t0.elapsed().as_secs_f64());
         assert!(frames > 0);
+    }
+
+    /// Same setup, then the node's producer is killed while this reads (what stopping the screen share does).
+    #[test]
+    #[ignore = "needs a PipeWire video node that is killed during the run; set RECORDER_PW_NODE=<id>"]
+    fn pw_stream_ends_when_the_node_goes() {
+        let Ok(id) = std::env::var("RECORDER_PW_NODE") else { return };
+        let dir = std::env::var("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR");
+        let sock = std::os::unix::net::UnixStream::connect(format!("{dir}/pipewire-0")).expect("pipewire socket");
+        let pw = PwFrames::open(sock.into(), id.parse().unwrap()).expect("pw open");
+        let t0 = std::time::Instant::now();
+        let mut frames = 0u32;
+        while t0.elapsed() < std::time::Duration::from_secs(12) {
+            match pw.recv(std::time::Duration::from_millis(250)) {
+                FrameEvent::Frame(_) => frames += 1,
+                FrameEvent::Ended => {
+                    eprintln!("ended after {:.1}s, {frames} frames", t0.elapsed().as_secs_f64());
+                    return;
+                }
+                _ => {}
+            }
+        }
+        panic!("the node went away and the stream never ended ({frames} frames)");
     }
 }

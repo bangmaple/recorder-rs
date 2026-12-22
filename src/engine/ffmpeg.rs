@@ -396,7 +396,60 @@ fn child_alive(child: &Mutex<Child>) -> bool {
     child.lock().is_ok_and(|mut c| matches!(c.try_wait(), Ok(None)))
 }
 
+/// Spans cut out of a pipe-fed recording (pause): sound is dropped and picture times close up, so the file holds neither.
+#[derive(Default)]
+pub(crate) struct Cuts(Mutex<Vec<(Instant, Option<Instant>)>>);
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // only the portal recorder pauses this way
+impl Cuts {
+    fn spans(&self) -> std::sync::MutexGuard<'_, Vec<(Instant, Option<Instant>)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn pause(&self, now: Instant) {
+        let mut s = self.spans();
+        if s.last().is_none_or(|(_, end)| end.is_some()) {
+            s.push((now, None));
+        }
+    }
+
+    pub(crate) fn resume(&self, now: Instant) {
+        if let Some((_, end @ None)) = self.spans().last_mut() {
+            *end = Some(now);
+        }
+    }
+
+    pub(crate) fn paused(&self) -> bool {
+        self.spans().last().is_some_and(|(_, end)| end.is_none())
+    }
+
+    pub(crate) fn any(&self) -> bool {
+        !self.spans().is_empty()
+    }
+
+    /// How much of `from..now` was cut.
+    pub(crate) fn cut_since(&self, from: Instant, now: Instant) -> Duration {
+        self.spans().iter().map(|&(a, b)| b.unwrap_or(now).min(now).saturating_duration_since(a.max(from))).sum()
+    }
+}
+
+/// The sound pipe's writer: nothing while paused.
+pub(crate) fn write_samples<W: Write>(pipe: &Mutex<Option<W>>, cuts: &Cuts, samples: &[f32]) {
+    if cuts.paused() {
+        return;
+    }
+    let bytes: Vec<u8> = samples.iter().flat_map(|f| f.to_le_bytes()).collect();
+    if let Ok(mut g) = pipe.lock() {
+        // ffmpeg died: drop silently, stop() reports its exit status.
+        if g.as_mut().is_some_and(|w| w.write_all(&bytes).is_err()) {
+            *g = None;
+        }
+    }
+}
+
 pub struct FfmpegRecorder {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // read by the portal recorder only
+    cuts: Arc<Cuts>,
     child: Arc<Mutex<Child>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     audio: Option<AudioPipeline>,
@@ -685,8 +738,67 @@ pub(crate) fn fit_input_queue(program: &str, args: &mut Vec<String>) {
     }
 }
 
+pub const GDI_CAPTURE: &str = "Direct3D screen capture is not available: recording with GDI capture"; // tr
+
+/// One frame from Desktop Duplication: fails where the GPU offers no D3D11 capture (virtual machines).
+fn d3d11_trial_args() -> Vec<String> {
+    ["-hide_banner", "-v", "error", "-f", "lavfi", "-i", "ddagrab=output_idx=0:framerate=30", "-frames:v", "1", "-vf", "hwdownload,format=bgra", "-f", "null", "-"]
+        .map(String::from)
+        .to_vec()
+}
+
+const D3D11_TRIAL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Only a success is remembered: a locked or switching desktop fails for a while, too.
+fn d3d11_capture_works(program: &str) -> bool {
+    static OK: AtomicBool = AtomicBool::new(false);
+    // a spawn failure is left for the real start to report
+    let ok = OK.load(Ordering::SeqCst) || run_trial(program, d3d11_trial_args(), D3D11_TRIAL_TIMEOUT).unwrap_or(true);
+    OK.store(ok, Ordering::SeqCst);
+    ok
+}
+
+/// Sets `s.gdi` for a screen, area or window recording when Direct3D capture does not work, and returns the note that
+/// says so. `primary`: the primary display's size; `monitor`: a monitor's x, y, width and height. Games are left alone.
+fn capture_fallback(s: &mut Settings, works: &dyn Fn() -> bool, primary: Option<(u32, u32)>, monitor: &dyn Fn(u64) -> Option<(i32, i32, u32, u32)>) -> Option<&'static str> {
+    use super::ffmpeg_args::Gdi;
+    if s.game.is_some() {
+        return None;
+    }
+    let target = match s.source {
+        CaptureSource::Fullscreen => Some(Gdi::Desktop(primary.map(|(w, h)| (0, 0, w & !1, h & !1)))),
+        CaptureSource::Area { hmonitor, crop: [l, t, r, b] } => monitor(hmonitor).map(|(x, y, w, h)| {
+            let side = |full: u32, cut: u32| full.saturating_sub(cut) & !1;
+            Gdi::Desktop(Some((x + l as i32, y + t as i32, side(w, l + r), side(h, t + b))))
+        }),
+        CaptureSource::Window { hwnd } => Some(Gdi::Window(hwnd)),
+        _ => return None,
+    };
+    if works() {
+        return None;
+    }
+    s.gdi = target;
+    target.map(|_| GDI_CAPTURE)
+}
+
+#[cfg(windows)]
+fn monitor_rect(hmonitor: u64) -> Option<(i32, i32, u32, u32)> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: `mi` is sized as the call expects; a stale handle makes it return false
+    let ok = unsafe { GetMonitorInfoW(HMONITOR(hmonitor as *mut _), &mut mi) }.as_bool();
+    let r = mi.rcMonitor;
+    ok.then(|| (r.left, r.top, (r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32))
+}
+
+#[cfg(not(windows))]
+fn monitor_rect(_hmonitor: u64) -> Option<(i32, i32, u32, u32)> {
+    None
+}
+
 pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
     let (mut s, enc, note) = choose_encoder(s)?;
+    let gdi = if cfg!(windows) { capture_fallback(&mut s, &|| d3d11_capture_works(ffmpeg_program()), crate::platform::primary_size(), &monitor_rect) } else { None };
     let slow = tune_software(&mut s, enc);
     let size = known_size(&s);
     let rate = fit_rate(ffmpeg_program(), &mut s, enc, size);
@@ -695,6 +807,7 @@ pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
     r.add_note(note.as_deref());
     r.add_note(slow);
     r.add_note(rate);
+    r.add_note(gdi.map(|n| crate::i18n::tr(n)).as_deref());
     Ok(r)
 }
 
@@ -709,6 +822,11 @@ fn known_size(s: &Settings) -> Option<(u32, u32)> {
 }
 
 impl FfmpegRecorder {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn cuts(&self) -> Arc<Cuts> {
+        self.cuts.clone()
+    }
+
     #[cfg(unix)]
     pub(crate) fn gate(&self) -> Arc<OnceLock<Instant>> {
         self.gate.clone()
@@ -810,8 +928,9 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     let gate = Arc::new(OnceLock::new());
     let dropped = Arc::new(AtomicBool::new(false));
     let lagged = Arc::new(AtomicBool::new(false));
+    let cuts = Arc::new(Cuts::default());
     let stderr_thread = child.stderr.take().map(|e| {
-        let lagged = lagged.clone();
+        let (lagged, cuts) = (lagged.clone(), cuts.clone());
         let (tail, gate, dropped) = (stderr_tail.clone(), gate.clone(), dropped.clone());
         std::thread::spawn(move || {
             let mut r = BufReader::new(e);
@@ -824,7 +943,8 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
                     continue;
                 }
                 if is_progress_line(&line) {
-                    if health.line(&line) {
+                    // after a pause ffmpeg's `speed` (file time over wall time) says nothing
+                    if health.line(&line) && !cuts.any() {
                         lagged.store(true, Ordering::SeqCst);
                     }
                     continue;
@@ -846,20 +966,14 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     });
 
     let audio = if with_audio {
-        let (pipe, started) = (stdin.clone(), gate.clone());
+        let (pipe, started, cuts) = (stdin.clone(), gate.clone(), cuts.clone());
         let spawned = Instant::now();
         let sink = Box::new(move |samples: &[f32]| {
             // shortcut: if the marker line never shows (different ffmpeg wording), fall back to ungated audio after 5 s.
             if started.get().is_none() && spawned.elapsed() < AUDIO_GATE_FALLBACK {
                 return;
             }
-            let bytes: Vec<u8> = samples.iter().flat_map(|f| f.to_le_bytes()).collect();
-            if let Ok(mut g) = pipe.lock() {
-                // ffmpeg died: drop silently, stop() reports its exit status.
-                if g.as_mut().is_some_and(|w| w.write_all(&bytes).is_err()) {
-                    *g = None;
-                }
-            }
+            write_samples(&pipe, &cuts, samples);
         });
         match AudioPipeline::start(s.audio, s.loopback_pid, sink) {
             Ok(p) => Some(p),
@@ -878,7 +992,7 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     let writer = fd3.map(|p| p.writer);
     #[cfg(not(unix))]
     let writer = None;
-    Ok((FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, gate, dropped, lagged, info }, writer))
+    Ok((FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, gate, dropped, lagged, info, cuts }, writer))
 }
 
 /// `concat -c copy` of the listed parts into `out` (runs on the stop worker; bounded like a stop).
@@ -1014,6 +1128,35 @@ pub(crate) mod tests {
         assert!(!is_dropped_line("frame=  10 fps=30"));
     }
     use crate::settings::Settings;
+
+    #[test]
+    fn a_gpu_without_d3d11_capture_records_through_gdi_and_says_so() {
+        use super::super::ffmpeg_args::Gdi;
+        let monitor = |h: u64| (h == 7).then_some((1920, -200, 2560, 1440));
+        let pick = |source: CaptureSource, works: bool| {
+            let mut s = Settings { source, ..Settings::default() };
+            let note = capture_fallback(&mut s, &|| works, Some((1920, 1080)), &monitor);
+            (s.gdi, note)
+        };
+        let area = CaptureSource::Area { hmonitor: 7, crop: [10, 20, 30, 41] };
+        assert_eq!(pick(CaptureSource::Fullscreen, false), (Some(Gdi::Desktop(Some((0, 0, 1920, 1080)))), Some(GDI_CAPTURE)));
+        assert_eq!(pick(area.clone(), false), (Some(Gdi::Desktop(Some((1930, -180, 2520, 1378)))), Some(GDI_CAPTURE)));
+        assert_eq!(pick(CaptureSource::Window { hwnd: 42 }, false), (Some(Gdi::Window(42)), Some(GDI_CAPTURE)));
+        assert_eq!(pick(CaptureSource::Fullscreen, true), (None, None));
+        assert_eq!(pick(area, true), (None, None));
+        let mut s = Settings { source: CaptureSource::AudioOnly, ..Settings::default() };
+        assert_eq!(capture_fallback(&mut s, &|| panic!("nothing to capture"), None, &monitor), None);
+
+        let argv = |gdi, enc| {
+            let s = Settings { gdi: Some(gdi), audio: crate::settings::AudioSource::None, fps: 30, ..Settings::default() };
+            super::super::ffmpeg_args::build_args(&s, enc, false, Path::new("o.mp4"), &InputCaps::default()).unwrap().join(" ")
+        };
+        let a = argv(Gdi::Desktop(Some((1930, -180, 2520, 1378))), Encoder::Software);
+        assert!(a.starts_with("-y -f gdigrab -framerate 30 -offset_x 1930 -offset_y -180 -video_size 2520x1378 -i desktop -map 0:v -vf crop=trunc(iw/2)*2:trunc(ih/2)*2 -c:v "), "{a}");
+        let a = argv(Gdi::Window(42), Encoder::Nvenc);
+        assert!(a.starts_with("-y -f gdigrab -framerate 30 -i hwnd=42 -map 0:v -vf crop="), "{a}");
+        assert!(!a.contains("ddagrab") && !a.contains("hwdownload"), "{a}");
+    }
 
     #[test]
     fn missing_ffmpeg_is_clear_error() {

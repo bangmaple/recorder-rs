@@ -145,6 +145,10 @@ msgid "The saved screen permission expired; the screen was chosen again"
 msgstr "Quyền màn hình đã lưu đã hết hạn; đã chọn lại màn hình"
 
 msgctxt "rs"
+msgid "Direct3D screen capture is not available: recording with GDI capture"
+msgstr "Không chụp được màn hình bằng Direct3D: đang ghi bằng GDI"
+
+msgctxt "rs"
 msgid "Screen sharing was stopped by the system; the recording up to that point was saved"
 msgstr "Hệ thống đã dừng chia sẻ màn hình; phần ghi đến lúc đó đã được lưu"
 
