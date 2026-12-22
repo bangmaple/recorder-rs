@@ -1,8 +1,12 @@
-//! `recorder-rs --toggle|--pause|--screenshot|--status`: the process acts as a client of the running app's `ui.sock`,
-//! prints the reply and exits (0 = done, 1 = failed).
+//! `recorder-rs --toggle|--pause|--screenshot|--status|--show`: the process acts as a client of the running app, prints
+//! the reply and exits (0 = done, 1 = failed). Unix talks over `ui.sock`; Windows sets the running app's named events,
+//! which carry no reply (so no `--status` there). A plain second launch sends `show` the same way.
 
+#[cfg(unix)]
 use std::io::Write;
 use std::time::Duration;
+
+use crate::control::NOT_RUNNING;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cmd {
@@ -10,13 +14,15 @@ pub enum Cmd {
     Pause,
     Screenshot,
     Status,
+    Show,
 }
 
-const FLAGS: [(&str, Cmd, &str); 4] = [
+const FLAGS: [(&str, Cmd, &str); 5] = [
     ("--toggle", Cmd::Toggle, "toggle"),
     ("--pause", Cmd::Pause, "pause"),
     ("--screenshot", Cmd::Screenshot, "screenshot"),
     ("--status", Cmd::Status, "status"),
+    ("--show", Cmd::Show, "show"),
 ];
 
 impl Cmd {
@@ -30,7 +36,7 @@ impl Cmd {
 }
 
 fn usage() -> String {
-    format!("usage: {} [--toggle | --pause | --screenshot | --status]\n  no option: start the app; one option: tell the running app and exit", crate::platform::paths::app_name())
+    format!("usage: {} [--toggle | --pause | --screenshot | --status | --show]\n  no option: start the app; one option: tell the running app and exit", crate::platform::paths::app_name())
 }
 
 /// The arguments the app understands: non-UTF-8 ones cannot be a flag of ours and are ignored, not a panic at launch.
@@ -46,7 +52,7 @@ pub fn parse(args: &[String]) -> Result<Option<Cmd>, String> {
     }
     let mut found = args.iter().filter_map(|a| FLAGS.iter().find(|f| f.0 == a).map(|f| f.1));
     match (found.next(), found.next()) {
-        (Some(_), Some(_)) => Err("give one command at a time: --toggle, --pause, --screenshot or --status".into()),
+        (Some(_), Some(_)) => Err("give one command at a time: --toggle, --pause, --screenshot, --status or --show".into()),
         (c, _) => Ok(c),
     }
 }
@@ -55,6 +61,7 @@ pub fn request(cmd: Cmd) -> String {
     format!(r#"{{"cmd":"{}"}}"#, cmd.word())
 }
 
+#[cfg(unix)]
 /// Sends `cmd` to the socket at `socket`; the reply text goes to `out` (exit 0) or the reason to `err` (exit 1).
 pub fn run_at(socket: &str, cmd: Cmd, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let reply = crate::control::pipe::call_local(socket, &request(cmd), Duration::from_secs(10));
@@ -81,6 +88,7 @@ pub fn run(args: &[String]) -> Option<i32> {
             return Some(2);
         }
     };
+    #[cfg(unix)]
     match crate::control::pipe::ui_socket_name() {
         Ok(n) => Some(run_at(&n, cmd, &mut std::io::stdout(), &mut std::io::stderr())),
         Err(e) => {
@@ -88,9 +96,72 @@ pub fn run(args: &[String]) -> Option<i32> {
             Some(1)
         }
     }
+    #[cfg(not(unix))]
+    match send(cmd) {
+        Ok(()) => Some(0),
+        Err(e) => {
+            eprintln!("{e}");
+            Some(1)
+        }
+    }
+}
+
+/// One command to the running app, silently.
+fn send(cmd: Cmd) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let n = crate::control::pipe::ui_socket_name()?;
+        run_at(&n, cmd, &mut std::io::sink(), &mut std::io::sink()).eq(&0).then_some(()).ok_or_else(|| NOT_RUNNING.to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        if cmd == Cmd::Status {
+            return Err("--status is not available on Windows".into());
+        }
+        crate::platform::single_instance::signal(&crate::platform::paths::app_name(), cmd.word()).then_some(()).ok_or_else(|| NOT_RUNNING.to_string())
+    }
+}
+
+/// `first`: this process got the instance lock. When it did not, the running app is asked to show its window (it may
+/// still be starting, so for up to `tries` tenths of a second); true when it did and this process should exit. An app
+/// that never answers does not keep this one from starting.
+fn hand_over(first: bool, tries: u32, mut show: impl FnMut() -> Result<(), String>) -> bool {
+    !first
+        && (0..tries).any(|_| {
+            let shown = show().is_ok();
+            if !shown {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            shown
+        })
+}
+
+/// A plain launch (no command): true when this app already runs and was asked to show its window.
+pub fn second_launch() -> bool {
+    let first = crate::platform::single_instance::lock(&format!("Local\\{}-instance", crate::platform::paths::app_name()));
+    hand_over(first, 30, || send(Cmd::Show))
 }
 
 #[cfg(test)]
+mod hand_over_tests {
+    use super::hand_over;
+
+    #[test]
+    fn only_a_second_instance_that_is_answered_exits() {
+        let mut calls = 0;
+        assert!(!hand_over(true, 3, || panic!("the first instance asks nobody")));
+        // the holder is still starting: the second try reaches it
+        assert!(hand_over(false, 3, || {
+            calls += 1;
+            (calls == 2).then_some(()).ok_or_else(String::new)
+        }));
+        assert_eq!(calls, 2);
+        // a holder that never answers: start anyway rather than never
+        assert!(!hand_over(false, 1, || Err(String::new())));
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::control::pipe::{serve_local, LocalHandler};

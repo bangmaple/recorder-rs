@@ -15,6 +15,7 @@ fn on_ui_thread(ui: &App, cmd: Cmd) -> Result<String, String> {
         Cmd::Toggle => ui.invoke_toggle_record(),
         Cmd::Pause => ui.invoke_toggle_pause(),
         Cmd::Screenshot => ui.invoke_take_screenshot(false),
+        Cmd::Show => ui.window().show().map_err(|e| e.to_string())?,
         Cmd::Status => {
             return Ok(status_json(ui.get_recording(), ui.get_paused(), ui.get_busy(), &ui.get_elapsed(), &ui.get_status()))
         }

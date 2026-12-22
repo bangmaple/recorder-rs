@@ -4,7 +4,6 @@ pub mod about;
 pub mod agent;
 pub mod area_select;
 pub mod caps;
-#[cfg(unix)]
 pub mod cli;
 pub mod consent;
 pub mod devices;
