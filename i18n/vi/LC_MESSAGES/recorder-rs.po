@@ -231,3 +231,33 @@ msgstr "Tự cập nhật chưa khả dụng trên macOS"
 msgctxt "rs"
 msgid "The recording indicator is not available on macOS yet"
 msgstr "Chỉ báo ghi hình chưa khả dụng trên macOS"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Use Windows language"
+msgstr "Dùng ngôn ngữ của Windows"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Language"
+msgstr "Ngôn ngữ"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Shortcuts"
+msgstr "Phím tắt"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Select screen"
+msgstr "Chọn màn hình"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Screen sharing"
+msgstr "Chia sẻ màn hình"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Your desktop asks which screen to share. Choose it once here and recordings reuse the choice."
+msgstr "Desktop sẽ hỏi chia sẻ màn hình nào. Chọn một lần ở đây và các bản ghi sẽ dùng lại lựa chọn."

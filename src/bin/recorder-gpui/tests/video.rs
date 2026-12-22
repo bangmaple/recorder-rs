@@ -1,6 +1,8 @@
 //! The Video page.
 
 use gpui::{px, size, TestAppContext};
+use recorder::app::caps::Reasons;
+use recorder::platform::caps::Support;
 use recorder::settings::{Codec, Settings};
 
 use super::Ui;
@@ -185,4 +187,17 @@ fn overlay_text_saved_on_enter_or_focus_loss_only(cx: &mut TestAppContext) {
     ui.cx.update(|window, cx| window.blur(cx));
     ui.cx.run_until_parked();
     assert_eq!(ui.saved().overlay_text, "Live!");
+}
+
+#[gpui::test]
+fn a_section_with_a_capability_reason_is_locked_and_says_why(cx: &mut TestAppContext) {
+    let mut ui = video(cx, "video-caps", ALL);
+    ui.set(|s, _| s.reasons = Reasons::new(|_| Support::No("Not on this system")));
+    ui.at("engine-reason");
+    let before = ui.get(|s| s.controls.clone());
+    for switch in ["clicks-switch", "webcam-switch", "text-switch"] {
+        ui.flip(switch);
+        assert!(ui.hover_shows(switch, "hint"), "{switch}");
+    }
+    assert!(ui.get(|s| s.controls == before));
 }

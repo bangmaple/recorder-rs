@@ -1,5 +1,7 @@
 //! The transcript model and language of the General page (`ui/components/transcript-model-section.slint`).
 
+use std::borrow::Cow;
+
 use gpui::{
     div, px, svg, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled,
     Subscription, Window,
@@ -84,21 +86,21 @@ impl TranscriptModel {
     }
 }
 
-fn label(msgid: &'static str, t: &Tokens) -> impl IntoElement {
+fn label(text: Cow<'static, str>, t: &Tokens) -> impl IntoElement {
     div()
         .text_size(px(12.))
         .text_color(t.muted_foreground)
-        .child(SharedString::from(tr(msgid).into_owned()))
+        .child(SharedString::from(text.into_owned()))
 }
 
-fn button(id: &'static str, text: &'static str, icon: Option<Icon>, enabled: bool, t: &Tokens) -> Button {
+fn button(id: &'static str, text: Cow<'static, str>, icon: Option<Icon>, enabled: bool, t: &Tokens) -> Button {
     let color = t.foreground;
     let button = Button::new(id).outline().h(px(32.)).disabled(!enabled);
     match icon {
         Some(icon) => button.child(svg().path(icon.path()).size(px(16.)).text_color(color)),
         None => button,
     }
-    .child(SharedString::from(tr(text).into_owned()))
+    .child(SharedString::from(text.into_owned()))
 }
 
 impl Render for TranscriptModel {
@@ -108,7 +110,7 @@ impl Render for TranscriptModel {
         let (model_index, language_index) = (s.controls.transcript_model_index, s.controls.transcript_language_index);
         let view = s.downloads.view(s.model(), s.no_whisper);
         let locked = s.locked();
-        let lock: Option<SharedString> = s.lock_hint().map(|text| tr(text).into_owned().into());
+        let lock: Option<SharedString> = s.lock_hint().map(SharedString::from);
         self.model.sync(model_labels(), model_index, window, cx);
         self.language.sync(language_labels(), language_index, window, cx);
 
@@ -125,9 +127,9 @@ impl Render for TranscriptModel {
             t.muted_foreground
         };
         let (icon, text) = if downloading {
-            (Icon::X, "Cancel")
+            (Icon::X, tr("Cancel"))
         } else {
-            (Icon::Download, "Download")
+            (Icon::Download, tr("Download"))
         };
         let state = self.state.clone();
         let download =
@@ -141,7 +143,7 @@ impl Render for TranscriptModel {
                 })
             });
         let state = self.state.clone();
-        let delete = button("model-delete", "Delete", None, !locked && view.state == 2, &t)
+        let delete = button("model-delete", tr("Delete"), None, !locked && view.state == 2, &t)
             .on_click(move |_, _, cx| state.update(cx, |s, cx| s.delete_model(cx)));
 
         div()
@@ -150,7 +152,7 @@ impl Render for TranscriptModel {
             .flex_col()
             .items_start()
             .gap(px(6.))
-            .child(label("Transcript model", &t))
+            .child(label(tr("Transcript model"), &t))
             .child(hinted("model", lock.clone(), self.model.render(!usable || downloading)))
             .child(
                 div()
@@ -166,7 +168,7 @@ impl Render for TranscriptModel {
                     .child(hinted("download", None, download))
                     .child(hinted("delete", None, delete)),
             )
-            .child(label("Transcript language", &t))
+            .child(label(tr("Transcript language"), &t))
             .child(hinted(
                 "model-language",
                 lock,

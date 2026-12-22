@@ -231,3 +231,33 @@ msgstr "La mise à jour automatique n'est pas encore disponible sous macOS"
 msgctxt "rs"
 msgid "The recording indicator is not available on macOS yet"
 msgstr "L'indicateur d'enregistrement n'est pas encore disponible sous macOS"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Use Windows language"
+msgstr "Utiliser la langue de Windows"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Language"
+msgstr "Langue"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Shortcuts"
+msgstr "Raccourcis"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Select screen"
+msgstr "Choisir l'écran"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Screen sharing"
+msgstr "Partage d'écran"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Your desktop asks which screen to share. Choose it once here and recordings reuse the choice."
+msgstr "Votre bureau demande quel écran partager. Choisissez-le une fois ici et les enregistrements réutilisent ce choix."

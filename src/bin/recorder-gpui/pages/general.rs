@@ -1,5 +1,7 @@
 //! The General page (`ui/pages/general.slint`). The Updates card is not part of this UI.
 
+use std::borrow::Cow;
+
 use gpui::{
     canvas, div, prelude::FluentBuilder as _, px, svg, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
@@ -259,8 +261,8 @@ fn note(text: impl Into<SharedString>, t: &Tokens) -> impl IntoElement {
         .child(text.into())
 }
 
-fn translated(msgid: &'static str) -> SharedString {
-    tr(msgid).into_owned().into()
+fn translated(text: Cow<'static, str>) -> SharedString {
+    text.into_owned().into()
 }
 
 /// The keys as they are when the compositor does not own them.
@@ -288,7 +290,7 @@ fn hotkey_rows(t: &Tokens) -> [gpui::Div; 2] {
                 .child(key)
                 .child(note("starts and stops recording", t)),
         ),
-        setting_row("", note(translated("Shift+F12 pauses and resumes"), t)),
+        setting_row("", note(translated(tr("Shift+F12 pauses and resumes")), t)),
     ]
 }
 
@@ -301,7 +303,7 @@ impl Render for GeneralPage {
         self.after.sync(after_labels(), after, window, cx);
         let s = self.state.read(cx);
         let locked = s.locked();
-        let lock: Option<SharedString> = s.lock_hint().map(translated);
+        let lock: Option<SharedString> = s.lock_hint().map(SharedString::from);
         let shortcuts = s.shortcuts_text.clone();
         let portal = s.portal_available;
         let auto_transcript = s.controls.auto_transcript;
@@ -330,7 +332,7 @@ impl Render for GeneralPage {
             .child(page_title("General"))
             // applies live and is not locked while recording
             .child(setting_row(
-                translated("Language"),
+                translated(tr("Language")),
                 hinted("language", None, self.language.render(false)),
             ))
             .child(folder_row)
@@ -338,7 +340,7 @@ impl Render for GeneralPage {
                 "After recording",
                 hinted("after", lock.clone(), self.after.render(locked)),
             ))
-            .child(note(translated("Audio recordings open in your player"), &t))
+            .child(note(translated(tr("Audio recordings open in your player")), &t))
             .child(
                 div()
                     .flex()
@@ -359,7 +361,7 @@ impl Render for GeneralPage {
                     .child(self.model.clone()),
             )
             .children(
-                (!shortcuts.is_empty()).then(|| setting_row(translated("Shortcuts"), note(shortcuts.clone(), &t))),
+                (!shortcuts.is_empty()).then(|| setting_row(translated(tr("Shortcuts")), note(shortcuts.clone(), &t))),
             )
             .children(portal.then(|| {
                 let select = Button::new("select-screen")
@@ -367,9 +369,9 @@ impl Render for GeneralPage {
                     .h(px(36.))
                     .disabled(locked)
                     .child(svg().path(Icon::Monitor.path()).size(px(16.)).text_color(t.foreground))
-                    .child(translated("Select screen"));
+                    .child(translated(tr("Select screen")));
                 setting_row(
-                    translated("Screen sharing"),
+                    translated(tr("Screen sharing")),
                     div()
                         .flex()
                         .flex_col()
@@ -377,17 +379,17 @@ impl Render for GeneralPage {
                         .gap(px(6.))
                         .child(hinted("select-screen", lock.clone(), select))
                         .child(note(
-                            translated(
+                            translated(tr(
                                 "Your desktop asks which screen to share. Choose it once here and recordings \
                                  reuse the choice.",
-                            ),
+                            )),
                             &t,
                         )),
                 )
             }))
             .children(shortcuts.is_empty().then(|| hotkey_rows(&t)).into_iter().flatten())
             .child(setting_row(
-                translated("Screenshots"),
+                translated(tr("Screenshots")),
                 div()
                     .flex()
                     .flex_col()
@@ -396,11 +398,11 @@ impl Render for GeneralPage {
                     .child(switch(
                         "screenshot-copy",
                         screenshot_copy,
-                        translated("Copy screenshots to the clipboard"),
+                        translated(tr("Copy screenshots to the clipboard")),
                         |s, on, cx| s.edit(cx, |c| c.screenshot_copy = on),
                     ))
                     .child(note(
-                        translated("Ctrl+F12 takes a screenshot, Ctrl+Shift+F12 a region"),
+                        translated(tr("Ctrl+F12 takes a screenshot, Ctrl+Shift+F12 a region")),
                         &t,
                     ))
                     .children(

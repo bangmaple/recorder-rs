@@ -1,5 +1,7 @@
 //! The Video page (`ui/pages/video.slint` and its Mouse, Webcam and Text sections).
 
+use std::borrow::Cow;
+
 use gpui::{
     div, px, AppContext, Context, Div, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, Styled, Subscription, Window,
@@ -54,7 +56,7 @@ const DROPS: [Drop; 9] = [
 impl Drop {
     fn labels(self) -> Vec<SharedString> {
         let plain = |labels: &[&'static str]| labels.iter().map(|l| SharedString::from(*l)).collect();
-        let translated = |labels: &[&'static str]| labels.iter().map(|l| translated(l)).collect();
+        let shown = |labels: [Cow<'static, str>; 4]| labels.into_iter().map(translated).collect();
         match self {
             Drop::Engine => plain(&["ffmpeg", "native"]),
             Drop::Codec => plain(&["HEVC (smaller)", "H.264 (compatible)"]),
@@ -62,10 +64,10 @@ impl Drop {
             Drop::Fps => plain(&["30", "60"]),
             Drop::Encoder => encoder_items().into_iter().map(|(_, l)| l.into()).collect(),
             Drop::WebcamCorner | Drop::TextCorner => {
-                translated(&["Top left", "Top right", "Bottom left", "Bottom right"])
+                shown([tr("Top left"), tr("Top right"), tr("Bottom left"), tr("Bottom right")])
             }
-            Drop::WebcamSize => translated(&["Small", "Medium", "Large"]),
-            Drop::WebcamShape => translated(&["Circle", "Rectangle"]),
+            Drop::WebcamSize => [tr("Small"), tr("Medium"), tr("Large")].map(translated).to_vec(),
+            Drop::WebcamShape => [tr("Circle"), tr("Rectangle")].map(translated).to_vec(),
         }
     }
 
@@ -98,15 +100,15 @@ impl Drop {
     }
 }
 
-fn translated(msgid: &'static str) -> SharedString {
-    tr(msgid).into_owned().into()
+fn translated(text: Cow<'static, str>) -> SharedString {
+    text.into_owned().into()
 }
 
 /// What locks a section: its capability reason, else the recording or working lock.
 fn gate(s: &AppState, cap: Capability) -> Option<SharedString> {
     let reason = s.reasons.get(cap);
     if reason.is_empty() {
-        s.lock_hint().map(translated)
+        s.lock_hint().map(SharedString::from)
     } else {
         Some(reason.to_owned().into())
     }
@@ -119,13 +121,13 @@ fn note(text: impl Into<SharedString>, t: &Tokens) -> Div {
         .child(text.into())
 }
 
-fn section(title: &'static str) -> Div {
+fn section(title: SharedString) -> Div {
     div()
         .flex()
         .flex_col()
         .items_start()
         .gap(px(6.))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(translated(title)))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
 }
 
 pub struct VideoPage {
@@ -150,7 +152,7 @@ impl VideoPage {
             .map(|d| Choice::new(d.labels(), d.get(&controls), window, cx))
             .collect();
         let text = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder(tr("Text to show").into_owned());
+            let mut input = InputState::new(window, cx).placeholder(translated(tr("Text to show")));
             input.set_value(controls.overlay_text.clone(), window, cx);
             input
         });
@@ -216,7 +218,7 @@ impl VideoPage {
     fn switch(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: SharedString,
         on: bool,
         enabled: bool,
         hint: Option<SharedString>,
@@ -227,16 +229,16 @@ impl VideoPage {
             let on = *on;
             state.update(cx, |s, cx| s.edit(cx, |c| set(c, on)));
         })
-        .label(translated(label));
+        .label(label);
         hinted(id, hint, toggle)
     }
 
     fn mouse(&self, s: &Controls, lock: Option<SharedString>, t: &Tokens) -> Div {
         let can = lock.is_none();
-        section("Mouse")
+        section(translated(tr("Mouse")))
             .child(self.switch(
                 "clicks-switch",
-                "Show click ripples",
+                translated(tr("Show click ripples")),
                 s.clicks,
                 can,
                 lock.clone(),
@@ -244,31 +246,37 @@ impl VideoPage {
             ))
             .child(self.switch(
                 "highlight",
-                "Highlight the cursor",
+                translated(tr("Highlight the cursor")),
                 s.click_highlight,
                 can && s.clicks,
                 lock,
                 |c, on| c.click_highlight = on,
             ))
             .child(note(
-                translated("Overlays add a little desktop work; turn them off for games."),
+                translated(tr("Overlays add a little desktop work; turn them off for games.")),
                 t,
             ))
-            .child(note(translated("Overlays are recorded in Screen and Area modes"), t))
+            .child(note(
+                translated(tr("Overlays are recorded in Screen and Area modes")),
+                t,
+            ))
     }
 
     fn webcam(&self, s: &Controls, lock: Option<SharedString>, present: bool, t: &Tokens) -> Div {
         let can = lock.is_none() && present;
-        let hint = lock.or_else(|| (!present).then(|| translated("No camera found")));
+        let hint = lock.or_else(|| (!present).then(|| translated(tr("No camera found"))));
         let compact = |drop: Drop, id: &'static str, width: f32| {
             hinted(id, None, self.choices[drop as usize].render(!can).w(px(width)))
         };
-        section("Webcam")
-            .child(
-                self.switch("webcam-switch", "Show the webcam", s.webcam, can, hint, |c, on| {
-                    c.webcam = on
-                }),
-            )
+        section(translated(tr("Webcam")))
+            .child(self.switch(
+                "webcam-switch",
+                translated(tr("Show the webcam")),
+                s.webcam,
+                can,
+                hint,
+                |c, on| c.webcam = on,
+            ))
             .child(
                 div()
                     .flex()
@@ -277,19 +285,26 @@ impl VideoPage {
                     .child(compact(Drop::WebcamSize, "webcam-size", 100.))
                     .child(compact(Drop::WebcamShape, "webcam-shape", 110.)),
             )
-            .child(self.switch("mirror", "Mirror", s.webcam_mirror, can, None, |c, on| {
-                c.webcam_mirror = on
-            }))
+            .child(self.switch(
+                "mirror",
+                translated(tr("Mirror")),
+                s.webcam_mirror,
+                can,
+                None,
+                |c, on| c.webcam_mirror = on,
+            ))
             // the preview window comes with the webcam step
             .child(
                 Button::new("webcam-preview")
                     .outline()
                     .h(px(36.))
                     .disabled(!can)
-                    .child(translated("Preview 10 s")),
+                    .child(translated(tr("Preview 10 s"))),
             )
             .child(note(
-                translated("The camera is on only while recording or previewing. Agents and meetings never use it."),
+                translated(tr(
+                    "The camera is on only while recording or previewing. Agents and meetings never use it.",
+                )),
                 t,
             ))
     }
@@ -303,10 +318,10 @@ impl VideoPage {
         } else {
             t.muted_foreground
         };
-        section("Text")
+        section(translated(tr("Text")))
             .child(self.switch(
                 "text-switch",
-                "Show text on the recording",
+                translated(tr("Show text on the recording")),
                 s.text_overlay,
                 open,
                 lock.clone(),
@@ -334,11 +349,14 @@ impl VideoPage {
                     ),
             )
             .child(self.select(Drop::TextCorner, "text-corner", lock.clone(), can))
-            .child(
-                self.switch("clock", "Show the time", s.overlay_clock, can, lock, |c, on| {
-                    c.overlay_clock = on
-                }),
-            )
+            .child(self.switch(
+                "clock",
+                translated(tr("Show the time")),
+                s.overlay_clock,
+                can,
+                lock,
+                |c, on| c.overlay_clock = on,
+            ))
     }
 }
 
@@ -351,7 +369,7 @@ impl Render for VideoPage {
         }
         let typed = grapheme_count(&self.text.read(cx).value());
         let s = self.state.read(cx);
-        let lock = s.lock_hint().map(translated);
+        let lock = s.lock_hint().map(SharedString::from);
         let open = lock.is_none();
         let engine_reason = s.reasons.get(Capability::NativeEngine).to_owned();
         let encoder_line: SharedString = if s.encoder_line.is_empty() {

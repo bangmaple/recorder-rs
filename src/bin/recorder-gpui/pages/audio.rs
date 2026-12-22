@@ -5,7 +5,6 @@ use gpui::{
     Styled, Subscription, Window,
 };
 use gpui_component::{searchable_list::SearchableVec, select::SelectEvent};
-use recorder::i18n::tr;
 
 use crate::{
     state::{AppState, Page},
@@ -70,7 +69,7 @@ impl Render for AudioPage {
         let t = theme::current(cx);
         let s = self.state.read(cx);
         let (index, locked) = (s.controls.audio_index, s.locked());
-        let lock: Option<SharedString> = s.lock_hint().map(|text| tr(text).into_owned().into());
+        let lock: Option<SharedString> = s.lock_hint().map(SharedString::from);
         self.source.sync(source_labels(), index, window, cx);
         div()
             .track_focus(&self.focus)

@@ -231,3 +231,33 @@ msgstr "macOS 上暂不支持自动更新"
 msgctxt "rs"
 msgid "The recording indicator is not available on macOS yet"
 msgstr "macOS 上暂不支持录制指示器"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Use Windows language"
+msgstr "使用 Windows 语言"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Language"
+msgstr "语言"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Shortcuts"
+msgstr "快捷键"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Select screen"
+msgstr "选择屏幕"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Screen sharing"
+msgstr "屏幕共享"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Your desktop asks which screen to share. Choose it once here and recordings reuse the choice."
+msgstr "桌面会询问要共享哪个屏幕。在此选择一次，之后的录制将沿用该选择。"

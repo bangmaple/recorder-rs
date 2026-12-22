@@ -115,7 +115,7 @@ fn ghost(id: &'static str, icon: Icon, enabled: bool, t: &Tokens) -> impl IntoEl
 pub fn toolbar(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> impl IntoElement {
     let c = &s.controls;
     let mode = c.record_mode;
-    let lock: Option<SharedString> = s.lock_hint().map(|text| tr(text).into_owned().into());
+    let lock: Option<SharedString> = s.lock_hint().map(SharedString::from);
     // the capability reason wins over the lock, the lock over everything else
     let gated = |cap: Capability| -> Option<SharedString> {
         let reason = s.reasons.get(cap);

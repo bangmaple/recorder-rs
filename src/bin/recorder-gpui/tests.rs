@@ -105,6 +105,10 @@ struct Fixture {
 
 /// A 720x520 headless window showing the shell.
 fn shell_window() -> (HeadlessAppContext, AnyWindowHandle, Fixture) {
+    shell_window_sized(720., 520.)
+}
+
+fn shell_window_sized(width: f32, height: f32) -> (HeadlessAppContext, AnyWindowHandle, Fixture) {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let lang = lang_lock();
     app_names();
@@ -121,7 +125,7 @@ fn shell_window() -> (HeadlessAppContext, AnyWindowHandle, Fixture) {
     let state = cx.update(|cx| cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, english_os, cx)));
     let shown = state.clone();
     let window = cx
-        .open_window(size(px(720.), px(520.)), |window, cx| {
+        .open_window(size(px(width), px(height)), |window, cx| {
             let view = cx.new(|cx| Shell::new(shown, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         })
@@ -831,5 +835,6 @@ fn change_area_shows_in_area_mode_unless_locked(cx: &mut TestAppContext) {
 
 mod audio_about;
 mod general;
+mod sweep;
 mod transcript_model;
 mod video;
