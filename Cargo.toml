@@ -96,6 +96,8 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+    "Data_Xml_Dom",
+    "UI_Notifications",
 ] }
 
 # Non-Windows platform backends (src/platform): XDG folders, flock, statvfs, prctl. Never in the Windows graph.
