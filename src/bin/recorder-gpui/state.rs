@@ -144,6 +144,9 @@ impl AppState {
         };
         state.dir_commit.external(&state.controls.out_dir, false);
         state.apply_language(cx);
+        // a new editor session starts from these, before any setting has been changed
+        let loaded = state.store.read(&state.controls);
+        recorder::transcript::set_choice(loaded.transcript_model, &loaded.transcript_language);
         state.refresh_summary();
         state.downloads.recheck(&state.model_folder);
         state.meeting_notice_open = state.store.notice_due(&state.controls);
@@ -190,14 +193,21 @@ impl AppState {
         if self.locked() || !self.no_whisper.is_empty() {
             return;
         }
+        self.download_model(self.model(), downloader, cx);
+    }
+
+    /// Downloads `choice` on a worker; nothing starts while an export runs.
+    pub fn download_model(&mut self, choice: ModelChoice, downloader: Downloader, cx: &mut Context<Self>) {
+        if self.ed.export.view.exporting {
+            return;
+        }
         let (send, reports) = mpsc::channel();
         let progress = send.clone();
         let job = download_via(downloader, move |bytes| {
             let _ = progress.send(Download::Progress(bytes));
         });
-        // nothing blocks a download before there is an export or an updater
+        // nothing blocks a download before there is an updater
         let blocked = None;
-        let choice = self.model();
         let started = self
             .downloads
             .start(&self.model_folder, choice, blocked, job, self.spawner, move |done| {
@@ -243,7 +253,7 @@ impl AppState {
     }
 
     pub fn delete_model(&mut self, cx: &mut Context<Self>) {
-        if self.locked() {
+        if self.locked() || self.ed.export.view.exporting {
             return;
         }
         let choice = self.model();
@@ -395,6 +405,7 @@ impl AppState {
         self.downloads.recheck(&self.model_folder);
         let s = self.store.read(&self.controls);
         recorder::transcript::set_choice(s.transcript_model, &s.transcript_language);
+        self.follow_transcript_settings(cx);
         if let Err(e) = self.store.persist(&self.controls, &self.path) {
             self.status = e.into();
         }
