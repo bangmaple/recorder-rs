@@ -9,6 +9,7 @@ pub mod local_ctl;
 pub mod record;
 pub mod screenshot;
 pub mod shell_open;
+pub mod shutdown;
 pub mod source;
 pub mod settings;
 pub mod status;
