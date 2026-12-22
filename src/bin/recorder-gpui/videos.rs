@@ -542,7 +542,9 @@ pub fn page(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> AnyElement {
                 .debug_selector(|| "media-preview".into())
                 .h(px(110.))
                 .flex_none()
-                .child(img(ImageSource::Render(p)).h_full().object_fit(ObjectFit::Contain))
+                .relative()
+                // sized by the box: with a height alone the picture keeps its own size and covers what follows
+                .child(img(ImageSource::Render(p)).debug_selector(|| "media-image".into()).absolute().size_full().object_fit(ObjectFit::Contain))
         }))
         // the row keeps its height while the probe runs
         .child(div().flex().flex_none().gap(px(6.)).h(px(22.)).children(v.details.iter().map(|b| {
