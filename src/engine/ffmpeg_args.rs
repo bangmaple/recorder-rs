@@ -207,17 +207,19 @@ pub fn video_codec_args_sized(codec: Codec, quality: Quality, enc: Encoder, (w, 
         Encoder::Amf => &["-rc", "cqp", "-qp_i", &qv, "-qp_p", &qv],
         // constant-QP: Intel iHD and Mesa radeonsi both do it for H.264 and HEVC; the frames are NV12 surfaces already
         Encoder::Vaapi => &["-rc_mode", "CQP", "-qp", &qv],
-        // VideoToolbox has no CRF: the same bitrate scale as libopenh264; `hvc1` lets QuickTime open HEVC
-        Encoder::Videotoolbox if codec == Codec::Hevc => &["-b:v", &kbps, "-pix_fmt", "yuv420p", "-tag:v", "hvc1"],
+        // VideoToolbox has no CRF: the same bitrate scale as libopenh264
         Encoder::Videotoolbox => &["-b:v", &kbps, "-pix_fmt", "yuv420p"],
         Encoder::Qsv => &["-global_quality", &qv, "-preset", "veryfast", "-pix_fmt", "nv12"],
         Encoder::Software if codec == Codec::Av1 => &["-crf", &qv, "-preset", "8", "-pix_fmt", "yuv420p"],
         Encoder::Software if encoder_name(codec, enc) == OPENH264 => &["-b:v", &kbps, "-pix_fmt", "yuv420p"],
         Encoder::Software => &["-crf", &qv, "-pix_fmt", "yuv420p"],
     };
+    // Apple's players decode HEVC in MP4/MOV only as `hvc1`; ffmpeg would write `hev1`
+    let tag: &[&str] = if codec == Codec::Hevc { &["-tag:v", "hvc1"] } else { &[] };
     ["-c:v", encoder_name(codec, enc)]
         .iter()
         .chain(tail)
+        .chain(tag)
         .map(|x| x.to_string())
         .collect()
 }
@@ -647,15 +649,15 @@ mod tests {
 
     #[test]
     fn auto_recording_args_are_byte_identical_to_the_base() {
-        // golden taken from 510130b, where this file is byte-identical to HEAD (`git diff 510130b HEAD -- src/engine/ffmpeg_args.rs` is empty)
+        // golden taken from 510130b; `-tag:v hvc1` was added since
         let a = ba(&Settings::default(), Encoder::Nvenc, false);
-        assert_eq!(a.join(" "), "-y -f lavfi -i ddagrab=output_idx=0:framerate=60 -map 0:v -c:v hevc_nvenc -rc vbr -cq 28 -b:v 0 -bf 0 -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof out.mp4");
+        assert_eq!(a.join(" "), "-y -f lavfi -i ddagrab=output_idx=0:framerate=60 -map 0:v -c:v hevc_nvenc -rc vbr -cq 28 -b:v 0 -tag:v hvc1 -bf 0 -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof out.mp4");
     }
 
     #[test]
     fn windows_nvenc_recording_with_audio_is_byte_identical_to_the_base() {
         let a = ba(&Settings::default(), Encoder::Nvenc, true);
-        assert_eq!(a.join(" "), "-y -f lavfi -i ddagrab=output_idx=0:framerate=60 -f f32le -ar 48000 -ac 2 -i pipe:0 -map 0:v -map 1:a -c:v hevc_nvenc -rc vbr -cq 28 -b:v 0 -bf 0 -c:a aac -b:a 160k -shortest -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof out.mp4");
+        assert_eq!(a.join(" "), "-y -f lavfi -i ddagrab=output_idx=0:framerate=60 -f f32le -ar 48000 -ac 2 -i pipe:0 -map 0:v -map 1:a -c:v hevc_nvenc -rc vbr -cq 28 -b:v 0 -tag:v hvc1 -bf 0 -c:a aac -b:a 160k -shortest -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof out.mp4");
     }
 
     // x11grab frames arrive in real time with the sound on a pipe: NVENC's default output delay (it holds frames back
@@ -729,6 +731,18 @@ mod tests {
         });
         assert!(a.starts_with("-y -vaapi_device /dev/dri/renderD129 "), "{a}");
         assert!(a.contains("-vf format=nv12,hwupload") && !a.contains("format=yuv420p"), "{a}");
+    }
+
+    /// Apple's players decode HEVC in MP4/MOV only under the `hvc1` tag; ffmpeg's default is `hev1`.
+    #[test]
+    fn every_hevc_encoder_tags_hvc1_and_no_other_codec_does() {
+        use Encoder::*;
+        for enc in [Nvenc, Amf, Qsv, Vaapi, Videotoolbox, Software] {
+            for codec in [Codec::Hevc, Codec::H264, Codec::Av1] {
+                let a = video_codec_args(codec, Quality::Balanced, enc).join(" ");
+                assert_eq!(a.matches("-tag:v hvc1").count(), usize::from(codec == Codec::Hevc), "{codec:?} {enc:?}: {a}");
+            }
+        }
     }
 
     #[test]

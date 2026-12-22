@@ -266,6 +266,9 @@ pub fn build_export_args(p: &EditProject, enc: Encoder, out: &Path) -> Vec<Strin
     };
     if copy {
         a.extend(["-c".into(), "copy".into()]);
+        if first.info.vcodec == "hevc" {
+            a.extend(["-tag:v".into(), "hvc1".into()]);
+        }
         if sub_input.is_some() {
             // Not `-map 0`: that would also bring the source's own subtitle tracks, and `-metadata:s:s:0` could hit one.
             a.extend(["-map", "0:v", "-map", "0:a?"].map(String::from));
@@ -372,6 +375,14 @@ mod tests {
             Some(i) => i,
             None => panic!("{needle:?} not in {hay:?}"),
         }
+    }
+
+    #[test]
+    fn a_stream_copy_of_hevc_is_tagged_hvc1() {
+        let mut p = one(&[(2.0, 5.0)]);
+        p.clips[0].info.vcodec = "hevc".into();
+        assert_eq!(export_kind(&p), ExportKind::Copy);
+        assert!(has_pair(&args(&p), "-tag:v", "hvc1"), "{:?}", args(&p));
     }
 
     #[test]
