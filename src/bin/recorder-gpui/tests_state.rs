@@ -47,7 +47,10 @@ fn language_resolves_only_when_the_pick_changes_and_follows_while_locked(cx: &mu
     RESOLVES.store(0, Ordering::SeqCst);
     let state = state(cx, temp_settings("lang"), japanese_os);
     let now = || (RESOLVES.load(Ordering::SeqCst), recorder::i18n::lang());
-    assert!(state.read_with(cx, |s, _| s.summary.contains("1920×1080")), "first summary has the display size");
+    assert!(
+        state.read_with(cx, |s, _| s.summary.contains("1920×1080")),
+        "first summary has the display size"
+    );
     assert_eq!(now(), (1, recorder::i18n::Lang::Ja));
     state.update(cx, |s, cx| s.edit(cx, |c| c.fps_index ^= 1)); // unrelated edit
     assert_eq!(now().0, 1, "no re-resolve");
@@ -73,7 +76,10 @@ fn autosave_keeps_what_the_meetings_page_changed(cx: &mut TestAppContext) {
         s.edit(cx, |c| c.audio_index = 2);
     });
     let s = saved(&path);
-    assert_eq!((s.meeting_detect, s.meeting_auto, s.audio), (true, vec![MeetingApp::Zoom], AudioSource::Mic));
+    assert_eq!(
+        (s.meeting_detect, s.meeting_auto, s.audio),
+        (true, vec![MeetingApp::Zoom], AudioSource::Mic)
+    );
 }
 
 #[gpui::test]
@@ -82,7 +88,10 @@ fn first_time_notice_opens_once(cx: &mut TestAppContext) {
     let path = temp_settings("notice");
     let state = state(cx, path.clone(), english_os);
     state.update(cx, |s, cx| s.edit(cx, |c| c.fps_index ^= 1));
-    assert!(!state.read_with(cx, |s, _| s.meeting_notice_open), "notice opened with detection off");
+    assert!(
+        !state.read_with(cx, |s, _| s.meeting_notice_open),
+        "notice opened with detection off"
+    );
     state.update(cx, |s, cx| s.edit(cx, |c| c.meeting_detect = true));
     assert!(state.read_with(cx, |s, _| s.meeting_notice_open));
     assert!(!saved(&path).meeting_notice_seen);
@@ -93,9 +102,13 @@ fn notice_reopens_at_startup_when_detect_was_saved_unanswered(cx: &mut TestAppCo
     let _lang = LANG.lock().unwrap_or_else(|e| e.into_inner());
     for seen in [false, true] {
         let path = temp_settings(if seen { "startup-seen" } else { "startup" });
-        Settings { meeting_detect: true, meeting_notice_seen: seen, ..Settings::default() }
-            .save_if_changed(&path, &mut Settings::default())
-            .unwrap();
+        Settings {
+            meeting_detect: true,
+            meeting_notice_seen: seen,
+            ..Settings::default()
+        }
+        .save_if_changed(&path, &mut Settings::default())
+        .unwrap();
         let state = state(cx, path, english_os);
         assert_eq!(state.read_with(cx, |s, _| s.meeting_notice_open), !seen);
     }
@@ -115,7 +128,13 @@ fn update_keys_load_and_autosave_keeps_them(cx: &mut TestAppContext) {
     want.save_if_changed(&path, &mut Settings::default()).unwrap();
     let state = state(cx, path.clone(), english_os);
     state.update(cx, |s, cx| s.edit(cx, |c| c.engine_index = 1));
-    assert_eq!(saved(&path), Settings { engine: Engine::Native, ..want });
+    assert_eq!(
+        saved(&path),
+        Settings {
+            engine: Engine::Native,
+            ..want
+        }
+    );
 }
 
 #[gpui::test]
@@ -144,9 +163,13 @@ fn an_unsupported_native_engine_is_not_left_selected(cx: &mut TestAppContext) {
     }
     app_names();
     let path = temp_settings("engine");
-    Settings { engine: Engine::Native, language: LanguagePref::En, ..Settings::default() }
-        .save_if_changed(&path, &mut Settings::default())
-        .unwrap();
+    Settings {
+        engine: Engine::Native,
+        language: LanguagePref::En,
+        ..Settings::default()
+    }
+    .save_if_changed(&path, &mut Settings::default())
+    .unwrap();
     cx.update(gpui_component::init);
     let state = cx.new(|cx| AppState::new(path, None, no, english_os, cx));
     assert_eq!(state.read_with(cx, |s, _| s.controls.engine_index), 0);

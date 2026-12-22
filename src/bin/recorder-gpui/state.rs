@@ -45,6 +45,8 @@ pub struct AppState {
     pub busy: bool,
     pub camera_present: bool,
     pub page: Page,
+    /// The screen mode the "Screen" segment returns to (`last-screen-mode` in `ui/app.slint`).
+    pub last_screen_mode: i32,
     pub status: SharedString,
     pub summary: String,
     pub area_link: bool,
@@ -78,6 +80,7 @@ impl AppState {
             busy: false,
             camera_present: true,
             page: Page::Home,
+            last_screen_mode: 1,
             status: errlog::startup_status(load_report, errlog::take_exit_failure()).into(),
             summary: String::new(),
             area_link: false,
@@ -128,6 +131,25 @@ impl AppState {
         }
     }
 
+    /// A mode segment: a mode this system cannot record is ignored. Game opens the game library.
+    pub fn pick_mode(&mut self, mode: i32, cx: &mut Context<Self>) {
+        let needs = match mode {
+            0 => Some(Capability::AreaCapture),
+            2 => Some(Capability::WindowCapture),
+            3 => Some(Capability::DeviceCapture),
+            4 => Some(Capability::GameLibrary),
+            _ => None,
+        };
+        if needs.is_some_and(|c| !self.reasons.get(c).is_empty()) {
+            return;
+        }
+        self.edit(cx, |c| c.record_mode = mode);
+        if mode == 4 {
+            self.page = Page::Games;
+            cx.notify();
+        }
+    }
+
     /// Applies live, also while recording.
     pub fn set_language(&mut self, index: i32, cx: &mut Context<Self>) {
         self.edit(cx, |c| c.language_index = index);
@@ -147,6 +169,7 @@ impl AppState {
         }
     }
 
+    #[allow(dead_code)] // first used by the General page
     pub fn set_status(&mut self, status: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.status = status.into();
         cx.notify();

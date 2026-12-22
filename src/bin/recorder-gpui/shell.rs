@@ -2,15 +2,14 @@
 
 use gpui::{
     div, px, size, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    QuitMode, Render, Styled, Subscription, Task, Window, WindowBounds, WindowDecorations, WindowHandle,
-    WindowOptions,
+    QuitMode, Render, Styled, Subscription, Task, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
 };
-use gpui_component::{scroll::ScrollableElement, Root, TitleBar};
+use gpui_component::{scroll::ScrollableElement, ActiveTheme, Root, TitleBar};
 
 use crate::{
     nav,
     state::{AppState, Page},
-    theme,
+    status, theme, toolbar,
 };
 
 pub struct Shell {
@@ -29,8 +28,9 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::current(cx);
+        let family = cx.theme().font_family.clone();
         let s = self.state.read(cx);
         let (page, busy) = (s.page, s.busy);
         let name = match page {
@@ -40,6 +40,9 @@ impl Render for Shell {
             Page::About => "page-about",
             _ => "page-empty",
         };
+        let bar = toolbar::toolbar(&self.state, s, &t);
+        let status = status::status_row(s, &family, window, &t);
+        let line = || div().w_full().h(px(1.)).flex_none().bg(t.border_hairline);
         div()
             .size_full()
             .flex()
@@ -62,6 +65,9 @@ impl Render for Shell {
                             .child(div().text_color(t.rec).child("RS")),
                     ),
             )
+            .child(bar)
+            .child(status)
+            .child(line())
             .child(
                 div()
                     .flex()
@@ -71,11 +77,12 @@ impl Render for Shell {
                     .gap(px(12.))
                     .child(
                         div().w(px(160.)).h_full().flex_none().child(
-                            div()
-                                .size_full()
-                                .overflow_y_scrollbar()
-                                .id("nav")
-                                .child(nav::nav(&self.state, page, busy, &t)),
+                            div().size_full().overflow_y_scrollbar().id("nav").child(nav::nav(
+                                &self.state,
+                                page,
+                                busy,
+                                &t,
+                            )),
                         ),
                     )
                     .child(div().w(px(1.)).h_full().flex_none().bg(t.border_hairline))

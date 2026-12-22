@@ -8,10 +8,11 @@ use std::{
 // Items are named one by one: `use gpui::*` would shadow `#[test]`.
 use gpui::{
     div, px, rgb, size, AnyWindowHandle, App, AppContext, AssetSource, Bounds, Context, Entity, FocusHandle,
-    HeadlessAppContext, Hsla, InteractiveElement, IntoElement, Modifiers, ParentElement, Pixels, Point, Render, Styled,
-    Subscription, TestAppContext, VisualTestContext, Window,
+    HeadlessAppContext, Hsla, InteractiveElement, IntoElement, Modifiers, ParentElement, Pixels, Point, Render,
+    SharedString, Styled, Subscription, TestAppContext, VisualTestContext, Window,
 };
 use gpui_component::{searchable_list::SearchableVec, select::SelectEvent, ActiveTheme, IconName, IconNamed, Root};
+use recorder::app::caps::Reasons;
 use recorder::i18n::{font_for, Lang};
 use recorder::platform::caps::{Capability, Support};
 use recorder::settings::Settings;
@@ -84,9 +85,7 @@ fn open_fails_on_a_headless_platform() {
     gpui_platform::headless().run(move |cx| {
         gpui_component::init(cx);
         app_names();
-        let state = cx.new(|cx| {
-            AppState::new(temp_settings("headless"), None, yes, english_os, cx)
-        });
+        let state = cx.new(|cx| AppState::new(temp_settings("headless"), None, yes, english_os, cx));
         let window = shell::open(state, cx);
         cx.spawn(async move |cx| {
             seen.set(window.await.is_err());
@@ -115,7 +114,10 @@ fn shell_window() -> (HeadlessAppContext, AnyWindowHandle, Fixture) {
         gpui_platform::current_headless_renderer,
     );
     cx.update(gpui_component::init);
-    let path = temp_settings(&format!("shell-{}", N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+    let path = temp_settings(&format!(
+        "shell-{}",
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
     let state = cx.update(|cx| cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, english_os, cx)));
     let shown = state.clone();
     let window = cx
@@ -149,7 +151,9 @@ impl<'a> Ui<'a> {
         cx.update(gpui_component::init);
         let path = temp_settings(tag);
         if settings != Settings::default() {
-            settings.save_if_changed(&path, &mut Settings::default()).expect("settings");
+            settings
+                .save_if_changed(&path, &mut Settings::default())
+                .expect("settings");
         }
         let state = cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, english_os, cx));
         let shown = state.clone();
@@ -193,6 +197,18 @@ impl<'a> Ui<'a> {
 
     fn get<R>(&mut self, f: impl FnOnce(&AppState) -> R) -> R {
         self.fx.state.read_with(self.cx, |s, _| f(s))
+    }
+
+    /// Moves the pointer off, then over `target`, waits out the tooltip delay and looks for `tip`.
+    fn hover_shows(&mut self, target: &'static str, tip: &'static str) -> bool {
+        self.cx
+            .simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Modifiers::default());
+        self.cx.run_until_parked();
+        let at = self.at(target).center();
+        self.cx.simulate_mouse_move(at, None, Modifiers::default());
+        self.cx.executor().advance_clock(Duration::from_secs(1));
+        self.cx.run_until_parked();
+        self.cx.debug_bounds(tip).is_some()
     }
 
     fn saved(&self) -> Settings {
@@ -652,4 +668,154 @@ fn a_locked_control_shows_its_hint_on_hover(cx: &mut TestAppContext) {
     page.cx.executor().advance_clock(Duration::from_secs(1));
     page.cx.run_until_parked();
     assert!(page.bounds_center("hint").is_some(), "no hint");
+}
+
+fn controls_of(ui: &mut Ui) -> (i32, i32) {
+    ui.get(|s| (s.controls.record_mode, s.controls.audio_index))
+}
+
+#[gpui::test]
+fn speaker_mic_toggles_map_to_audio_index(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "toggles", Settings::default());
+    ui.set(|s, _| s.controls.audio_index = 1);
+    for (button, index) in [("mic", 3), ("speaker", 2), ("mic", 0), ("speaker", 1)] {
+        ui.click(button);
+        assert_eq!(controls_of(&mut ui).1, index, "{button}");
+    }
+    assert_eq!(ui.saved().audio, recorder::settings::AudioSource::System);
+}
+
+#[gpui::test]
+fn audio_toggles_locked_in_device_mode(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "device", Settings::default());
+    ui.set(|s, _| (s.controls.audio_index, s.controls.record_mode) = (0, 3));
+    ui.click("speaker");
+    ui.click("mic");
+    assert_eq!(controls_of(&mut ui).1, 0);
+    ui.set(|s, _| s.controls.record_mode = 1);
+    ui.click("speaker");
+    assert_eq!(controls_of(&mut ui).1, 1);
+}
+
+#[gpui::test]
+fn controls_disabled_while_busy_or_recording(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "busy", Settings::default());
+    ui.set(|s, _| (s.recording, s.controls.audio_index) = (true, 1));
+    for button in ["mic", "speaker", "webcam", "clicks", "text"] {
+        let before = ui.get(|s| s.controls.clone());
+        ui.click(button);
+        assert!(ui.get(|s| s.controls == before), "{button} changed while recording");
+    }
+    ui.set(|s, _| (s.recording, s.busy) = (false, true));
+    ui.click("mic");
+    assert_eq!(controls_of(&mut ui).1, 1);
+    ui.set(|s, _| s.busy = false);
+    ui.click("mic");
+    assert_eq!(controls_of(&mut ui).1, 3);
+}
+
+#[gpui::test]
+fn screen_segment_restores_last_screen_mode(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "screen", Settings::default());
+    for (last, from) in [(0, 5), (2, 4)] {
+        ui.set(|s, _| (s.last_screen_mode, s.controls.record_mode) = (last, from));
+        ui.click("seg-screen");
+        assert_eq!(controls_of(&mut ui).0, last);
+    }
+}
+
+#[gpui::test]
+fn game_segment_opens_games_and_hdmi_saves_device_mode(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "segments", Settings::default());
+    ui.click("seg-game");
+    assert_eq!((controls_of(&mut ui).0, ui.get(|s| s.page)), (4, Page::Games));
+    ui.click("seg-hdmi");
+    assert_eq!(controls_of(&mut ui).0, 3);
+    assert_eq!(ui.saved().record_mode, recorder::settings::RecordMode::Device);
+    ui.click("seg-audio");
+    assert_eq!(controls_of(&mut ui).0, 5);
+}
+
+#[gpui::test]
+fn a_mode_with_a_reason_cannot_be_picked(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "reason", Settings::default());
+    ui.set(|s, _| s.reasons = Reasons::new(no_devices));
+    let before = controls_of(&mut ui).0;
+    ui.click("seg-hdmi");
+    ui.click("seg-game");
+    assert_eq!((controls_of(&mut ui).0, ui.get(|s| s.page)), (before, Page::Home));
+    ui.set(|s, cx| s.pick_mode(3, cx));
+    assert_eq!(controls_of(&mut ui).0, before);
+    assert!(ui.hover_shows("seg-hdmi", "hint"));
+}
+
+fn no_devices(c: Capability) -> Support {
+    match c {
+        Capability::DeviceCapture | Capability::GameLibrary => Support::No("Not on this system"),
+        _ => Support::Yes,
+    }
+}
+
+#[gpui::test]
+fn locked_toggles_have_a_tooltip(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "tips", Settings::default());
+    assert!(!ui.hover_shows("mic", "hint"), "an enabled toggle has no tooltip");
+    ui.set(|s, _| s.recording = true);
+    assert!(ui.hover_shows("mic", "hint"));
+    ui.set(|s, _| (s.recording, s.controls.record_mode) = (false, 3));
+    assert!(ui.hover_shows("speaker", "hint"));
+}
+
+#[gpui::test]
+fn long_status_has_full_text_tooltip(cx: &mut TestAppContext) {
+    let long: SharedString = "error text that keeps on going "
+        .repeat(10)
+        .chars()
+        .take(300)
+        .collect::<String>()
+        .into();
+    let mut ui = Ui::new(cx, "status", Settings::default());
+    for (w, h) in [(720., 520.), (640., 480.)] {
+        ui.cx.simulate_resize(size(px(w), px(h)));
+        ui.set(|s, _| {
+            (s.recording, s.area_link) = (false, false);
+            s.summary = "Fullscreen · 3840×2160 · 60 fps · HEVC".into();
+            s.status = "Ready — F12 to record".into();
+        });
+        assert_eq!(
+            ui.at("status-row").size.height,
+            px(40.),
+            "short status keeps the compact row"
+        );
+        assert!(!ui.hover_shows("status", "status-hint"));
+
+        ui.set(|s, _| {
+            s.summary = "summary ".repeat(25);
+            s.status = long.clone();
+            s.recording = true;
+        });
+        let (row, text) = (ui.at("status-row"), ui.at("status"));
+        assert!(
+            row.size.height > px(40.) && row.size.height <= px(72.),
+            "{w}x{h}: {row:?}"
+        );
+        assert!(text.bottom() <= row.bottom(), "{w}x{h}: {text:?} overflows {row:?}");
+        assert!(text.size.width >= px(150.), "{w}x{h}: status squeezed to {text:?}");
+        assert!(ui.hover_shows("status", "status-hint"), "{w}x{h}: no tooltip");
+        let tip = ui.at("status-hint");
+        assert!(
+            tip.right() <= px(w) && tip.bottom() <= px(h) && tip.left() >= px(0.),
+            "{w}x{h}: {tip:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn change_area_shows_in_area_mode_unless_locked(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "area", Settings::default());
+    assert!(ui.cx.debug_bounds("change-area").is_none());
+    ui.set(|s, cx| s.pick_mode(0, cx));
+    assert!(ui.cx.debug_bounds("change-area").is_some());
+    ui.set(|s, _| s.recording = true);
+    assert!(ui.cx.debug_bounds("change-area").is_none());
 }

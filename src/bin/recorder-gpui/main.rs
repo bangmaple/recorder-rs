@@ -6,9 +6,11 @@ mod nav;
 mod pages;
 mod shell;
 mod state;
+mod status;
 #[cfg(all(test, feature = "gpui-test", target_os = "linux"))]
 mod tests;
 mod theme;
+mod toolbar;
 mod widgets;
 
 use gpui::AppContext;
