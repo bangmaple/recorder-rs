@@ -304,6 +304,8 @@ impl Store {
             encoder: pick(&ENCODERS, c.encoder_index),
             quality: pick(&QUALITIES, c.quality_index),
             fps: if c.fps_index == 0 { 30 } else { 60 },
+            // the same for the frame rate: only an untouched one may be lowered for the software encoder
+            fps_auto: self.saved.fps_auto && (if c.fps_index == 0 { 30 } else { 60 }) == self.saved.fps,
             output_dir: PathBuf::from(&c.out_dir),
             after_record: pick(&AFTER_RECORDS, c.after_record_index),
             language: pick(&LANGUAGES, c.language_index),
@@ -467,5 +469,13 @@ mod tests {
         c.codec_index = 2;
         let s = store.read(&c);
         assert_eq!((s.codec, s.codec_auto), (Codec::Av1, false));
+    }
+
+    #[test]
+    fn picking_another_frame_rate_is_a_choice() {
+        let (store, mut c, _) = Store::load(&std::env::temp_dir().join(format!("fps-auto-{}.json", std::process::id())));
+        assert!(store.read(&c).fps_auto);
+        c.fps_index = 0;
+        assert!(!store.read(&c).fps_auto);
     }
 }

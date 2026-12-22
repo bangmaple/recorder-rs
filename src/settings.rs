@@ -74,6 +74,9 @@ pub struct Settings {
     pub encoder: EncoderPref,
     pub quality: Quality,
     pub fps: u32,
+    /// Nobody chose `fps`: the software encoder may record at 30 and cap its threads. Files from before this key have a
+    /// stored `fps` that cannot be told from a choice, so they count as chosen.
+    pub fps_auto: bool,
     pub output_dir: PathBuf,
     pub after_record: AfterRecord,
     /// The same choice for a recording an agent started; an unknown value reads as Nothing.
@@ -155,6 +158,15 @@ pub struct Settings {
     /// Set on the per-recording clone only, never saved: what this recording captures.
     #[serde(skip)]
     pub source: crate::engine::CaptureSource,
+    /// Size of the captured picture when it is known before ffmpeg starts. Set per recording like `source`, never saved.
+    #[serde(skip)]
+    pub capture_size: Option<(u32, u32)>,
+    /// A smaller output size for an encoder that cannot keep up with the captured one. Per recording, never saved.
+    #[serde(skip)]
+    pub scale_to: Option<(u32, u32)>,
+    /// QSV may take the Windows capture's GPU frames as they are (a trial passed). Per recording, never saved.
+    #[serde(skip)]
+    pub qsv_zero_copy: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,6 +405,7 @@ impl Default for Settings {
             encoder: EncoderPref::Auto,
             quality: Quality::Balanced,
             fps: 60,
+            fps_auto: true,
             output_dir: crate::platform::paths::video_dir(),
             after_record: AfterRecord::Editor,
             after_record_agent: AfterRecord::Nothing,
@@ -436,6 +449,9 @@ impl Default for Settings {
             transcript_model: crate::editor::subtitles::ModelChoice::TinyEn,
             transcript_language: "auto".into(),
             source: crate::engine::CaptureSource::Fullscreen,
+            capture_size: None,
+            scale_to: None,
+            qsv_zero_copy: false,
         }
     }
 }
@@ -509,6 +525,9 @@ fn migrate(mut v: serde_json::Value) -> serde_json::Value {
     if let Some(o) = v.as_object_mut() {
         if o.contains_key("codec") {
             o.entry("codec_auto").or_insert(false.into());
+        }
+        if o.contains_key("fps") {
+            o.entry("fps_auto").or_insert(false.into());
         }
         let old = o.remove("auto_play");
         if !o.contains_key("after_record") {
@@ -840,6 +859,7 @@ mod tests {
             encoder: EncoderPref::Amf,
             quality: Quality::High,
             fps: 30,
+            fps_auto: false,
             output_dir: PathBuf::from("D:\\Clips"),
             after_record: AfterRecord::Play,
             after_record_agent: AfterRecord::Editor,
@@ -883,6 +903,9 @@ mod tests {
             transcript_model: crate::editor::subtitles::ModelChoice::TurboQ5,
             transcript_language: "fr".into(),
             source: crate::engine::CaptureSource::Fullscreen,
+            capture_size: None,
+            scale_to: None,
+            qsv_zero_copy: false,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
@@ -1286,5 +1309,14 @@ mod tests {
         assert!(load(serde_json::json!({"fps": 30})).codec_auto);
         assert!(load(serde_json::json!({"codec": "hevc", "codec_auto": true})).codec_auto);
         assert_eq!(load(serde_json::json!({"codec": "av1"})).codec, Codec::Av1);
+    }
+
+    #[test]
+    fn a_saved_fps_counts_as_chosen_and_a_missing_one_does_not() {
+        let load = |j: &str| serde_json::from_value::<Settings>(migrate(serde_json::from_str(j).unwrap())).unwrap();
+        assert!(Settings::default().fps_auto);
+        assert!(load("{}").fps_auto);
+        assert!(!load(r#"{"fps":60}"#).fps_auto, "a stored 60 cannot be told from a choice: never override it");
+        assert!(load(r#"{"fps":60,"fps_auto":true}"#).fps_auto);
     }
 }

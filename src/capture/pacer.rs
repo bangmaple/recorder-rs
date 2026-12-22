@@ -70,6 +70,11 @@ impl Pacer {
         out
     }
 
+    /// The newest picture.
+    pub fn held(&self) -> Option<&Arc<Frame>> {
+        self.held.as_ref()
+    }
+
     /// When the next tick is due (the writer sleeps until then).
     pub fn next_tick(&self) -> Instant {
         self.start + Duration::from_nanos(self.next * 1_000_000_000 / self.fps)

@@ -1,8 +1,9 @@
-//! Wayland screen recording: the portal picks the screen, PipeWire delivers frames, the pacer turns them into a constant
-//! frame rate and a writer thread feeds them to ffmpeg on fd 3. `portal_source` hides all of that behind one call.
+//! Wayland screen recording: the portal picks the screen, PipeWire delivers frames, the pacer samples them at the frame
+//! rate and a writer thread feeds the changed ones, with their times, to ffmpeg on fd 3. `portal_source` hides all of that behind one call.
 use super::ffmpeg::{self, FfmpegRecorder};
 use super::{Recorder, SourceKindSetting, Warning};
-use crate::capture::pacer::{Frame, Pacer, PixFmt};
+use crate::capture::mkv;
+use crate::capture::pacer::{Frame, Pacer};
 use crate::engine::ffmpeg_args::Encoder;
 use crate::platform::linux::portal::{self, Acquired, AshpdClient, PortalClient, PortalError, ScreenSession, SourceKind};
 use crate::platform::linux::pw_stream::{FrameEvent, PwFrames};
@@ -10,7 +11,7 @@ use crate::settings::Settings;
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -155,10 +156,54 @@ pub struct PortalRecorder {
     keepalive: Option<Box<dyn Send>>,
 }
 
-/// Frames in, constant-rate raw video out, until `stop`, the end of the stream or a write error (ffmpeg gone). Dropping
-/// `out` on return ends ffmpeg's video input.
-fn pump(frames: Box<dyn FrameSource>, first: Option<Frame>, size: (u32, u32), fps: u32, mut out: impl Write, stop: &AtomicBool, ended: &AtomicBool) {
+/// An unchanged picture is sent again this often: ffmpeg needs input to keep the file growing, and it must be less than
+/// the `-shortest` buffer.
+const KEEPALIVE: Duration = Duration::from_millis(200);
+/// Without ffmpeg's start line the pictures are timed from here (the sound gate's fallback).
+const GATE_FALLBACK: Duration = Duration::from_secs(5);
+
+/// The writer side of the pipe: a picture goes out when it changed (or for `KEEPALIVE`), stamped with its time since
+/// ffmpeg started pulling frames. The first one goes out at once, at time zero, so ffmpeg can open the input.
+struct Sink<'a, W> {
+    out: W,
+    gate: &'a OnceLock<Instant>,
+    start: Instant,
+    fps: u32,
+    /// The last picture written, its time in the stream and when it left.
+    sent: Option<(Arc<Frame>, u64, Instant)>,
+}
+
+impl<W: Write> Sink<'_, W> {
+    fn put(&mut self, f: &Arc<Frame>, now: Instant, last: bool) -> std::io::Result<()> {
+        let ms = match &self.sent {
+            None => {
+                self.out.write_all(&mkv::header(f.w, f.h, self.fps))?;
+                0
+            }
+            Some((sent, ms, at)) => {
+                let Some(zero) = self.gate.get().copied().or_else(|| (now.duration_since(self.start) >= GATE_FALLBACK).then_some(self.start)) else { return Ok(()) };
+                if !last && Arc::ptr_eq(sent, f) && now.duration_since(*at) < KEEPALIVE {
+                    return Ok(());
+                }
+                let t = now.saturating_duration_since(zero).as_millis() as u64;
+                if t <= *ms && !last {
+                    return Ok(());
+                }
+                t.max(ms + 1)
+            }
+        };
+        mkv::write_frame(&mut self.out, f, ms)?;
+        self.sent = Some((f.clone(), ms, now));
+        Ok(())
+    }
+}
+
+/// Frames in, timed video out, until `stop`, the end of the stream or a write error (ffmpeg gone). The last picture is
+/// written once more so the video lasts as long as the recording; dropping `out` on return ends ffmpeg's video input.
+#[allow(clippy::too_many_arguments)]
+fn pump(frames: Box<dyn FrameSource>, first: Option<Frame>, size: (u32, u32), fps: u32, out: impl Write, stop: &AtomicBool, ended: &AtomicBool, gate: &OnceLock<Instant>) {
     let mut pacer = Pacer::new(fps, Instant::now());
+    let mut sink = Sink { out, gate, start: Instant::now(), fps, sent: None };
     let mut pending = first;
     while !stop.load(SeqCst) {
         let emits = match pending.take() {
@@ -171,25 +216,32 @@ fn pump(frames: Box<dyn FrameSource>, first: Option<Frame>, size: (u32, u32), fp
                     FrameEvent::Timeout => pacer.on_tick(Instant::now()),
                     FrameEvent::Ended => {
                         ended.store(true, SeqCst);
-                        for e in pacer.on_tick(Instant::now()) {
-                            let _ = e.0.write_tight(&mut out);
-                        }
-                        return;
+                        break;
                     }
                 }
             }
         };
-        for e in emits {
-            if e.0.write_tight(&mut out).is_err() {
+        // ticks that were missed (a slow write) need no pictures of their own: the times tell ffmpeg what to repeat
+        if let Some(e) = emits.last() {
+            if sink.put(&e.0, Instant::now(), false).is_err() {
                 return;
             }
+        }
+    }
+    // three pictures one tick apart: at end of input ffmpeg repeats the last one by the median of the recent gaps, so a
+    // still screen would otherwise run up to `KEEPALIVE` past the stop
+    if let Some(f) = pacer.held() {
+        for _ in 0..3 {
+            let _ = sink.put(f, Instant::now(), true);
+            std::thread::sleep(Duration::from_secs(1) / fps.max(1));
         }
     }
 }
 
 /// `ffmpeg::start_with_pipe` for a granted screen: the writer thread owns the pipe and the frame stream.
 pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path, cap: PortalCapture) -> Result<PortalRecorder, String> {
-    let video_in = super::video_input::pipe::args(cap.size.0, cap.size.1, PixFmt::Bgra, s.fps);
+    let video_in = super::video_input::pipe::args();
+    let s = &Settings { capture_size: Some(cap.size), ..s.clone() };
     let (mut rec, writer) = ffmpeg::start_with_pipe(program, enc, s, out, video_in)?;
     if cap.token_rejected {
         rec.add_note(Some(&crate::i18n::tr(PORTAL_TOKEN_STALE)));
@@ -197,9 +249,10 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path, cap: Po
     let (stop, ended) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (st, en, fps) = (stop.clone(), ended.clone(), s.fps);
     let PortalCapture { frames, size, first, keepalive, .. } = cap;
+    let gate = rec.gate();
     let pump = std::thread::Builder::new()
         .name("portal-pump".into())
-        .spawn(move || pump(frames, first, size, fps, writer, &st, &en))
+        .spawn(move || pump(frames, first, size, fps, writer, &st, &en, &gate))
         .map_err(|e| format!("cannot start the frame writer: {e}"))?;
     Ok(PortalRecorder { inner: Some(rec), stop, ended, pump: Some(pump), warning: Warning::default(), keepalive: Some(keepalive) })
 }
@@ -245,6 +298,9 @@ impl Recorder for PortalRecorder {
     fn info(&self) -> String {
         self.inner.as_ref().map(|r| r.info()).unwrap_or_default()
     }
+    fn lag_flag(&self) -> Option<Arc<AtomicBool>> {
+        self.inner.as_ref().and_then(|r| r.lag_flag())
+    }
     fn warning_slot(&self) -> Option<Warning> {
         Some(self.warning.clone())
     }
@@ -253,6 +309,7 @@ impl Recorder for PortalRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::pacer::PixFmt;
     use crate::platform::linux::token_store;
     use std::collections::VecDeque;
     use std::os::fd::OwnedFd;
@@ -422,8 +479,8 @@ mod tests {
         }
         assert!(!rec.alive(), "the end of the stream ends the recording by itself");
         Box::new(rec).stop().expect("a stream that ended is a saved recording, not an error");
-        let len = std::fs::metadata(&out).unwrap().len();
-        assert!(len >= 2 * 32 && len % 32 == 0, "whole frames only: {len}");
+        let got = crate::capture::mkv::frames(&std::fs::read(&out).unwrap());
+        assert!(got.len() >= 2 && got.iter().all(|(_, px)| px.len() == 32), "whole frames only: {got:?}");
         let note = slot.lock().unwrap().take().expect("the user is told why it stopped");
         assert_eq!(note, crate::i18n::tr(PORTAL_STREAM_ENDED));
         std::fs::remove_dir_all(&d).unwrap();
@@ -451,8 +508,48 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         assert!(rec.alive());
         Box::new(rec).stop().unwrap();
-        assert!(std::fs::metadata(&out).unwrap().len() >= 32);
+        assert!(!crate::capture::mkv::frames(&std::fs::read(&out).unwrap()).is_empty());
         assert!(slot.lock().unwrap().is_none());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Runs the pump for `secs` over `frames`; returns what ffmpeg would read.
+    fn pumped(frames: Box<dyn FrameSource>, secs: f64) -> Vec<(u64, Vec<u8>)> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let gate = Arc::new(std::sync::OnceLock::new());
+        gate.set(Instant::now()).unwrap();
+        let (st, mut got) = (stop.clone(), Vec::new());
+        let timer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs_f64(secs));
+            st.store(true, SeqCst);
+        });
+        pump(frames, Some(frame(4, 2, 1)), (4, 2), 30, &mut got, &stop, &AtomicBool::new(false), &gate);
+        timer.join().unwrap();
+        crate::capture::mkv::frames(&got)
+    }
+
+    /// Nothing moves for `.0`, then every `recv` brings a new picture.
+    struct After(Instant, Duration);
+
+    impl FrameSource for After {
+        fn recv(&self, t: Duration) -> FrameEvent {
+            std::thread::sleep(t);
+            if self.0.elapsed() < self.1 { FrameEvent::Timeout } else { FrameEvent::Frame(frame(4, 2, 2)) }
+        }
+    }
+
+    #[test]
+    fn a_static_screen_is_not_sent_again_and_again() {
+        let got = pumped(Box::new(After(Instant::now(), Duration::from_secs(60))), 1.0);
+        assert!((4..=10).contains(&got.len()), "a few keep-alive pictures, not 30: {}", got.len());
+        let times: Vec<u64> = got.iter().map(|g| g.0).collect();
+        assert!(times.windows(2).all(|w| w[1] > w[0] && w[1] - w[0] <= 350), "{times:?}");
+        assert!((950..=1300).contains(times.last().unwrap()), "the picture is held until the stop: {times:?}");
+    }
+
+    #[test]
+    fn a_moving_screen_is_sent_at_the_frame_rate() {
+        let got = pumped(Box::new(After(Instant::now(), Duration::ZERO)), 1.0);
+        assert!((20..=36).contains(&got.len()), "{}", got.len());
     }
 }

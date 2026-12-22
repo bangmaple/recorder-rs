@@ -1,5 +1,5 @@
 use super::ffmpeg_args::{
-    build_args, build_args_piped, cached_software, cached_vaapi, encoder_name, software_name, vaapi_input_args, vaapi_nodes, Encoder, InputCaps, SoftwareCache, VaapiCache,
+    build_args, build_args_piped, software_load_args, video_codec_args_sized, video_filter, cached_software, cached_vaapi, encoder_name, software_name, vaapi_input_args, vaapi_nodes, Encoder, InputCaps, SoftwareCache, VaapiCache,
     SOFTWARE, VAAPI, VAAPI_FILTER,
 };
 use super::CaptureSource;
@@ -214,11 +214,15 @@ fn probe_one_with(program: &str, codec: Codec, enc: Encoder, timeout: Duration) 
     }
 }
 
+fn dri_nodes() -> Vec<PathBuf> {
+    vaapi_nodes(&|| std::fs::read_dir("/dev/dri").map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default())
+}
+
 /// The render node VA-API records `codec` on, found by trial-encoding on each `/dev/dri/renderD*` in order (the first
 /// that encodes at real time wins) and remembered for the process. A node that fails (the NVIDIA card of a two-GPU
 /// machine has none) is skipped, not an error; only a spawn failure is.
 fn vaapi_node_in(program: &str, codec: Codec, timeout: Duration) -> Result<Option<PathBuf>, String> {
-    let nodes = vaapi_nodes(&|| std::fs::read_dir("/dev/dri").map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default());
+    let nodes = dri_nodes();
     vaapi_node_with(&VAAPI, codec, &nodes, &|node| run_trial(program, hardware_trial_args(encoder_name(codec, Encoder::Vaapi), Some(node)), trial_budget(timeout)))
 }
 
@@ -398,7 +402,11 @@ pub struct FfmpegRecorder {
     audio: Option<AudioPipeline>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     stderr_thread: Option<JoinHandle<()>>,
+    /// When ffmpeg started pulling frames ("Stream mapping:"): time zero of sound and of timed video.
+    #[cfg_attr(not(unix), allow(dead_code))] // read by the frame pipe only
+    gate: Arc<OnceLock<Instant>>,
     dropped: Arc<AtomicBool>,
+    lagged: Arc<AtomicBool>,
     info: String,
 }
 
@@ -410,13 +418,214 @@ pub fn ffmpeg_program() -> &'static str {
 }
 
 pub const SOFTWARE_H264: &str = "No GPU HEVC encoder: recording H.264"; // tr
+pub const SOFTWARE_30_FPS: &str = "No GPU encoder: recording at 30 fps"; // tr
+
+/// The CPU cannot be trusted with 60 fps: a rate nobody chose drops to 30 for the software encoder.
+pub(crate) fn tune_software(s: &mut Settings, enc: Encoder) -> Option<&'static str> {
+    if enc != Encoder::Software || !s.fps_auto || s.fps <= 30 || s.source == CaptureSource::AudioOnly {
+        return None;
+    }
+    s.fps = 30;
+    Some(SOFTWARE_30_FPS)
+}
+
+pub const REDUCED_FPS: &str = "The encoder cannot keep up at this size: recording at 30 fps"; // tr
+pub const REDUCED_SIZE: &str = "The encoder cannot keep up: recording at a smaller size"; // tr
+pub const FELL_BEHIND: &str = "The encoder fell behind while recording: the video may stutter"; // tr
+pub const MAY_DROP: &str = "The encoder may not keep up at this size: frames can be lost"; // tr
+
+/// `size` shrunk to fit 1920x1080, even sides.
+pub(crate) fn fit_1080((w, h): (u32, u32)) -> (u32, u32) {
+    let k = (1920.0 / f64::from(w)).min(1080.0 / f64::from(h)).min(1.0);
+    let even = |v: u32| (((f64::from(v) * k).round() as u32) & !1).max(2);
+    (even(w), even(h))
+}
+
+/// Lowers `s` until `holds(output size, fps)`: first the frame rate (only one nobody chose), then the size (only where
+/// the filter can scale). 1080p30 and below needs no test: the encoder probe proved it.
+pub(crate) fn fit_rate_with(s: &mut Settings, size: (u32, u32), can_scale: bool, holds: &dyn Fn((u32, u32), u32) -> bool) -> Option<&'static str> {
+    let pixels = |(w, h): (u32, u32), fps: u32| u64::from(w) * u64::from(h) * u64::from(fps);
+    let proven = pixels((1920, 1080), TRIAL_FPS);
+    if pixels(size, s.fps) <= proven {
+        return None;
+    }
+    let low = if s.fps_auto { s.fps.min(TRIAL_FPS) } else { s.fps };
+    let small = if can_scale { fit_1080(size) } else { size };
+    let mut steps = vec![(size, s.fps), (size, low), (small, low)];
+    steps.dedup();
+    let passed = steps.iter().copied().find(|&(sz, fps)| pixels(sz, fps) <= proven || holds(sz, fps));
+    // nothing holds: a chosen rate is not worth overriding for a guess; an unchosen one takes the lightest step
+    let (to, fps) = passed.unwrap_or(if s.fps_auto { (small, low) } else { (size, s.fps) });
+    let note = match passed {
+        None => Some(MAY_DROP),
+        _ if to != size => Some(REDUCED_SIZE),
+        _ if fps != s.fps => Some(REDUCED_FPS),
+        _ => None,
+    };
+    s.fps = fps;
+    s.scale_to = (to != size).then_some(to);
+    note
+}
+
+/// Frames per second between the first and the last progress report that had frames; `None` under 0.3 s of them.
+pub(crate) fn sustained_fps(samples: &[(Duration, u64)]) -> Option<f64> {
+    let mut with = samples.iter().filter(|(_, f)| *f > 0);
+    let (first, last) = (with.next()?, with.next_back()?);
+    let secs = last.0.checked_sub(first.0)?.as_secs_f64();
+    (secs >= 0.3).then(|| (last.1.saturating_sub(first.1)) as f64 / secs)
+}
+
+/// The argv of a trial at the real size and rate: the recording's filter and encoder settings on a synthetic BGR source
+/// (eight pictures a second apart, looped: they differ like moving content and cost nothing to make).
+fn rate_trial_args(s: &Settings, enc: Encoder, (w, h): (u32, u32), to: (u32, u32), fps: u32) -> Vec<String> {
+    let mut a: Vec<String> = ["-hide_banner", "-v", "error"].map(String::from).to_vec();
+    let vaapi = enc == Encoder::Vaapi;
+    if vaapi {
+        a.extend(vaapi_input_args(&super::ffmpeg_args::vaapi_node(s.codec)));
+    }
+    a.extend(["-f".into(), "lavfi".into(), "-i".into(), format!("testsrc2=size={w}x{h}:rate=1,format=bgr0,loop=loop=-1:size=8,setpts=N/{fps}/TB")]);
+    a.extend(["-r".into(), fps.to_string(), "-frames:v".into(), (fps * 2).to_string()]);
+    // lavfi frames are in system memory, so the Windows download step does not apply
+    if let Some(f) = video_filter(false, vaapi, false, enc, Some((w, h)), (to != (w, h)).then_some(to)) {
+        a.extend(["-vf".to_string(), f]);
+    }
+    a.extend(video_codec_args_sized(s.codec, s.quality, enc, (to.0, to.1, fps)));
+    a.extend(software_load_args(s, enc));
+    a.extend(["-bf", "0"].map(String::from));
+    if enc == Encoder::Nvenc {
+        a.extend(["-delay", "0"].map(String::from));
+    }
+    a.extend(["-progress", "pipe:1", "-stats_period", "0.1", "-f", "null", "-"].map(String::from));
+    a
+}
+
+/// The zero-copy QSV chain on an uploaded D3D11 frame: whether this driver can map it (the recording would otherwise
+/// fail to start).
+fn qsv_zero_copy_args(codec: Codec) -> Vec<String> {
+    let mut a: Vec<String> = ["-hide_banner", "-v", "error", "-init_hw_device", "d3d11va=d", "-filter_hw_device", "d", "-f", "lavfi", "-i"].map(String::from).to_vec();
+    a.extend(["testsrc2=size=1920x1080:rate=30,format=bgra", "-frames:v", "8", "-vf"].map(String::from));
+    a.push(format!("hwupload=extra_hw_frames=16,{}", super::ffmpeg_args::QSV_FILTER));
+    a.extend(["-c:v", encoder_name(codec, Encoder::Qsv), "-f", "null", "-"].map(String::from));
+    a
+}
+
+/// Start-up allowance plus twice the trial's two seconds: an encoder at half speed or worse is killed.
+const RATE_TRIAL_BUDGET: Duration = Duration::from_millis(6500);
+
+/// True when the trial finishes in time and, once running, encodes at `fps` or more.
+fn rate_trial(program: &str, args: Vec<String>, fps: u32) -> bool {
+    let Ok(mut child) = command(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn_tied() else { return false };
+    assign_to_kill_on_close_job(&child);
+    let Some(out) = child.stdout.take() else { return false };
+    let t0 = Instant::now();
+    let reader = std::thread::spawn(move || {
+        BufReader::new(out).lines().map_while(Result::ok).filter_map(|l| Some((t0.elapsed(), l.strip_prefix("frame=")?.trim().parse().ok()?))).collect::<Vec<(Duration, u64)>>()
+    });
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st.success(),
+            Ok(None) if t0.elapsed() < RATE_TRIAL_BUDGET => std::thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let samples = reader.join().unwrap_or_default();
+    ok && sustained_fps(&samples).is_none_or(|r| r >= f64::from(fps))
+}
+
+/// `fit_rate_with` against real trial encodes, each remembered for the process so every part of a recording (and the next
+/// recording) gets the same answer without the wait.
+pub(crate) fn fit_rate(program: &str, s: &mut Settings, enc: Encoder, size: Option<(u32, u32)>) -> Option<&'static str> {
+    static SEEN: Mutex<Vec<(Vec<String>, bool)>> = Mutex::new(Vec::new());
+    let size = size.filter(|_| s.game.is_none() && s.source != CaptureSource::AudioOnly)?;
+    // NVENC and AMF take the Windows capture's GPU frames as they are: there is nothing to scale them with
+    let can_scale = !(cfg!(windows) && matches!(enc, Encoder::Nvenc | Encoder::Amf));
+    let base = s.clone();
+    fit_rate_with(s, size, can_scale, &|to, fps| {
+        let args = rate_trial_args(&base, enc, size, to, fps);
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, ok)) = seen.iter().find(|(a, _)| *a == args) {
+            return *ok;
+        }
+        let ok = rate_trial(program, args.clone(), fps);
+        seen.push((args, ok));
+        ok
+    })
+}
+
+/// A key=value line of `-progress` (they share stderr with ffmpeg's messages).
+pub(crate) fn is_progress_line(line: &str) -> bool {
+    const KEYS: [&str; 11] = ["frame", "fps", "bitrate", "total_size", "out_time_us", "out_time_ms", "out_time", "dup_frames", "drop_frames", "speed", "progress"];
+    line.split_once('=').is_some_and(|(k, _)| KEYS.contains(&k) || k.starts_with("stream_"))
+}
+
+/// What the progress lines of a running recording say about keeping up.
+#[derive(Default)]
+pub(crate) struct Health {
+    out_us: u64,
+    frames: u64,
+}
+
+impl Health {
+    /// True when `line` shows the recording falling behind: under 0.9x real time after 10 s, or over 5 % of frames dropped.
+    pub(crate) fn line(&mut self, line: &str) -> bool {
+        let Some((key, v)) = line.split_once('=') else { return false };
+        let v = v.trim();
+        match key {
+            "out_time_us" => self.out_us = v.parse().unwrap_or(self.out_us),
+            "frame" => self.frames = v.parse().unwrap_or(self.frames),
+            "speed" => return self.out_us > 10_000_000 && v.trim_end_matches('x').parse::<f64>().is_ok_and(|s| s < 0.9),
+            "drop_frames" => return self.frames >= 300 && v.parse::<u64>().is_ok_and(|d| d * 20 > self.frames),
+            _ => {}
+        }
+        false
+    }
+}
+
 pub const AV1_UNAVAILABLE: &str = "No GPU AV1 encoder: recording with the default codec"; // tr
+
+pub const NVENC_FAILED: &str = "NVIDIA encoder failed to start (a driver update may fix it): using another encoder"; // tr
+pub const HARDWARE_FAILED: &str = "Hardware encoder failed to start: recording on the CPU"; // tr
+
+/// Automatic choice skips an encoder that fails its trial; say so when the machine has the hardware for it.
+pub(crate) fn fallback_note(enc: Encoder, nvidia: bool, gpu: bool) -> Option<&'static str> {
+    match enc {
+        Encoder::Nvenc => None,
+        _ if nvidia => Some(NVENC_FAILED),
+        Encoder::Software if gpu => Some(HARDWARE_FAILED),
+        _ => None,
+    }
+}
+
+/// An NVIDIA driver is installed (the files only its driver puts there).
+fn nvidia_present() -> bool {
+    if cfg!(windows) {
+        std::env::var_os("SystemRoot").is_some_and(|r| Path::new(&r).join("System32").join("nvEncodeAPI64.dll").exists())
+    } else {
+        cfg!(target_os = "linux") && Path::new("/proc/driver/nvidia/version").exists()
+    }
+}
+
+/// A GPU with a hardware encoder ffmpeg could use: an AMD driver on Windows, a render node on Linux.
+fn gpu_present() -> bool {
+    if cfg!(windows) {
+        nvidia_present() || std::env::var_os("SystemRoot").is_some_and(|r| Path::new(&r).join("System32").join("amfrt64.dll").exists())
+    } else {
+        cfg!(target_os = "linux") && !dri_nodes().is_empty()
+    }
+}
 
 type Choice = Result<(Encoder, Option<&'static str>), String>;
 
 /// The encoder for `s` before anything is started, and `s` with the codec that will really be recorded.
-pub(crate) fn choose_encoder(s: &Settings) -> Result<(Settings, Encoder, Option<&'static str>), String> {
-    resolve_with(s, &encoder_for)
+pub(crate) fn choose_encoder(s: &Settings) -> Result<(Settings, Encoder, Option<String>), String> {
+    let (s, enc, note) = resolve_with(s, &encoder_for)?;
+    let failed = (s.encoder == crate::settings::EncoderPref::Auto && s.source != CaptureSource::AudioOnly).then(|| fallback_note(enc, nvidia_present(), gpu_present())).flatten();
+    let notes: Vec<&str> = note.into_iter().chain(failed).collect();
+    Ok((s, enc, (!notes.is_empty()).then(|| notes.join(" · "))))
 }
 
 /// AV1 records on a GPU or not at all; a codec nobody chose is H.264 rather than HEVC on the CPU.
@@ -477,13 +686,34 @@ pub(crate) fn fit_input_queue(program: &str, args: &mut Vec<String>) {
 }
 
 pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
-    let (s, enc, note) = choose_encoder(s)?;
+    let (mut s, enc, note) = choose_encoder(s)?;
+    let slow = tune_software(&mut s, enc);
+    let size = known_size(&s);
+    let rate = fit_rate(ffmpeg_program(), &mut s, enc, size);
+    s.qsv_zero_copy = cfg!(windows) && enc == Encoder::Qsv && run_trial(ffmpeg_program(), qsv_zero_copy_args(s.codec), PROBE_TIMEOUT).unwrap_or(false);
     let mut r = start_with(ffmpeg_program(), enc, &s, out)?;
-    r.add_note(note);
+    r.add_note(note.as_deref());
+    r.add_note(slow);
+    r.add_note(rate);
     Ok(r)
 }
 
+/// The captured size where it is known before ffmpeg starts: a camera's format, the primary display on Windows. (x11grab
+/// takes the whole X screen without telling us; the Wayland path knows its stream size.)
+fn known_size(s: &Settings) -> Option<(u32, u32)> {
+    match &s.source {
+        CaptureSource::Device { fmt, .. } => fmt.as_ref().map(|f| (f.w, f.h)),
+        CaptureSource::Fullscreen if cfg!(windows) => crate::platform::primary_size(),
+        _ => None,
+    }
+}
+
 impl FfmpegRecorder {
+    #[cfg(unix)]
+    pub(crate) fn gate(&self) -> Arc<OnceLock<Instant>> {
+        self.gate.clone()
+    }
+
     /// Appends a status note (encoder fallback, engine override) to the one-line description.
     pub(crate) fn add_note(&mut self, note: Option<&str>) {
         self.info = with_note(std::mem::take(&mut self.info), note);
@@ -556,7 +786,7 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     // a dshow device that carries its own sound needs no pipe
     let with_audio = with_audio && !matches!(s.source, CaptureSource::Device { audio: Some(_), .. });
     let mut cmd = command(program);
-    cmd.args(["-hide_banner", "-nostats"]).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    cmd.args(["-hide_banner", "-nostats", "-progress", "pipe:2"]).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     // the read end becomes fd 3 of the child (through the spawner thread of `spawn_tied`, which moves the Command)
     #[cfg(unix)]
     let mut fd3 = match video_in {
@@ -577,24 +807,33 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     // ffmpeg starts each input at t=0 by itself: audio t=0 is our first byte, video t=0 is ddagrab's first frame, which
     // comes ~0.3 s later (input/encoder init). Without a gate that is a constant 0.3 s lag of sound behind picture.
     // ffmpeg prints "Stream mapping:" right before it starts pulling frames, so audio is dropped until then.
-    let started = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new(OnceLock::new());
     let dropped = Arc::new(AtomicBool::new(false));
+    let lagged = Arc::new(AtomicBool::new(false));
     let stderr_thread = child.stderr.take().map(|e| {
-        let (tail, started, dropped) = (stderr_tail.clone(), started.clone(), dropped.clone());
+        let lagged = lagged.clone();
+        let (tail, gate, dropped) = (stderr_tail.clone(), gate.clone(), dropped.clone());
         std::thread::spawn(move || {
             let mut r = BufReader::new(e);
             let mut buf = Vec::new();
+            let mut health = Health::default();
             while matches!(r.read_until(b'\n', &mut buf), Ok(n) if n > 0) {
                 let line = String::from_utf8_lossy(&buf).trim_end().to_string();
                 buf.clear();
                 if line.is_empty() {
                     continue;
                 }
+                if is_progress_line(&line) {
+                    if health.line(&line) {
+                        lagged.store(true, Ordering::SeqCst);
+                    }
+                    continue;
+                }
                 if is_dropped_line(&line) {
                     dropped.store(true, Ordering::SeqCst);
                 }
                 if line.starts_with("Stream mapping:") {
-                    started.store(true, Ordering::SeqCst);
+                    let _ = gate.set(Instant::now());
                 }
                 if let Ok(mut t) = tail.lock() {
                     if t.len() == 5 {
@@ -607,11 +846,11 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     });
 
     let audio = if with_audio {
-        let pipe = stdin.clone();
+        let (pipe, started) = (stdin.clone(), gate.clone());
         let spawned = Instant::now();
         let sink = Box::new(move |samples: &[f32]| {
             // shortcut: if the marker line never shows (different ffmpeg wording), fall back to ungated audio after 5 s.
-            if !started.load(Ordering::SeqCst) && spawned.elapsed() < AUDIO_GATE_FALLBACK {
+            if started.get().is_none() && spawned.elapsed() < AUDIO_GATE_FALLBACK {
                 return;
             }
             let bytes: Vec<u8> = samples.iter().flat_map(|f| f.to_le_bytes()).collect();
@@ -639,7 +878,7 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     let writer = fd3.map(|p| p.writer);
     #[cfg(not(unix))]
     let writer = None;
-    Ok((FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, dropped, info }, writer))
+    Ok((FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, gate, dropped, lagged, info }, writer))
 }
 
 /// `concat -c copy` of the listed parts into `out` (runs on the stop worker; bounded like a stop).
@@ -731,6 +970,10 @@ impl Recorder for FfmpegRecorder {
 
     fn dropped_flag(&self) -> Option<Arc<AtomicBool>> {
         Some(self.dropped.clone())
+    }
+
+    fn lag_flag(&self) -> Option<Arc<AtomicBool>> {
+        Some(self.lagged.clone())
     }
 
     fn stop(mut self: Box<Self>) -> Result<(), String> {
@@ -828,7 +1071,7 @@ pub(crate) mod tests {
             d.join("code").display()
         );
         let s = Settings { audio: crate::settings::AudioSource::None, ..Settings::default() };
-        let pipe_in = super::super::video_input::pipe::args(64, 64, crate::capture::pacer::PixFmt::Bgrx, 60);
+        let pipe_in = super::super::video_input::pipe::args();
         for (code, tag) in [("0", "ok"), ("3", "fail")] {
             std::fs::write(d.join("code"), code).unwrap();
             let prog = fake_program(&format!("fd3-{tag}"), "exit 0", &script);
@@ -1133,5 +1376,76 @@ pub(crate) mod tests {
         assert_eq!((s.codec, e, note), (Codec::Hevc, Encoder::Nvenc, Some(AV1_UNAVAILABLE)));
         let sw = |_: &Settings| Ok((Encoder::Software, None));
         assert_eq!(resolve_with(&av1, &sw).unwrap().0.codec, Codec::H264);
+    }
+
+    #[test]
+    fn software_fallback_records_30_fps_unless_the_user_chose() {
+        let mut s = Settings::default();
+        assert_eq!(tune_software(&mut s, Encoder::Software), Some(SOFTWARE_30_FPS));
+        assert_eq!(s.fps, 30);
+        let mut s = Settings { fps_auto: false, ..Settings::default() };
+        assert_eq!((tune_software(&mut s, Encoder::Software), s.fps), (None, 60));
+        let mut s = Settings::default();
+        assert_eq!((tune_software(&mut s, Encoder::Nvenc), s.fps), (None, 60));
+    }
+
+    #[test]
+    fn a_skipped_hardware_encoder_is_told() {
+        use Encoder::*;
+        // (chosen, an NVIDIA driver is installed, a GPU that could encode is there)
+        assert_eq!(fallback_note(Nvenc, true, true), None);
+        assert_eq!(fallback_note(Vaapi, true, true), Some(NVENC_FAILED));
+        assert_eq!(fallback_note(Software, true, true), Some(NVENC_FAILED));
+        assert_eq!(fallback_note(Software, false, true), Some(HARDWARE_FAILED));
+        assert_eq!(fallback_note(Software, false, false), None, "no GPU: nothing failed");
+        assert_eq!(fallback_note(Vaapi, false, true), None, "no NVIDIA card: VA-API is the normal choice");
+    }
+
+    #[test]
+    fn a_rate_the_encoder_cannot_hold_steps_down_fps_then_size() {
+        let fit = |auto, size, ok: &dyn Fn((u32, u32), u32) -> bool| {
+            let mut s = Settings { fps_auto: auto, ..Settings::default() };
+            let note = fit_rate_with(&mut s, size, true, ok);
+            (s.fps, s.scale_to, note)
+        };
+        let uhd = (3840, 2160);
+        assert_eq!(fit(true, uhd, &|_, _| true), (60, None, None));
+        assert_eq!(fit(true, uhd, &|_, f| f <= 30), (30, None, Some(REDUCED_FPS)));
+        assert_eq!(fit(true, uhd, &|(_, h), f| h <= 1080 && f <= 30), (30, Some((1920, 1080)), Some(REDUCED_SIZE)));
+        assert_eq!(fit(false, uhd, &|(_, h), _| h <= 1080), (60, Some((1920, 1080)), Some(REDUCED_SIZE)), "a chosen fps stays");
+        assert_eq!(fit(false, uhd, &|_, _| false), (60, None, Some(MAY_DROP)), "nothing passes: change nothing, warn");
+        assert_eq!(fit(true, uhd, &|_, _| false), (30, Some((1920, 1080)), Some(REDUCED_SIZE)), "1080p30 needs no test");
+        assert_eq!(fit(true, (2560, 1440), &|_, _| false).2, Some(REDUCED_SIZE));
+        assert_eq!(fit(true, (1920, 1080), &|_, f| f <= 30), (30, None, Some(REDUCED_FPS)));
+        let mut s = Settings { fps: 30, ..Settings::default() };
+        assert_eq!(fit_rate_with(&mut s, (1920, 1080), true, &|_, _| panic!("1080p30 is what the encoder probe already proved")), None);
+    }
+
+    #[test]
+    fn a_wide_screen_keeps_its_aspect_when_scaled() {
+        assert_eq!(fit_1080((5120, 1440)), (1920, 540));
+        assert_eq!(fit_1080((2560, 1600)), (1728, 1080));
+        assert_eq!(fit_1080((1280, 720)), (1280, 720));
+    }
+
+    #[test]
+    fn the_trial_rate_leaves_the_start_up_out() {
+        let at = |ms| Duration::from_millis(ms);
+        assert_eq!(sustained_fps(&[(at(900), 0), (at(1000), 10), (at(2000), 70)]), Some(60.0));
+        assert_eq!(sustained_fps(&[(at(900), 30), (at(1000), 120)]), None, "too short to say");
+    }
+
+    #[test]
+    fn a_recording_that_falls_behind_is_noticed_from_the_progress_lines() {
+        let feed = |lines: &[&str]| {
+            let mut h = Health::default();
+            lines.iter().fold(false, |lag, l| h.line(l) || lag)
+        };
+        assert!(!feed(&["out_time_us=4000000", "speed=0.5x"]), "the start is not judged");
+        assert!(!feed(&["out_time_us=20000000", "speed=0.98x"]));
+        assert!(feed(&["out_time_us=20000000", "speed=0.71x"]));
+        assert!(feed(&["frame=600", "drop_frames=90"]));
+        assert!(!feed(&["frame=600", "drop_frames=3"]));
+        assert!(is_progress_line("speed=   1x") && is_progress_line("stream_0_0_q=28.0") && !is_progress_line("Error: x=1"));
     }
 }

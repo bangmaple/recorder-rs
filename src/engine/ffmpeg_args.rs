@@ -131,6 +131,42 @@ pub const DEFAULT_VAAPI_NODE: &str = "/dev/dri/renderD128";
 /// memory, then to a VA-API surface on the device named by `-vaapi_device`.
 pub const VAAPI_FILTER: &str = "format=nv12,hwupload";
 
+/// `VAAPI_FILTER` converts to NV12 on the CPU. For BGR input up to 1440p the GPU does it for about half the CPU time;
+/// above that the upload of full BGR frames is too slow on small GPUs.
+pub fn vaapi_filter(bgr: bool, size: Option<(u32, u32)>) -> &'static str {
+    match size {
+        Some((w, h)) if bgr && w <= 2560 && h <= 1440 => "hwupload,scale_vaapi=format=nv12",
+        _ => VAAPI_FILTER,
+    }
+}
+
+/// D3D11 capture frames mapped to Quick Sync and converted there, without a trip through system memory.
+pub const QSV_FILTER: &str = "hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12";
+
+/// The `-vf` of a video recording, if it needs one. `device`: camera frames (RGB/YUYV); else the capture or the frame
+/// pipe. `size`: the captured size when known; `to`: the output size when it is smaller.
+pub fn video_filter(windows: bool, vaapi: bool, device: bool, enc: Encoder, size: Option<(u32, u32)>, to: Option<(u32, u32)>) -> Option<String> {
+    let scale = to.map(|(w, h)| format!("scale={w}:{h}"));
+    let scaled = |tail: &str| scale.iter().map(String::as_str).chain([tail]).collect::<Vec<_>>().join(",");
+    if vaapi {
+        // x11grab, the raw pipe and device frames alike: to NV12, then up to the GPU (the encoder takes no system frames)
+        return Some(match (vaapi_filter(!device, size), to) {
+            (VAAPI_FILTER, _) => scaled(VAAPI_FILTER),
+            (gpu, None) => gpu.to_string(),
+            (_, Some((w, h))) => format!("hwupload,scale_vaapi=w={w}:h={h}:format=nv12"),
+        });
+    }
+    if device {
+        // RGB/YUYV device frames -> 4:2:0, which every player decodes
+        return Some(scaled("format=yuv420p"));
+    }
+    if matches!(enc, Encoder::Software | Encoder::Qsv) && windows {
+        // ddagrab and gfxcapture yield D3D11 frames; the software encoder needs them in system memory (x11grab already does).
+        return Some(["hwdownload,format=bgra"].into_iter().chain(scale.as_deref()).collect::<Vec<_>>().join(","));
+    }
+    scale
+}
+
 /// The `renderD*` nodes among the entries of `/dev/dri` (`read_dir` lists them), sorted by name so the order is stable.
 pub fn vaapi_nodes(read_dir: &dyn Fn() -> Vec<PathBuf>) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = read_dir().into_iter().filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("renderD"))).collect();
@@ -220,6 +256,33 @@ pub fn video_codec_args_sized(codec: Codec, quality: Quality, enc: Encoder, (w, 
         .chain(tail)
         .map(|x| x.to_string())
         .collect()
+}
+
+/// Encoder threads of the software fallback: half the cores, at most 8 (all cores starve the recorded program and take
+/// several times the memory for no more speed).
+pub fn software_threads(cores: usize) -> u32 {
+    (cores / 2).clamp(1, 8) as u32
+}
+
+/// Preset and thread cap of a software encode (hardware and game recordings have their own).
+pub(crate) fn software_load_args(s: &Settings, enc: Encoder) -> Vec<String> {
+    let mut a = Vec::new();
+    if enc != Encoder::Software {
+        return a;
+    }
+    if s.game.is_none() {
+        // real time on a CPU that has no GPU encoder to lean on
+        match encoder_name(s.codec, enc) {
+            "libx264" => a.extend(["-preset", "veryfast"].map(String::from)),
+            "libx265" => a.extend(["-preset", "superfast"].map(String::from)),
+            _ => {}
+        }
+    }
+    if s.fps_auto {
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        a.extend(["-threads".into(), software_threads(cores).to_string()]);
+    }
+    a
 }
 
 /// Game presets favour a low load on the game: the fastest encoder preset.
@@ -312,6 +375,7 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     }
     let device = matches!(s.source, CaptureSource::Device { .. });
     let device_audio = matches!(&s.source, CaptureSource::Device { audio: Some(_), .. });
+    let piped = video_in.is_some();
     a.extend(match (video_in, &s.game) {
         (Some(v), _) => v,
         (None, Some(g)) => for_game_on(windows, g, s.fps.min(60), caps)?,
@@ -332,28 +396,31 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     } else if device_audio {
         a.extend(["-map", "0:a"].map(String::from));
     }
+    // the frame pipe sends a picture when it changes: ffmpeg repeats it to the constant rate the editor expects
+    if piped {
+        a.extend(["-fps_mode".into(), "cfr".into(), "-r".into(), s.fps.to_string()]);
+    }
     // a window that is minimised or hidden delivers no frames: repeat the last one so video keeps the audio's length
     if s.game.is_some_and(|g| g.window) {
         a.extend(["-fps_mode", "cfr"].map(String::from));
     }
-    if vaapi {
-        // x11grab, the raw pipe and device frames alike: to NV12, then up to the GPU (the encoder takes no system frames)
-        a.extend(["-vf", VAAPI_FILTER].map(String::from));
-    } else if device {
-        // RGB/YUYV device frames -> 4:2:0, which every player decodes
-        a.extend(["-vf", "format=yuv420p"].map(String::from));
-    } else if matches!(enc, Encoder::Software | Encoder::Qsv) && windows {
-        // ddagrab and gfxcapture yield D3D11 frames; the software encoder needs them in system memory (x11grab already does).
-        a.extend(["-vf", "hwdownload,format=bgra"].map(String::from));
+    let zero_copy = windows && !device && enc == Encoder::Qsv && s.qsv_zero_copy && s.scale_to.is_none();
+    if zero_copy {
+        a.extend(["-vf", QSV_FILTER].map(String::from));
+    } else if let Some(f) = video_filter(windows, vaapi, device, enc, s.capture_size, s.scale_to) {
+        a.extend(["-vf".to_string(), f]);
     }
-    a.extend(video_codec_args_sized(s.codec, s.quality, enc, (1920, 1080, s.fps)));
+    let mut codec = video_codec_args_sized(s.codec, s.quality, enc, (1920, 1080, s.fps));
+    // QSV surfaces already are NV12; naming a system pixel format would pull them back
+    if let Some(i) = codec.iter().position(|x| x == "-pix_fmt").filter(|_| zero_copy) {
+        codec.drain(i..i + 2);
+    }
+    a.extend(codec);
     // libopenh264 has no `-preset` (ffmpeg would refuse the option)
     if s.game.is_some() && !(enc == Encoder::Software && encoder_name(s.codec, enc) == OPENH264) {
         a.extend(game_codec_tail(enc).iter().map(|x| x.to_string()));
-    } else if enc == Encoder::Software && encoder_name(s.codec, enc) == "libx264" {
-        // real time on a CPU that has no GPU encoder to lean on
-        a.extend(["-preset", "veryfast"].map(String::from));
     }
+    a.extend(software_load_args(s, enc));
     // h264_nvenc emits B-frames by default; with an audio pipe attached that stalls the whole pipeline (4 s recording -> 0.8 s).
     a.extend(["-bf", "0"].map(String::from));
     // Real-time x11grab frames plus piped sound: NVENC's default output delay holds packets back until the muxer's
@@ -366,10 +433,9 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     }
     if pipe {
         a.push("-shortest".into());
-        // NVENC + `-shortest` + a stdin audio pipe deadlocks for the default 10 s buffer (see the test); Windows keeps its argv
-        if !windows && enc == Encoder::Nvenc {
-            a.extend(["-shortest_buf_duration", "0.3"].map(String::from));
-        }
+        // An encoder that holds frames back + `-shortest` + a stdin audio pipe stalls for the default 10 s buffer (see the
+        // tests; NVENC, x264 and VA-API alike, on every OS): the sound not yet read at stop is lost with the video it covers
+        a.extend(["-shortest_buf_duration", "0.3"].map(String::from));
     }
     a.extend(FRAG.map(String::from));
     a.push(out);
@@ -655,7 +721,7 @@ mod tests {
     #[test]
     fn windows_nvenc_recording_with_audio_is_byte_identical_to_the_base() {
         let a = ba(&Settings::default(), Encoder::Nvenc, true);
-        assert_eq!(a.join(" "), "-y -f lavfi -i ddagrab=output_idx=0:framerate=60 -f f32le -ar 48000 -ac 2 -i pipe:0 -map 0:v -map 1:a -c:v hevc_nvenc -rc vbr -cq 28 -b:v 0 -bf 0 -c:a aac -b:a 160k -shortest -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof out.mp4");
+        assert_eq!(a.join(" "), "-y -f lavfi -i ddagrab=output_idx=0:framerate=60 -f f32le -ar 48000 -ac 2 -i pipe:0 -map 0:v -map 1:a -c:v hevc_nvenc -rc vbr -cq 28 -b:v 0 -bf 0 -c:a aac -b:a 160k -shortest -shortest_buf_duration 0.3 -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof out.mp4");
     }
 
     // x11grab frames arrive in real time with the sound on a pipe: NVENC's default output delay (it holds frames back
@@ -680,8 +746,12 @@ mod tests {
         let lin = |enc, audio| build_args_with(false, Some(":0"), &s, enc, audio, Path::new("out.mp4"), &GFX, None).unwrap();
         assert!(in_order(&lin(Encoder::Nvenc, true), &["-delay 0", "-c:a aac", "-shortest", "-shortest_buf_duration 0.3"]), "{:?}", lin(Encoder::Nvenc, true));
         assert!(!lin(Encoder::Nvenc, false).iter().any(|x| x == "-shortest_buf_duration"), "no audio pipe, no -shortest");
-        assert!(!lin(Encoder::Software, true).iter().any(|x| x == "-shortest_buf_duration"));
-        assert!(!ba(&s, Encoder::Nvenc, true).iter().any(|x| x == "-shortest_buf_duration"), "the Windows argv is unchanged");
+        for enc in [Encoder::Software, Encoder::Vaapi] {
+            assert!(in_order(&lin(enc, true), &["-shortest", "-shortest_buf_duration 0.3"]), "{enc:?}: x264 and VA-API stall the same way");
+        }
+        for enc in [Encoder::Software, Encoder::Nvenc, Encoder::Amf, Encoder::Qsv] {
+            assert!(in_order(&ba(&s, enc, true), &["-shortest", "-shortest_buf_duration 0.3"]), "{enc:?}: Windows loses the tail without it too");
+        }
     }
 
     // The raw pipe input (PipeWire frames on fd 3) replaces the capture input; the rest of the argv is the Linux one.
@@ -710,11 +780,11 @@ mod tests {
     #[test]
     fn vaapi_works_with_the_raw_pipe_input_too() {
         let s = Settings { codec: Codec::H264, ..Settings::default() };
-        let pipe_in = crate::engine::video_input::pipe::args(2560, 1440, crate::capture::pacer::PixFmt::Bgra, 30);
+        let pipe_in = crate::engine::video_input::pipe::args();
         let a = build_args_with(false, None, &s, Encoder::Vaapi, true, Path::new("out.mp4"), &GFX, Some(pipe_in)).unwrap();
-        assert!(in_order(&a, &["-vaapi_device /dev/dri/renderD128", "-f rawvideo -pix_fmt bgra", "-i pipe:3", "-i pipe:0", "-vf format=nv12,hwupload", "-c:v h264_vaapi -rc_mode CQP -qp 25"]), "{a:?}");
+        assert!(in_order(&a, &["-vaapi_device /dev/dri/renderD128", "-f matroska -i pipe:3", "-i pipe:0", "-vf format=nv12,hwupload", "-c:v h264_vaapi -rc_mode CQP -qp 25"]), "{a:?}");
         assert!(a.iter().position(|x| x == "-vaapi_device").unwrap() < a.iter().position(|x| x == "-i").unwrap(), "the device is declared before the inputs");
-        let silent = build_args_with(false, None, &s, Encoder::Vaapi, false, Path::new("out.mp4"), &GFX, Some(crate::engine::video_input::pipe::args(64, 64, crate::capture::pacer::PixFmt::Bgrx, 30))).unwrap();
+        let silent = build_args_with(false, None, &s, Encoder::Vaapi, false, Path::new("out.mp4"), &GFX, Some(crate::engine::video_input::pipe::args())).unwrap();
         assert!(silent.join(" ").contains("-vf format=nv12,hwupload"), "{silent:?}");
     }
 
@@ -751,15 +821,16 @@ mod tests {
     #[test]
     fn piped_video_input_replaces_the_capture_input() {
         let s = Settings::default();
-        let pipe_in = crate::engine::video_input::pipe::args(1920, 1080, crate::capture::pacer::PixFmt::Bgrx, 60);
+        let pipe_in = crate::engine::video_input::pipe::args();
         let piped = |enc, audio| build_args_with(false, None, &s, enc, audio, Path::new("out.mp4"), &GFX, Some(pipe_in.clone())).unwrap();
         let a = piped(Encoder::Nvenc, true);
         let j = a.join(" ");
-        assert!(j.starts_with("-y -f rawvideo -pix_fmt bgra -video_size 1920x1080 -framerate 60 -use_wallclock_as_timestamps 0 -i pipe:3 -f f32le"), "{j}");
+        assert!(j.starts_with("-y -probesize 32 -analyzeduration 0 -fpsprobesize 0 -f matroska -i pipe:3 -f f32le"), "{j}");
+        assert!(j.contains("-fps_mode cfr -r 60"), "uneven frame times become a constant rate: {j}");
         assert!(in_order(&a, &["-i pipe:3", "-i pipe:0", "-map 0:v", "-map 1:a", "-c:v hevc_nvenc", "-bf 0", "-delay 0", "-c:a aac", "-shortest"]), "{j}");
         assert!(!j.contains("ddagrab") && !j.contains("x11grab"), "{j}");
         let a = piped(Encoder::Software, false).join(" ");
-        assert!(a.starts_with("-y -f rawvideo") && a.contains("-map 0:v") && !a.contains("-map 1:a") && !a.contains("-vf"), "{a}");
+        assert!(a.contains("-f matroska -i pipe:3") && a.contains("-map 0:v") && !a.contains("-map 1:a") && !a.contains("-vf"), "{a}");
     }
 
     #[test]
@@ -895,5 +966,54 @@ mod tests {
             let _ = std::fs::remove_file(&out);
             assert!(done.status.success(), "{name}: {}\n{args:?}", String::from_utf8_lossy(&done.stderr));
         }
+    }
+
+    #[test]
+    fn software_fallback_is_capped_only_while_fps_was_not_chosen() {
+        assert_eq!([32, 8, 4, 2, 1].map(software_threads), [8, 4, 2, 1, 1]);
+        let auto = Settings { codec: Codec::H264, ..Settings::default() };
+        let a = ba(&auto, Encoder::Software, false);
+        assert!(a.windows(2).any(|w| w[0] == "-threads" && w[1].parse::<u32>().is_ok_and(|n| (1..=8).contains(&n))), "{a:?}");
+        let chosen = Settings { fps_auto: false, ..auto.clone() };
+        assert!(!ba(&chosen, Encoder::Software, false).contains(&"-threads".to_string()));
+        assert!(!ba(&auto, Encoder::Nvenc, false).contains(&"-threads".to_string()), "a hardware encoder is left alone");
+        let hevc = ba(&Settings::default(), Encoder::Software, false);
+        assert!(in_order(&hevc, &["-c:v libx265", "-preset superfast"]), "{hevc:?}");
+    }
+
+    #[test]
+    fn vaapi_converts_on_the_gpu_up_to_1440p() {
+        let filter = |size| {
+            let s = Settings { codec: Codec::H264, capture_size: size, ..Settings::default() };
+            let pipe_in = crate::engine::video_input::pipe::args();
+            let a = build_args_with(false, None, &s, Encoder::Vaapi, false, Path::new("out.mp4"), &GFX, Some(pipe_in)).unwrap();
+            a[a.iter().position(|x| x == "-vf").unwrap() + 1].clone()
+        };
+        assert_eq!(filter(Some((1920, 1080))), "hwupload,scale_vaapi=format=nv12");
+        assert_eq!(filter(Some((2560, 1440))), "hwupload,scale_vaapi=format=nv12");
+        assert_eq!(filter(Some((3840, 2160))), VAAPI_FILTER, "the GPU path is slower there");
+        assert_eq!(filter(None), VAAPI_FILTER, "unknown size");
+    }
+
+    #[test]
+    fn a_smaller_output_size_is_scaled_in_the_video_filter() {
+        let f = |windows, vaapi, enc| video_filter(windows, vaapi, false, enc, Some((3840, 2160)), Some((1920, 1080)));
+        assert_eq!(f(false, false, Encoder::Software).as_deref(), Some("scale=1920:1080"));
+        assert_eq!(f(false, true, Encoder::Vaapi).as_deref(), Some("scale=1920:1080,format=nv12,hwupload"));
+        assert_eq!(f(true, false, Encoder::Software).as_deref(), Some("hwdownload,format=bgra,scale=1920:1080"));
+        let small = video_filter(false, true, false, Encoder::Vaapi, Some((2560, 1440)), Some((1920, 1080)));
+        assert_eq!(small.as_deref(), Some("hwupload,scale_vaapi=w=1920:h=1080:format=nv12"));
+    }
+
+    #[test]
+    fn qsv_keeps_windows_frames_on_the_gpu_when_the_trial_said_it_can() {
+        let zero = Settings { qsv_zero_copy: true, codec: Codec::H264, ..Settings::default() };
+        let a = ba(&zero, Encoder::Qsv, false);
+        assert!(in_order(&a, &["-vf hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12", "-c:v h264_qsv"]), "{a:?}");
+        assert!(!a.iter().any(|x| x == "-pix_fmt"), "{a:?}");
+        let plain = ba(&Settings { qsv_zero_copy: false, ..zero.clone() }, Encoder::Qsv, false);
+        assert!(in_order(&plain, &["-vf hwdownload,format=bgra", "-pix_fmt nv12"]), "{plain:?}");
+        let scaled = ba(&Settings { scale_to: Some((1920, 1080)), ..zero }, Encoder::Qsv, false);
+        assert!(in_order(&scaled, &["-vf hwdownload,format=bgra,scale=1920:1080"]), "{scaled:?}");
     }
 }

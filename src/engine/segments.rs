@@ -265,6 +265,7 @@ pub struct Segmented {
     join: Join,
     info: String,
     dropped: Arc<AtomicBool>,
+    lagged: Arc<AtomicBool>,
     warning: Warning,
     probe: Probe,
     /// Held from the first resume (before it there is no part to protect) until the parts are joined.
@@ -273,11 +274,14 @@ pub struct Segmented {
 
 impl Segmented {
     pub fn new(first: Box<dyn Recorder>, base: &Path, start: StartPart, join: Join) -> Segmented {
-        Segmented { info: first.info(), parts: vec![base.to_path_buf()], cur: Some(first), start, join, dropped: Arc::default(), warning: Arc::default(), probe: Box::new(probe_facts), live: None }
+        Segmented { info: first.info(), parts: vec![base.to_path_buf()], cur: Some(first), start, join, dropped: Arc::default(), lagged: Arc::default(), warning: Arc::default(), probe: Box::new(probe_facts), live: None }
     }
 
     fn end_part(&mut self) -> Result<(), String> {
         let Some(r) = self.cur.take() else { return Ok(()) };
+        if r.lag_flag().is_some_and(|d| d.load(Ordering::SeqCst)) {
+            self.lagged.store(true, Ordering::SeqCst);
+        }
         if r.dropped_flag().is_some_and(|d| d.load(Ordering::SeqCst)) {
             self.dropped.store(true, Ordering::SeqCst);
         }
@@ -315,6 +319,10 @@ impl Recorder for Segmented {
 
     fn dropped_flag(&self) -> Option<Arc<AtomicBool>> {
         Some(self.dropped.clone())
+    }
+
+    fn lag_flag(&self) -> Option<Arc<AtomicBool>> {
+        Some(self.lagged.clone())
     }
 
     fn warning_slot(&self) -> Option<Warning> {
