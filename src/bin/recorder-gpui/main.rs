@@ -20,6 +20,7 @@ mod nav;
 mod pages;
 mod shell;
 mod shortcuts;
+mod shutter;
 mod state;
 mod status;
 #[cfg(all(test, feature = "gpui-test", target_os = "linux"))]
