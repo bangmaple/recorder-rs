@@ -1,4 +1,4 @@
-//! Capability gating of the UI: one place turns `platform::caps::support(..)` into the `Caps` reason strings the Slint
+//! Capability gating of the UI: one place puts the `platform::caps::support(..)` answers into the `Caps` reason strings the Slint
 //! controls read (`ui/caps.slint`). A non-empty string disables the control and is its hover hint; an empty one
 //! leaves it alone, so on Windows (everything `Yes`) nothing changes.
 //!
@@ -6,6 +6,7 @@
 //! row in `CONSUMERS` naming the control that reads it. The tests fail until all three exist.
 
 use crate::{App, Caps};
+use recorder::app::caps::{correct_engine, reason};
 use recorder::platform::caps::{self, Capability, Support};
 use slint::{ComponentHandle, SharedString};
 
@@ -33,14 +34,6 @@ pub const CONSUMERS: &[Consumer] = &[
     Consumer { cap: Capability::SelfUpdate, control: "General page update card text; `update::real_deps` turns the updater off" },
     Consumer { cap: Capability::RecIndicator, control: "Meetings page note; `indicator::open_real` refuses with the reason" },
 ];
-
-/// The reason as shown: translated when it is a known msgid, empty for a supported feature.
-fn text(s: Support) -> SharedString {
-    match s {
-        Support::Yes => SharedString::new(),
-        Support::No(why) => recorder::i18n::tr_known(why).as_ref().into(),
-    }
-}
 
 #[cfg(test)]
 thread_local! {
@@ -92,13 +85,13 @@ fn shown(ui: &App, c: Capability) -> SharedString {
 /// Asks `support` about every capability once and publishes the answers.
 fn apply_with(ui: &App, support: impl Fn(Capability) -> Support) {
     for c in caps::ALL {
-        publish(ui, c, text(support(c)));
+        publish(ui, c, reason(support(c)).into());
         #[cfg(test)]
         CONSULTED.with(|v| v.borrow_mut().push(c));
     }
-    // The engine select cannot grey out one item: a saved "native" pick must not survive where it cannot run.
-    if matches!(support(Capability::NativeEngine), Support::No(_)) && ui.get_engine_index() == 1 {
-        ui.set_engine_index(0);
+    let engine = correct_engine(ui.get_engine_index(), support(Capability::NativeEngine));
+    if engine != ui.get_engine_index() {
+        ui.set_engine_index(engine);
     }
 }
 
