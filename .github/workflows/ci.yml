@@ -55,6 +55,32 @@ jobs:
       - run: scripts/lp-gate.sh linux
       - run: xvfb-run -a scripts/lp-gate.sh linuxtest
 
+  # The GPUI UI (feature gpui-ui): clippy, headless tests and a Windows type check, as scripts/lp-gate.sh gpui.
+  gpui:
+    runs-on: ubuntu-latest
+    env:
+      LP_DIR: ${{ github.workspace }}/.lp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-pc-windows-gnu
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libasound2-dev libfontconfig-dev libfreetype-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev gcc-mingw-w64-x86-64 xvfb ffmpeg
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ env.LP_DIR }}/target
+          key: gpui-${{ hashFiles('Cargo.lock') }}
+          restore-keys: gpui-
+      - run: xvfb-run -a scripts/lp-gate.sh gpui
+
   # Gate M, strict since M0.1: both Apple targets must compile.
   macos:
     runs-on: macos-latest

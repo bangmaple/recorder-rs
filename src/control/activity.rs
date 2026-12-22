@@ -154,7 +154,10 @@ fn safe_args(req: &Request) -> serde_json::Value {
 pub fn entry(now: chrono::DateTime<chrono::Local>, req: &Request, reply: &Reply) -> String {
     let v = serde_json::to_value(req).unwrap_or_default();
     let op = v.get("op").and_then(|o| o.as_str()).unwrap_or("?");
-    let args = safe_args(req).to_string();
+    let mut args = safe_args(req);
+    // The `gpui-ui` feature turns on serde_json's `preserve_order`: sort, so both builds write the same line.
+    args.sort_all_objects();
+    let args = args.to_string();
     let outcome = match reply {
         Ok(_) => "ok".to_string(),
         Err(e) => format!("error: {}", sanitize(e, MAX_FIELD)),

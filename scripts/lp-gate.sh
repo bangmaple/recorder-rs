@@ -8,7 +8,8 @@
 #   mac    Gate M: check --all-targets for both Apple targets (compile only; no Mac here). Strict since M0.1;
 #          LP_MAC_STRICT=0 makes it advisory.
 #   tree   Gate T: no tokio|rmcp|schemars in the default-feature normal dependency tree.
-#   gpui   The GPUI UI: its headless tests on Linux, then check for x86_64-pc-windows-gnu (compile only).
+#   gpui   The GPUI UI: clippy (release and test code), the library and headless UI tests on Linux, then check for
+#          x86_64-pc-windows-gnu (compile only).
 # Every cargo run is logged to $LP_DIR/gate-<name>-<timestamp>.log and fails the gate
 # (LP_DIR defaults to /home/claude-tmp/recorder-rs-linux and is created if missing; the cargo target is $LP_DIR/target).
 # on a non-zero exit, a `warning:` line or an `error` line.
@@ -91,7 +92,10 @@ gate_tree() {
 }
 
 gate_gpui() {
-    run_cargo gpui-linux test --features gpui-test --bin recorder-gpui --locked || true
+    run_cargo gpui-clippy clippy --features gpui-ui --bin recorder-gpui --locked || true
+    run_cargo gpui-clippy-test clippy --features gpui-test --bin recorder-gpui --profile test --locked || true
+    # --lib too: the gpui features change shared dependencies (serde_json preserve_order).
+    run_cargo gpui-linux test --features gpui-test --lib --bin recorder-gpui --locked || true
     run_cargo gpui-win check --features gpui-ui --bin recorder-gpui --target x86_64-pc-windows-gnu --locked || true
 }
 
