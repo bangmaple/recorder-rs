@@ -6,6 +6,7 @@ pub mod dialogs;
 pub mod dir_commit;
 pub mod editor;
 pub mod errlog;
+pub mod export;
 pub mod hotkey;
 pub mod models;
 pub mod preview;

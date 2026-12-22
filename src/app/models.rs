@@ -2,7 +2,8 @@
 //! the front end delivers the outcome back to its own thread. Nothing here touches the network itself: the downloader
 //! is a parameter (tests inject a fake; the app passes `subtitles::download_model`).
 
-use crate::editor::output_ui::{self, ModelStatus};
+use crate::editor::output_ui::{self, ModelStatus, OutputPage};
+use crate::editor::session::Session;
 use crate::editor::subtitles::{self, ModelChoice};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -79,6 +80,12 @@ impl Downloads {
         let downloading = self.running.as_ref().is_some_and(|r| r.choice == choice);
         let error = self.error.as_ref().filter(|(e, _)| *e == choice).map(|(_, e)| e.as_str());
         (self.status[slot(choice)], downloading, error)
+    }
+
+    /// The editor's two panels for `s`, with its model's status, download and error.
+    pub fn page(&self, s: &Session) -> OutputPage {
+        let (status, downloading, error) = self.state_of(s.sub_model);
+        output_ui::page_of(s, status, downloading, error)
     }
 
     /// The settings page for `choice`; `no_whisper` is why every transcript control is greyed (empty: they are not).
