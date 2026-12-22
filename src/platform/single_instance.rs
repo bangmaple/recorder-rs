@@ -6,15 +6,9 @@ pub fn lock(name: &str) -> bool {
     imp::lock(name)
 }
 
-/// The lock that lets only one instance of the app named `app` sweep leftover recording parts.
-pub fn parts_sweep_name_for(app: &str) -> String {
-    format!("Local\\{app}-parts-sweep")
-}
-
-/// `parts_sweep_name_for` this process's app name.
-pub fn parts_sweep_name() -> String {
-    parts_sweep_name_for(super::paths::app_name())
-}
+/// The one lock taken before sweeping leftover recording parts. Every app shares it, whatever its app name, because
+/// they all sweep the same default videos folder. It is the released recorder-rs's name, so old installs still exclude.
+pub const PARTS_SWEEP: &str = "Local\\recorder-rs-parts-sweep";
 
 #[cfg(windows)]
 mod imp {
@@ -43,8 +37,7 @@ mod imp {
     pub(super) static HELD: Mutex<Vec<File>> = Mutex::new(Vec::new());
 
     pub fn lock(name: &str) -> bool {
-        // the runtime dir is per login session and private; the state dir is the fallback for a missing one
-        let Some(dir) = crate::platform::paths::runtime_dir().or_else(crate::platform::paths::state_dir) else { return false };
+        let Some(dir) = crate::platform::paths::lock_dir() else { return false };
         lock_in(&dir, name)
     }
 
@@ -91,8 +84,20 @@ mod imp {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_parts_sweep_lock_follows_the_app_name() {
-        assert_eq!(super::parts_sweep_name_for("recorder-rs"), "Local\\recorder-rs-parts-sweep");
+    fn the_parts_sweep_lock_is_the_released_one_on_every_os() {
+        use crate::platform::paths::{lock_dir_on, Os};
+        // what the released recorder-rs takes: changing either half lets an old install and a new app both sweep
+        assert_eq!(super::PARTS_SWEEP, "Local\\recorder-rs-parts-sweep");
+        let env = |k: &str| match k {
+            "XDG_RUNTIME_DIR" => Some("/run/user/1000".to_string()),
+            "TMPDIR" => Some("/var/T".to_string()),
+            "HOME" => Some("/home/u".to_string()),
+            _ => None,
+        };
+        assert_eq!(lock_dir_on(Os::Linux, &env), Some("/run/user/1000/recorder-rs".into()));
+        assert_eq!(lock_dir_on(Os::Macos, &env), Some("/var/T/rs".into()));
+        let home = |k: &str| (k == "HOME").then(|| "/home/u".to_string());
+        assert_eq!(lock_dir_on(Os::Linux, &home), Some("/home/u/.local/state/recorder-rs".into()));
     }
 
     use super::*;

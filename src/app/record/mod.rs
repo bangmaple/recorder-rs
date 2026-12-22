@@ -392,7 +392,7 @@ impl Drop for ClearOnDrop {
 /// Startup: parts left by a crash or a kill while paused become visible files (worker thread; one folder, bounded).
 /// Only the first instance sweeps: a second one would rename the parts of the first one's paused recording.
 pub fn sweep_on_start(h: &dyn Host) {
-    if !crate::platform::single_instance::lock(&crate::platform::single_instance::parts_sweep_name()) {
+    if !crate::platform::single_instance::lock(crate::platform::single_instance::PARTS_SWEEP) {
         return;
     }
     let dirs = sweep_dirs(h.settings().output_dir);

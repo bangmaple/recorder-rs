@@ -102,6 +102,17 @@ pub fn resolve_named(os: Os, env: &dyn Fn(&str) -> Option<String>, kind: Dir, na
     }
 }
 
+/// Where lock files live on `os`: the default app's runtime dir (per login session and private), else its state dir.
+/// Never follows `set_app_name`, so that all the apps meet on one file.
+pub fn lock_dir_on(os: Os, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    resolve_named(os, env, Dir::Runtime, DEFAULT_APP).or_else(|| resolve_named(os, env, Dir::State, DEFAULT_APP))
+}
+
+/// `lock_dir_on` this host and its environment.
+pub fn lock_dir() -> Option<PathBuf> {
+    lock_dir_on(Os::HOST, &real_env)
+}
+
 fn real_env(k: &str) -> Option<String> {
     std::env::var_os(k).map(|v| v.to_string_lossy().into_owned())
 }
