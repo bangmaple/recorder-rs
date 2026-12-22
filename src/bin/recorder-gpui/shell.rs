@@ -2,7 +2,9 @@ use gpui::{
     div, px, size, App, AppContext, Context, IntoElement, ParentElement, QuitMode, Render, Styled, Task,
     TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
 };
-use gpui_component::Root;
+use gpui_component::{ActiveTheme, Root};
+
+use crate::theme;
 
 /// The main window's content; for now only the app name and version.
 pub struct Shell {
@@ -16,15 +18,17 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
             .child("recorder-rs")
-            .child(self.version)
+            .child(div().text_color(cx.theme().muted_foreground).child(self.version))
     }
 }
 
@@ -47,6 +51,7 @@ pub fn open(cx: &mut App) -> Task<gpui::Result<WindowHandle<Root>>> {
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
+        theme::follow(window, cx);
         let view = cx.new(|_| Shell::new(env!("CARGO_PKG_VERSION")));
         cx.new(|cx| Root::new(view, window, cx))
     })
