@@ -2341,3 +2341,7 @@ msgstr "impossible de mettre {0} à la corbeille : {1}"
 msgctxt "rs"
 msgid "Show in Videos"
 msgstr "Afficher dans Vidéos"
+
+msgctxt "rs"
+msgid "Transcript skipped: the capture ended early"
+msgstr "Transcription ignorée : la capture s’est terminée prématurément"

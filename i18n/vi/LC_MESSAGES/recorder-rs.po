@@ -2341,3 +2341,7 @@ msgstr "không thể chuyển {0} vào thùng rác: {1}"
 msgctxt "rs"
 msgid "Show in Videos"
 msgstr "Hiện trong Videos"
+
+msgctxt "rs"
+msgid "Transcript skipped: the capture ended early"
+msgstr "Bỏ qua chép lời: việc ghi hình đã kết thúc sớm"

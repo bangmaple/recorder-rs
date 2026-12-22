@@ -2341,3 +2341,7 @@ msgstr "无法将 {0} 移到回收站：{1}"
 msgctxt "rs"
 msgid "Show in Videos"
 msgstr "在“视频”中显示"
+
+msgctxt "rs"
+msgid "Transcript skipped: the capture ended early"
+msgstr "已跳过转录:采集提前结束"

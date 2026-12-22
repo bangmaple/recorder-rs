@@ -2341,3 +2341,7 @@ msgstr "{0} をごみ箱に移動できません: {1}"
 msgctxt "rs"
 msgid "Show in Videos"
 msgstr "「ビデオ」に表示"
+
+msgctxt "rs"
+msgid "Transcript skipped: the capture ended early"
+msgstr "文字起こしを省略しました: キャプチャが途中で終了しました"
