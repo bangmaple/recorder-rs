@@ -57,6 +57,21 @@ fn fake_grab(r: RectPx) -> Result<Vec<u8>, String> {
 }
 
 /// Nothing here reaches the desktop: no grab, portal, clipboard or player.
+struct NoNetwork;
+
+impl recorder::update::Downloader for NoNetwork {
+    fn fetch(
+        &self,
+        _: &str,
+        _: u64,
+        _: &std::path::Path,
+        _: &std::sync::atomic::AtomicBool,
+        _: &(dyn Fn(u64) + Sync),
+    ) -> Result<String, recorder::update::UpdateError> {
+        Err(recorder::update::UpdateError::Network("no network in tests".into()))
+    }
+}
+
 fn fake_sys() -> Sys {
     Sys {
         shot: ShotSys {
@@ -214,6 +229,8 @@ impl<'a> Ui<'a> {
             s.opener = |_| None;
             s.downloader = |_, _, _| Err("no network in tests".into());
             s.model_folder = models;
+            s.ffmpeg.store = None; // never the real per-user folder
+            s.ffmpeg.fetch = std::sync::Arc::new(NoNetwork);
             s.downloads.recheck(&s.model_folder);
             device_pages::inert(s);
             s.games.deps = Some(games_page::inert(&path.with_file_name("games")));

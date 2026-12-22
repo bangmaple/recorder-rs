@@ -1,11 +1,15 @@
 //! Which file a helper program (`ffmpeg`, `ffprobe`, `parec`, `pactl`) is started from, so a packaged app needs
-//! nothing installed: the copy embedded in the Windows single exe, else a copy beside this executable (AppImage
+//! nothing installed: the build the user downloaded (`ffmpeg_builds`), else
+//! the copy embedded in the Windows single exe, else a copy beside this executable (AppImage
 //! `usr/bin`, `.app/Contents/MacOS`, the folder of a `.exe`), else the bare name for a `PATH` lookup.
 use std::ffi::OsString;
 use std::path::Path;
 
 /// What to hand to `Command::new` for the helper `name`. Every `ffmpeg`, `ffprobe`, `parec` and `pactl` spawn asks here.
 pub fn program(name: &str) -> OsString {
+    if let Some(p) = super::ffmpeg_builds::program(name) {
+        return p;
+    }
     #[cfg(all(windows, feature = "embed-ffmpeg"))]
     if let Some(p) = super::embed::program(name) {
         return p;

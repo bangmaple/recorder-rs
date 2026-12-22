@@ -211,7 +211,7 @@ impl Render for Shell {
                                     Page::General => Some(self.general.clone().into_any_element()),
                                     Page::Video => Some(self.video.clone().into_any_element()),
                                     Page::Audio => Some(self.audio.clone().into_any_element()),
-                                    Page::About => Some(about(s, &t).into_any_element()),
+                                    Page::About => Some(about(&self.state, s, &t).into_any_element()),
                                     Page::Agents => Some(crate::agents::page(&self.state, s, &t)),
                                     Page::Meetings => Some(self.meetings.clone().into_any_element()),
                                     Page::Games => Some(self.games.clone().into_any_element()),

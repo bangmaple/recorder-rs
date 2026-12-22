@@ -38,7 +38,7 @@ pub fn ensure(base: &Path, rel: &Path, files: &[Payload], held: &mut Vec<File>) 
 }
 
 /// A symlink, or on Windows any reparse point (junctions included).
-fn is_link(meta: &Metadata) -> bool {
+pub(super) fn is_link(meta: &Metadata) -> bool {
     #[cfg(windows)]
     if std::os::windows::fs::MetadataExt::file_attributes(meta) & 0x400 != 0 {
         return true; // FILE_ATTRIBUTE_REPARSE_POINT
@@ -48,7 +48,7 @@ fn is_link(meta: &Metadata) -> bool {
 
 /// `base/rel`, created for this user only (Windows: `%LOCALAPPDATA%` already grants just the user, SYSTEM and
 /// administrators). A link or junction anywhere below `base` is refused before anything is made behind it.
-fn private_dir(base: &Path, rel: &Path) -> Result<PathBuf, String> {
+pub(super) fn private_dir(base: &Path, rel: &Path) -> Result<PathBuf, String> {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -77,7 +77,7 @@ fn private_dir(base: &Path, rel: &Path) -> Result<PathBuf, String> {
 
 /// Deletes whatever is not one of `files`, folders included (`ffmpeg.exe.local` redirects DLL loading): a DLL planted
 /// beside `ffmpeg.exe` would be loaded by it. A recent `.part` file is another instance writing (nothing loads it).
-fn remove_strangers(dir: &Path, files: &[Payload]) -> Result<(), String> {
+pub(super) fn remove_strangers(dir: &Path, files: &[Payload]) -> Result<(), String> {
     let list = |e| format!("cannot list {}: {e}", dir.display());
     for entry in std::fs::read_dir(dir).map_err(list)? {
         let entry = entry.map_err(list)?;
@@ -133,6 +133,14 @@ fn place(dir: &Path, f: &Payload) -> Result<File, String> {
 /// Opens `path` itself, never a link's target (locked against changes on Windows), and returns it only if the opened
 /// file is a plain one with that SHA-256. The lock comes before the read, so nothing can swap the content in between.
 fn verified(path: &Path, sha256: &str) -> Option<File> {
+    let mut h = open_plain(path)?;
+    let mut bytes = Vec::new();
+    h.read_to_end(&mut bytes).ok()?;
+    (crate::update::verify::sha256_hex(&bytes).ok()? == sha256).then_some(h)
+}
+
+/// `path` itself opened for reading (never a link's target, locked against changes on Windows), if it is a plain file.
+pub(super) fn open_plain(path: &Path) -> Option<File> {
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
     #[cfg(windows)]
@@ -143,18 +151,13 @@ fn verified(path: &Path, sha256: &str) -> Option<File> {
     }
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let mut h = o.open(path).ok()?;
+    let h = o.open(path).ok()?;
     let meta = h.metadata().ok()?;
-    if !meta.is_file() || is_link(&meta) {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    h.read_to_end(&mut bytes).ok()?;
-    (crate::update::verify::sha256_hex(&bytes).ok()? == sha256).then_some(h)
+    (meta.is_file() && !is_link(&meta)).then_some(h)
 }
 
 /// `\\?\C:\x` as `C:\x` and `\\?\UNC\server\x` as `\\server\x`, the forms every program understands.
-#[cfg(any(test, windows))]
+#[cfg(any(test, all(windows, feature = "embed-ffmpeg")))]
 fn unverbatim(path: &str) -> String {
     match path.strip_prefix(r"\\?\") {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
@@ -170,8 +173,8 @@ mod built {
 }
 
 /// `%LOCALAPPDATA%` as the shell knows it, not as the environment says.
-#[cfg(all(windows, feature = "embed-ffmpeg"))]
-fn local_app_data() -> Result<PathBuf, String> {
+#[cfg(windows)]
+pub(super) fn local_app_data() -> Result<PathBuf, String> {
     use std::os::windows::ffi::OsStringExt;
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};

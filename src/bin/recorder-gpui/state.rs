@@ -131,6 +131,7 @@ pub struct AppState {
     pub agents: Agents,
     pub games: Games,
     pub update: UpdateUi,
+    pub ffmpeg: crate::ffmpeg_card::FfmpegUi,
     pub devices: Devices,
     pub meetings: Meetings,
     /// Why no recording may start now (an installing update).
@@ -211,6 +212,7 @@ impl AppState {
             agents: Agents::default(),
             games: Games::default(),
             update: UpdateUi::default(),
+            ffmpeg: Default::default(),
             devices: Devices::default(),
             meetings: Meetings::default(),
             update_blocked: None,
