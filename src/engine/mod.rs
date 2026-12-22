@@ -109,6 +109,10 @@ pub trait Recorder: Send {
     fn dropped_flag(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
         None
     }
+    /// Set once ffmpeg reports it is behind real time; read after `stop`.
+    fn lag_flag(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        None
+    }
     /// Filled at stop with a note the user must see although the recording saved (a join that failed).
     fn warning_slot(&self) -> Option<Warning> {
         None
@@ -165,9 +169,14 @@ fn start_portal(s: &Settings, out: &Path, note: Option<&'static str>) -> Result<
     let slow = ffmpeg::tune_software(&mut s, enc);
     let s = &s;
     let cap = portal_capture::portal_source(kind)?;
+    let mut s = s.clone();
+    s.capture_size = Some(cap.size);
+    let rate = ffmpeg::fit_rate(ffmpeg::ffmpeg_program(), &mut s, enc, Some(cap.size));
+    let s = &s;
     let mut r = portal_capture::start_with(ffmpeg::ffmpeg_program(), enc, s, out, cap)?;
     r.add_note(enc_note.as_deref());
     r.add_note(slow);
+    r.add_note(rate);
     r.add_note(note);
     Ok(Box::new(r))
 }

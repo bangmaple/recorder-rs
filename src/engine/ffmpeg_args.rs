@@ -140,6 +140,30 @@ pub fn vaapi_filter(bgr: bool, size: Option<(u32, u32)>) -> &'static str {
     }
 }
 
+/// The `-vf` of a video recording, if it needs one. `device`: camera frames (RGB/YUYV); else the capture or the frame
+/// pipe. `size`: the captured size when known; `to`: the output size when it is smaller.
+pub fn video_filter(windows: bool, vaapi: bool, device: bool, enc: Encoder, size: Option<(u32, u32)>, to: Option<(u32, u32)>) -> Option<String> {
+    let scale = to.map(|(w, h)| format!("scale={w}:{h}"));
+    let scaled = |tail: &str| scale.iter().map(String::as_str).chain([tail]).collect::<Vec<_>>().join(",");
+    if vaapi {
+        // x11grab, the raw pipe and device frames alike: to NV12, then up to the GPU (the encoder takes no system frames)
+        return Some(match (vaapi_filter(!device, size), to) {
+            (VAAPI_FILTER, _) => scaled(VAAPI_FILTER),
+            (gpu, None) => gpu.to_string(),
+            (_, Some((w, h))) => format!("hwupload,scale_vaapi=w={w}:h={h}:format=nv12"),
+        });
+    }
+    if device {
+        // RGB/YUYV device frames -> 4:2:0, which every player decodes
+        return Some(scaled("format=yuv420p"));
+    }
+    if matches!(enc, Encoder::Software | Encoder::Qsv) && windows {
+        // ddagrab and gfxcapture yield D3D11 frames; the software encoder needs them in system memory (x11grab already does).
+        return Some(["hwdownload,format=bgra"].into_iter().chain(scale.as_deref()).collect::<Vec<_>>().join(","));
+    }
+    scale
+}
+
 /// The `renderD*` nodes among the entries of `/dev/dri` (`read_dir` lists them), sorted by name so the order is stable.
 pub fn vaapi_nodes(read_dir: &dyn Fn() -> Vec<PathBuf>) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = read_dir().into_iter().filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("renderD"))).collect();
@@ -377,15 +401,8 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     if s.game.is_some_and(|g| g.window) {
         a.extend(["-fps_mode", "cfr"].map(String::from));
     }
-    if vaapi {
-        // x11grab, the raw pipe and device frames alike: to NV12, then up to the GPU (the encoder takes no system frames)
-        a.extend(["-vf".to_string(), vaapi_filter(!device, s.capture_size).to_string()]);
-    } else if device {
-        // RGB/YUYV device frames -> 4:2:0, which every player decodes
-        a.extend(["-vf", "format=yuv420p"].map(String::from));
-    } else if matches!(enc, Encoder::Software | Encoder::Qsv) && windows {
-        // ddagrab and gfxcapture yield D3D11 frames; the software encoder needs them in system memory (x11grab already does).
-        a.extend(["-vf", "hwdownload,format=bgra"].map(String::from));
+    if let Some(f) = video_filter(windows, vaapi, device, enc, s.capture_size, s.scale_to) {
+        a.extend(["-vf".to_string(), f]);
     }
     a.extend(video_codec_args_sized(s.codec, s.quality, enc, (1920, 1080, s.fps)));
     // libopenh264 has no `-preset` (ffmpeg would refuse the option)
@@ -965,5 +982,15 @@ mod tests {
         assert_eq!(filter(Some((2560, 1440))), "hwupload,scale_vaapi=format=nv12");
         assert_eq!(filter(Some((3840, 2160))), VAAPI_FILTER, "the GPU path is slower there");
         assert_eq!(filter(None), VAAPI_FILTER, "unknown size");
+    }
+
+    #[test]
+    fn a_smaller_output_size_is_scaled_in_the_video_filter() {
+        let f = |windows, vaapi, enc| video_filter(windows, vaapi, false, enc, Some((3840, 2160)), Some((1920, 1080)));
+        assert_eq!(f(false, false, Encoder::Software).as_deref(), Some("scale=1920:1080"));
+        assert_eq!(f(false, true, Encoder::Vaapi).as_deref(), Some("scale=1920:1080,format=nv12,hwupload"));
+        assert_eq!(f(true, false, Encoder::Software).as_deref(), Some("hwdownload,format=bgra,scale=1920:1080"));
+        let small = video_filter(false, true, false, Encoder::Vaapi, Some((2560, 1440)), Some((1920, 1080)));
+        assert_eq!(small.as_deref(), Some("hwupload,scale_vaapi=w=1920:h=1080:format=nv12"));
     }
 }

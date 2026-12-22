@@ -238,7 +238,7 @@ impl Ctx {
     pub fn finish_stop_for_test(&self, h: &dyn Host, path: PathBuf, src: Option<CaptureSource>, dropped: bool, warning: Option<String>) {
         *lock(&self.session) = Some((Instant::now(), path));
         *lock(&self.source) = src;
-        finish_stop(h.post(), self.clone(), Ok(()), None, dropped, warning);
+        finish_stop(h.post(), self.clone(), Ok(()), None, dropped, false, warning);
     }
 
     /// Recorded seconds of the running recording without its pauses, 0 when idle.
@@ -623,11 +623,12 @@ fn stop_inner(h: &dyn Host, c: &Ctx, capture_ended: bool) -> Result<(), String> 
     h.set_status("Saving…".into());
     let game = (c.origin() == Some(Origin::Game)).then(|| c.game()).flatten();
     let (ran, path) = lock(&c.session).as_ref().map(|(t, p)| (t.elapsed(), p.clone())).unzip();
-    let dropped = rec.dropped_flag();
+    let (dropped, lagged) = (rec.dropped_flag(), rec.lag_flag());
     let warning = rec.warning_slot();
     std::thread::spawn(move || {
         let res = rec.stop();
         let dropped = dropped.is_some_and(|d| d.load(SeqCst));
+        let lagged = lagged.is_some_and(|d| d.load(SeqCst));
         // the process snapshot and window enumeration of the next part stay off the UI thread
         let next = game.as_ref().filter(|_| capture_ended).and_then(|g| next_game_part(&c.hooks(), g.clone(), ran.unwrap_or_default()));
         if game.is_some() {
@@ -635,7 +636,7 @@ fn stop_inner(h: &dyn Host, c: &Ctx, capture_ended: bool) -> Result<(), String> 
         }
         c.working.store(false, SeqCst);
         let warning = warning.and_then(|w| w.lock().unwrap_or_else(|e| e.into_inner()).take());
-        finish_stop(post, c, res, next, dropped, warning);
+        finish_stop(post, c, res, next, dropped, lagged, warning);
     });
     Ok(())
 }
@@ -691,7 +692,7 @@ fn sync_games(h: &dyn Host, c: &Ctx) {
     h.games_changed(c.game().and_then(|g| GameKey::parse(&g.key)));
 }
 
-fn finish_stop(post: Post, c: Ctx, res: Result<(), String>, next: Option<GameStart>, dropped: bool, warning: Option<String>) {
+fn finish_stop(post: Post, c: Ctx, res: Result<(), String>, next: Option<GameStart>, dropped: bool, lagged: bool, warning: Option<String>) {
     let _ = post(Box::new(move |h| {
         h.hook_stopped();
         h.hide_indicator();
@@ -727,6 +728,7 @@ fn finish_stop(post: Post, c: Ctx, res: Result<(), String>, next: Option<GameSta
         let note = src.as_ref().and_then(|src| end_note(src, h.target_alive(src)));
         let shown = note.map_or_else(|| status.clone(), String::from);
         let shown = with_dropped(shown, src.as_ref(), dropped);
+        let shown = if lagged { format!("{shown} · {}", crate::i18n::tr(crate::engine::ffmpeg::FELL_BEHIND)) } else { shown };
         // a failed join: every part is saved; the editor/player get part 1, a transcript of part 1 alone would mislead
         let shown = match &warning {
             Some(w) if h.settings().auto_transcript => format!("{shown} · {w} · {}", crate::i18n::tr("Transcript skipped: the recording is in parts")),

@@ -161,6 +161,9 @@ pub struct Settings {
     /// Size of the captured picture when it is known before ffmpeg starts. Set per recording like `source`, never saved.
     #[serde(skip)]
     pub capture_size: Option<(u32, u32)>,
+    /// A smaller output size for an encoder that cannot keep up with the captured one. Per recording, never saved.
+    #[serde(skip)]
+    pub scale_to: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -444,6 +447,7 @@ impl Default for Settings {
             transcript_language: "auto".into(),
             source: crate::engine::CaptureSource::Fullscreen,
             capture_size: None,
+            scale_to: None,
         }
     }
 }
@@ -896,6 +900,7 @@ mod tests {
             transcript_language: "fr".into(),
             source: crate::engine::CaptureSource::Fullscreen,
             capture_size: None,
+            scale_to: None,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

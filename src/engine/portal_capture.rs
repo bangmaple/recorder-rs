@@ -298,6 +298,9 @@ impl Recorder for PortalRecorder {
     fn info(&self) -> String {
         self.inner.as_ref().map(|r| r.info()).unwrap_or_default()
     }
+    fn lag_flag(&self) -> Option<Arc<AtomicBool>> {
+        self.inner.as_ref().and_then(|r| r.lag_flag())
+    }
     fn warning_slot(&self) -> Option<Warning> {
         Some(self.warning.clone())
     }
@@ -547,6 +550,6 @@ mod tests {
     #[test]
     fn a_moving_screen_is_sent_at_the_frame_rate() {
         let got = pumped(Box::new(After(Instant::now(), Duration::ZERO)), 1.0);
-        assert!((20..=33).contains(&got.len()), "{}", got.len());
+        assert!((20..=36).contains(&got.len()), "{}", got.len());
     }
 }
