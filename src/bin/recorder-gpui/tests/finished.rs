@@ -3,15 +3,26 @@
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Arc, Mutex,
+    },
+    time::Duration,
 };
 
 use gpui::TestAppContext;
-use recorder::app::record::testkit::TempDir;
+use recorder::app::record::{testkit::TempDir, FinishedKind, FinishedRec};
+use recorder::editor::probe::MediaInfo;
 use recorder::settings::{AfterRecord, Settings};
+use recorder::transcript::{self, Transcriber};
+use recorder::workflow::{
+    runner::{Exec, Run, RunState, Runner},
+    Captions, Job, Meta, OpenTarget, Step, StepEntry, Verdict, Workflow,
+};
 
 use super::record::{pump, rec_ui};
 use super::Ui;
-use crate::host::with_host;
+use crate::{host::with_host, lifecycle, state::AppState};
 
 const ACTIONS: [&str; 9] = [
     "finished-play",
@@ -39,6 +50,17 @@ fn seen() -> Vec<String> {
 
 /// The shell after a recording saved as `name` has landed.
 fn finished<'a>(cx: &'a mut TestAppContext, tag: &str, name: &str, settings: Settings) -> (Ui<'a>, PathBuf, TempDir) {
+    finished_with(cx, tag, name, settings, |_| {})
+}
+
+/// `setup` runs before the recording lands.
+fn finished_with<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+    name: &str,
+    settings: Settings,
+    setup: impl FnOnce(&mut AppState),
+) -> (Ui<'a>, PathBuf, TempDir) {
     let (mut ui, _counts, out) = rec_ui(cx, tag, settings);
     ui.set(|s, _| {
         s.sys.notify = |title, body| saw(format!("notify {title} {body}"));
@@ -50,7 +72,12 @@ fn finished<'a>(cx: &'a mut TestAppContext, tag: &str, name: &str, settings: Set
             saw(format!("file {}", p.display()));
             Ok(())
         };
+        s.sys.copy_text = |t| {
+            saw(format!("text {t}"));
+            Ok(())
+        };
         s.no_whisper = "";
+        setup(s);
     });
     seen();
     let path = out.0.join(name);
@@ -130,4 +157,275 @@ fn dismissing_the_card_ends_the_upgrade_offer(cx: &mut TestAppContext) {
     ui.click("finished-dismiss");
     let saved = ui.saved();
     assert_eq!((saved.after_record, saved.guide_undo_offer), (AfterRecord::Guide, false));
+}
+
+/// Stands in for ffmpeg and whisper: it waits while `hold` is set and names what it "made".
+#[derive(Default)]
+struct Fake {
+    calls: Mutex<Vec<String>>,
+    hold: AtomicBool,
+    fail: AtomicBool,
+    cancelled: AtomicBool,
+}
+
+impl Fake {
+    fn held() -> Arc<Fake> {
+        let f = Fake::default();
+        f.hold.store(true, SeqCst);
+        Arc::new(f)
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn wait(&self, cancel: &AtomicBool) -> Result<(), String> {
+        while self.hold.load(SeqCst) && !cancel.load(SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if cancel.load(SeqCst) {
+            self.cancelled.store(true, SeqCst);
+            return Err("cancelled".into());
+        }
+        Ok(())
+    }
+}
+
+impl Exec for Fake {
+    fn exec(&self, job: &Job, mut run: Run, cancel: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Result<Run, String> {
+        self.calls.lock().unwrap().push(format!("{job:?}"));
+        progress(0.5);
+        self.wait(cancel)?;
+        if self.fail.load(SeqCst) {
+            return Err("boom".into());
+        }
+        if matches!(job, Job::Encode { .. }) {
+            run.media = run.media.with_file_name("out.mp4");
+        }
+        Ok(run)
+    }
+
+    fn probe(&self, _media: &Path) -> Result<MediaInfo, String> {
+        Ok(info())
+    }
+}
+
+fn info() -> MediaInfo {
+    MediaInfo {
+        duration_s: 65.0,
+        width: 64,
+        height: 64,
+        fps: 30.0,
+        fps_num: 30,
+        fps_den: 1,
+        pix_fmt: "yuv420p".into(),
+        vcodec: "h264".into(),
+        acodec: Some("aac".into()),
+        bit_rate: None,
+        size_bytes: 1_000_000,
+    }
+}
+
+impl transcript::Deps for Fake {
+    fn model(&self) -> Option<(PathBuf, String)> {
+        Some(("m.bin".into(), "en".into()))
+    }
+    fn probe(&self, _v: &Path) -> Result<MediaInfo, String> {
+        Ok(info())
+    }
+    fn claim_srt(&self, v: &Path) -> Result<PathBuf, String> {
+        Ok(v.with_extension("srt"))
+    }
+    fn transcribe(&self, _v: &Path, _m: &Path, _l: &str, _g: bool, _s: &Path, cancel: &AtomicBool) -> Result<(), String> {
+        self.calls.lock().unwrap().push("auto".into());
+        self.wait(cancel)
+    }
+}
+
+fn entries(steps: &[Step]) -> Vec<StepEntry> {
+    steps.iter().cloned().map(StepEntry::Known).collect()
+}
+
+/// `fake` does the work and `steps` is the default for screen recordings and, with a title card, for meetings.
+fn with_default(fake: &Arc<Fake>, steps: &[Step]) -> impl FnOnce(&mut AppState) {
+    let (fake, screen) = (fake.clone(), entries(steps));
+    move |s| {
+        s.runner = Runner::new(fake);
+        let meeting = entries(&[Step::Transcribe]);
+        s.workflows.workflows =
+            vec![Workflow { id: 1, name: "a".into(), steps: screen }, Workflow { id: 2, name: "b".into(), steps: meeting }];
+        s.workflows.default_screen = Some(1);
+        s.workflows.default_meeting = Some(2);
+    }
+}
+
+fn run_state(s: &AppState) -> Option<RunState> {
+    s.runner.state(s.finished.as_ref()?.run?).cloned()
+}
+
+fn ticks(ui: &mut Ui) {
+    for _ in 0..3 {
+        ui.cx.executor().advance_clock(Duration::from_millis(600));
+        ui.cx.run_until_parked();
+    }
+}
+
+const SHRINK: Step = Step::Shrink { limit_mb: 7 };
+
+#[gpui::test]
+fn default_screen_workflow_starts_by_itself(cx: &mut TestAppContext) {
+    let fake = Arc::new(Fake::default());
+    let (mut ui, path, _out) = finished_with(cx, "wf-default", "a.mp4", Settings::default(), with_default(&fake, &[SHRINK]));
+    pump(&mut ui, "done", |s| run_state(s) == Some(RunState::Done));
+    assert_eq!(fake.calls(), ["Encode { limit_mb: Some(7), title: None }"]);
+    let mut land = |kind| {
+        let rec = FinishedRec { path: path.clone(), kind, warning: None };
+        ui.set(|s, _| s.show_finished(rec));
+        ticks(&mut ui);
+        ui.get(|s| s.finished.as_ref().and_then(|c| c.run))
+    };
+    assert_eq!(land(FinishedKind::Game), None);
+    assert!(land(FinishedKind::Meeting).is_some());
+    assert_eq!(fake.calls().last().map(String::as_str), Some("Transcribe"));
+    // agent recordings never reach the card at all (`app::record`)
+}
+
+#[gpui::test]
+fn card_shows_progress_cancel_retry(cx: &mut TestAppContext) {
+    let fake = Fake::held();
+    let (mut ui, _path, _out) = finished_with(cx, "wf-progress", "a.mp4", Settings::default(), with_default(&fake, &[SHRINK]));
+    pump(&mut ui, "half", |s| run_state(s) == Some(RunState::Running { step: 0, progress: 0.5 }));
+    ui.at("finished-progress");
+    ui.click("finished-cancel");
+    pump(&mut ui, "cancelled", |s| !s.runner.busy() && run_state(s) == Some(RunState::Cancelled));
+    assert!(ui.cx.debug_bounds("finished-cancel").is_none());
+
+    fake.hold.store(false, SeqCst);
+    fake.fail.store(true, SeqCst);
+    ui.set(|s, _| s.run_workflow(&entries(&[SHRINK])));
+    pump(&mut ui, "failed", |s| matches!(run_state(s), Some(RunState::Failed { .. })));
+    ui.at("finished-error");
+    fake.fail.store(false, SeqCst);
+    ui.click("finished-retry");
+    pump(&mut ui, "retried", |s| run_state(s) == Some(RunState::Done));
+}
+
+#[gpui::test]
+fn details_form_then_continue(cx: &mut TestAppContext) {
+    let fake = Arc::new(Fake::default());
+    let step = Step::TitleCaptions { intro: true, captions: Captions::Off };
+    let (mut ui, _path, _out) = finished_with(cx, "wf-details", "a.mp4", Settings::default(), with_default(&fake, &[step]));
+    pump(&mut ui, "details", |s| matches!(run_state(s), Some(RunState::NeedsDetails { .. })));
+    ui.at("finished-details");
+    for (field, text) in [("finished-ticket", "AB-1"), ("finished-build", "42"), ("finished-note", "slow")] {
+        ui.click(field);
+        ui.cx.simulate_input(text);
+    }
+    ui.click("finished-fail");
+    assert!(fake.calls().is_empty());
+    ui.click("finished-continue");
+    pump(&mut ui, "done", |s| run_state(s) == Some(RunState::Done));
+    let meta = ui.get(|s| s.finished.as_ref().and_then(|c| s.runner.run(c.run?)).map(|r| r.meta.clone()));
+    let want = Meta { ticket: "AB-1".into(), build: "42".into(), verdict: Some(Verdict::Fail), note: "slow".into() };
+    assert_eq!(meta, Some(want));
+    assert!(ui.cx.debug_bounds("finished-details").is_none());
+}
+
+#[gpui::test]
+fn shrink_button_offers_presets_and_an_editable_limit(cx: &mut TestAppContext) {
+    let fake = Arc::new(Fake::default());
+    let runner = fake.clone();
+    let setup = move |s: &mut AppState| s.runner = Runner::new(runner);
+    let (mut ui, _path, _out) = finished_with(cx, "wf-shrink", "a.mp4", Settings::default(), setup);
+    assert!(ui.cx.debug_bounds("finished-limit").is_none());
+    ui.click("finished-shrink");
+    for id in ["finished-preset-jira", "finished-preset-devops", "finished-preset-plane"] {
+        ui.at(id);
+    }
+    ui.click("finished-preset-devops");
+    ui.click("finished-limit");
+    // 60 from the preset, then typed over
+    ui.cx.simulate_keystrokes("end backspace");
+    ui.cx.simulate_input("5");
+    ui.click("finished-shrink-go");
+    pump(&mut ui, "done", |s| run_state(s) == Some(RunState::Done));
+    assert_eq!(fake.calls(), ["Encode { limit_mb: Some(65), title: None }"]);
+}
+
+#[gpui::test]
+fn copy_step_fills_clipboard_and_keeps_the_file_to_attach(cx: &mut TestAppContext) {
+    let fake = Arc::new(Fake::default());
+    let steps = [SHRINK, Step::Copy, Step::Open { target: OpenTarget::Folder }];
+    let (mut ui, _path, out) = finished_with(cx, "wf-copy", "a.mp4", Settings::default(), with_default(&fake, &steps));
+    pump(&mut ui, "done", |s| run_state(s) == Some(RunState::Done));
+    ui.cx.run_until_parked();
+    let lines = seen();
+    assert!(lines.iter().any(|l| l.starts_with("text **a**") && l.contains("out.mp4")), "{lines:?}");
+    assert!(lines.contains(&format!("play {}", out.0.display())), "{lines:?}");
+    ui.at("finished-attach");
+    // the card's file actions now mean the output
+    ui.click("finished-copy-file");
+    ui.click("finished-play");
+    let made = out.0.join("out.mp4").display().to_string();
+    assert_eq!(seen(), [format!("file {made}"), format!("play {made}")]);
+}
+
+#[gpui::test]
+fn quit_cancels_the_run(cx: &mut TestAppContext) {
+    let fake = Fake::held();
+    let (mut ui, _path, _out) = finished_with(cx, "wf-quit", "a.mp4", Settings::default(), with_default(&fake, &[SHRINK]));
+    pump(&mut ui, "started", |_| fake.calls().len() == 1);
+    let state = ui.fx.state.clone();
+    ui.cx.update(|_, cx| lifecycle::on_quit(&state, cx));
+    // joined, not only told
+    assert!(fake.cancelled.load(SeqCst));
+    assert_eq!(ui.get(run_state), Some(RunState::Cancelled));
+}
+
+#[gpui::test]
+fn a_workflow_waits_for_a_running_transcript(cx: &mut TestAppContext) {
+    let (whisper, fake) = (Fake::held(), Arc::new(Fake::default()));
+    let (deps, runner) = (whisper.clone(), fake.clone());
+    let setup = move |s: &mut AppState| {
+        s.transcriber = Transcriber::new(deps);
+        s.runner = Runner::new(runner);
+    };
+    let settings = Settings { auto_transcript: true, ..Settings::default() };
+    let (mut ui, _path, _out) = finished_with(cx, "wf-wait", "a.mp4", settings, setup);
+    pump(&mut ui, "auto", |s| s.transcriber.is_running());
+    // its .srt is half written now
+    ui.set(|s, _| s.run_workflow(&entries(&[Step::Transcribe])));
+    ticks(&mut ui);
+    assert!(fake.calls().is_empty());
+    whisper.hold.store(false, SeqCst);
+    pump(&mut ui, "done", |s| run_state(s) == Some(RunState::Done));
+    assert_eq!(fake.calls(), ["Transcribe"]);
+}
+
+fn auto_queue_after(cx: &mut TestAppContext, tag: &str, step: Step) -> (usize, bool) {
+    let (whisper, fake) = (Fake::held(), Fake::held());
+    let (deps, workflow) = (whisper.clone(), with_default(&fake, &[step]));
+    let setup = move |s: &mut AppState| {
+        s.transcriber = Transcriber::new(deps);
+        workflow(s);
+    };
+    let settings = Settings { auto_transcript: true, ..Settings::default() };
+    let (mut ui, _path, _out) = finished_with(cx, tag, "a.mp4", settings, setup);
+    ticks(&mut ui);
+    let queue = ui.get(|s| (s.transcriber.queued(), s.transcriber.is_running()));
+    ui.set(|s, _| {
+        s.runner.cancel_all();
+        s.transcriber.cancel_all();
+    });
+    queue
+}
+
+#[gpui::test]
+fn a_workflow_transcript_replaces_the_queued_auto_one(cx: &mut TestAppContext) {
+    assert_eq!(auto_queue_after(cx, "wf-drop", Step::Transcribe), (0, false));
+}
+
+#[gpui::test]
+fn no_transcript_starts_beside_a_workflow(cx: &mut TestAppContext) {
+    assert_eq!(auto_queue_after(cx, "wf-hold", SHRINK), (1, false));
 }

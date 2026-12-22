@@ -67,7 +67,7 @@ pub fn show(state: &Entity<AppState>, cx: &mut App) {
     .detach();
 }
 
-/// The most the closing sequence waits for a cancelled agent job.
+/// The most the closing sequence waits for a cancelled agent job or workflow step.
 const JOB_LIMIT: Duration = Duration::from_secs(5);
 
 struct Exit<'a>(&'a mut AppState);
@@ -85,6 +85,7 @@ impl ShutdownSteps for Exit<'_> {
     }
     fn around_jobs(&mut self, inner: &mut dyn FnMut(&mut Self)) {
         self.0.transcriber.cancel_all();
+        self.0.runner.cancel_all();
         let agents = self.0.agents.dispatcher.clone();
         if let Some(d) = &agents {
             d.jobs.cancel();
@@ -93,6 +94,7 @@ impl ShutdownSteps for Exit<'_> {
         if let Some(d) = &agents {
             d.jobs.cancel_and_wait(JOB_LIMIT);
         }
+        self.0.runner.join_bounded(JOB_LIMIT);
         self.0.transcriber.join_bounded(TRANSCRIPT_LIMIT);
     }
     fn refuse_agents(&mut self) {

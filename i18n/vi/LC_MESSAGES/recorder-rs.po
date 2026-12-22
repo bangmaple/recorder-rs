@@ -2988,3 +2988,78 @@ msgstr ""
 
 msgid "The microphone preview stopped"
 msgstr "Bản xem trước micrô đã dừng"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Ticket"
+msgstr "Phiếu"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Build"
+msgstr "Bản dựng"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Note"
+msgstr "Ghi chú"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Pass"
+msgstr "Đạt"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Fail"
+msgstr "Không đạt"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Retry"
+msgstr "Thử lại"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Continue"
+msgstr "Tiếp tục"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Shrink"
+msgstr "Thu nhỏ"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Waiting to start"
+msgstr "Đang chờ bắt đầu"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Paused while recording"
+msgstr "Tạm dừng trong khi ghi"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Step {0} of {1}: {2}%"
+msgstr "Bước {0}/{1}: {2}%"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Workflow done"
+msgstr "Quy trình đã xong"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Workflow cancelled"
+msgstr "Đã hủy quy trình"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Copied to the clipboard. Attach {0}."
+msgstr "Đã sao chép vào bộ nhớ tạm. Hãy đính kèm {0}."
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Enter a size in MB"
+msgstr "Nhập dung lượng theo MB"

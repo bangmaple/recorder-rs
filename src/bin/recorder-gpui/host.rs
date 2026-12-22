@@ -78,6 +78,7 @@ pub struct Sys {
     pub notify: fn(&str, &str),
     /// Puts the file itself on the clipboard.
     pub copy_file: fn(&Path) -> Result<(), String>,
+    pub copy_text: fn(&str) -> Result<(), String>,
     /// The desktop's "which screen" dialog; blocks until the user answers.
     #[cfg_attr(windows, allow(dead_code))]
     pub authorize: fn() -> Result<(), String>,
@@ -100,6 +101,7 @@ impl Sys {
             play: recorder::app::shell_open::shell_open_worker,
             notify: recorder::platform::notify::notify,
             copy_file: |p| recorder::platform::clipboard::set_file(None, p),
+            copy_text: |t| recorder::platform::clipboard::set_text(None, t),
             authorize: || {
                 #[cfg(target_os = "linux")]
                 return recorder::engine::portal_capture::authorize(recorder::engine::SourceKindSetting::Monitor);
@@ -234,7 +236,7 @@ pub fn busy(s: &AppState) -> Busy {
     Busy {
         recording: s.recording || s.busy,
         export: s.ed.export.view.exporting || s.update_blocked.is_some(),
-        agent_job: s.agent_job_running(),
+        agent_job: s.agent_job_running() || s.runner.busy(),
     }
 }
 
@@ -409,6 +411,10 @@ impl Host for UiHost<'_> {
         for line in s.transcriber.poll(busy) {
             s.put_status(line);
         }
+        // never counting itself; a transcript in progress may be writing the very .srt a step would reuse
+        let agent_job = s.agent_job_running() || s.transcriber.is_running();
+        let events = s.runner.poll(Busy { agent_job, ..busy });
+        s.workflow_events.extend(events);
     }
     fn finished(&self, f: FinishedRec) {
         self.0.borrow_mut().show_finished(f);
@@ -498,6 +504,9 @@ pub fn with_host<R>(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&UiHo
         }
         if let Some(key) = s.games.recorded.take().filter(|_| s.games.core.is_some()) {
             s.games(cx, |g, env| g.recording_changed(env, key));
+        }
+        for event in std::mem::take(&mut s.workflow_events) {
+            s.workflow_event(event, cx);
         }
         s.probe_finished(cx);
         if let Some(select) = s.relist.take() {

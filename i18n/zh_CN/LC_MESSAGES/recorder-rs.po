@@ -2988,3 +2988,78 @@ msgstr ""
 
 msgid "The microphone preview stopped"
 msgstr "麦克风预览已停止"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Ticket"
+msgstr "工单"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Build"
+msgstr "版本"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Note"
+msgstr "备注"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Pass"
+msgstr "通过"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Fail"
+msgstr "未通过"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Retry"
+msgstr "重试"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Continue"
+msgstr "继续"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Shrink"
+msgstr "压缩"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Waiting to start"
+msgstr "等待开始"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Paused while recording"
+msgstr "录制期间已暂停"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Step {0} of {1}: {2}%"
+msgstr "第 {0}/{1} 步：{2}%"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Workflow done"
+msgstr "工作流已完成"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Workflow cancelled"
+msgstr "工作流已取消"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Copied to the clipboard. Attach {0}."
+msgstr "已复制到剪贴板。请附加 {0}。"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Enter a size in MB"
+msgstr "请输入大小（MB）"
