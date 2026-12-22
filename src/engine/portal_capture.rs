@@ -292,8 +292,9 @@ impl Recorder for PortalRecorder {
         self.keepalive = None; // the portal session ends after the file is closed
         r
     }
+    /// A lost stream counts at once: ffmpeg may still be busy with the sound.
     fn alive(&self) -> bool {
-        self.inner.as_ref().is_some_and(|r| r.alive())
+        !self.ended.load(SeqCst) && self.inner.as_ref().is_some_and(|r| r.alive())
     }
     fn info(&self) -> String {
         self.inner.as_ref().map(|r| r.info()).unwrap_or_default()
@@ -483,6 +484,27 @@ mod tests {
         assert!(got.len() >= 2 && got.iter().all(|(_, px)| px.len() == 32), "whole frames only: {got:?}");
         let note = slot.lock().unwrap().take().expect("the user is told why it stopped");
         assert_eq!(note, crate::i18n::tr(PORTAL_STREAM_ENDED));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_share_ends_the_recording_while_ffmpeg_is_still_busy() {
+        let d = scratch("gone");
+        std::fs::create_dir_all(&d).unwrap();
+        // like ffmpeg with sound still coming in: it outlives the end of the video
+        let prog = fake_ffmpeg("l24-gone", "echo 'Stream mapping:' >&2; cat <&3 >/dev/null; read x; exit 0");
+        let cap = PortalCapture { frames: Box::new(FakeFrames(Mutex::new([FrameEvent::Ended].into()))), size: (4, 2), first: Some(frame(4, 2, 1)), token_rejected: false, keepalive: Box::new(()) };
+        let s = Settings { audio: crate::settings::AudioSource::None, fps: 30, ..Settings::default() };
+        let rec = start_with(&prog, Encoder::Software, &s, &d.join("out.mp4"), cap).unwrap();
+        let t = Instant::now();
+        while rec.alive() && t.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!rec.alive(), "the lost stream must be noticed without waiting for ffmpeg");
+        let slot = rec.warning_slot().unwrap();
+        Box::new(rec).stop().unwrap();
+        assert_eq!(slot.lock().unwrap().as_deref(), Some(&*crate::i18n::tr(PORTAL_STREAM_ENDED)));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
