@@ -303,7 +303,6 @@ impl Render for Harness {
             .size_full()
             .flex()
             .flex_col()
-            .items_start()
             .gap(px(16.))
             .child(widgets::page_title("Title"))
             .child(widgets::setting_row(
@@ -471,6 +470,24 @@ fn a_disabled_switch_ignores_click_and_space(cx: &mut TestAppContext) {
     page.click(switch);
     page.space();
     assert_eq!(page.toggles(), [true, false]);
+}
+
+#[gpui::test]
+fn choice_trigger_is_36px_tall(cx: &mut TestAppContext) {
+    let page = Page::new(cx);
+    let bounds = page.cx.debug_bounds("choice").expect("choice");
+    assert_eq!(bounds.size.height, px(36.));
+}
+
+#[gpui::test]
+fn hint_box_hugs_the_control(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.lock();
+    let choice = page.cx.debug_bounds("choice").expect("choice");
+    let frame = page.cx.debug_bounds("choice-box").expect("choice-box");
+    // the hint's box hugs the control, so its hover area stops at the control's edge
+    assert_eq!(frame.size.width, choice.size.width);
+    assert_eq!(frame.size.height, choice.size.height);
 }
 
 #[gpui::test]

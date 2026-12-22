@@ -38,7 +38,7 @@ pub fn setting_row(label: impl Into<SharedString>, content: impl IntoElement) ->
                 .font_weight(FontWeight::MEDIUM)
                 .child(label.into()),
         )
-        .child(div().flex_1().min_w_0().child(content))
+        .child(div().flex_1().min_w_0().flex().child(content))
 }
 
 /// `child` with a tooltip when there is a hint. The box around `child` has the debug selector `id`.
@@ -46,6 +46,7 @@ pub fn hinted(id: &'static str, hint: Option<SharedString>, child: impl IntoElem
     div()
         .id(id)
         .flex()
+        .debug_selector(move || format!("{id}-box"))
         .child(div().debug_selector(move || id.into()).child(child))
         .when_some(hint, |this, hint| {
             this.tooltip(move |window, cx| {
@@ -135,7 +136,7 @@ impl Choice {
     }
 
     pub fn render(&self, disabled: bool) -> Select<SearchableVec<Opt>> {
-        Select::new(&self.state).disabled(disabled).w(px(220.))
+        Select::new(&self.state).disabled(disabled).w(px(220.)).h(px(36.))
     }
 }
 

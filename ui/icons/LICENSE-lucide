@@ -41,3 +41,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+The window-close, window-maximize, window-minimize and window-restore icons are not Lucide icons: they are not in Lucide's catalogue and carry no `lucide` class. Each is byte-identical to the file of the same name in gpui-kit-assets 1.1.0 (https://github.com/longbridge/gpui-kit, crate licence Apache-2.0; the crate ships no licence file for them and does not state their original author). Copied 2026-12-22 from ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-kit-assets-1.1.0/assets/icons/.
