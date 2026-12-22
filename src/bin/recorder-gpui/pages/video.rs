@@ -97,6 +97,9 @@ impl Drop {
     }
 
     fn set(self, c: &mut Controls, index: i32) {
+        if matches!(self, Drop::Fps) {
+            c.fps_picked = true;
+        }
         *match self {
             Drop::Engine => &mut c.engine_index,
             Drop::Codec => &mut c.codec_index,

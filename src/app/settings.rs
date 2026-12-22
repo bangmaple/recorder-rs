@@ -76,6 +76,8 @@ pub struct Controls {
     pub encoder_index: i32,
     pub quality_index: i32,
     pub fps_index: i32,
+    /// The frame rate was picked in the UI, even to the value it already had: `read` treats it as a choice.
+    pub fps_picked: bool,
     pub out_dir: String,
     pub after_record_index: i32,
     pub language_index: i32,
@@ -115,6 +117,7 @@ pub fn controls_from(s: &Settings) -> Controls {
         encoder_index: index_of(&ENCODERS, &s.encoder),
         quality_index: index_of(&QUALITIES, &s.quality),
         fps_index: if s.fps == 30 { 0 } else { 1 },
+        fps_picked: false,
         out_dir: s.output_dir.to_string_lossy().into_owned(),
         after_record_index: index_of(&AFTER_RECORDS, &s.after_record),
         language_index: index_of(&LANGUAGES, &s.language),
@@ -314,7 +317,7 @@ impl Store {
             quality: pick(&QUALITIES, c.quality_index),
             fps: if c.fps_index == 0 { 30 } else { 60 },
             // the same for the frame rate: only an untouched one may be lowered for the software encoder
-            fps_auto: self.saved.fps_auto && (if c.fps_index == 0 { 30 } else { 60 }) == self.saved.fps,
+            fps_auto: self.saved.fps_auto && !c.fps_picked && (if c.fps_index == 0 { 30 } else { 60 }) == self.saved.fps,
             output_dir: expand_home(PathBuf::from(&c.out_dir)),
             after_record: pick(&AFTER_RECORDS, c.after_record_index),
             language: pick(&LANGUAGES, c.language_index),
@@ -495,5 +498,13 @@ mod tests {
         assert!(store.read(&c).fps_auto);
         c.fps_index = 0;
         assert!(!store.read(&c).fps_auto);
+    }
+
+    #[test]
+    fn picking_the_same_frame_rate_again_is_a_choice() {
+        let (store, mut c, _) = Store::load(&std::env::temp_dir().join(format!("fps-pick-{}.json", std::process::id())));
+        assert!(store.read(&c).fps_auto);
+        c.fps_picked = true;
+        assert_eq!((store.read(&c).fps, store.read(&c).fps_auto), (60, false));
     }
 }

@@ -62,6 +62,8 @@ fn controls_of(ui: &App) -> Controls {
         encoder_index: ui.get_encoder_index(),
         quality_index: ui.get_quality_index(),
         fps_index: ui.get_fps_index(),
+        // the Slint Select has no picked signal: a changed index is still a choice (see `read`)
+        fps_picked: false,
         out_dir: ui.get_out_dir().into(),
         after_record_index: ui.get_after_record_index(),
         language_index: ui.get_language_index(),
