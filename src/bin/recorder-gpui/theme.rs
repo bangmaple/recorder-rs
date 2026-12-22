@@ -62,7 +62,7 @@ pub fn tokens(dark: bool) -> Tokens {
         card: pick(0xf5f5f5, 0x171717),
         primary: pick(0x171717, 0xe5e5e5),
         primary_foreground: pick(0xfafafa, 0x171717),
-        muted_foreground: pick(0x737373, 0xa1a1a1),
+        muted_foreground: pick(0x666666, 0xa1a1a1),
         destructive: pick(0xdc2626, 0xff6467),
         rec: rgb(0xdc2626),
         muted: pick(0xf5f5f5, 0x262626),
@@ -118,4 +118,34 @@ pub fn follow(window: &mut Window, cx: &mut App) {
     window
         .observe_window_appearance(|window, cx| apply(cx, ThemeMode::from(window.appearance()).is_dark()))
         .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{rgb, Rgba};
+
+    use super::tokens;
+
+    /// WCAG relative luminance.
+    fn luminance(c: Rgba) -> f32 {
+        let lin = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+
+    fn ratio(a: Rgba, b: Rgba) -> f32 {
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn muted_text_reaches_contrast() {
+        assert_eq!(tokens(false).muted_foreground, rgb(0x666666));
+        for dark in [false, true] {
+            let t = tokens(dark);
+            for bg in [t.background, t.card, t.muted] {
+                let r = ratio(t.muted_foreground, bg);
+                assert!(r >= 4.5, "dark={dark}: muted text on {bg:?} is {r:.2}:1");
+            }
+        }
+    }
 }

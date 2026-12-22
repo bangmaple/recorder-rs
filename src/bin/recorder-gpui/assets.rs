@@ -43,6 +43,11 @@ const FILES: &[(&str, &[u8])] = &[
     svg!("plus"),
     svg!("split"),
     svg!("rotate-ccw"),
+    // struck-through: an off toggle
+    svg!("mic-off"),
+    svg!("volume-x"),
+    svg!("video-off"),
+    svg!("settings-off"),
     // only asked for by gpui-component
     svg!("chevron-right"),
     svg!("check"),
@@ -130,4 +135,8 @@ icons! {
     Eye => "eye",
     Split => "split",
     RotateCcw => "rotate-ccw",
+    MicOff => "mic-off",
+    VolumeX => "volume-x",
+    VideoOff => "video-off",
+    SettingsOff => "settings-off",
 }
