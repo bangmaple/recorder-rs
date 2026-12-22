@@ -42,7 +42,7 @@ fn ten_seconds(_: &Path) -> Result<MediaInfo, String> {
 }
 
 /// No ffmpeg, no rfd, no thread: a job runs where it is started.
-fn fakes() -> EditorDeps {
+pub(super) fn fakes() -> EditorDeps {
     EditorDeps {
         spawn: |job| {
             job();
@@ -59,7 +59,7 @@ fn fakes() -> EditorDeps {
 }
 
 /// The shell with the Editor page open, in a window of `width` x `height`.
-fn editor<'a>(
+pub(super) fn editor<'a>(
     cx: &'a mut TestAppContext,
     tag: &str,
     width: f32,
@@ -86,17 +86,17 @@ fn editor<'a>(
     (state, cx, lang)
 }
 
-fn open(state: &Entity<AppState>, cx: &mut VisualTestContext, path: &str) {
+pub(super) fn open(state: &Entity<AppState>, cx: &mut VisualTestContext, path: &str) {
     state.update(cx, |s, cx| s.open_editor(vec![PathBuf::from(path)], cx));
     cx.run_until_parked();
 }
 
-fn parts(state: &Entity<AppState>, cx: &mut VisualTestContext) -> usize {
+pub(super) fn parts(state: &Entity<AppState>, cx: &mut VisualTestContext) -> usize {
     state.read_with(cx, |s, _| s.ed.editor.view().map_or(0, |v| v.segments.len()))
 }
 
 #[track_caller]
-fn at(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+pub(super) fn at(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
     cx.debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} is not drawn"))
 }
