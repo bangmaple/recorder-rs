@@ -3,6 +3,7 @@
 
 pub mod indicator;
 pub mod outline;
+pub mod select;
 
 use gpui::{size, App, Bounds, DisplayId, ForegroundExecutor, QuitMode, Window, WindowBackgroundAppearance, WindowBounds, WindowId, WindowKind, WindowOptions};
 use recorder::capture::RectPx;
@@ -12,8 +13,10 @@ use recorder::capture::RectPx;
 pub fn install(cx: &mut App) {
     indicator::prepare(cx);
     outline::prepare(cx);
+    select::install(cx);
     recorder::app::indicator::use_opener(indicator::open);
     recorder::app::area_select::use_outline(outline::open);
+    recorder::app::area_select::use_opener(select::open);
 }
 
 /// A hidden, frameless, never-focused popup; `win_overlay` styles, places and shows it.

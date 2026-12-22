@@ -261,3 +261,8 @@ msgstr "Chia sẻ màn hình"
 msgctxt "rs"
 msgid "Your desktop asks which screen to share. Choose it once here and recordings reuse the choice."
 msgstr "Desktop sẽ hỏi chia sẻ màn hình nào. Chọn một lần ở đây và các bản ghi sẽ dùng lại lựa chọn."
+
+#: src/bin/recorder-gpui/win/select.rs
+msgctxt "rs"
+msgid "Drag to select · Enter to record · Esc to cancel"
+msgstr "Kéo để chọn · Enter để ghi · Esc để huỷ"

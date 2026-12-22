@@ -261,3 +261,8 @@ msgstr "画面共有"
 msgctxt "rs"
 msgid "Your desktop asks which screen to share. Choose it once here and recordings reuse the choice."
 msgstr "デスクトップが共有する画面を尋ねます。ここで一度選べば、録画はその選択を再利用します。"
+
+#: src/bin/recorder-gpui/win/select.rs
+msgctxt "rs"
+msgid "Drag to select · Enter to record · Esc to cancel"
+msgstr "ドラッグして選択 · Enter で録画 · Esc でキャンセル"

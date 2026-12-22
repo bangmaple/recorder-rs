@@ -1,10 +1,15 @@
 //! The overlay windows, with the Win32 calls recorded instead of made.
 
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
-use gpui::{px, size, AnyWindowHandle, AppContext, Empty, HeadlessAppContext, IntoElement, Modifiers, Render, TestAppContext, VisualTestContext};
+use gpui::{point, px, size, AnyWindowHandle, AppContext, Empty, HeadlessAppContext, IntoElement, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext};
+use recorder::app::area_select::{self as area, Picked, Purpose};
 use recorder::app::indicator as app_indicator;
-use recorder::capture::RectPx;
+use recorder::capture::{area::Monitor, RectPx};
 use recorder::i18n::Lang;
 use recorder::meeting::MeetingApp;
 
@@ -12,7 +17,7 @@ use super::{act, app_names, lang_lock};
 use crate::{
     assets::Assets,
     lang, theme,
-    win::{self, fake, indicator, outline, Call},
+    win::{self, fake, indicator, outline, select, Call},
 };
 
 struct Blank;
@@ -187,4 +192,135 @@ fn unexcluded_outline_is_never_queued_for_show(cx: &mut TestAppContext) {
     drop(guard);
     cx.run_until_parked();
     assert!(!fake::log().iter().any(|(_, c)| matches!(c, Call::ShowNoActivate | Call::Place(_))));
+}
+
+fn one_monitor() -> Vec<Monitor> {
+    vec![Monitor { name: "A".into(), rect: RectPx { x: 0, y: 0, w: 1920, h: 1080 }, handle: 1 }]
+}
+
+fn two_monitors() -> Vec<Monitor> {
+    let mut m = one_monitor();
+    m.push(Monitor { name: "B".into(), rect: RectPx { x: -2560, y: 0, w: 2560, h: 1440 }, handle: 2 });
+    m
+}
+
+type Answers = Arc<Mutex<Vec<Picked>>>;
+
+/// Opens the selector on `monitors` and returns what `done` was given.
+fn ask(cx: &mut TestAppContext, monitors: fn() -> Vec<Monitor>, refuse: bool) -> Answers {
+    cx.update(gpui_component::init);
+    native(refuse);
+    area::use_monitors(monitors);
+    cx.update(select::install);
+    area::use_opener(select::open);
+    let answers: Answers = Default::default();
+    again(cx, &answers);
+    answers
+}
+
+fn again(cx: &mut TestAppContext, answers: &Answers) {
+    let a = answers.clone();
+    area::open(Purpose::Record, Box::new(move |p| a.lock().unwrap().push(p)));
+    cx.run_until_parked();
+}
+
+fn answered(a: &Answers) -> Vec<Picked> {
+    a.lock().unwrap().clone()
+}
+
+#[gpui::test]
+fn drag_then_enter_answers_once(cx: &mut TestAppContext) {
+    let answers = ask(cx, one_monitor, false);
+    let windows = cx.windows();
+    assert_eq!(windows.len(), 1);
+    let w = &mut VisualTestContext::from_window(windows[0], cx);
+    let s = w.update(|window, _| window.scale_factor());
+    let (a, b) = (point(px(10.), px(10.)), point(px(210.), px(160.)));
+    w.simulate_keystrokes("enter"); // nothing selected yet: stays open
+    w.simulate_mouse_down(a, MouseButton::Left, Modifiers::default());
+    w.simulate_mouse_move(b, Some(MouseButton::Left), Modifiers::default());
+    w.simulate_mouse_up(b, MouseButton::Left, Modifiers::default());
+    w.simulate_keystrokes("shift-right down enter");
+    cx.run_until_parked();
+    let v = |n: f32| (n * s) as i32;
+    assert_eq!(answered(&answers), vec![Some(("A".into(), 1, RectPx { x: v(10.) + 10, y: v(10.) + 1, w: v(200.), h: v(150.) }))]);
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn esc_closes_every_selector_window(cx: &mut TestAppContext) {
+    let answers = ask(cx, two_monitors, false);
+    let windows = cx.windows();
+    assert_eq!(windows.len(), 2);
+    let calls: Vec<Call> = fake::log().into_iter().map(|(_, c)| c).collect();
+    let last_exclude = calls.iter().rposition(|c| *c == Call::Exclude).expect("excluded");
+    let first_show = calls.iter().position(|c| *c == Call::ShowNoActivate).expect("shown");
+    assert!(last_exclude < first_show, "no window is shown before every one is excluded: {calls:?}");
+    assert!(calls.contains(&Call::Place(two_monitors()[1].rect)) && calls.last() == Some(&Call::ShowAndFocus));
+    VisualTestContext::from_window(windows[1], cx).simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(answered(&answers), vec![None]);
+    assert!(cx.windows().is_empty());
+    assert_eq!(fake::log().iter().filter(|(_, c)| *c == Call::Hide).count(), 2);
+    again(cx, &answers);
+    assert_eq!(cx.windows().len(), 2, "a new selector opens after the last one closed");
+}
+
+#[gpui::test]
+fn a_second_request_is_cancelled(cx: &mut TestAppContext) {
+    let answers = ask(cx, one_monitor, false);
+    again(cx, &answers);
+    assert_eq!(answered(&answers), vec![None]);
+    assert_eq!(cx.windows().len(), 1, "the first selector stays");
+}
+
+#[gpui::test]
+fn closing_a_selector_window_cancels(cx: &mut TestAppContext) {
+    let answers = ask(cx, two_monitors, false);
+    let first = cx.windows()[0];
+    VisualTestContext::from_window(first, cx).simulate_close();
+    cx.run_until_parked();
+    assert_eq!(answered(&answers), vec![None]);
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn no_monitor_cancels(cx: &mut TestAppContext) {
+    let answers = ask(cx, Vec::new, false);
+    assert_eq!(answered(&answers), vec![None]);
+}
+
+#[gpui::test]
+fn a_selector_that_cannot_be_excluded_is_never_shown(cx: &mut TestAppContext) {
+    let answers = ask(cx, two_monitors, true);
+    assert_eq!(answered(&answers), vec![None]);
+    assert!(cx.windows().is_empty());
+    assert!(!fake::log().iter().any(|(_, c)| matches!(c, Call::ShowNoActivate | Call::ShowAndFocus | Call::Place(_))));
+}
+
+#[test]
+fn selector_renders() {
+    let _lang = lang_lock();
+    app_names();
+    let mut cx = headless();
+    for (w, h) in [(640., 480.), (1280., 720.)] {
+        let session = select::Session::new(one_monitor(), Box::new(|_| {}));
+        let shared = session.clone();
+        let window = cx
+            .open_window(size(px(w), px(h)), |window, cx| cx.new(|cx| select::SelectorView::new(shared, 0, window, cx)))
+            .expect("window");
+        cx.run_until_parked();
+        let s = cx.update_window(window.into(), |_, window, _| window.scale_factor()).expect("window");
+        session.borrow_mut().sel.drag(0, (100., 100.), (300., 260.), s);
+        looks(&mut cx, window.into(), |cx, dark| {
+            let image = cx.capture_screenshot(window.into()).expect("screenshot");
+            let at = |x: f32, y: f32| image.get_pixel((x * s) as u32, (y * s) as u32).0;
+            let ring = theme::tokens(dark).ring;
+            let ring = [ring.r, ring.g, ring.b].map(|c| (c * 255.).round() as u8);
+            assert_eq!(at(99., 180.)[..3], ring, "dark={dark} {w}x{h}: the selection border");
+            assert_ne!(at(200., 180.)[..3], ring);
+            // the size label sits above the selection, on the card colour
+            assert_ne!(at(103., 75.), at(200., 180.), "dark={dark} {w}x{h}: the size label");
+        });
+    }
 }
