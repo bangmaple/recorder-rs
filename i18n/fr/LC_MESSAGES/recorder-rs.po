@@ -2985,3 +2985,78 @@ msgstr ""
 msgctxt "rs"
 msgid "Nothing to trim"
 msgstr ""
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Ticket"
+msgstr "Ticket"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Build"
+msgstr "Version"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Note"
+msgstr "Remarque"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Pass"
+msgstr "Réussi"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Fail"
+msgstr "Échoué"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Retry"
+msgstr "Réessayer"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Continue"
+msgstr "Continuer"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Shrink"
+msgstr "Réduire"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Waiting to start"
+msgstr "En attente de démarrage"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Paused while recording"
+msgstr "En pause pendant l'enregistrement"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Step {0} of {1}: {2}%"
+msgstr "Étape {0} sur {1} : {2} %"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Workflow done"
+msgstr "Flux de travail terminé"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Workflow cancelled"
+msgstr "Flux de travail annulé"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Copied to the clipboard. Attach {0}."
+msgstr "Copié dans le presse-papiers. Joignez {0}."
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Enter a size in MB"
+msgstr "Saisissez une taille en Mo"

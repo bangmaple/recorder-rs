@@ -10,6 +10,7 @@ use crate::{
     editor::EditorPage,
     nav,
     devices::DeviceViews,
+    finished::Fields,
     meetings::MeetingsPage,
     modal,
     pages::{about::about, games::GamesPage, audio::AudioPage, general::GeneralPage, home::home, video::VideoPage},
@@ -28,6 +29,7 @@ pub struct Shell {
     games: Entity<GamesPage>,
     devices: Entity<DeviceViews>,
     meetings: Entity<MeetingsPage>,
+    finished: Fields,
     notice_ok: FocusHandle,
     notice_dialog: FocusHandle,
     prompt_not_now: FocusHandle,
@@ -105,6 +107,7 @@ impl Shell {
             games,
             devices,
             meetings,
+            finished: Fields::new(window, cx),
             notice_ok: cx.focus_handle(),
             notice_dialog: cx.focus_handle(),
             prompt_not_now,
@@ -220,7 +223,7 @@ impl Render for Shell {
                             })),
                     ),
             )
-            .children(crate::finished::card(&self.state, s, &t))
+            .children(crate::finished::card(&self.state, s, &self.finished, &t))
             .children(prompt)
             .children(videos)
             .children(notice)

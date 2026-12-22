@@ -75,6 +75,7 @@ fn fake_sys() -> Sys {
         play: |_| Ok(()),
         notify: |_, _| {},
         copy_file: |_| Ok(()),
+        copy_text: |_| Ok(()),
         authorize: || Ok(()),
         camera: |_| {},
         preview: |_| {},

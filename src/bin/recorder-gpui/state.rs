@@ -27,6 +27,7 @@ use recorder::i18n::trf;
 use recorder::platform::caps::{Capability, Support};
 use recorder::settings::{AreaSel, LanguagePref, RecordMode, Settings};
 use recorder::transcript::Transcriber;
+use recorder::workflow::{runner::{Event, Runner}, steps::Steps, store::Store as Workflows};
 
 use crate::{
     agents::Agents,
@@ -128,6 +129,11 @@ pub struct AppState {
     pub relist: Option<Option<PathBuf>>,
     /// The last saved recording, until it is dismissed.
     pub finished: Option<crate::finished::Card>,
+    /// The user's after-recording workflows and the runs of this session.
+    pub workflows: Workflows,
+    pub runner: Runner,
+    /// What the runner left for the UI thread; `with_host` does it.
+    pub workflow_events: Vec<Event>,
     pub agents: Agents,
     pub games: Games,
     pub update: UpdateUi,
@@ -160,6 +166,9 @@ impl AppState {
         let (store, mut controls, load_report) = Store::load(&path);
         controls.engine_index = correct_engine(controls.engine_index, support(Capability::NativeEngine));
         let (jobs, inbox) = host::channel();
+        let (workflows, unreadable) = Workflows::load(&path.with_file_name("workflows.json"));
+        let fallback = Some(recorder::platform::paths::video_dir());
+        let steps = Steps::new(Arc::new(recorder::transcript::Real), fallback);
         let mut state = AppState {
             controls,
             recording: false,
@@ -167,7 +176,7 @@ impl AppState {
             camera_present: true,
             page: Page::Home,
             last_screen_mode: 1,
-            status: errlog::startup_status(load_report, errlog::take_exit_failure()).into(),
+            status: errlog::startup_status(load_report.or(unreadable), errlog::take_exit_failure()).into(),
             summary: String::new(),
             area_link: false,
             encoder_line: String::new(),
@@ -208,6 +217,9 @@ impl AppState {
             videos: VideosUi::new(cx),
             relist: None,
             finished: None,
+            workflows,
+            runner: Runner::new(Arc::new(steps)),
+            workflow_events: Vec::new(),
             agents: Agents::default(),
             games: Games::default(),
             update: UpdateUi::default(),
