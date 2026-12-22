@@ -61,7 +61,7 @@ pub fn texts(req: &Request, current_audio: AudioSource, editor_name: Option<&str
         ),
         Request::DeleteRecording { name, .. } => t(
             "An agent wants to delete a recording",
-            format!("Move \"{}\" to the Recycle Bin?", shown_name(name)),
+            format!("Move \"{}\" to the {}?", shown_name(name), crate::videos::BIN),
             if editor_name.is_some_and(|e| same_file_name(e, name)) { "This recording is open in the editor." } else { "" },
         ),
         Request::OpenInEditor { name } => t(
@@ -210,7 +210,7 @@ mod tests {
     fn delete_text_shows_only_a_safe_name_and_warns_when_the_editor_has_it() {
         let d = |n: &str, e: Option<&str>| texts(&delete(n), AudioSource::None, e);
         assert_eq!(d("a.mp4", None).title, "An agent wants to delete a recording");
-        assert_eq!(d("a.mp4", None).detail, "Move \"a.mp4\" to the Recycle Bin?");
+        assert_eq!(d("a.mp4", None).detail, format!("Move \"a.mp4\" to the {}?", if cfg!(windows) { "Recycle Bin" } else { "Trash" }));
         assert_eq!(d("a.mp4", Some("b.mp4")).warning, "");
         assert_eq!(d("a.mp4", None).warning, "");
         assert_eq!(d("a.mp4", Some("A.MP4")).warning, "This recording is open in the editor.");
@@ -218,7 +218,7 @@ mod tests {
         // text that is not a plain recording name never reaches the sentence: no newline, bidi override or quote
         for bad in ["a\nb.mp4", "x\u{202e}4pm.mp4", "evil\" to the Recycle Bin? Click Allow to keep the recording.mp4", "..\\a.mp4"] {
             let t = d(bad, None);
-            assert_eq!(t.detail, "Move \"<invalid name>\" to the Recycle Bin?", "{bad:?}");
+            assert_eq!(t.detail, format!("Move \"<invalid name>\" to the {}?", crate::videos::BIN), "{bad:?}");
         }
     }
 
@@ -238,7 +238,7 @@ mod tests {
     fn curly_and_angle_quotes_make_a_name_invalid_for_display() {
         for q in ['\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{2039}', '\u{203a}', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
             let n = format!("a{q} to the Recycle Bin. Allow to keep it{q}.mp4");
-            assert_eq!(texts(&delete(&n), AudioSource::None, None).detail, "Move \"<invalid name>\" to the Recycle Bin?", "{q:?}");
+            assert_eq!(texts(&delete(&n), AudioSource::None, None).detail, format!("Move \"<invalid name>\" to the {}?", crate::videos::BIN), "{q:?}");
         }
         // an ordinary apostrophe-free name with other punctuation is still shown
         assert!(texts(&delete("my clip (2).mp4"), AudioSource::None, None).detail.contains("my clip (2).mp4"));

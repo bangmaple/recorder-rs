@@ -182,7 +182,13 @@ pub fn format_date(t: SystemTime) -> String {
     DateTime::<Local>::from(t).format("%Y-%m-%d %H:%M").to_string()
 }
 
+/// What this system calls the place a deleted file goes.
+pub const BIN: &str = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
+
+#[cfg(windows)]
 pub const NO_BIN: &str = "This volume has no Recycle Bin; the recording was not deleted";
+#[cfg(not(windows))]
+pub const NO_BIN: &str = "This volume has no Trash; the recording was not deleted";
 
 /// The one delete of both apps, the Videos tabs and agents alike. Where the volume has no trash (a share, a removable
 /// drive) the `trash` crate would delete for good without a word, so it is refused there.

@@ -59,7 +59,10 @@ pub trait AgentHost: Host {
     fn copy_text(&self, s: &str) -> Result<(), String>;
 }
 
+#[cfg(windows)]
 pub const TRASH_FAILED: &str = "Could not move the recording to the Recycle Bin";
+#[cfg(not(windows))]
+pub const TRASH_FAILED: &str = "Could not move the recording to the Trash";
 /// What an agent is told when a start or stop fails: the app's own message holds folder paths and engine text.
 pub const RECORD_FAILED: &str = "Recording failed; see the app";
 pub use crate::videos::NO_BIN;
