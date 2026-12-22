@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use gpui::Rgba;
 use gpui::{
     canvas, div, prelude::FluentBuilder as _, px, svg, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
@@ -28,6 +29,12 @@ use crate::{
 
 /// The padding of the folder field's text, the width its elided copy has less than the field.
 const PAD: f32 = 12.;
+
+/// The fill of the folder field's elided copy, which has to hide the field's own text under it.
+fn cover(t: &Tokens) -> Rgba {
+    // `surface_1` is a 4 percent wash: on its own the field's text shows through
+    t.background.blend(t.surface_1)
+}
 
 pub struct GeneralPage {
     state: Entity<AppState>,
@@ -172,7 +179,7 @@ impl GeneralPage {
         .absolute()
         .size_full();
         let dir = self.dir.clone();
-        let (surface, foreground) = (t.surface_1, t.foreground);
+        let (surface, foreground) = (cover(t), t.foreground);
         let field = div()
             .id("dir")
             .relative()
@@ -425,5 +432,15 @@ impl Render for GeneralPage {
                     ),
             ))
             .child(div().debug_selector(|| "page-bottom".into()).h(px(1.)).flex_none())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_elided_folder_hides_the_text_under_it() {
+        for dark in [false, true] {
+            assert_eq!(super::cover(&crate::theme::tokens(dark)).a, 1., "dark={dark}");
+        }
     }
 }
