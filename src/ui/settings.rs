@@ -1,108 +1,57 @@
-//! Settings page glue: UI <-> `Settings` mapping, the saved-copy bookkeeping, autosave, and the summary line.
+//! Settings page glue: the App properties <-> `recorder::app::settings`, the saved-copy bookkeeping, autosave, and the summary line.
 
 use super::{dialogs, set_status};
 use crate::App;
 use slint::ComponentHandle;
-use recorder::meeting::{should_show_notice, MeetingApp};
-use recorder::settings::{AfterRecord, AudioSource, Codec, Corner, Engine, EncoderPref, GameDbChoice, LanguagePref, Quality, RecordMode, Settings};
-use recorder::i18n::{tr, trf};
+use recorder::app::settings::{
+    controls_from, encoder_items, language_repick, lists_from, AFTER_AGENT, AFTER_RECORDS, AUDIOS, CAM_SHAPES, CAM_SIZES,
+    CODECS, CORNERS, ENCODERS, ENGINES, LANGUAGES, QUALITIES, RECORD_MODES,
+};
+pub use recorder::app::settings::{effective_dir, pick, summary_text, SummaryExtra};
+use recorder::meeting::should_show_notice;
+use recorder::settings::{GameDbChoice, LanguagePref, RecordMode, Settings};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
-const CORNERS: [Corner; 4] = [Corner::Tl, Corner::Tr, Corner::Bl, Corner::Br];
-const ENGINES: [Engine; 2] = [Engine::Ffmpeg, Engine::Native];
-const AUDIOS: [AudioSource; 4] = [AudioSource::None, AudioSource::System, AudioSource::Mic, AudioSource::Both];
-const CODECS: [Codec; 2] = [Codec::Hevc, Codec::H264];
-const CAM_SIZES: [recorder::settings::WebcamSize; 3] = { use recorder::settings::WebcamSize::*; [S, M, L] };
-const CAM_SHAPES: [recorder::settings::WebcamShape; 2] = { use recorder::settings::WebcamShape::*; [Circle, Rect] };
-const LANGUAGES: [LanguagePref; 6] =
-    [LanguagePref::System, LanguagePref::En, LanguagePref::Vi, LanguagePref::Fr, LanguagePref::ZhCn, LanguagePref::Ja];
-/// `record-mode` in app.slint: 0 Area, 1 Fullscreen, 2 Window, 3 Device, 4 Game, 5 Audio.
-const RECORD_MODES: [RecordMode; 6] =
-    [RecordMode::Area, RecordMode::Fullscreen, RecordMode::Window, RecordMode::Device, RecordMode::Game, RecordMode::Audio];
-const AFTER_RECORDS: [AfterRecord; 3] = [AfterRecord::Editor, AfterRecord::Play, AfterRecord::Nothing];
-/// Agents page order: Do nothing, Open in editor, Play in default player.
-const AFTER_AGENT: [AfterRecord; 3] = [AfterRecord::Nothing, AfterRecord::Editor, AfterRecord::Play];
-/// The encoder Select, per OS: only what the OS can run. Software stays at index 3 where there are four entries (a
-/// chosen index past the end reads as the last entry, which is Software everywhere).
-#[cfg(windows)]
-const ENCODERS: [EncoderPref; 4] = [EncoderPref::Auto, EncoderPref::Nvenc, EncoderPref::Amf, EncoderPref::Software];
-#[cfg(target_os = "linux")]
-const ENCODERS: [EncoderPref; 4] = [EncoderPref::Auto, EncoderPref::Nvenc, EncoderPref::Vaapi, EncoderPref::Software];
-#[cfg(not(any(windows, target_os = "linux")))]
-const ENCODERS: [EncoderPref; 3] = [EncoderPref::Auto, EncoderPref::Videotoolbox, EncoderPref::Software];
-
-/// The Select entry (`value`, label) of an encoder choice; the labels are product names, not translated.
-fn encoder_item(e: EncoderPref) -> (&'static str, &'static str) {
-    match e {
-        EncoderPref::Auto => ("auto", "Automatic"),
-        EncoderPref::Nvenc => ("nvenc", "NVENC"),
-        EncoderPref::Amf => ("amf", "AMF"),
-        EncoderPref::Software => ("software", "Software"),
-        EncoderPref::Vaapi => ("vaapi", "VAAPI"),
-        EncoderPref::Videotoolbox => ("videotoolbox", "VideoToolbox"),
-    }
-}
-const QUALITIES: [Quality; 3] = [Quality::Small, Quality::Balanced, Quality::High];
-const MEETING_APPS: [MeetingApp; 3] = [MeetingApp::Teams, MeetingApp::Zoom, MeetingApp::Meet];
-
-/// Per-app Select index: 0 Ask me, 1 Start automatically, 2 Never. Never wins when a hand-edited file lists an app in both.
-fn choice_of(s: &Settings, app: MeetingApp) -> i32 {
-    if s.meeting_never.contains(&app) { 2 } else if s.meeting_auto.contains(&app) { 1 } else { 0 }
-}
-
-/// The two lists from the three per-app indices (Teams, Zoom, Meet): one choice per app, so they cannot overlap or repeat.
-fn lists_from(choices: [i32; 3]) -> (Vec<MeetingApp>, Vec<MeetingApp>) {
-    let with = |c: i32| MEETING_APPS.iter().zip(choices).filter(|(_, x)| *x == c).map(|(a, _)| *a).collect();
-    (with(1), with(2))
-}
-
-fn index_of<T: PartialEq>(all: &[T], v: &T) -> i32 {
-    all.iter().position(|x| x == v).unwrap_or(0) as i32
-}
-
-pub fn pick<T: Copy>(all: &[T], i: i32) -> T {
-    all[(i.max(0) as usize).min(all.len() - 1)]
-}
-
 fn apply_settings(ui: &App, s: &Settings) {
-    ui.set_record_mode(index_of(&RECORD_MODES, &s.record_mode));
-    ui.set_engine_index(index_of(&ENGINES, &s.engine));
-    ui.set_audio_index(index_of(&AUDIOS, &s.audio));
-    ui.set_codec_index(index_of(&CODECS, &s.codec));
-    ui.set_encoder_items(std::rc::Rc::new(slint::VecModel::from(ENCODERS.map(|e| crate::SelectItem { value: encoder_item(e).0.into(), label: encoder_item(e).1.into() }).to_vec())).into());
-    ui.set_encoder_index(index_of(&ENCODERS, &s.encoder));
-    ui.set_quality_index(index_of(&QUALITIES, &s.quality));
-    ui.set_fps_index(if s.fps == 30 { 0 } else { 1 });
-    ui.set_out_dir(s.output_dir.to_string_lossy().as_ref().into());
-    ui.set_after_record_index(index_of(&AFTER_RECORDS, &s.after_record));
-    ui.set_language_index(index_of(&LANGUAGES, &s.language));
-    ui.set_after_record_agent_index(index_of(&AFTER_AGENT, &s.after_record_agent));
-    ui.set_auto_transcript(s.auto_transcript);
-    ui.set_transcript_model_index(index_of(&recorder::editor::subtitles::ALL, &s.transcript_model));
-    ui.set_transcript_language_index(recorder::editor::output_ui::lang_to_index(&s.transcript_language));
+    let c = controls_from(s);
+    ui.set_record_mode(c.record_mode);
+    ui.set_engine_index(c.engine_index);
+    ui.set_audio_index(c.audio_index);
+    ui.set_codec_index(c.codec_index);
+    ui.set_encoder_items(std::rc::Rc::new(slint::VecModel::from(encoder_items().into_iter().map(|(value, label)| crate::SelectItem { value: value.into(), label: label.into() }).collect::<Vec<_>>())).into());
+    ui.set_encoder_index(c.encoder_index);
+    ui.set_quality_index(c.quality_index);
+    ui.set_fps_index(c.fps_index);
+    ui.set_out_dir(c.out_dir.as_str().into());
+    ui.set_after_record_index(c.after_record_index);
+    ui.set_language_index(c.language_index);
+    ui.set_after_record_agent_index(c.after_record_agent_index);
+    ui.set_auto_transcript(c.auto_transcript);
+    ui.set_transcript_model_index(c.transcript_model_index);
+    ui.set_transcript_language_index(c.transcript_language_index);
     recorder::transcript::set_choice(s.transcript_model, &s.transcript_language);
     super::output::push_settings(ui);
-    ui.set_clicks(s.clicks);
-    ui.set_screenshot_copy(s.screenshot_copy);
-    ui.set_click_highlight(s.click_highlight);
-    ui.set_webcam(s.webcam);
-    ui.set_webcam_mirror(s.webcam_mirror);
-    ui.set_webcam_corner_index(index_of(&CORNERS, &s.webcam_corner));
-    ui.set_webcam_size_index(index_of(&CAM_SIZES, &s.webcam_size));
-    ui.set_webcam_shape_index(index_of(&CAM_SHAPES, &s.webcam_shape));
-    ui.set_text_overlay(s.text_overlay);
-    ui.set_overlay_clock(s.overlay_clock);
-    ui.set_overlay_text(s.overlay_text.as_str().into());
-    ui.set_overlay_corner_index(index_of(&CORNERS, &s.overlay_corner));
-    ui.set_meeting_detect(s.meeting_detect);
-    ui.set_meeting_teams_index(choice_of(s, MeetingApp::Teams));
-    ui.set_meeting_zoom_index(choice_of(s, MeetingApp::Zoom));
-    ui.set_meeting_meet_index(choice_of(s, MeetingApp::Meet));
-    ui.set_meeting_audio_only(s.meeting_app_audio_only);
-    ui.set_mcp_enabled(s.mcp_enabled);
-    ui.set_mcp_can_stop_user(s.mcp_can_stop_user_recordings);
-    ui.set_auto_check_updates(s.auto_check_updates);
+    ui.set_clicks(c.clicks);
+    ui.set_screenshot_copy(c.screenshot_copy);
+    ui.set_click_highlight(c.click_highlight);
+    ui.set_webcam(c.webcam);
+    ui.set_webcam_mirror(c.webcam_mirror);
+    ui.set_webcam_corner_index(c.webcam_corner_index);
+    ui.set_webcam_size_index(c.webcam_size_index);
+    ui.set_webcam_shape_index(c.webcam_shape_index);
+    ui.set_text_overlay(c.text_overlay);
+    ui.set_overlay_clock(c.overlay_clock);
+    ui.set_overlay_text(c.overlay_text.as_str().into());
+    ui.set_overlay_corner_index(c.overlay_corner_index);
+    ui.set_meeting_detect(c.meeting_detect);
+    ui.set_meeting_teams_index(c.meeting_teams_index);
+    ui.set_meeting_zoom_index(c.meeting_zoom_index);
+    ui.set_meeting_meet_index(c.meeting_meet_index);
+    ui.set_meeting_audio_only(c.meeting_audio_only);
+    ui.set_mcp_enabled(c.mcp_enabled);
+    ui.set_mcp_can_stop_user(c.mcp_can_stop_user);
+    ui.set_auto_check_updates(c.auto_check_updates);
 }
 
 pub fn read_settings(ui: &App) -> Settings {
@@ -149,54 +98,6 @@ pub fn read_settings(ui: &App) -> Settings {
         update_backoff_until: update_keys.update_backoff_until,
         update_dismissed_version: update_keys.update_dismissed_version,
         ..stash()
-    }
-}
-
-/// Facts the summary shows that are not in `Settings` (looked up by the mode tasks).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SummaryExtra {
-    pub area_display: Option<u32>,
-    pub device_name: Option<String>,
-}
-
-/// Left status text, e.g. `Fullscreen · 3840×2160 · 60 fps · HEVC`; the size segment is dropped when unknown.
-pub fn summary_text(s: &Settings, size: Option<(u32, u32)>, extra: &SummaryExtra) -> String {
-    let codec = match s.codec {
-        Codec::Hevc => "HEVC",
-        Codec::H264 => "H.264",
-    };
-    let fps = trf("{0} fps", &[&s.fps]);
-    match s.record_mode {
-        RecordMode::Fullscreen => {
-            let dims = size.map(|(w, h)| format!(" · {w}×{h}")).unwrap_or_default();
-            format!("{}{dims} · {fps} · {codec}", tr("Fullscreen"))
-        }
-        RecordMode::Area => {
-            let mut t = match &s.area {
-                Some(a) => trf("Area {0} × {1}", &[&a.w, &a.h]),
-                None => tr("Area").into_owned(),
-            };
-            if let Some(n) = extra.area_display {
-                t.push_str(" · ");
-                t.push_str(&trf("Display {0}", &[&n]));
-            }
-            t
-        }
-        RecordMode::Window => match &s.window_exe {
-            Some(exe) => format!("{} · {exe}", tr("Window")),
-            None => tr("Window").into_owned(),
-        },
-        RecordMode::Device => format!("{} · {}", tr("Device"), extra.device_name.clone().unwrap_or_else(|| tr("Device").into_owned())),
-        RecordMode::Game => format!("{} · {fps} · {codec}", tr("Game")),
-        RecordMode::Audio => {
-            let what = match s.audio {
-                AudioSource::System => tr("System"),
-                AudioSource::Mic => tr("Mic"),
-                AudioSource::Both => tr("System + Mic"),
-                AudioSource::None => tr("No sound"),
-            };
-            format!("{} · {what}", tr("Audio only"))
-        }
     }
 }
 
@@ -310,7 +211,7 @@ fn notice_ok(ui: &App, path: &Path) {
 
 fn settings_changed(ui: &App, display: Option<(u32, u32)>, path: &Path) {
     // The OS language is read only when the pick changes: an unrelated edit must not follow a Windows language change.
-    if LAST_PREF.with(Cell::get) != Some(pick(&LANGUAGES, ui.get_language_index())) {
+    if language_repick(LAST_PREF.with(Cell::get), ui.get_language_index()).is_some() {
         apply_language(ui);
     }
     // the display size may have been learned since `wire` (first PipeWire stream)
@@ -355,11 +256,6 @@ pub fn apply_language(ui: &App) {
     let pref = pick(&LANGUAGES, ui.get_language_index());
     LAST_PREF.with(|p| p.set(Some(pref)));
     super::i18n::apply(ui, recorder::i18n::resolve(pref, &OS_LANGS.with(Cell::get)()));
-}
-
-/// Blank folder field -> default folder; otherwise `create_dir_all("")` and `join` would target the working directory.
-pub fn effective_dir(dir: PathBuf) -> PathBuf {
-    if dir.to_string_lossy().trim().is_empty() { Settings::default().output_dir } else { dir }
 }
 
 /// Loads settings.json into the UI; returns the load report (a file that could not be read) for the status line.
@@ -512,42 +408,9 @@ pub fn save_at_exit(ui: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn blank_output_dir_falls_back_to_default() {
-        assert_eq!(effective_dir(PathBuf::from("  ")), Settings::default().output_dir);
-        assert_eq!(effective_dir(PathBuf::new()), Settings::default().output_dir);
-        assert_eq!(effective_dir(PathBuf::from("D:/x")), PathBuf::from("D:/x"));
-    }
-
-    #[test]
-    fn summary_text_cases() {
-        let mut s = Settings::default();
-        let x = SummaryExtra::default();
-        assert_eq!(summary_text(&s, Some((3840, 2160)), &x), "Fullscreen · 3840×2160 · 60 fps · HEVC");
-        s.fps = 30;
-        s.codec = Codec::H264;
-        assert_eq!(summary_text(&s, Some((1920, 1080)), &x), "Fullscreen · 1920×1080 · 30 fps · H.264");
-        assert_eq!(summary_text(&s, None, &x), "Fullscreen · 30 fps · H.264");
-    }
-
-    #[test]
-    fn summary_per_mode() {
-        use recorder::settings::AreaSel;
-        let x = SummaryExtra { area_display: Some(2), device_name: Some("Cam Link 4K".into()) };
-        let m = |record_mode, audio| Settings { record_mode, audio, codec: Codec::H264, ..Settings::default() };
-        let mut a = m(RecordMode::Area, AudioSource::System);
-        a.area = Some(AreaSel { monitor: "D2".into(), x: 0, y: 0, w: 1280, h: 720, mon_w: 0, mon_h: 0 });
-        assert_eq!(summary_text(&a, None, &x), "Area 1280 × 720 · Display 2");
-        let w = Settings { window_exe: Some("notepad.exe".into()), ..m(RecordMode::Window, AudioSource::System) };
-        assert_eq!(summary_text(&w, None, &x), "Window · notepad.exe");
-        assert_eq!(summary_text(&m(RecordMode::Device, AudioSource::System), None, &x), "Device · Cam Link 4K");
-        assert_eq!(summary_text(&m(RecordMode::Device, AudioSource::System), None, &SummaryExtra::default()), "Device · Device");
-        assert_eq!(summary_text(&m(RecordMode::Game, AudioSource::System), Some((1, 1)), &x), "Game · 60 fps · H.264");
-        for (au, t) in [(AudioSource::System, "System"), (AudioSource::Mic, "Mic"), (AudioSource::Both, "System + Mic"), (AudioSource::None, "No sound")] {
-            assert_eq!(summary_text(&m(RecordMode::Audio, au), None, &x), format!("Audio only · {t}"));
-        }
-    }
+    use recorder::app::settings::index_of;
+    use recorder::meeting::MeetingApp;
+    use recorder::settings::{AfterRecord, AudioSource, Engine};
 
     #[test]
     fn stash_keys_survive_read_settings() {

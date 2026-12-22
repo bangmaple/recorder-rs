@@ -3,3 +3,4 @@
 pub mod errlog;
 pub mod hotkey;
 pub mod source;
+pub mod settings;
