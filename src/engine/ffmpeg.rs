@@ -396,7 +396,59 @@ fn child_alive(child: &Mutex<Child>) -> bool {
     child.lock().is_ok_and(|mut c| matches!(c.try_wait(), Ok(None)))
 }
 
+/// Spans cut out of a pipe-fed recording (pause): sound is dropped and picture times close up, so the file holds neither.
+#[derive(Default)]
+pub(crate) struct Cuts(Mutex<Vec<(Instant, Option<Instant>)>>);
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // only the portal recorder pauses this way
+impl Cuts {
+    fn spans(&self) -> std::sync::MutexGuard<'_, Vec<(Instant, Option<Instant>)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn pause(&self, now: Instant) {
+        let mut s = self.spans();
+        if s.last().is_none_or(|(_, end)| end.is_some()) {
+            s.push((now, None));
+        }
+    }
+
+    pub(crate) fn resume(&self, now: Instant) {
+        if let Some((_, end @ None)) = self.spans().last_mut() {
+            *end = Some(now);
+        }
+    }
+
+    pub(crate) fn paused(&self) -> bool {
+        self.spans().last().is_some_and(|(_, end)| end.is_none())
+    }
+
+    pub(crate) fn any(&self) -> bool {
+        !self.spans().is_empty()
+    }
+
+    /// How much of `from..now` was cut.
+    pub(crate) fn cut_since(&self, from: Instant, now: Instant) -> Duration {
+        self.spans().iter().map(|&(a, b)| b.unwrap_or(now).min(now).saturating_duration_since(a.max(from))).sum()
+    }
+}
+
+/// The sound pipe's writer: nothing while paused.
+pub(crate) fn write_samples<W: Write>(pipe: &Mutex<Option<W>>, cuts: &Cuts, samples: &[f32]) {
+    if cuts.paused() {
+        return;
+    }
+    let bytes: Vec<u8> = samples.iter().flat_map(|f| f.to_le_bytes()).collect();
+    if let Ok(mut g) = pipe.lock() {
+        // ffmpeg died: drop silently, stop() reports its exit status.
+        if g.as_mut().is_some_and(|w| w.write_all(&bytes).is_err()) {
+            *g = None;
+        }
+    }
+}
+
 pub struct FfmpegRecorder {
+    cuts: Arc<Cuts>,
     child: Arc<Mutex<Child>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     audio: Option<AudioPipeline>,
@@ -709,6 +761,11 @@ fn known_size(s: &Settings) -> Option<(u32, u32)> {
 }
 
 impl FfmpegRecorder {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn cuts(&self) -> Arc<Cuts> {
+        self.cuts.clone()
+    }
+
     #[cfg(unix)]
     pub(crate) fn gate(&self) -> Arc<OnceLock<Instant>> {
         self.gate.clone()
@@ -810,8 +867,9 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     let gate = Arc::new(OnceLock::new());
     let dropped = Arc::new(AtomicBool::new(false));
     let lagged = Arc::new(AtomicBool::new(false));
+    let cuts = Arc::new(Cuts::default());
     let stderr_thread = child.stderr.take().map(|e| {
-        let lagged = lagged.clone();
+        let (lagged, cuts) = (lagged.clone(), cuts.clone());
         let (tail, gate, dropped) = (stderr_tail.clone(), gate.clone(), dropped.clone());
         std::thread::spawn(move || {
             let mut r = BufReader::new(e);
@@ -824,7 +882,8 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
                     continue;
                 }
                 if is_progress_line(&line) {
-                    if health.line(&line) {
+                    // after a pause ffmpeg's `speed` (file time over wall time) says nothing
+                    if health.line(&line) && !cuts.any() {
                         lagged.store(true, Ordering::SeqCst);
                     }
                     continue;
@@ -846,20 +905,14 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     });
 
     let audio = if with_audio {
-        let (pipe, started) = (stdin.clone(), gate.clone());
+        let (pipe, started, cuts) = (stdin.clone(), gate.clone(), cuts.clone());
         let spawned = Instant::now();
         let sink = Box::new(move |samples: &[f32]| {
             // shortcut: if the marker line never shows (different ffmpeg wording), fall back to ungated audio after 5 s.
             if started.get().is_none() && spawned.elapsed() < AUDIO_GATE_FALLBACK {
                 return;
             }
-            let bytes: Vec<u8> = samples.iter().flat_map(|f| f.to_le_bytes()).collect();
-            if let Ok(mut g) = pipe.lock() {
-                // ffmpeg died: drop silently, stop() reports its exit status.
-                if g.as_mut().is_some_and(|w| w.write_all(&bytes).is_err()) {
-                    *g = None;
-                }
-            }
+            write_samples(&pipe, &cuts, samples);
         });
         match AudioPipeline::start(s.audio, s.loopback_pid, sink) {
             Ok(p) => Some(p),
@@ -878,7 +931,7 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     let writer = fd3.map(|p| p.writer);
     #[cfg(not(unix))]
     let writer = None;
-    Ok((FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, gate, dropped, lagged, info }, writer))
+    Ok((FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, gate, dropped, lagged, info, cuts }, writer))
 }
 
 /// `concat -c copy` of the listed parts into `out` (runs on the stop worker; bounded like a stop).
