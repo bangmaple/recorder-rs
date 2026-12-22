@@ -123,8 +123,15 @@ pub fn export_kind(p: &EditProject) -> ExportKind {
         && p.adjust == Adjustments::default()
         && o.fps.is_none()
         && o.scale.is_none()
-        && !matches!(o.subtitles, SubtitleMode::Burn(_));
+        && !matches!(o.subtitles, SubtitleMode::Burn(_))
+        && fits_mp4(&p.clips[0].info);
     if plain { ExportKind::Copy } else { ExportKind::Reencode }
+}
+
+/// A stream copy goes into an MP4, which has no place for VP8 (a webm) or Vorbis that players accept.
+fn fits_mp4(i: &MediaInfo) -> bool {
+    matches!(i.vcodec.as_str(), "h264" | "hevc" | "av1" | "vp9" | "mpeg4" | "mpeg2video" | "mjpeg")
+        && i.acodec.as_deref().is_none_or(|a| matches!(a, "aac" | "mp3" | "opus" | "ac3" | "eac3" | "flac" | "alac"))
 }
 
 /// Length of the exported video in seconds, for progress.
@@ -375,6 +382,18 @@ mod tests {
             Some(i) => i,
             None => panic!("{needle:?} not in {hay:?}"),
         }
+    }
+
+    #[test]
+    fn a_codec_mp4_cannot_hold_is_reencoded_instead_of_copied() {
+        for (v, a) in [("vp8", "opus"), ("h264", "vorbis")] {
+            let mut p = one(&[]);
+            (p.clips[0].info.vcodec, p.clips[0].info.acodec) = (v.into(), Some(a.into()));
+            assert_eq!(export_kind(&p), ExportKind::Reencode, "{v} {a}");
+        }
+        let mut p = one(&[]);
+        (p.clips[0].info.vcodec, p.clips[0].info.acodec) = ("vp9".into(), Some("opus".into()));
+        assert_eq!(export_kind(&p), ExportKind::Copy);
     }
 
     #[test]
