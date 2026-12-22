@@ -4,7 +4,7 @@ use super::flow::UpdateView;
 use super::verify::host_allowed;
 
 /// Shown on the Install tooltip when the caller gives an empty reason.
-pub const BUSY_FALLBACK: &str = "Locked while recording or exporting";
+pub const BUSY_FALLBACK: &str = "Locked while recording or exporting"; // tr
 const NOTES_LINES: usize = 4;
 const NOTES_LINE_CHARS: usize = 160;
 
@@ -37,14 +37,14 @@ pub fn card_model(v: &UpdateView, busy_reason: Option<&str>) -> CardModel {
         notes_url: if disabled { String::new() } else { v.notes_url.clone() },
         action,
         button_text: match action {
-            1 => "Check for updates",
-            2 => "Download",
-            3 => "Install and restart",
+            1 => "Check for updates", // tr
+            2 => "Download", // tr
+            3 => "Install and restart", // tr
             _ => "",
         },
         button_enabled: !install_busy,
         tooltip: match busy_reason {
-            Some(r) if install_busy => (if r.is_empty() { BUSY_FALLBACK } else { r }).to_string(),
+            Some(r) if install_busy => crate::i18n::tr_known(if r.is_empty() { BUSY_FALLBACK } else { r }).into_owned(),
             _ => String::new(),
         },
         progress: if disabled || v.progress < 0.0 { -1.0 } else { v.progress.min(1.0) },

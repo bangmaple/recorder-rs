@@ -1,5 +1,6 @@
 //! The output and subtitle cards (`ui/pages/editor-output.slint`).
 
+use recorder::i18n::{tr_known};
 use std::borrow::Cow;
 
 use gpui::{
@@ -105,7 +106,7 @@ fn choice(
 }
 
 fn owned(labels: &[&str]) -> Vec<SharedString> {
-    labels.iter().map(|l| SharedString::from(l.to_string())).collect()
+    labels.iter().map(|l| SharedString::from(tr_known(l).into_owned())).collect()
 }
 
 /// Shows `index` and closes a list left open when the controls lock.
@@ -150,22 +151,22 @@ fn translated(text: Cow<'static, str>) -> SharedString {
     text.into_owned().into()
 }
 
-const FPS: [&str; 5] = ["Keep original", "24 fps", "30 fps", "60 fps", "120 fps"];
-const RES: [&str; 6] = ["Keep original", "2160p (4K)", "1440p", "1080p", "720p", "480p"];
+const FPS: [&str; 5] = ["Keep original", "24 fps", "30 fps", "60 fps", "120 fps"]; // tr
+const RES: [&str; 6] = ["Keep original", "2160p (4K)", "1440p", "1080p", "720p", "480p"]; // tr
 const CODEC: [&str; 3] = ["HEVC", "H.264", "AV1"];
 const AUDIO: [&str; 2] = ["AAC", "Opus"];
-const QUALITY: [&str; 3] = ["Small", "Balanced", "High"];
-const MODE: [&str; 4] = ["Off", "Sidecar .srt", "Embed in video", "Burn in"];
+const QUALITY: [&str; 3] = ["Small", "Balanced", "High"]; // tr
+const MODE: [&str; 4] = ["Off", "Sidecar .srt", "Embed in video", "Burn in"]; // tr
 const LANGUAGE: [&str; 9] = [
-    "Auto-detect",
-    "English",
-    "Vietnamese",
-    "Japanese",
-    "Korean",
-    "Chinese",
-    "Spanish",
-    "French",
-    "German",
+    "Auto-detect", // tr
+    "English", // tr
+    "Vietnamese", // tr
+    "Japanese", // tr
+    "Korean", // tr
+    "Chinese", // tr
+    "Spanish", // tr
+    "French", // tr
+    "German", // tr
 ];
 const MODEL: [&str; 5] = ["tiny.en", "base.en", "base", "small", "large-v3-turbo-q5_0"];
 
@@ -214,7 +215,7 @@ impl Render for OutputPanel {
         let caps = s.codec_caps;
         let mut codecs = CODEC[..if caps.av1_export || d.codec_index == 2 { 3 } else { 2 }].to_vec();
         if caps.software_only && s.ed.editor.session.as_ref().is_some_and(|e| e.codec_auto && e.codec == Codec::Hevc) {
-            codecs[0] = "Auto (H.264)";
+            codecs[0] = "Auto (H.264)"; // tr
         }
         sync(&self.fps, &FPS, d.fps_index, locked, window, cx);
         sync(&self.res, &RES, d.res_index, locked, window, cx);
@@ -223,7 +224,7 @@ impl Render for OutputPanel {
         sync(&self.quality, &QUALITY, d.quality_index, locked, window, cx);
 
         let panel = cx.entity();
-        let header = section_header("output", "Output", self.open, None, move |_, cx| {
+        let header = section_header("output", "Output", self.open, None, move |_, cx| { // tr
             panel.update(cx, |this, cx| {
                 this.open = !this.open;
                 cx.notify();
@@ -261,38 +262,38 @@ impl Render for OutputPanel {
                         this.cursor_pointer()
                             .on_click(move |_, _, cx| flip_label(!d.smooth, cx))
                     })
-                    .child("Smooth (motion interpolation)"),
+                    .child(tr("Smooth (motion interpolation)").into_owned()),
             );
 
         let body = div()
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(field("Frame rate", select(&self.fps, "out-fps", locked), cx))
+            .child(field(tr("Frame rate").into_owned(), select(&self.fps, "out-fps", locked), cx))
             .child(smooth)
-            .child(muted("Slow, can smear fast motion", cx))
-            .child(field("Resolution", select(&self.res, "out-res", locked), cx))
+            .child(muted(tr("Slow, can smear fast motion").into_owned(), cx))
+            .child(field(tr("Resolution").into_owned(), select(&self.res, "out-res", locked), cx))
             .when(page.upscale, |this| {
                 this.child(
                     div()
                         .debug_selector(|| "out-upscaling".into())
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Upscaling"),
+                        .child(tr("Upscaling").into_owned()),
                 )
             })
             // the reason for each choice is in the caption: the column is too narrow for it inside the Select
             .child(field(
                 if d.codec_index == 0 {
-                    "Codec (smaller files)"
+                    "Codec (smaller files)" // tr
                 } else {
-                    "Codec (most compatible)"
+                    "Codec (most compatible)" // tr
                 },
                 select(&self.codec, "out-codec", locked),
                 cx,
             ))
-            .when(d.codec_index == 2, |this| this.child(field("Audio", select(&self.audio, "out-audio", locked), cx)))
-            .child(field("Quality", select(&self.quality, "out-quality", locked), cx))
+            .when(d.codec_index == 2, |this| this.child(field(tr("Audio").into_owned(), select(&self.audio, "out-audio", locked), cx)))
+            .child(field(tr("Quality").into_owned(), select(&self.quality, "out-quality", locked), cx))
             .child(muted(page.estimate, cx).debug_selector(|| "out-estimate".into()));
         card.child(div().flex().flex_col().child(header).child(body.pt(px(4.))))
     }
@@ -351,7 +352,7 @@ impl Render for SubtitlesPanel {
         sync(&self.model, &MODEL, d.sub_model_index, locked, window, cx);
 
         let panel = cx.entity();
-        let header = section_header("subtitles", "Subtitles", self.open, None, move |_, cx| {
+        let header = section_header("subtitles", "Subtitles", self.open, None, move |_, cx| { // tr
             panel.update(cx, |this, cx| {
                 this.open = !this.open;
                 cx.notify();
@@ -363,7 +364,7 @@ impl Render for SubtitlesPanel {
         }
 
         let t = theme::current(cx);
-        let button = |id: &'static str, label: &'static str, icon: Icon, enabled: bool| {
+        let button = |id: &'static str, label: SharedString, icon: Icon, enabled: bool| {
             Button::new(id)
                 .outline()
                 .small()
@@ -375,21 +376,21 @@ impl Render for SubtitlesPanel {
         let state = self.state.clone();
         let download = button(
             "sub-download",
-            "Download",
+            tr("Download").into_owned().into(),
             Icon::Download,
             !page.model_present && !downloading && !locked,
         )
         .on_click(move |_, _, cx| state.update(cx, |s, cx| s.download_session_model(s.downloader, cx)));
         let state = self.state.clone();
-        let cancel = button("sub-cancel", "Cancel", Icon::X, !locked)
+        let cancel = button("sub-cancel", tr("Cancel").into_owned().into(), Icon::X, !locked)
             .on_click(move |_, _, cx| state.update(cx, |s, cx| s.cancel_download(cx)));
 
         let body = div()
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(field("Make subtitles", select(&self.mode, "sub-mode", locked), cx))
-            .child(field("Language", select(&self.language, "sub-lang", lang_locked), cx))
+            .child(field(tr("Make subtitles").into_owned(), select(&self.mode, "sub-mode", locked), cx))
+            .child(field(tr("Language").into_owned(), select(&self.language, "sub-lang", lang_locked), cx))
             .when(!page.language_lock.is_empty(), |this| {
                 this.child(muted(page.language_lock.clone(), cx).debug_selector(|| "sub-lang-lock".into()))
             })
@@ -433,7 +434,7 @@ impl Render for SubtitlesPanel {
                         .child(page.warning),
                 )
             })
-            .child(muted("Subtitles are made from the exported video.", cx));
+            .child(muted(tr("Subtitles are made from the exported video.").into_owned(), cx));
         card.child(div().flex().flex_col().child(header).child(body.pt(px(4.))))
     }
 }

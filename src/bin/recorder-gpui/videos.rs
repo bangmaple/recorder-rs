@@ -1,5 +1,6 @@
 //! Home > Videos / Images / Audios (`ui/pages/media.slint`) and the delete dialog, over `recorder::app::videos`.
 
+use recorder::i18n::{trf};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -213,7 +214,7 @@ impl AppState {
     pub fn play_video(&mut self, cx: &mut Context<Self>) {
         let Some((_, e)) = self.selected_video().filter(|_| !self.busy) else { return };
         self.open_outside(
-            move |play| play(&e.path).map_err(|code| format!("cannot open {} (ShellExecute code {code})", e.name)),
+            move |play| play(&e.path).map_err(|code| trf("cannot open {0} (ShellExecute code {1})", &[&e.name, &code])),
             cx,
         );
     }
@@ -223,7 +224,7 @@ impl AppState {
         self.open_outside(
             move |play| {
                 ensure_output_dir(&dir).and_then(|_| {
-                    play(&dir).map_err(|code| format!("cannot open {} (ShellExecute code {code})", dir.display()))
+                    play(&dir).map_err(|code| trf("cannot open {0} (ShellExecute code {1})", &[&dir.display(), &code]))
                 })
             },
             cx,
@@ -260,7 +261,7 @@ impl AppState {
             let payload = job.await;
             let _ = this.update(cx, |s, cx| match payload.and_then(|d| (s.sys.clipboard)(&d)) {
                 Ok(()) => s.set_status(tr("Image copied").into_owned(), cx),
-                Err(e) => s.set_status(e, cx),
+                Err(e) => s.set_status(recorder::i18n::tr_known(&e).into_owned(), cx),
             });
         })
         .detach();
@@ -290,9 +291,9 @@ impl AppState {
                 self.trash(e.name, e.path, Box::new(delete), Box::new(|_| {}), cx);
             }
             Err(DeleteError::Busy | DeleteError::InFlight) => {}
-            Err(DeleteError::Recording) => self.set_status(format!("{name} is being recorded"), cx),
+            Err(DeleteError::Recording) => self.set_status(trf("{0} is being recorded", &[&name]), cx),
             Err(DeleteError::Changed) => {
-                self.set_status("That file changed — nothing deleted", cx);
+                self.set_status(tr("That file changed — nothing deleted").into_owned(), cx);
                 self.list_videos(None, cx);
             }
         }
@@ -314,8 +315,8 @@ impl AppState {
             let _ = this.update(cx, |s, cx| {
                 s.videos.lib.end_delete(&path);
                 match res {
-                    Ok(()) => s.set_status(format!("Moved {name} to the {}", videos::BIN), cx),
-                    Err(e) => s.set_status(e, cx),
+                    Ok(()) => s.set_status(trf("Moved {0} to the {1}", &[&name, &tr(videos::BIN)]), cx),
+                    Err(e) => s.set_status(recorder::i18n::tr_known(&e).into_owned(), cx),
                 }
                 s.list_videos(None, cx);
             });
@@ -433,11 +434,11 @@ pub fn page(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> AnyElement {
     let empty = match kind {
         MediaKind::Image => recorder::i18n::trf("No images in {}", &[&dir]),
         MediaKind::Audio => recorder::i18n::trf("No audio files in {}", &[&dir]),
-        MediaKind::Video => format!("No recordings in {dir}"),
+        MediaKind::Video => trf("No recordings in {0}", &[&dir]),
     };
     let keys = state.clone();
     let ring = t.ring;
-    let sorts = ["Date", "Name", "Size"];
+    let sorts = ["Date", "Name", "Size"]; // tr
     let sort = v.sort;
     let sorting = state.clone();
     let link = state.clone();
@@ -447,7 +448,7 @@ pub fn page(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> AnyElement {
         .gap(px(8.))
         .child(button(
             "media-play",
-            if kind == MediaKind::Image { tr("Open").into_owned() } else { "Play".into() },
+            if kind == MediaKind::Image { tr("Open").into_owned() } else { tr("Play").into_owned() },
             Look::Primary,
             has && !s.busy,
             None,
@@ -459,16 +460,20 @@ pub fn page(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> AnyElement {
         })
         .when(kind == MediaKind::Video, |d| {
             let enabled = has && !s.busy && !recorded && !deleting;
-            d.child(button("media-edit", "Edit", Look::Outline, enabled, None, t, on(state, AppState::edit_video)))
+            d.child(button("media-edit", tr("Edit").into_owned(), Look::Outline, enabled, None, t, on(state, AppState::edit_video)))
         })
-        .child(button("media-folder", "Open folder", Look::Outline, true, None, t, on(state, AppState::open_video_folder)))
-        .child(button("media-delete", "Delete", Look::Danger, s.can_delete(), Some(&v.delete_focus), t, on(state, AppState::ask_delete)));
+        .child(button("media-folder", tr("Open folder").into_owned(), Look::Outline, true, None, t, on(state, AppState::open_video_folder)))
+        .child(button("media-delete", tr("Delete").into_owned(), Look::Danger, s.can_delete(), Some(&v.delete_focus), t, on(state, AppState::ask_delete)));
     let why = if recorded {
-        Some("Being recorded")
+        Some("Being recorded") // tr
     } else if deleting {
-        Some(if cfg!(windows) { "Moving to the Recycle Bin…" } else { "Moving to the Trash…" })
+        Some(if cfg!(windows) {
+            "Moving to the Recycle Bin…" // tr
+        } else {
+            "Moving to the Trash…" // tr
+        })
     } else if s.busy && has {
-        Some("Locked while working")
+        Some("Locked while working") // tr
     } else {
         None
     };
@@ -588,21 +593,21 @@ pub fn overlay(state: &Entity<AppState>, window: &mut Window, cx: &mut App, t: &
         .flex()
         .flex_col()
         .gap(px(12.))
-        .child(modal::title("Delete recording"))
+        .child(modal::title(tr("Delete recording").into_owned()))
         .child(
             div()
                 .flex()
                 .min_w_0()
                 .text_size(px(14.))
                 .text_color(t.muted_foreground)
-                .child(div().flex_none().child("Move \""))
+                .child(div().flex_none().child(tr("Move \"").into_owned()))
                 .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
-                .child(div().flex_none().child(format!("\" to the {}?", videos::BIN))),
+                .child(div().flex_none().child(trf("\" to the {0}?", &[&tr(videos::BIN)]))),
         )
         .child(
             modal::buttons()
-                .child(button("delete-cancel", "Cancel", Look::Outline, true, Some(&cancel), t, close(false)))
-                .child(button("delete-ok", if cfg!(windows) { "Move to Recycle Bin" } else { "Move to Trash" }, Look::Danger, true, None, t, close(true))),
+                .child(button("delete-cancel", tr("Cancel").into_owned(), Look::Outline, true, Some(&cancel), t, close(false)))
+                .child(button("delete-ok", if cfg!(windows) { tr("Move to Recycle Bin").into_owned() } else { tr("Move to Trash").into_owned() }, Look::Danger, true, None, t, close(true))),
         );
     Some(modal::modal("delete-dialog", &dialog, card, close(false), t))
 }

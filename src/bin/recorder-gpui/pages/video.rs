@@ -56,24 +56,24 @@ const DROPS: [Drop; 9] = [
 
 /// The Codec list: AV1 only when a GPU trial encode worked (or it is what is saved).
 pub(crate) fn codec_labels(caps: CodecCaps, auto: bool, index: i32) -> Vec<SharedString> {
-    let first = if caps.software_only && auto { "Automatic (H.264 on CPU)" } else { "HEVC (smaller)" };
-    let mut labels = vec![first.into(), "H.264 (compatible)".into()];
+    let first = if caps.software_only && auto { "Automatic (H.264 on CPU)" } else { "HEVC (smaller)" }; // tr
+    let mut labels = vec![translated(tr(first)), translated(tr("H.264 (compatible)"))];
     if caps.av1_record || index == 2 {
-        labels.push("AV1 (smallest)".into());
+        labels.push(translated(tr("AV1 (smallest)")));
     }
     labels
 }
 
 impl Drop {
     fn labels(self) -> Vec<SharedString> {
-        let plain = |labels: &[&'static str]| labels.iter().map(|l| SharedString::from(*l)).collect();
+        let plain = |labels: &[&'static str]| labels.iter().map(|l| translated(tr(l))).collect();
         let shown = |labels: [Cow<'static, str>; 4]| labels.into_iter().map(translated).collect();
         match self {
             Drop::Engine => plain(&["ffmpeg", "native"]),
             Drop::Codec => codec_labels(CodecCaps::default(), false, 0),
-            Drop::Quality => plain(&["Small", "Balanced", "High"]),
+            Drop::Quality => plain(&["Small", "Balanced", "High"]), // tr
             Drop::Fps => plain(&["30", "60"]),
-            Drop::Encoder => encoder_items().into_iter().map(|(_, l)| l.into()).collect(),
+            Drop::Encoder => encoder_items().into_iter().map(|(_, l)| translated(tr(l))).collect(),
             Drop::WebcamCorner | Drop::TextCorner => {
                 shown([tr("Top left"), tr("Top right"), tr("Bottom left"), tr("Bottom right")])
             }
@@ -421,7 +421,7 @@ impl Render for VideoPage {
         let open = lock.is_none();
         let engine_reason = s.reasons.get(Capability::NativeEngine).to_owned();
         let encoder_line: SharedString = if s.encoder_line.is_empty() {
-            "Chosen when recording starts".into()
+            tr("Chosen when recording starts").into_owned().into()
         } else {
             s.encoder_line.clone().into()
         };
@@ -430,7 +430,7 @@ impl Render for VideoPage {
         let webcam_lock = gate(s, Capability::WebcamBubble);
         let text_lock = gate(s, Capability::TextOverlay);
 
-        let row = |label: &'static str, drop: Drop, id: &'static str| {
+        let row = |label: String, drop: Drop, id: &'static str| {
             setting_row(label, self.select(drop, id, lock.clone(), open))
         };
         div()
@@ -439,9 +439,9 @@ impl Render for VideoPage {
             .flex_col()
             .gap(px(16.))
             .pr(px(12.))
-            .child(page_title("Video"))
+            .child(page_title(tr("Video").into_owned()))
             .child(setting_row(
-                "Engine",
+                tr("Engine").into_owned(),
                 div()
                     .flex()
                     .flex_1()
@@ -456,11 +456,11 @@ impl Render for VideoPage {
                             .min_w_0()
                     })),
             ))
-            .child(row("Codec", Drop::Codec, "codec"))
-            .child(row("Quality", Drop::Quality, "quality"))
-            .child(row("Frame rate", Drop::Fps, "fps"))
-            .child(row("Encoder", Drop::Encoder, "encoder"))
-            .child(setting_row("Encoder in use", note(encoder_line, &t)))
+            .child(row(tr("Codec").into_owned(), Drop::Codec, "codec"))
+            .child(row(tr("Quality").into_owned(), Drop::Quality, "quality"))
+            .child(row(tr("Frame rate").into_owned(), Drop::Fps, "fps"))
+            .child(row(tr("Encoder").into_owned(), Drop::Encoder, "encoder"))
+            .child(setting_row(tr("Encoder in use").into_owned(), note(encoder_line, &t)))
             .child(self.mouse(&controls, mouse_lock, &t))
             .child(self.webcam(self.state.clone(), &controls, webcam_lock, present, &t))
             .child(self.overlay(&controls, text_lock, typed, &t))

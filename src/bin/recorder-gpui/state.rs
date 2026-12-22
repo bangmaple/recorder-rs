@@ -522,7 +522,8 @@ impl AppState {
     /// `set_status` without the redraw, for callers that redraw themselves.
     pub fn put_status(&mut self, status: impl Into<SharedString>) {
         self.status_gen.bump();
-        self.status = status.into();
+        // consts and engine notes arrive in English
+        self.status = recorder::i18n::tr_parts(&status.into()).into();
     }
 
     /// The live settings.

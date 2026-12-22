@@ -1,6 +1,7 @@
-//! The export bar at the bottom of `ui/pages/editor.slint`, and what it does: start, cancel, "Show in Videos", and
+//! The export bar at the bottom of `ui/pages/editor.slint`, and what it does: start, cancel, tr("Show in Videos").into_owned(), and
 //! stopping the editor's jobs when the app quits.
 
+use recorder::i18n::{tr, trf};
 use std::{
     path::PathBuf,
     sync::{atomic::AtomicBool, mpsc, Arc},
@@ -109,7 +110,7 @@ impl AppState {
         let folder = effective_dir(PathBuf::from(&self.controls.out_dir));
         if let Some(dir) = video.parent().filter(|d| *d != folder) {
             self.set_status(
-                format!("Saved in {}, which is not the Videos folder", dir.display()),
+                trf("Saved in {0}, which is not the Videos folder", &[&dir.display()]),
                 cx,
             );
         }
@@ -236,7 +237,7 @@ impl Render for ExportBar {
                         Button::new("export-reveal")
                             .ghost()
                             .small()
-                            .label("Show in Videos")
+                            .label(tr("Show in Videos").into_owned())
                             .on_click(move |_, _, cx| reveal.update(cx, |s, cx| s.reveal_export(cx))),
                     ),
                 )
@@ -246,7 +247,7 @@ impl Render for ExportBar {
                     div().debug_selector(|| "export-cancel".into()).child(
                         Button::new("export-cancel")
                             .outline()
-                            .label("Cancel")
+                            .label(tr("Cancel").into_owned())
                             .disabled(view.cancelling)
                             .on_click(move |_, _, cx| cancel.update(cx, |s, cx| s.cancel_export(cx))),
                     ),
@@ -254,11 +255,11 @@ impl Render for ExportBar {
             })
             .child(hinted(
                 "export-start",
-                locked.then(|| SharedString::from("Locked while recording")),
+                locked.then(|| SharedString::from(tr("Locked while recording").into_owned())),
                 Button::new("export-start")
                     .primary()
                     .icon(gpui_component::Icon::empty().path(Icon::Download.path()))
-                    .label("Export")
+                    .label(tr("Export").into_owned())
                     .disabled(!open || view.exporting || recording || view.blocked)
                     .on_click(move |_, _, cx| export.update(cx, |s, cx| s.start_export(cx))),
             ))

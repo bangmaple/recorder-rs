@@ -84,7 +84,6 @@ msgctxt "rs"
 msgid "No screen capture backend on this system"
 msgstr "このシステムには利用できる画面キャプチャのバックエンドがありません"
 
-
 msgctxt "rs"
 msgid "pactl was not found: install the PulseAudio utilities (pulseaudio-utils or pipewire-pulse)"
 msgstr "pactl が見つかりません。PulseAudio ユーティリティ（pulseaudio-utils または pipewire-pulse）をインストールしてください"
@@ -238,11 +237,6 @@ msgstr "録画インジケーターは macOS ではまだ利用できません"
 
 #: src/bin/recorder-gpui/pages/general.rs
 msgctxt "rs"
-msgid "Use Windows language"
-msgstr "Windows の言語を使用"
-
-#: src/bin/recorder-gpui/pages/general.rs
-msgctxt "rs"
 msgid "Language"
 msgstr "言語"
 
@@ -370,3 +364,1980 @@ msgstr "音声のみを録音し、その後で文字起こしします。"
 msgctxt "rs"
 msgid "Turn on system sound or the microphone to record audio"
 msgstr "音声を録音するには、システム音声かマイクをオンにしてください"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "rs"
+msgid "Use system language"
+msgstr "システムの言語を使用"
+
+msgctxt "rs"
+msgid "ffmpeg not found"
+msgstr "ffmpeg が見つかりません"
+
+msgctxt "rs"
+msgid "No time limit"
+msgstr "時間制限なし"
+
+msgctxt "rs"
+msgid "Max {0} s"
+msgstr "最長 {0} 秒"
+
+msgctxt "rs"
+msgid "Max {0} min"
+msgstr "最長 {0} 分"
+
+msgctxt "rs"
+msgid "Max {0} min {1} s"
+msgstr "最長 {0} 分 {1} 秒"
+
+msgctxt "rs"
+msgid "<invalid name>"
+msgstr "<無効な名前>"
+
+msgctxt "rs"
+msgid "An agent wants to start recording"
+msgstr "エージェントが録画の開始を求めています"
+
+msgctxt "rs"
+msgid "Audio: {0}. {1}. Your screen will be recorded."
+msgstr "音声: {0}。{1}。画面が録画されます。"
+
+msgctxt "rs"
+msgid "An agent wants to delete a recording"
+msgstr "エージェントが録画の削除を求めています"
+
+msgctxt "rs"
+msgid "Move \"{0}\" to the {1}?"
+msgstr "「{0}」を{1}に移動しますか？"
+
+msgctxt "rs"
+msgid "This recording is open in the editor."
+msgstr "この録画はエディターで開いています。"
+
+msgctxt "rs"
+msgid "An agent wants to open a recording in the editor"
+msgstr "エージェントがエディターで録画を開くことを求めています"
+
+msgctxt "rs"
+msgid "Open \"{0}\" and replace the current edit? Your cuts and changes will be lost."
+msgstr "「{0}」を開いて現在の編集を置き換えますか？カットと変更は失われます。"
+
+msgctxt "rs"
+msgid "An agent needs your answer"
+msgstr "エージェントが回答を待っています"
+
+msgctxt "rs"
+msgid "Allow this request?"
+msgstr "この要求を許可しますか？"
+
+msgctxt "rs"
+msgid "None"
+msgstr "なし"
+
+msgctxt "rs"
+msgid "System sound"
+msgstr "システム音声"
+
+msgctxt "rs"
+msgid "Microphone"
+msgstr "マイク"
+
+msgctxt "rs"
+msgid "System sound and microphone"
+msgstr "システム音声とマイク"
+
+msgctxt "rs"
+msgid "The agent withdrew its request"
+msgstr "エージェントが要求を取り下げました"
+
+msgctxt "rs"
+msgid "Looking for devices…"
+msgstr "デバイスを検索中…"
+
+msgctxt "rs"
+msgid "Could not list devices"
+msgstr "デバイスの一覧を取得できません"
+
+msgctxt "rs"
+msgid "No capture device found. Connect one and press Refresh"
+msgstr "キャプチャデバイスがありません。接続して「更新」を押してください"
+
+msgctxt "rs"
+msgid "This device cannot be used; pick another one"
+msgstr "このデバイスは使用できません。別のデバイスを選んでください"
+
+msgctxt "rs"
+msgid "Reading the device…"
+msgstr "デバイスを読み込み中…"
+
+msgctxt "rs"
+msgid "bad preview frame"
+msgstr "プレビューフレームが不正です"
+
+msgctxt "rs"
+msgid "Choose the output folder"
+msgstr "出力フォルダーを選択"
+
+msgctxt "rs"
+msgid "Choose files"
+msgstr "ファイルを選択"
+
+msgctxt "rs"
+msgid "Video"
+msgstr "ビデオ"
+
+msgctxt "rs"
+msgid "Saved {0} ({1} MB)"
+msgstr "保存しました：{0}（{1} MB）"
+
+msgctxt "rs"
+msgid "Could not delete the temporary file {0}"
+msgstr "一時ファイル {0} を削除できません"
+
+msgctxt "rs"
+msgid "Nothing to export"
+msgstr "エクスポートするものがありません"
+
+msgctxt "rs"
+msgid "Exporting {0} %"
+msgstr "エクスポート中 {0} %"
+
+msgctxt "rs"
+msgid "the export stopped unexpectedly"
+msgstr "エクスポートが予期せず停止しました"
+
+msgctxt "rs"
+msgid "Could not start the export: {0}"
+msgstr "エクスポートを開始できません: {0}"
+
+msgctxt "rs"
+msgid "Export cancelled"
+msgstr "エクスポートをキャンセルしました"
+
+msgctxt "rs"
+msgid "Cancelling…"
+msgstr "キャンセル中…"
+
+msgctxt "rs"
+msgid "Locked while recording"
+msgstr "録画中はロックされています"
+
+msgctxt "rs"
+msgid "Could not save the game list."
+msgstr "ゲーム一覧を保存できません。"
+
+msgctxt "rs"
+msgid "This game cannot be launched."
+msgstr "このゲームは起動できません。"
+
+msgctxt "rs"
+msgid "Could not find the game window. Bring the game to the front and try again."
+msgstr "ゲームのウィンドウが見つかりません。ゲームを前面に出して再試行してください。"
+
+msgctxt "rs"
+msgid "The launcher could not be started."
+msgstr "ランチャーを起動できませんでした。"
+
+msgctxt "rs"
+msgid "Could not save the settings."
+msgstr "設定を保存できません。"
+
+msgctxt "rs"
+msgid "Updating game art…"
+msgstr "ゲーム画像を更新中…"
+
+msgctxt "rs"
+msgid "Art update waits until the game or recording ends."
+msgstr "画像の更新はゲームか録画の終了後に行います。"
+
+msgctxt "rs"
+msgid "The game list is busy. Try again in a moment."
+msgstr "ゲーム一覧は使用中です。しばらくして再試行してください。"
+
+msgctxt "rs"
+msgid "That game is no longer running."
+msgstr "そのゲームはもう実行されていません。"
+
+msgctxt "rs"
+msgid "A game recording is already starting."
+msgstr "ゲーム録画はすでに開始中です。"
+
+msgctxt "rs"
+msgid "Could not check for running games."
+msgstr "実行中のゲームを確認できません。"
+
+msgctxt "rs"
+msgid "Start a game from Games, or press F12 while the game is in front"
+msgstr "「ゲーム」からゲームを起動するか、ゲームが前面の状態で F12 を押してください"
+
+msgctxt "rs"
+msgid "Paused"
+msgstr "一時停止中"
+
+msgctxt "rs"
+msgid "Recording meeting ({0})"
+msgstr "会議を録画中（{0}）"
+
+msgctxt "rs"
+msgid "{0} may be blocking screen capture: its window may be black in the recording."
+msgstr "{0} が画面キャプチャをブロックしている可能性があります。録画でウィンドウが黒くなることがあります。"
+
+msgctxt "rs"
+msgid "Your browser is using the microphone (Google Meet?) — Record?"
+msgstr "ブラウザーがマイクを使用しています（Google Meet？）。録画しますか？"
+
+msgctxt "rs"
+msgid "Meeting detected ({0}) — Record?"
+msgstr "会議を検出しました（{0}）。録画しますか？"
+
+msgctxt "rs"
+msgid "Never for {0}"
+msgstr "{0} では今後しない"
+
+msgctxt "rs"
+msgid "Saved {0}"
+msgstr "保存しました：{0}"
+
+msgctxt "rs"
+msgid "Recording saved {0}"
+msgstr "録画を保存しました {0}"
+
+msgctxt "rs"
+msgid "Downloading… {0} %"
+msgstr "ダウンロード中… {0} %"
+
+msgctxt "rs"
+msgid "not verified yet"
+msgstr "未検証"
+
+msgctxt "rs"
+msgid "the download stopped unexpectedly"
+msgstr "ダウンロードが予期せず停止しました"
+
+msgctxt "rs"
+msgid "cannot start the download: {0}"
+msgstr "ダウンロードを開始できません: {0}"
+
+msgctxt "rs"
+msgid "No camera found"
+msgstr "カメラが見つかりません"
+
+msgctxt "rs"
+msgid "Camera stopped"
+msgstr "カメラが停止しました"
+
+msgctxt "rs"
+msgid "Preview failed: {0}"
+msgstr "プレビューに失敗しました: {0}"
+
+msgctxt "rs"
+msgid "Recording resumed"
+msgstr "録画を再開しました"
+
+msgctxt "rs"
+msgid "Recovered {0} parts of an interrupted recording"
+msgstr "中断された録画の {0} 個のパートを復元しました"
+
+msgctxt "rs"
+msgid "Choose a capture device first"
+msgstr "先にキャプチャデバイスを選んでください"
+
+msgctxt "rs"
+msgid "Choose what to record first"
+msgstr "先に録画対象を選んでください"
+
+msgctxt "rs"
+msgid "Starting…"
+msgstr "開始中…"
+
+msgctxt "rs"
+msgid "Starting… Stop will apply when ready"
+msgstr "開始中… 準備ができたら停止します"
+
+msgctxt "rs"
+msgid "Saving…"
+msgstr "保存中…"
+
+msgctxt "rs"
+msgid "Recording {0} · {1}"
+msgstr "録画中 {0} · {1}"
+
+msgctxt "rs"
+msgid "Transcript skipped: the recording is in parts"
+msgstr "文字起こしを省略: 録画が分割されています"
+
+msgctxt "rs"
+msgid "Saved {0} (ended early: {1})"
+msgstr "保存しました：{0}（途中終了: {1}）"
+
+msgctxt "rs"
+msgid "Not recording"
+msgstr "録画していません"
+
+msgctxt "rs"
+msgid "Game window changed — continuing in a new file"
+msgstr "ゲームのウィンドウが変わりました。新しいファイルで続行します"
+
+msgctxt "rs"
+msgid "The game window is gone"
+msgstr "ゲームのウィンドウがなくなりました"
+
+msgctxt "rs"
+msgid "Choose the screen in the dialog of your desktop…"
+msgstr "デスクトップのダイアログで画面を選んでください…"
+
+msgctxt "rs"
+msgid "A meeting recording needs its indicator"
+msgstr "会議の録画には録画インジケーターが必要です"
+
+msgctxt "rs"
+msgid "Screenshot failed"
+msgstr "スクリーンショットに失敗しました"
+
+msgctxt "rs"
+msgid "No display found"
+msgstr "ディスプレイが見つかりません"
+
+msgctxt "rs"
+msgid "Screenshot saved {0} (copied)"
+msgstr "スクリーンショットを保存しました {0}（コピー済み）"
+
+msgctxt "rs"
+msgid "Screenshot saved {0}"
+msgstr "スクリーンショットを保存しました {0}"
+
+msgctxt "rs"
+msgid "{0} fps"
+msgstr "{0} fps"
+
+msgctxt "rs"
+msgid "Fullscreen"
+msgstr "全画面"
+
+msgctxt "rs"
+msgid "Area {0} × {1}"
+msgstr "範囲 {0} × {1}"
+
+msgctxt "rs"
+msgid "Area"
+msgstr "範囲"
+
+msgctxt "rs"
+msgid "Display {0}"
+msgstr "ディスプレイ {0}"
+
+msgctxt "rs"
+msgid "Window"
+msgstr "ウィンドウ"
+
+msgctxt "rs"
+msgid "Device"
+msgstr "デバイス"
+
+msgctxt "rs"
+msgid "Game"
+msgstr "ゲーム"
+
+msgctxt "rs"
+msgid "System"
+msgstr "システム"
+
+msgctxt "rs"
+msgid "Mic"
+msgstr "マイク"
+
+msgctxt "rs"
+msgid "System + Mic"
+msgstr "システム + マイク"
+
+msgctxt "rs"
+msgid "No sound"
+msgstr "音声なし"
+
+msgctxt "rs"
+msgid "Audio only"
+msgstr "音声のみ"
+
+msgctxt "rs"
+msgid "Automatic"
+msgstr "自動"
+
+msgctxt "rs"
+msgid "Software"
+msgstr "ソフトウェア"
+
+msgctxt "rs"
+msgid "Locked while working"
+msgstr "処理中はロックされています"
+
+msgctxt "rs"
+msgid "The saved device audio is not usable; recording without it"
+msgstr "保存された音声デバイスは使用できないため、なしで録画します"
+
+msgctxt "rs"
+msgid "An update is being installed; the app restarts in a moment"
+msgstr "更新をインストール中です。まもなく再起動します"
+
+msgctxt "rs"
+msgid "Updated; restart failed, start the app manually"
+msgstr "更新しましたが再起動に失敗しました。手動で起動してください"
+
+msgctxt "rs"
+msgid "Finish the recording first"
+msgstr "先に録画を終了してください"
+
+msgctxt "rs"
+msgid "Wait for the export to finish"
+msgstr "エクスポートの完了をお待ちください"
+
+msgctxt "rs"
+msgid "Wait for the agent job to finish"
+msgstr "エージェントの処理完了をお待ちください"
+
+msgctxt "rs"
+msgid "Wait for the model download to finish"
+msgstr "モデルのダウンロード完了をお待ちください"
+
+msgctxt "rs"
+msgid "Wait for the transcript to finish"
+msgstr "文字起こしの完了をお待ちください"
+
+msgctxt "rs"
+msgid "Image too large to copy"
+msgstr "画像が大きすぎてコピーできません"
+
+msgctxt "rs"
+msgid "{0} is being recorded"
+msgstr "{0} は録画中です"
+
+msgctxt "rs"
+msgid "That file changed — nothing opened"
+msgstr "そのファイルは変更されたため、何も開いていません"
+
+msgctxt "rs"
+msgid "Agent access is off: {0}"
+msgstr "エージェントのアクセスはオフです: {0}"
+
+msgctxt "rs"
+msgid "Agent access token regenerated"
+msgstr "エージェントのアクセストークンを再生成しました"
+
+msgctxt "rs"
+msgid "Could not regenerate the token: {0}"
+msgstr "トークンを再生成できません: {0}"
+
+msgctxt "rs"
+msgid "Could not clear the agent activity: {0}"
+msgstr "エージェントの履歴を消去できません: {0}"
+
+msgctxt "rs"
+msgid "Setup command copied"
+msgstr "セットアップコマンドをコピーしました"
+
+msgctxt "rs"
+msgid "Do nothing"
+msgstr "何もしない"
+
+msgctxt "rs"
+msgid "Open in editor"
+msgstr "エディターで開く"
+
+msgctxt "rs"
+msgid "Play in default player"
+msgstr "既定のプレーヤーで再生"
+
+msgctxt "rs"
+msgid "Agents"
+msgstr "エージェント"
+
+msgctxt "rs"
+msgid "AI agents such as Claude Code can see your recordings and their details, and ask to start or stop a recording, export, transcribe, open in the editor or delete files. Starting a recording and deleting a file always need your click on a confirmation here. Everything agents ask for is listed below."
+msgstr "Claude Code などの AI エージェントは、録画とその詳細を参照し、録画の開始や停止、エクスポート、文字起こし、エディターで開く、ファイルの削除を要求できます。録画の開始とファイルの削除には、必ずここで確認のクリックが必要です。エージェントの要求はすべて下に表示されます。"
+
+msgctxt "rs"
+msgid "Allow AI agents to control the recorder"
+msgstr "AI エージェントによる操作を許可する"
+
+msgctxt "rs"
+msgid "Agents may stop my recordings"
+msgstr "エージェントに自分の録画の停止を許可する"
+
+msgctxt "rs"
+msgid "When off, an agent can only stop a recording it started itself, never one you started with REC or F12."
+msgstr "オフの場合、エージェントは自分で開始した録画だけを停止でき、REC や F12 で開始した録画は停止できません。"
+
+msgctxt "rs"
+msgid "After an agent's recording"
+msgstr "エージェントの録画後"
+
+msgctxt "rs"
+msgid "Connect an agent"
+msgstr "エージェントを接続"
+
+msgctxt "rs"
+msgid "Copies the Claude Code command that registers recorder-mcp; it contains no secret."
+msgstr "recorder-mcp を登録する Claude Code コマンドをコピーします。秘密情報は含まれません。"
+
+msgctxt "rs"
+msgid "Copy setup command"
+msgstr "セットアップコマンドをコピー"
+
+msgctxt "rs"
+msgid "Access token"
+msgstr "アクセストークン"
+
+msgctxt "rs"
+msgid "A new token is made each time access is switched on and kept in {token}. Only your account can read it."
+msgstr "アクセスを有効にするたびに新しいトークンが作成され、{token} に保存されます。読めるのはあなたのアカウントだけです。"
+
+msgctxt "rs"
+msgid "Regenerate token"
+msgstr "トークンを再生成"
+
+msgctxt "rs"
+msgid "Agents that are connected now stop working until they reconnect."
+msgstr "接続中のエージェントは再接続するまで動作しなくなります。"
+
+msgctxt "rs"
+msgid "Cancel"
+msgstr "キャンセル"
+
+msgctxt "rs"
+msgid "Regenerate"
+msgstr "再生成"
+
+msgctxt "rs"
+msgid "Agent activity"
+msgstr "エージェントの履歴"
+
+msgctxt "rs"
+msgid "Clear"
+msgstr "消去"
+
+msgctxt "rs"
+msgid "No agent activity yet."
+msgstr "エージェントの履歴はまだありません。"
+
+msgctxt "rs"
+msgid "Allow"
+msgstr "許可"
+
+msgctxt "rs"
+msgid "Denied automatically in {0} s"
+msgstr "{0} 秒後に自動で拒否します"
+
+msgctxt "rs"
+msgid "Deny"
+msgstr "拒否"
+
+msgctxt "rs"
+msgid "Search windows"
+msgstr "ウィンドウを検索"
+
+msgctxt "rs"
+msgid "Restore the window to record it"
+msgstr "録画するにはウィンドウを元に戻してください"
+
+msgctxt "rs"
+msgid "Choose a window to record"
+msgstr "録画するウィンドウを選択"
+
+msgctxt "rs"
+msgid "No window to record"
+msgstr "録画できるウィンドウがありません"
+
+msgctxt "rs"
+msgid "Device recording"
+msgstr "デバイス録画"
+
+msgctxt "rs"
+msgid "No preview"
+msgstr "プレビューなし"
+
+msgctxt "rs"
+msgid "Refresh"
+msgstr "更新"
+
+msgctxt "rs"
+msgid "Video device"
+msgstr "ビデオデバイス"
+
+msgctxt "rs"
+msgid "Format"
+msgstr "形式"
+
+msgctxt "rs"
+msgid "Audio"
+msgstr "音声"
+
+msgctxt "rs"
+msgid "Reset all"
+msgstr "すべてリセット"
+
+msgctxt "rs"
+msgid "Adjustments"
+msgstr "調整"
+
+msgctxt "rs"
+msgid "Light"
+msgstr "ライト"
+
+msgctxt "rs"
+msgid "Color"
+msgstr "カラー"
+
+msgctxt "rs"
+msgid "Detail"
+msgstr "ディテール"
+
+msgctxt "rs"
+msgid "Add files"
+msgstr "ファイルを追加"
+
+msgctxt "rs"
+msgid "Saved in {0}, which is not the Videos folder"
+msgstr "ビデオフォルダーではない {0} に保存しました"
+
+msgctxt "rs"
+msgid "Export"
+msgstr "エクスポート"
+
+msgctxt "rs"
+msgid "Your cuts and changes will be lost."
+msgstr "カットと変更は失われます。"
+
+msgctxt "rs"
+msgid "Keep editing"
+msgstr "編集を続ける"
+
+msgctxt "rs"
+msgid "Replace"
+msgstr "置き換える"
+
+msgctxt "rs"
+msgid "Open a recording from Videos, or add files"
+msgstr "「ビデオ」から録画を開くか、ファイルを追加してください"
+
+msgctxt "rs"
+msgid "Split"
+msgstr "分割"
+
+msgctxt "rs"
+msgid "Remove"
+msgstr "削除"
+
+msgctxt "rs"
+msgid "Remove part"
+msgstr "区間を削除"
+
+msgctxt "rs"
+msgid "Undo"
+msgstr "元に戻す"
+
+msgctxt "rs"
+msgid "Undo cuts"
+msgstr "カットを元に戻す"
+
+msgctxt "rs"
+msgid "cannot start the probe worker"
+msgstr "解析処理を開始できません"
+
+msgctxt "rs"
+msgid "Could not open the file dialog: {0}"
+msgstr "ファイルダイアログを開けません: {0}"
+
+msgctxt "rs"
+msgid "Smooth (motion interpolation)"
+msgstr "なめらか（モーション補間）"
+
+msgctxt "rs"
+msgid "Frame rate"
+msgstr "フレームレート"
+
+msgctxt "rs"
+msgid "Slow, can smear fast motion"
+msgstr "低速。速い動きがにじむことがあります"
+
+msgctxt "rs"
+msgid "Resolution"
+msgstr "解像度"
+
+msgctxt "rs"
+msgid "Upscaling"
+msgstr "アップスケール"
+
+msgctxt "rs"
+msgid "Quality"
+msgstr "品質"
+
+msgctxt "rs"
+msgid "Model (74 MiB, fast)"
+msgstr "モデル（74 MiB、高速）"
+
+msgctxt "rs"
+msgid "Model (141 MiB, better)"
+msgstr "モデル（141 MiB、高精度）"
+
+msgctxt "rs"
+msgid "Model (141 MiB, multilingual)"
+msgstr "モデル（141 MiB、多言語）"
+
+msgctxt "rs"
+msgid "Model (465 MiB, multilingual)"
+msgstr "モデル（465 MiB、多言語）"
+
+msgctxt "rs"
+msgid "Model (547 MiB, best)"
+msgstr "モデル（547 MiB、最高精度）"
+
+msgctxt "rs"
+msgid "Make subtitles"
+msgstr "字幕を作成"
+
+msgctxt "rs"
+msgid "Subtitles are made from the exported video."
+msgstr "字幕はエクスポートしたビデオから作成されます。"
+
+msgctxt "rs"
+msgid "Keep original"
+msgstr "元のまま"
+
+msgctxt "rs"
+msgid "24 fps"
+msgstr "24 fps"
+
+msgctxt "rs"
+msgid "30 fps"
+msgstr "30 fps"
+
+msgctxt "rs"
+msgid "60 fps"
+msgstr "60 fps"
+
+msgctxt "rs"
+msgid "120 fps"
+msgstr "120 fps"
+
+msgctxt "rs"
+msgid "2160p (4K)"
+msgstr "2160p (4K)"
+
+msgctxt "rs"
+msgid "1440p"
+msgstr "1440p"
+
+msgctxt "rs"
+msgid "1080p"
+msgstr "1080p"
+
+msgctxt "rs"
+msgid "720p"
+msgstr "720p"
+
+msgctxt "rs"
+msgid "480p"
+msgstr "480p"
+
+msgctxt "rs"
+msgid "Small"
+msgstr "小"
+
+msgctxt "rs"
+msgid "Balanced"
+msgstr "バランス"
+
+msgctxt "rs"
+msgid "High"
+msgstr "高"
+
+msgctxt "rs"
+msgid "Off"
+msgstr "オフ"
+
+msgctxt "rs"
+msgid "Sidecar .srt"
+msgstr "別ファイル .srt"
+
+msgctxt "rs"
+msgid "Embed in video"
+msgstr "ビデオに埋め込む"
+
+msgctxt "rs"
+msgid "Burn in"
+msgstr "焼き込み"
+
+msgctxt "rs"
+msgid "Auto-detect"
+msgstr "自動検出"
+
+msgctxt "rs"
+msgid "English"
+msgstr "英語"
+
+msgctxt "rs"
+msgid "Vietnamese"
+msgstr "ベトナム語"
+
+msgctxt "rs"
+msgid "Japanese"
+msgstr "日本語"
+
+msgctxt "rs"
+msgid "Korean"
+msgstr "韓国語"
+
+msgctxt "rs"
+msgid "Chinese"
+msgstr "中国語"
+
+msgctxt "rs"
+msgid "Spanish"
+msgstr "スペイン語"
+
+msgctxt "rs"
+msgid "French"
+msgstr "フランス語"
+
+msgctxt "rs"
+msgid "German"
+msgstr "ドイツ語"
+
+msgctxt "rs"
+msgid "Auto (H.264)"
+msgstr "自動 (H.264)"
+
+msgctxt "rs"
+msgid "Output"
+msgstr "出力"
+
+msgctxt "rs"
+msgid "Codec (smaller files)"
+msgstr "コーデック（小さいファイル）"
+
+msgctxt "rs"
+msgid "Codec (most compatible)"
+msgstr "コーデック（高い互換性）"
+
+msgctxt "rs"
+msgid "Subtitles"
+msgstr "字幕"
+
+msgctxt "rs"
+msgid "Download"
+msgstr "ダウンロード"
+
+msgctxt "rs"
+msgid "No preview yet"
+msgstr "プレビューはまだありません"
+
+msgctxt "rs"
+msgid "Compare"
+msgstr "比較"
+
+msgctxt "rs"
+msgid "cannot open {0} (ShellExecute code {1})"
+msgstr "{0} を開けません（ShellExecute コード {1}）"
+
+msgctxt "rs"
+msgid "{0}; auto-play failed (ShellExecute code {1})"
+msgstr "{0}。自動再生に失敗しました（ShellExecute コード {1}）"
+
+msgctxt "rs"
+msgid "An export is running"
+msgstr "エクスポート中です"
+
+msgctxt "rs"
+msgid "Closing now cancels it."
+msgstr "今閉じるとキャンセルされます。"
+
+msgctxt "rs"
+msgid "Keep exporting"
+msgstr "エクスポートを続ける"
+
+msgctxt "rs"
+msgid "Stop export and close"
+msgstr "中止して閉じる"
+
+msgctxt "rs"
+msgid "--status is not available on Windows"
+msgstr "--status は Windows では使えません"
+
+msgctxt "rs"
+msgid "Meetings"
+msgstr "会議"
+
+msgctxt "rs"
+msgid "Detection"
+msgstr "検出"
+
+msgctxt "rs"
+msgid "Detect meetings"
+msgstr "会議を検出する"
+
+msgctxt "rs"
+msgid "Off by default. When on, the app only asks you; it never records on its own unless you choose Start automatically for an app below."
+msgstr "既定はオフです。オンにするとアプリは確認するだけで、下のアプリで「自動で開始」を選ばない限り勝手に録画しません。"
+
+msgctxt "rs"
+msgid "Privacy: everything stays on this computer. Detection reads whether the microphone is in use, the names of running programs and window titles (never stored)."
+msgstr "プライバシー: すべてはこのコンピューター内に留まります。検出ではマイクの使用状況、実行中のプログラム名、ウィンドウのタイトルを読み取ります（保存しません）。"
+
+msgctxt "rs"
+msgid "Record only the meeting app's audio"
+msgstr "会議アプリの音声のみ録音する"
+
+msgctxt "rs"
+msgid "If the app's own audio cannot be captured, all system sound is recorded instead and the recording says so."
+msgstr "アプリ単体の音声を取得できない場合は、代わりにシステム全体の音声を録音し、その旨を表示します。"
+
+msgctxt "rs"
+msgid "Meeting detection is on"
+msgstr "会議の検出はオンです"
+
+msgctxt "rs"
+msgid "Detection only asks you before anything is recorded. It reads whether the microphone is in use and the names of running programs and open window titles; titles are never stored. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording."
+msgstr "検出は、何かを録画する前に必ず確認します。マイクの使用状況、実行中のプログラム名、開いているウィンドウのタイトルを読み取りますが、タイトルは保存しません。アプリを「自動で開始」に設定しない限り、クリックなしに録画されることはありません。\n\n録画していることを他の参加者に伝える責任はあなたにあります。"
+
+msgctxt "rs"
+msgid "Ask me"
+msgstr "毎回確認"
+
+msgctxt "rs"
+msgid "Start automatically"
+msgstr "自動で開始"
+
+msgctxt "rs"
+msgid "Never"
+msgstr "しない"
+
+msgctxt "rs"
+msgid "Not now"
+msgstr "今はしない"
+
+msgctxt "rs"
+msgid "Home"
+msgstr "ホーム"
+
+msgctxt "rs"
+msgid "Games"
+msgstr "ゲーム"
+
+msgctxt "rs"
+msgid "General"
+msgstr "一般"
+
+msgctxt "rs"
+msgid "Editor"
+msgstr "エディター"
+
+msgctxt "rs"
+msgid "new"
+msgstr "新"
+
+msgctxt "rs"
+msgid "About"
+msgstr "情報"
+
+msgctxt "rs"
+msgid "Checking…"
+msgstr "確認中…"
+
+msgctxt "rs"
+msgid "Application"
+msgstr "アプリ"
+
+msgctxt "rs"
+msgid "Version"
+msgstr "バージョン"
+
+msgctxt "rs"
+msgid "Clean-room recorder; contains no third-party recorder code."
+msgstr "クリーンルーム方式で開発した録画ソフトです。他社の録画ソフトのコードは含みません。"
+
+msgctxt "rs"
+msgid "Source"
+msgstr "ソース"
+
+msgctxt "rs"
+msgid "Also available as the speaker and microphone buttons in the toolbar."
+msgstr "ツールバーのスピーカーとマイクのボタンでも切り替えられます。"
+
+msgctxt "rs"
+msgid "Both"
+msgstr "両方"
+
+msgctxt "rs"
+msgid "Search games"
+msgstr "ゲームを検索"
+
+msgctxt "rs"
+msgid "Hidden"
+msgstr "非表示"
+
+msgctxt "rs"
+msgid "Stop"
+msgstr "停止"
+
+msgctxt "rs"
+msgid "Unhide"
+msgstr "再表示"
+
+msgctxt "rs"
+msgid "Hide"
+msgstr "非表示にする"
+
+msgctxt "rs"
+msgid "Looking for games…"
+msgstr "ゲームを検索中…"
+
+msgctxt "rs"
+msgid "Show hidden"
+msgstr "非表示も表示"
+
+msgctxt "rs"
+msgid "Scan again"
+msgstr "再スキャン"
+
+msgctxt "rs"
+msgid "Update art"
+msgstr "画像を更新"
+
+msgctxt "rs"
+msgid "Online art: off"
+msgstr "オンライン画像: オフ"
+
+msgctxt "rs"
+msgid "Change"
+msgstr "変更"
+
+msgctxt "rs"
+msgid "Update game database"
+msgstr "ゲームデータベースを更新"
+
+msgctxt "rs"
+msgid "No Steam or Epic games found on this computer."
+msgstr "このコンピューターに Steam や Epic のゲームはありません。"
+
+msgctxt "rs"
+msgid "No games match."
+msgstr "一致するゲームがありません。"
+
+msgctxt "rs"
+msgid "All games ({0})"
+msgstr "すべてのゲーム（{0}）"
+
+msgctxt "rs"
+msgid "Don't ask again"
+msgstr "今後表示しない"
+
+msgctxt "rs"
+msgid "Sync now"
+msgstr "今すぐ同期"
+
+msgctxt "rs"
+msgid "Default recordings folder"
+msgstr "既定の録画フォルダー"
+
+msgctxt "rs"
+msgid "Browse"
+msgstr "参照"
+
+msgctxt "rs"
+msgid "Output folder"
+msgstr "出力フォルダー"
+
+msgctxt "rs"
+msgid "Show what's next"
+msgstr "次の操作を表示"
+
+msgctxt "rs"
+msgid "Hotkey"
+msgstr "ホットキー"
+
+msgctxt "rs"
+msgid "starts and stops recording"
+msgstr "録画の開始と停止"
+
+msgctxt "rs"
+msgid "Shift+F12 pauses and resumes"
+msgstr "Shift+F12 で一時停止と再開"
+
+msgctxt "rs"
+msgid "After recording"
+msgstr "録画後"
+
+msgctxt "rs"
+msgid "Audio recordings open in your player"
+msgstr "音声の録音はプレーヤーで開きます"
+
+msgctxt "rs"
+msgid "Create a text transcript (.srt) after each recording"
+msgstr "録画のたびに文字起こし（.srt）を作成する"
+
+msgctxt "rs"
+msgid "Uses the local whisper model; runs in the background at low priority. Download the model below if missing."
+msgstr "ローカルの whisper モデルを使い、低優先度でバックグラウンド実行します。モデルがない場合は下でダウンロードしてください。"
+
+msgctxt "rs"
+msgid "Screenshots"
+msgstr "スクリーンショット"
+
+msgctxt "rs"
+msgid "Copy screenshots to the clipboard"
+msgstr "スクリーンショットをクリップボードにコピー"
+
+msgctxt "rs"
+msgid "Ctrl+F12 takes a screenshot, Ctrl+Shift+F12 a region"
+msgstr "Ctrl+F12 で画面、Ctrl+Shift+F12 で範囲を撮影"
+
+msgctxt "rs"
+msgid "Select the recording mode you want to use."
+msgstr "使用する録画モードを選んでください。"
+
+msgctxt "rs"
+msgid "Get Started"
+msgstr "はじめに"
+
+msgctxt "rs"
+msgid "Videos"
+msgstr "ビデオ"
+
+msgctxt "rs"
+msgid "Images"
+msgstr "画像"
+
+msgctxt "rs"
+msgid "Audios"
+msgstr "音声"
+
+msgctxt "rs"
+msgid "Rectangle area"
+msgstr "矩形範囲"
+
+msgctxt "rs"
+msgid "Specific window"
+msgstr "特定のウィンドウ"
+
+msgctxt "rs"
+msgid "Game recording"
+msgstr "ゲーム録画"
+
+msgctxt "rs"
+msgid "Delete"
+msgstr "削除"
+
+msgctxt "rs"
+msgid "Transcript model"
+msgstr "文字起こしモデル"
+
+msgctxt "rs"
+msgid "Transcript language"
+msgstr "文字起こしの言語"
+
+msgctxt "rs"
+msgid "H.264 (compatible)"
+msgstr "H.264（互換）"
+
+msgctxt "rs"
+msgid "AV1 (smallest)"
+msgstr "AV1（最小）"
+
+msgctxt "rs"
+msgid "Top left"
+msgstr "左上"
+
+msgctxt "rs"
+msgid "Top right"
+msgstr "右上"
+
+msgctxt "rs"
+msgid "Bottom left"
+msgstr "左下"
+
+msgctxt "rs"
+msgid "Bottom right"
+msgstr "右下"
+
+msgctxt "rs"
+msgid "Medium"
+msgstr "中"
+
+msgctxt "rs"
+msgid "Large"
+msgstr "大"
+
+msgctxt "rs"
+msgid "Circle"
+msgstr "円形"
+
+msgctxt "rs"
+msgid "Rectangle"
+msgstr "四角形"
+
+msgctxt "rs"
+msgid "Text to show"
+msgstr "表示するテキスト"
+
+msgctxt "rs"
+msgid "Mouse"
+msgstr "マウス"
+
+msgctxt "rs"
+msgid "Show click ripples"
+msgstr "クリックの波紋を表示"
+
+msgctxt "rs"
+msgid "Highlight the cursor"
+msgstr "カーソルを強調表示"
+
+msgctxt "rs"
+msgid "Overlays add a little desktop work; turn them off for games."
+msgstr "オーバーレイは少し負荷がかかります。ゲームではオフにしてください。"
+
+msgctxt "rs"
+msgid "Overlays are recorded in Screen and Area modes"
+msgstr "オーバーレイは画面モードと範囲モードで録画されます"
+
+msgctxt "rs"
+msgid "Webcam"
+msgstr "Web カメラ"
+
+msgctxt "rs"
+msgid "Show the webcam"
+msgstr "Web カメラを表示"
+
+msgctxt "rs"
+msgid "Mirror"
+msgstr "左右反転"
+
+msgctxt "rs"
+msgid "Preview 10 s"
+msgstr "10 秒プレビュー"
+
+msgctxt "rs"
+msgid "The camera is on only while recording or previewing. Agents and meetings never use it."
+msgstr "カメラは録画中かプレビュー中のみオンになります。エージェントや会議の録画では使いません。"
+
+msgctxt "rs"
+msgid "Text"
+msgstr "テキスト"
+
+msgctxt "rs"
+msgid "Show text on the recording"
+msgstr "録画にテキストを表示"
+
+msgctxt "rs"
+msgid "Show the time"
+msgstr "時刻を表示"
+
+msgctxt "rs"
+msgid "Chosen when recording starts"
+msgstr "録画開始時に決まります"
+
+msgctxt "rs"
+msgid "Engine"
+msgstr "エンジン"
+
+msgctxt "rs"
+msgid "Codec"
+msgstr "コーデック"
+
+msgctxt "rs"
+msgid "Encoder"
+msgstr "エンコーダー"
+
+msgctxt "rs"
+msgid "Encoder in use"
+msgstr "使用中のエンコーダー"
+
+msgctxt "rs"
+msgid "Automatic (H.264 on CPU)"
+msgstr "自動（CPU の H.264）"
+
+msgctxt "rs"
+msgid "HEVC (smaller)"
+msgstr "HEVC（小さい）"
+
+msgctxt "rs"
+msgid "Could not open the folder dialog: {0}"
+msgstr "フォルダーダイアログを開けません: {0}"
+
+msgctxt "rs"
+msgid "Change area"
+msgstr "範囲を変更"
+
+msgctxt "rs"
+msgid "Device mode records the device's audio"
+msgstr "デバイスモードではデバイスの音声を録音します"
+
+msgctxt "rs"
+msgid "Screen"
+msgstr "画面"
+
+msgctxt "rs"
+msgid "Updates"
+msgstr "アップデート"
+
+msgctxt "rs"
+msgid "Release notes"
+msgstr "リリースノート"
+
+msgctxt "rs"
+msgid "Later"
+msgstr "後で"
+
+msgctxt "rs"
+msgid "Check automatically"
+msgstr "自動で確認"
+
+msgctxt "rs"
+msgid "Image copied"
+msgstr "画像をコピーしました"
+
+msgctxt "rs"
+msgid "That file changed — nothing deleted"
+msgstr "そのファイルは変更されたため、何も削除していません"
+
+msgctxt "rs"
+msgid "Moved {0} to the {1}"
+msgstr "{0} を{1}に移動しました"
+
+msgctxt "rs"
+msgid "No images in {}"
+msgstr "{} に画像はありません"
+
+msgctxt "rs"
+msgid "No audio files in {}"
+msgstr "{} に音声ファイルはありません"
+
+msgctxt "rs"
+msgid "No recordings in {0}"
+msgstr "{0} に録画はありません"
+
+msgctxt "rs"
+msgid "Open"
+msgstr "開く"
+
+msgctxt "rs"
+msgid "Copy"
+msgstr "コピー"
+
+msgctxt "rs"
+msgid "Delete recording"
+msgstr "録画を削除"
+
+msgctxt "rs"
+msgid "Move \""
+msgstr "「"
+
+msgctxt "rs"
+msgid "\" to the {0}?"
+msgstr "」を{0}に移動しますか？"
+
+msgctxt "rs"
+msgid "Move to Recycle Bin"
+msgstr "ごみ箱に移動"
+
+msgctxt "rs"
+msgid "Move to Trash"
+msgstr "ゴミ箱に移動"
+
+msgctxt "rs"
+msgid "Date"
+msgstr "日付"
+
+msgctxt "rs"
+msgid "Name"
+msgstr "名前"
+
+msgctxt "rs"
+msgid "Size"
+msgstr "サイズ"
+
+msgctxt "rs"
+msgid "Being recorded"
+msgstr "録画中"
+
+msgctxt "rs"
+msgid "Moving to the Recycle Bin…"
+msgstr "ごみ箱に移動中…"
+
+msgctxt "rs"
+msgid "Moving to the Trash…"
+msgstr "ゴミ箱に移動中…"
+
+msgctxt "rs"
+msgid "Recording"
+msgstr "録画中"
+
+msgctxt "rs"
+msgid "Recording area"
+msgstr "録画範囲"
+
+msgctxt "rs"
+msgid "Select area"
+msgstr "範囲を選択"
+
+msgctxt "rs"
+msgid "The device is in use by another app"
+msgstr "デバイスは別のアプリが使用中です"
+
+msgctxt "rs"
+msgid "Windows blocked access to this device. Settings > Privacy & security > Camera > Let desktop apps access your camera"
+msgstr "Windows がこのデバイスへのアクセスをブロックしました。設定 > プライバシーとセキュリティ > カメラ > デスクトップアプリがカメラにアクセスできるようにする"
+
+msgctxt "rs"
+msgid "Some frames were dropped (device faster than encoding)"
+msgstr "一部のフレームが破棄されました（デバイスがエンコードより高速です）"
+
+msgctxt "rs"
+msgid "The device did not answer in time"
+msgstr "デバイスが時間内に応答しませんでした"
+
+msgctxt "rs"
+msgid "The device sent no picture"
+msgstr "デバイスから映像が届きません"
+
+msgctxt "rs"
+msgid "bad file name"
+msgstr "ファイル名が不正です"
+
+msgctxt "rs"
+msgid "cannot write the screenshot"
+msgstr "スクリーンショットを書き込めません"
+
+msgctxt "rs"
+msgid "too many files with this name"
+msgstr "この名前のファイルが多すぎます"
+
+msgctxt "rs"
+msgid "cannot read the screen"
+msgstr "画面を読み取れません"
+
+msgctxt "rs"
+msgid "screen capture failed"
+msgstr "画面キャプチャに失敗しました"
+
+msgctxt "rs"
+msgid "cannot allocate the screenshot"
+msgstr "スクリーンショット用のメモリを確保できません"
+
+msgctxt "rs"
+msgid "The screenshot is black: the window may block capture or run in exclusive fullscreen"
+msgstr "スクリーンショットが真っ黒です。ウィンドウがキャプチャをブロックしているか、排他的全画面の可能性があります"
+
+msgctxt "rs"
+msgid "The screenshot is too large"
+msgstr "スクリーンショットが大きすぎます"
+
+msgctxt "rs"
+msgid "The window is minimised or off screen: showing the whole screen"
+msgstr "ウィンドウが最小化または画面外のため、画面全体を表示します"
+
+msgctxt "rs"
+msgid "bad screenshot size"
+msgstr "スクリーンショットのサイズが不正です"
+
+msgctxt "rs"
+msgid "Camera already used as the recording source"
+msgstr "カメラはすでに録画ソースとして使用中です"
+
+msgctxt "rs"
+msgid "Camera unavailable: {0}"
+msgstr "カメラを使用できません: {0}"
+
+msgctxt "rs"
+msgid "The window closed; recording saved"
+msgstr "ウィンドウが閉じられたため、録画を保存しました"
+
+msgctxt "rs"
+msgid "This window blocks recording; the video will be black or empty"
+msgstr "このウィンドウは録画をブロックします。ビデオは真っ黒か空になります"
+
+msgctxt "rs"
+msgid "Recordings started by an agent cannot be paused"
+msgstr "エージェントが開始した録画は一時停止できません"
+
+msgctxt "rs"
+msgid "Game recordings cannot be paused"
+msgstr "ゲーム録画は一時停止できません"
+
+msgctxt "rs"
+msgid "Who started this recording is unknown; it cannot be paused"
+msgstr "誰が開始した録画か不明なため、一時停止できません"
+
+msgctxt "rs"
+msgid "Exposure"
+msgstr "露出"
+
+msgctxt "rs"
+msgid "Highlights"
+msgstr "ハイライト"
+
+msgctxt "rs"
+msgid "Shadows"
+msgstr "シャドウ"
+
+msgctxt "rs"
+msgid "Contrast"
+msgstr "コントラスト"
+
+msgctxt "rs"
+msgid "Brightness"
+msgstr "明るさ"
+
+msgctxt "rs"
+msgid "Black point"
+msgstr "ブラックポイント"
+
+msgctxt "rs"
+msgid "Saturation"
+msgstr "彩度"
+
+msgctxt "rs"
+msgid "Vibrance"
+msgstr "自然な彩度"
+
+msgctxt "rs"
+msgid "Warmth"
+msgstr "暖かみ"
+
+msgctxt "rs"
+msgid "Tint"
+msgstr "色かぶり"
+
+msgctxt "rs"
+msgid "Sharpness"
+msgstr "シャープネス"
+
+msgctxt "rs"
+msgid "Definition"
+msgstr "精細度"
+
+msgctxt "rs"
+msgid "Noise reduction"
+msgstr "ノイズ低減"
+
+msgctxt "rs"
+msgid "Vignette"
+msgstr "周辺減光"
+
+msgctxt "rs"
+msgid "cannot create {0}: {1}"
+msgstr "{0} を作成できません: {1}"
+
+msgctxt "rs"
+msgid "no free subtitle name for {0}"
+msgstr "{0} に使える字幕ファイル名がありません"
+
+msgctxt "rs"
+msgid "Transcribing…"
+msgstr "文字起こし中…"
+
+msgctxt "rs"
+msgid "Adding subtitles…"
+msgstr "字幕を追加中…"
+
+msgctxt "rs"
+msgid "Download the {0} model first (Output ▸ Subtitles)"
+msgstr "先に {0} モデルをダウンロードしてください（出力 ▸ 字幕）"
+
+msgctxt "rs"
+msgid "The folder of the original does not accept new files; saved in {0}"
+msgstr "元のフォルダーに新規ファイルを作れないため、{0} に保存しました"
+
+msgctxt "rs"
+msgid "Cancelled before the subtitles were made; the video was saved without them"
+msgstr "字幕の作成前にキャンセルしました。ビデオは字幕なしで保存しました"
+
+msgctxt "rs"
+msgid "Could not make the subtitles: {0}; the video was saved without them"
+msgstr "字幕を作成できません: {0}。ビデオは字幕なしで保存しました"
+
+msgctxt "rs"
+msgid "Cancelled while making the subtitles"
+msgstr "字幕の作成中にキャンセルしました"
+
+msgctxt "rs"
+msgid "Could not make the subtitles: {0}"
+msgstr "字幕を作成できません: {0}"
+
+msgctxt "rs"
+msgid "{0}; the video was saved without them"
+msgstr "{0}。ビデオは字幕なしで保存しました"
+
+msgctxt "rs"
+msgid "{0}; the video without subtitles was saved, the subtitles are in {1}"
+msgstr "{0}。字幕なしのビデオを保存しました。字幕は {1} にあります"
+
+msgctxt "rs"
+msgid "Could not add the subtitles: {0}"
+msgstr "字幕を追加できません: {0}"
+
+msgctxt "rs"
+msgid "Kept the version without subtitles: {0}"
+msgstr "字幕なしの版を残しました: {0}"
+
+msgctxt "rs"
+msgid "Cancelled while adding the subtitles ({0})"
+msgstr "字幕の追加中にキャンセルしました（{0}）"
+
+msgctxt "rs"
+msgid "Estimated output: {0}×{1}, {2}, {3}"
+msgstr "出力の目安: {0}×{1}、{2}、{3}"
+
+msgctxt "rs"
+msgid "Downloading…"
+msgstr "ダウンロード中…"
+
+msgctxt "rs"
+msgid "Ready ({0} MiB)"
+msgstr "準備完了（{0} MiB）"
+
+msgctxt "rs"
+msgid "Download failed: {0}"
+msgstr "ダウンロードに失敗しました: {0}"
+
+msgctxt "rs"
+msgid "Not downloaded"
+msgstr "未ダウンロード"
+
+msgctxt "rs"
+msgid "Download the {0} model to make subtitles"
+msgstr "字幕を作成するには {0} モデルをダウンロードしてください"
+
+msgctxt "rs"
+msgid "English-only model; pick a multilingual model"
+msgstr "英語専用モデルです。多言語モデルを選んでください"
+
+msgctxt "rs"
+msgid "Clip has no readable duration"
+msgstr "クリップの長さを読み取れません"
+
+msgctxt "rs"
+msgid "Clip is too short to edit"
+msgstr "クリップが短すぎて編集できません"
+
+msgctxt "rs"
+msgid "No such clip"
+msgstr "そのクリップはありません"
+
+msgctxt "rs"
+msgid "Keep at least one clip"
+msgstr "クリップは 1 つ以上必要です"
+
+msgctxt "rs"
+msgid "Nothing to split here"
+msgstr "ここには分割するものがありません"
+
+msgctxt "rs"
+msgid "No such part"
+msgstr "その区間はありません"
+
+msgctxt "rs"
+msgid "Keep at least one part"
+msgstr "区間は 1 つ以上必要です"
+
+msgctxt "rs"
+msgid "Fast"
+msgstr "高速"
+
+msgctxt "rs"
+msgid "Accurate"
+msgstr "高精度"
+
+msgctxt "rs"
+msgid "This ffmpeg build has no whisper filter (needs ffmpeg 8.0 or newer built with whisper)"
+msgstr "この ffmpeg には whisper フィルターがありません（whisper 付きでビルドされた ffmpeg 8.0 以降が必要）"
+
+msgctxt "rs"
+msgid "Download failed: checksum mismatch"
+msgstr "ダウンロード失敗: チェックサムが一致しません"
+
+msgctxt "rs"
+msgid "not enough free disk space"
+msgstr "ディスクの空き容量が足りません"
+
+msgctxt "rs"
+msgid "the model folder is a link; not downloading"
+msgstr "モデルフォルダーがリンクのため、ダウンロードしません"
+
+msgctxt "rs"
+msgid "This ffmpeg has no software video encoder for this format (libx264, libopenh264 or libx265)"
+msgstr "この ffmpeg にはこの形式のソフトウェアエンコーダーがありません（libx264、libopenh264、libx265）"
+
+msgctxt "rs"
+msgid "No GPU HEVC encoder: recording H.264"
+msgstr "GPU の HEVC エンコーダーがないため H.264 で録画します"
+
+msgctxt "rs"
+msgid "No GPU encoder: recording at 30 fps"
+msgstr "GPU エンコーダーがないため 30 fps で録画します"
+
+msgctxt "rs"
+msgid "The encoder cannot keep up at this size: recording at 30 fps"
+msgstr "このサイズではエンコードが追いつかないため 30 fps で録画します"
+
+msgctxt "rs"
+msgid "The encoder cannot keep up: recording at a smaller size"
+msgstr "エンコードが追いつかないため小さいサイズで録画します"
+
+msgctxt "rs"
+msgid "The encoder fell behind while recording: the video may stutter"
+msgstr "録画中にエンコードが遅れました。ビデオがカクつく可能性があります"
+
+msgctxt "rs"
+msgid "The encoder may not keep up at this size: frames can be lost"
+msgstr "このサイズではエンコードが追いつかず、フレームが欠落することがあります"
+
+msgctxt "rs"
+msgid "No GPU AV1 encoder: recording with the default codec"
+msgstr "GPU の AV1 エンコーダーがないため既定のコーデックで録画します"
+
+msgctxt "rs"
+msgid "NVIDIA encoder failed to start (a driver update may fix it): using another encoder"
+msgstr "NVIDIA エンコーダーを起動できません（ドライバー更新で直る場合があります）。別のエンコーダーを使います"
+
+msgctxt "rs"
+msgid "Hardware encoder failed to start: recording on the CPU"
+msgstr "ハードウェアエンコーダーを起動できないため CPU で録画します"
+
+msgctxt "rs"
+msgid "This ffmpeg build cannot record an area; update ffmpeg (9.0 or newer)"
+msgstr "この ffmpeg では範囲録画ができません。ffmpeg を更新してください（9.0 以降）"
+
+msgctxt "rs"
+msgid "This ffmpeg build cannot record a single window; update ffmpeg"
+msgstr "この ffmpeg では単一ウィンドウを録画できません。ffmpeg を更新してください"
+
+msgctxt "rs"
+msgid "ffmpeg engine (native records Fullscreen only)"
+msgstr "ffmpeg エンジン（native は全画面のみ録画）"
+
+msgctxt "rs"
+msgid "ffmpeg engine (native picks its own encoder)"
+msgstr "ffmpeg エンジン（native はエンコーダーを自動選択）"
+
+msgctxt "rs"
+msgid "Chosen encoder unavailable; using automatic choice"
+msgstr "選択したエンコーダーは使えないため自動選択します"
+
+msgctxt "rs"
+msgid "This recording cannot be paused"
+msgstr "この録画は一時停止できません"
+
+msgctxt "rs"
+msgid "Saved as {0} parts (joining failed: {1})"
+msgstr "{0} 個のパートとして保存しました（結合失敗: {1}）"
+
+msgctxt "rs"
+msgid "1 part kept as {0}"
+msgstr "1 個のパートを {0} として残しました"
+
+msgctxt "rs"
+msgid "{0} parts kept as {1}"
+msgstr "{0} 個のパートを {1} として残しました"
+
+msgctxt "rs"
+msgid "Parts missing from the saved recording: {0}"
+msgstr "保存した録画に欠けているパート: {0}"
+
+msgctxt "rs"
+msgid "No recording indicator here: you are always asked first, and a browser using the microphone may not be Google Meet"
+msgstr "ここには録画インジケーターがありません。必ず先に確認します。マイクを使うブラウザーが Google Meet とは限りません"
+
+msgctxt "rs"
+msgid "Show window"
+msgstr "ウィンドウを表示"
+
+msgctxt "rs"
+msgid "Quit"
+msgstr "終了"
+
+msgctxt "rs"
+msgid "Recording started"
+msgstr "録画を開始しました"
+
+msgctxt "rs"
+msgid "Recording stopped"
+msgstr "録画を停止しました"
+
+msgctxt "rs"
+msgid "cannot start the copy worker"
+msgstr "コピー処理を開始できません"
+
+msgctxt "rs"
+msgid "Locked while recording or exporting"
+msgstr "録画中またはエクスポート中はロックされています"
+
+msgctxt "rs"
+msgid "Check for updates"
+msgstr "アップデートを確認"
+
+msgctxt "rs"
+msgid "Install and restart"
+msgstr "インストールして再起動"
+
+msgctxt "rs"
+msgid "cannot read the image"
+msgstr "画像を読み込めません"
+
+msgctxt "rs"
+msgid "image too large"
+msgstr "画像が大きすぎます"
+
+msgctxt "rs"
+msgid "Game art has not been updated yet."
+msgstr "ゲーム画像はまだ更新されていません。"
+
+msgctxt "rs"
+msgid "Game art was last updated {0} days ago."
+msgstr "ゲーム画像の最終更新は {0} 日前です。"
+
+msgctxt "rs"
+msgid "{0} games have no poster art."
+msgstr "{0} 本のゲームにポスター画像がありません。"
+
+msgctxt "rs"
+msgid "Art update paused while recording"
+msgstr "録画中は画像の更新を一時停止します"
+
+msgctxt "rs"
+msgid "You're offline. Using games and art found on this computer."
+msgstr "オフラインです。このコンピューターで見つかったゲームと画像を使います。"
+
+msgctxt "rs"
+msgid "Steam asked us to slow down. Try again later."
+msgstr "Steam から速度制限を受けました。後でもう一度お試しください。"
+
+msgctxt "rs"
+msgid "Updated art for {0} games · {1} still without art"
+msgstr "{0} 本のゲームの画像を更新しました · {1} 本は画像なし"
+
+msgctxt "rs"
+msgid "Updated art for {0} games"
+msgstr "{0} 本のゲームの画像を更新しました"
+
+msgctxt "rs"
+msgid "Sync game database & artwork now?\nRecorder can look up your games online to get poster art.\n• Sent: the Steam app ids of your games (up to 50 per request). Never file paths, your user name or your computer's name.\n• From: Steam's public store service (api.steampowered.com) and its image servers (steamstatic.com).\n• Size: about 0.3 MB per game without art on this computer ({0} games: about {1}.{2} MB).\nEpic games keep their icon posters for now.\nYou can change this later on the Games page."
+msgstr "ゲームデータベースと画像を今すぐ同期しますか？\nRecorder はゲームをオンラインで検索してポスター画像を取得できます。\n• 送信内容: ゲームの Steam アプリ ID（1 回の要求で最大 50 件）。ファイルパス、ユーザー名、コンピューター名は送信しません。\n• 取得元: Steam の公開ストアサービス (api.steampowered.com) と画像サーバー (steamstatic.com)。\n• サイズ: このコンピューターで画像がないゲーム 1 本あたり約 0.3 MB（{0} 本: 約 {1}.{2} MB）。\nEpic のゲームは当面アイコンのポスターのままです。\n後で「ゲーム」ページから変更できます。"
+
+msgctxt "rs"
+msgid "Updates: no update source configured"
+msgstr "アップデート: 配信元が設定されていません"
+
+msgctxt "rs"
+msgid "Update check failed: {0}"
+msgstr "アップデートの確認に失敗しました: {0}"
+
+msgctxt "rs"
+msgid "GitHub rate limit reached; try again later"
+msgstr "GitHub の利用制限に達しました。後でお試しください"
+
+msgctxt "rs"
+msgid "No releases published yet"
+msgstr "公開されたリリースはまだありません"
+
+msgctxt "rs"
+msgid "Release has no Windows build"
+msgstr "このリリースには Windows 版がありません"
+
+msgctxt "rs"
+msgid "Update is too large"
+msgstr "アップデートが大きすぎます"
+
+msgctxt "rs"
+msgid "Update failed verification and was deleted"
+msgstr "アップデートの検証に失敗したため削除しました"
+
+msgctxt "rs"
+msgid "Finish recording, export and agent jobs first"
+msgstr "先に録画、エクスポート、エージェントの処理を終了してください"
+
+msgctxt "rs"
+msgid "Install failed: no write access to the app folder; download manually"
+msgstr "インストール失敗: アプリのフォルダーに書き込めません。手動でダウンロードしてください"
+
+msgctxt "rs"
+msgid "Install failed; rename recorder-rs.exe.old back to recorder-rs.exe"
+msgstr "インストール失敗。recorder-rs.exe.old を recorder-rs.exe に戻してください"
+
+msgctxt "rs"
+msgid "Install failed"
+msgstr "インストールに失敗しました"
+
+msgctxt "rs"
+msgid "Update cancelled"
+msgstr "アップデートをキャンセルしました"
+
+msgctxt "rs"
+msgid "This version is already installed or newer"
+msgstr "このバージョン以降がインストール済みです"
+
+msgctxt "rs"
+msgid "Update failed unexpectedly"
+msgstr "アップデートが予期せず失敗しました"
+
+msgctxt "rs"
+msgid "Version {0}"
+msgstr "バージョン {0}"
+
+msgctxt "rs"
+msgid "Checking for updates…"
+msgstr "アップデートを確認中…"
+
+msgctxt "rs"
+msgid "Up to date (v{0})"
+msgstr "最新です (v{0})"
+
+msgctxt "rs"
+msgid "Version {0} available"
+msgstr "バージョン {0} を利用できます"
+
+msgctxt "rs"
+msgid "Downloading {0}… {1}%"
+msgstr "{0} をダウンロード中… {1}%"
+
+msgctxt "rs"
+msgid "Version {0} ready"
+msgstr "バージョン {0} の準備ができました"
+
+msgctxt "rs"
+msgid "Installing…"
+msgstr "インストール中…"
+
+msgctxt "rs"
+msgid "Restarting…"
+msgstr "再起動中…"
+
+msgctxt "rs"
+msgid "Recycle Bin"
+msgstr "ごみ箱"
+
+msgctxt "rs"
+msgid "Trash"
+msgstr "ゴミ箱"
+
+msgctxt "rs"
+msgid "This volume has no Recycle Bin; the recording was not deleted"
+msgstr "このドライブにはごみ箱がないため、録画は削除していません"
+
+msgctxt "rs"
+msgid "This volume has no Trash; the recording was not deleted"
+msgstr "このドライブにはゴミ箱がないため、録画は削除していません"
+
+msgctxt "rs"
+msgid "Move to the Recycle Bin failed unexpectedly"
+msgstr "ごみ箱への移動が予期せず失敗しました"
+
+msgctxt "rs"
+msgid "This game runs in exclusive fullscreen. If the recording freezes, switch the game to Borderless or Windowed."
+msgstr "このゲームは排他的全画面で動作しています。録画が止まる場合は、ボーダーレスかウィンドウ表示に切り替えてください。"
+
+msgctxt "rs"
+msgid "cannot move {0} to the trash: {1}"
+msgstr "{0} をごみ箱に移動できません: {1}"
+
+msgctxt "rs"
+msgid "Show in Videos"
+msgstr "「ビデオ」に表示"

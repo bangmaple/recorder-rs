@@ -1,6 +1,7 @@
 //! Agent access: `UiHost` as the shared `AgentHost`, the server's start and stop, and the Agents page
 //! (`ui/pages/agents.slint`).
 
+use recorder::i18n::{tr, trf};
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -186,7 +187,7 @@ pub fn set_access(state: &Entity<AppState>, on: bool, cx: &mut App) {
     let Some(mcp) = state.read(cx).agents.mcp.clone() else { return };
     let failed = host::with_host(state, cx, |h, _| {
         mcp.borrow_mut().set_enabled(h, on);
-        on && h.0.borrow().agents.state_line.starts_with("Agent access is off:")
+        on && h.0.borrow().agents.state_line.starts_with(&trf("Agent access is off: {0}", &[&""]))
     });
     // the reason stays on the page; only the switch and the saved setting go back
     if failed {
@@ -200,8 +201,8 @@ fn regenerate(state: &Entity<AppState>, cx: &mut App) {
         h.0.borrow_mut().agents.confirming = false;
         let m = mcp.borrow();
         match m.regenerate_token() {
-            Ok(()) => Host::set_status(h, "Agent access token regenerated".into()),
-            Err(e) => m.set_state(h, &format!("Could not regenerate the token: {e}")),
+            Ok(()) => Host::set_status(h, tr("Agent access token regenerated").into_owned()),
+            Err(e) => m.set_state(h, &trf("Could not regenerate the token: {0}", &[&e])),
         }
     });
 }
@@ -217,18 +218,18 @@ fn clear(state: &Entity<AppState>, cx: &mut App) {
             s.agents.activity.clear();
             cx.notify();
         }
-        Err(e) => s.set_status(format!("Could not clear the agent activity: {e}"), cx),
+        Err(e) => s.set_status(trf("Could not clear the agent activity: {0}", &[&e]), cx),
     });
 }
 
 fn copy(state: &Entity<AppState>, cx: &mut App) {
     host::with_host(state, cx, |h, _| {
         let done = recorder::app::agent::copy_command_for_this_exe().and_then(|t| h.copy_text(&t));
-        Host::set_status(h, done.map_or_else(|e| e, |()| "Setup command copied".into()));
+        Host::set_status(h, done.map_or_else(|e| e, |()| tr("Setup command copied").into_owned()));
     });
 }
 
-fn heading(text: &'static str) -> gpui::Div {
+fn heading(text: String) -> gpui::Div {
     div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(text)
 }
 
@@ -242,7 +243,7 @@ fn block() -> gpui::Div {
 
 fn switch_row(
     id: &'static str,
-    label: &'static str,
+    label: String,
     on: bool,
     state: &Entity<AppState>,
     change: impl Fn(&Entity<AppState>, bool, &mut App) + 'static,
@@ -277,53 +278,53 @@ pub fn page(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> AnyElement {
             })
         })
     };
-    let after = ["Do nothing", "Open in editor", "Play in default player"];
+    let after = [tr("Do nothing").into_owned(), tr("Open in editor").into_owned(), tr("Play in default player").into_owned()];
     let picked = c.after_record_agent_index;
     div()
         .flex()
         .flex_col()
         .gap(px(16.))
         .pr(px(16.))
-        .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("Agents"))
-        .child(note("AI agents such as Claude Code can see your recordings and their details, and ask to start or stop a recording, export, transcribe, open in the editor or delete files. Starting a recording and deleting a file always need your click on a confirmation here. Everything agents ask for is listed below.", t))
+        .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(tr("Agents").into_owned()))
+        .child(note(tr("AI agents such as Claude Code can see your recordings and their details, and ask to start or stop a recording, export, transcribe, open in the editor or delete files. Starting a recording and deleting a file always need your click on a confirmation here. Everything agents ask for is listed below.").into_owned(), t))
         .child(
             block()
-                .child(switch_row("agents-access", "Allow AI agents to control the recorder", c.mcp_enabled, state, set_access))
+                .child(switch_row("agents-access", tr("Allow AI agents to control the recorder").into_owned(), c.mcp_enabled, state, set_access))
                 .children((!a.state_line.is_empty()).then(|| div().debug_selector(|| "agents-state".into()).text_size(px(13.)).child(a.state_line.clone()))),
         )
         .child(
             block()
-                .child(switch_row("agents-stop", "Agents may stop my recordings", c.mcp_can_stop_user, state, |state, on, cx| {
+                .child(switch_row("agents-stop", tr("Agents may stop my recordings").into_owned(), c.mcp_can_stop_user, state, |state, on, cx| {
                     state.update(cx, |s, cx| s.edit(cx, |c| c.mcp_can_stop_user = on))
                 }))
-                .child(note("When off, an agent can only stop a recording it started itself, never one you started with REC or F12.", t)),
+                .child(note(tr("When off, an agent can only stop a recording it started itself, never one you started with REC or F12.").into_owned(), t)),
         )
-        .child(block().child(heading("After an agent's recording")).child(div().flex().gap(px(8.)).children(after.iter().enumerate().map(|(i, label)| {
+        .child(block().child(heading(tr("After an agent's recording").into_owned())).child(div().flex().gap(px(8.)).children(after.iter().enumerate().map(|(i, label)| {
             let state = state.clone();
             let id = ["after-agent-nothing", "after-agent-editor", "after-agent-play"][i];
             let look = if picked == i as i32 { Look::Primary } else { Look::Outline };
-            button(id, *label, look, true, None, t, act(move |_, cx| state.update(cx, |s, cx| s.edit(cx, |c| c.after_record_agent_index = i as i32))))
+            button(id, label.clone(), look, true, None, t, act(move |_, cx| state.update(cx, |s, cx| s.edit(cx, |c| c.after_record_agent_index = i as i32))))
         }))))
         .child(
             block()
-                .child(heading("Connect an agent"))
-                .child(note("Copies the Claude Code command that registers recorder-mcp; it contains no secret.", t))
-                .child(div().flex().child(button("agents-copy", "Copy setup command", Look::Outline, true, None, t, on(copy)))),
+                .child(heading(tr("Connect an agent").into_owned()))
+                .child(note(tr("Copies the Claude Code command that registers recorder-mcp; it contains no secret.").into_owned(), t))
+                .child(div().flex().child(button("agents-copy", tr("Copy setup command").into_owned(), Look::Outline, true, None, t, on(copy)))),
         )
         .child(
             block()
-                .child(heading("Access token"))
-                .child(note(format!("A new token is made each time access is switched on and kept in {token}. Only your account can read it."), t))
-                .child(div().flex().child(button("agents-regenerate", "Regenerate token", Look::Outline, c.mcp_enabled, None, t, confirming(true))))
+                .child(heading(tr("Access token").into_owned()))
+                .child(note(tr("A new token is made each time access is switched on and kept in {token}. Only your account can read it.").replace("{token}", &token.to_string()), t))
+                .child(div().flex().child(button("agents-regenerate", tr("Regenerate token").into_owned(), Look::Outline, c.mcp_enabled, None, t, confirming(true))))
                 .children((a.confirming && c.mcp_enabled).then(|| {
                     block()
-                        .child(div().text_size(px(13.)).child("Agents that are connected now stop working until they reconnect."))
+                        .child(div().text_size(px(13.)).child(tr("Agents that are connected now stop working until they reconnect.").into_owned()))
                         .child(
                             div()
                                 .flex()
                                 .gap(px(8.))
-                                .child(button("regenerate-no", "Cancel", Look::Outline, true, None, t, confirming(false)))
-                                .child(button("regenerate-yes", "Regenerate", Look::Danger, true, None, t, on(regenerate))),
+                                .child(button("regenerate-no", tr("Cancel").into_owned(), Look::Outline, true, None, t, confirming(false)))
+                                .child(button("regenerate-yes", tr("Regenerate").into_owned(), Look::Danger, true, None, t, on(regenerate))),
                         )
                 })),
         )
@@ -334,8 +335,8 @@ pub fn page(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> AnyElement {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(heading("Agent activity"))
-                        .child(button("agents-clear", "Clear", Look::Outline, !a.activity.is_empty(), None, t, on(clear))),
+                        .child(heading(tr("Agent activity").into_owned()))
+                        .child(button("agents-clear", tr("Clear").into_owned(), Look::Outline, !a.activity.is_empty(), None, t, on(clear))),
                 )
                 .child(
                     block()
@@ -344,7 +345,7 @@ pub fn page(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> AnyElement {
                         .border_1()
                         .border_color(t.border_hairline)
                         .rounded(theme::RADIUS_LG)
-                        .children(a.activity.is_empty().then(|| note("No agent activity yet.", t)))
+                        .children(a.activity.is_empty().then(|| note(tr("No agent activity yet.").into_owned(), t)))
                         .children(a.activity.iter().map(|line| div().text_size(px(13.)).child(line.clone()))),
                 ),
         )

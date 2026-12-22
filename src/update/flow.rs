@@ -77,21 +77,21 @@ pub enum Event {
 /// User copy. `Install(_)` text holds a directory path, so it is never echoed here.
 pub fn error_text(e: &UpdateError) -> String {
     match e {
-        UpdateError::Disabled => "Updates: no update source configured".into(),
-        UpdateError::Network(m) => format!("Update check failed: {m}"),
-        UpdateError::RateLimited { .. } => "GitHub rate limit reached; try again later".into(),
-        UpdateError::NoRelease => "No releases published yet".into(),
-        UpdateError::Malformed(_) | UpdateError::NoAsset => "Release has no Windows build".into(),
-        UpdateError::TooLarge => "Update is too large".into(),
+        UpdateError::Disabled => crate::i18n::tr("Updates: no update source configured").into_owned(),
+        UpdateError::Network(m) => crate::i18n::trf("Update check failed: {0}", &[m]),
+        UpdateError::RateLimited { .. } => crate::i18n::tr("GitHub rate limit reached; try again later").into_owned(),
+        UpdateError::NoRelease => crate::i18n::tr("No releases published yet").into_owned(),
+        UpdateError::Malformed(_) | UpdateError::NoAsset => crate::i18n::tr("Release has no Windows build").into_owned(),
+        UpdateError::TooLarge => crate::i18n::tr("Update is too large").into_owned(),
         UpdateError::BadHost(_) | UpdateError::BadSize | UpdateError::BadDigest | UpdateError::BadSignature => {
-            "Update failed verification and was deleted".into()
+            crate::i18n::tr("Update failed verification and was deleted").into_owned()
         }
-        UpdateError::Busy => "Finish recording, export and agent jobs first".into(),
-        UpdateError::NoWriteAccess(_) => "Install failed: no write access to the app folder; download manually".into(),
-        UpdateError::RestoreFailed(_) => "Install failed; rename recorder-rs.exe.old back to recorder-rs.exe".into(),
-        UpdateError::Install(_) => "Install failed".into(),
-        UpdateError::Cancelled => "Update cancelled".into(),
-        UpdateError::NotNewer => "This version is already installed or newer".into(),
+        UpdateError::Busy => crate::i18n::tr("Finish recording, export and agent jobs first").into_owned(),
+        UpdateError::NoWriteAccess(_) => crate::i18n::tr("Install failed: no write access to the app folder; download manually").into_owned(),
+        UpdateError::RestoreFailed(_) => crate::i18n::tr("Install failed; rename recorder-rs.exe.old back to recorder-rs.exe").into_owned(),
+        UpdateError::Install(_) => crate::i18n::tr("Install failed").into_owned(),
+        UpdateError::Cancelled => crate::i18n::tr("Update cancelled").into_owned(),
+        UpdateError::NotNewer => crate::i18n::tr("This version is already installed or newer").into_owned(),
     }
 }
 
@@ -570,7 +570,7 @@ impl Drop for Worker {
         }
         {
             let mut g = self.h.lock();
-            g.state = UpdateState::Error { message: "Update failed unexpectedly".into(), kind: ErrKind::Other };
+            g.state = UpdateState::Error { message: crate::i18n::tr("Update failed unexpectedly").into_owned(), kind: ErrKind::Other };
             g.working = false;
             g.detail = "worker panicked".into();
         }
@@ -596,19 +596,19 @@ pub fn view(s: &UpdateState, current: &str) -> UpdateView {
     let v = |text: String, action: i32| UpdateView { text, action, progress: -1.0, notes_url: String::new(), notes: String::new(), disabled: false };
     match s {
         UpdateState::Disabled => UpdateView { disabled: true, ..v(error_text(&UpdateError::Disabled), 0) },
-        UpdateState::Idle => v(format!("Version {current}"), 1),
-        UpdateState::Checking => v("Checking for updates\u{2026}".into(), 0),
-        UpdateState::UpToDate => v(format!("Up to date (v{current})"), 1),
+        UpdateState::Idle => v(crate::i18n::trf("Version {0}", &[&current]), 1),
+        UpdateState::Checking => v(crate::i18n::tr("Checking for updates\u{2026}").into_owned(), 0),
+        UpdateState::UpToDate => v(crate::i18n::trf("Up to date (v{0})", &[&current]), 1),
         UpdateState::NoRelease => v(error_text(&UpdateError::NoRelease), 1),
-        UpdateState::Available { ver, url, notes, .. } => UpdateView { notes_url: url.clone(), notes: notes.clone(), ..v(format!("Version {ver} available"), 2) },
+        UpdateState::Available { ver, url, notes, .. } => UpdateView { notes_url: url.clone(), notes: notes.clone(), ..v(crate::i18n::trf("Version {0} available", &[ver]), 2) },
         UpdateState::Downloading { ver, progress } => {
-            UpdateView { progress: f32::from(*progress) / 100.0, ..v(format!("Downloading {ver}\u{2026} {progress}%"), 0) }
+            UpdateView { progress: f32::from(*progress) / 100.0, ..v(crate::i18n::trf("Downloading {0}\u{2026} {1}%", &[ver, progress]), 0) }
         }
-        UpdateState::Ready { ver, .. } => v(format!("Version {ver} ready"), 3),
-        UpdateState::Installing => v("Installing\u{2026}".into(), 0),
-        UpdateState::RestartRequired => v("Restarting\u{2026}".into(), 0),
+        UpdateState::Ready { ver, .. } => v(crate::i18n::trf("Version {0} ready", &[ver]), 3),
+        UpdateState::Installing => v(crate::i18n::tr("Installing\u{2026}").into_owned(), 0),
+        UpdateState::RestartRequired => v(crate::i18n::tr("Restarting\u{2026}").into_owned(), 0),
         UpdateState::Error { message, .. } => v(message.clone(), 1),
-        UpdateState::Cancelled => v("Update cancelled".into(), 1),
+        UpdateState::Cancelled => v(crate::i18n::tr("Update cancelled").into_owned(), 1),
     }
 }
 

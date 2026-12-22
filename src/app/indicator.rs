@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 /// (title, elapsed) for the strip; hours are not wrapped.
 pub fn indicator_text(elapsed_secs: u64, app: MeetingApp, paused: bool) -> (String, String) {
     let s = elapsed_secs;
-    let t = if paused { crate::i18n::tr("Paused").into_owned() } else { format!("Recording meeting ({})", app.label()) };
+    let t = if paused { crate::i18n::tr("Paused").into_owned() } else { crate::i18n::trf("Recording meeting ({0})", &[&app.label()]) };
     (t, format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60))
 }
 

@@ -183,7 +183,7 @@ fn lists(s: &AppState) -> [(Vec<SharedString>, i32); 3] {
 impl DeviceViews {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let choices = [0; 3].map(|_| Choice::new(Vec::new(), -1, window, cx));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search windows"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search windows").into_owned()));
         let mut subscriptions = vec![cx.observe(&state, |_, _, cx| cx.notify())];
         for (row, choice) in choices.iter().enumerate() {
             subscriptions.push(cx.subscribe_in(&choice.state, window, move |this: &mut Self, _, event, _, cx| {
@@ -279,7 +279,7 @@ impl DeviceViews {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(modal::title("Choose a window to record"))
+            .child(modal::title(tr("Choose a window to record").into_owned()))
             .child(div().debug_selector(|| "window-search".into()).child(Input::new(&self.search)))
             .child(
                 div()
@@ -291,7 +291,7 @@ impl DeviceViews {
                     .children(rows.iter().enumerate().map(|(i, r)| row(i, r)))
                     .when(rows.is_empty(), |d| d.child(modal::text(tr("No window to record").into_owned(), t))),
             )
-            .child(modal::buttons().child(button("picker-cancel", "Cancel", Look::Outline, true, Some(&self.cancel), t, close.clone())));
+            .child(modal::buttons().child(button("picker-cancel", tr("Cancel").into_owned(), Look::Outline, true, Some(&self.cancel), t, close.clone())));
         modal::modal("window-picker", &self.dialog, card, close, t)
     }
 
@@ -315,8 +315,8 @@ impl DeviceViews {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(modal::title("Device recording"))
-            .children(["Video device", "Format", "Audio"].iter().zip(&self.choices).map(|(label, choice)| {
+            .child(modal::title(tr("Device recording").into_owned()))
+            .children(["Video device", "Format", "Audio"].iter().zip(&self.choices).map(|(label, choice)| { // tr
                 setting_row(tr(label).into_owned(), choice.render(working))
             }))
             .child(
@@ -335,8 +335,8 @@ impl DeviceViews {
             .child(modal::text(status, t))
             .child(
                 modal::buttons()
-                    .child(button("device-refresh", "Refresh", Look::Outline, !working, None, t, run(AppState::device_refresh)))
-                    .child(button("device-cancel", "Cancel", Look::Outline, true, Some(&self.cancel), t, run(AppState::device_cancel)))
+                    .child(button("device-refresh", tr("Refresh").into_owned(), Look::Outline, !working, None, t, run(AppState::device_refresh)))
+                    .child(button("device-cancel", tr("Cancel").into_owned(), Look::Outline, true, Some(&self.cancel), t, run(AppState::device_cancel)))
                     .child(button("device-ok", "OK", Look::Primary, !working && chosen, None, t, run(AppState::device_ok))),
             );
         modal::modal("device-dialog", &self.dialog, card, run(AppState::device_cancel), t)

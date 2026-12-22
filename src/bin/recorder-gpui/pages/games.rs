@@ -1,5 +1,6 @@
 //! The Games page (`ui/pages/games.slint`) and its first-visit art dialog.
 
+use recorder::i18n::{tr, trf};
 use gpui::{
     black, canvas, div, img, prelude::FluentBuilder as _, px, uniform_list, AnyElement, App, AppContext, ClickEvent,
     Context, Entity, FocusHandle, FontWeight, ImageSource, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit,
@@ -42,6 +43,8 @@ pub struct GamesPage {
     scroll: UniformListScrollHandle,
     /// Rows that fit the list, for PageUp and PageDown.
     page_rows: usize,
+    /// The language the placeholder was set in.
+    shown_lang: recorder::i18n::Lang,
     /// The rows last reported to the controller.
     reported: Option<(usize, usize, usize)>,
     _subscriptions: Vec<Subscription>,
@@ -49,7 +52,7 @@ pub struct GamesPage {
 
 impl GamesPage {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> GamesPage {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search games"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search games").into_owned()));
         let typed = cx.subscribe_in(&search, window, |this: &mut Self, input, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
                 let q = input.read(cx).value().to_string();
@@ -64,6 +67,7 @@ impl GamesPage {
             grid: cx.focus_handle().tab_stop(true),
             search,
             scroll: UniformListScrollHandle::new(),
+            shown_lang: recorder::i18n::lang(),
             page_rows: 1,
             reported: None,
             _subscriptions: vec![typed, observe],
@@ -154,8 +158,8 @@ fn picture(art: &Art) -> gpui::Img {
     img(ImageSource::Render(art.clone())).size_full().object_fit(ObjectFit::Cover)
 }
 
-fn badge(text: &'static str, t: &Tokens) -> gpui::Div {
-    div().px(px(5.)).rounded(px(4.)).bg(t.rec).text_color(t.on_accent).text_size(px(10.)).font_weight(FontWeight::BOLD).child(text)
+fn badge(text: impl Into<SharedString>, t: &Tokens) -> gpui::Div {
+    div().px(px(5.)).rounded(px(4.)).bg(t.rec).text_color(t.on_accent).text_size(px(10.)).font_weight(FontWeight::BOLD).child(text.into())
 }
 
 fn tile(tile: &Tile<Art>, wide: bool, focused: bool, state: &Entity<AppState>, grid: &FocusHandle, t: &Tokens) -> impl IntoElement {
@@ -206,7 +210,7 @@ fn tile(tile: &Tile<Art>, wide: bool, focused: bool, state: &Entity<AppState>, g
             ),
         })
         .when(tile.live, |d| d.child(div().absolute().top(px(4.)).left(px(4.)).child(badge(if tile.recording { "REC" } else { "LIVE" }, t))))
-        .when(tile.hidden, |d| d.child(div().absolute().bottom(px(4.)).left(px(4.)).child(badge("Hidden", t))))
+        .when(tile.hidden, |d| d.child(div().absolute().bottom(px(4.)).left(px(4.)).child(badge(tr("Hidden").into_owned(), t))))
 }
 
 fn hero(state: &Entity<AppState>, s: &AppState, wide: bool, t: &Tokens) -> Option<AnyElement> {
@@ -267,11 +271,11 @@ fn hero(state: &Entity<AppState>, s: &AppState, wide: bool, t: &Tokens) -> Optio
                         div()
                             .flex()
                             .gap(px(8.))
-                            .child(button("game-play", "Play", Look::Primary, !s.busy && !live, None, t, with_key(|s, k, cx| s.games(cx, |g, env| g.play(env, k)))))
-                            .when(live, |d| d.child(button("game-record", if recording { "Stop".into() } else { recorder::i18n::tr("Record").into_owned() }, Look::Danger, true, None, t, record)))
+                            .child(button("game-play", tr("Play").into_owned(), Look::Primary, !s.busy && !live, None, t, with_key(|s, k, cx| s.games(cx, |g, env| g.play(env, k)))))
+                            .when(live, |d| d.child(button("game-record", if recording { tr("Stop").into_owned() } else { tr("Record").into_owned() }, Look::Danger, true, None, t, record)))
                             .child(button(
                                 "game-hide",
-                                if hidden { "Unhide" } else { "Hide" },
+                                if hidden { tr("Unhide").into_owned() } else { tr("Hide").into_owned() },
                                 Look::Outline,
                                 true,
                                 None,
@@ -286,6 +290,12 @@ fn hero(state: &Entity<AppState>, s: &AppState, wide: bool, t: &Tokens) -> Optio
 
 impl Render for GamesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let language_now = recorder::i18n::lang();
+        if language_now != self.shown_lang {
+            self.shown_lang = language_now;
+            let placeholder = tr("Search games").into_owned();
+            self.search.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+        }
         let t = theme::current(cx);
         let wide = f32::from(window.viewport_size().width) >= WIDE;
         let state = self.state.clone();
@@ -301,7 +311,7 @@ impl Render for GamesPage {
         let rows = g.map_or(0, |g| g.rows.len());
         let loading = g.is_some_and(|g| g.loading);
         let status: String = g.map_or_else(String::new, |g| g.status.clone());
-        let status = if loading && status.is_empty() { "Looking for games…".into() } else { status };
+        let status = if loading && status.is_empty() { tr("Looking for games…").into_owned() } else { status };
         let (db_mode, syncing) = g.map_or((0, false), |g| (g.db_mode, g.sync_running));
         let show_hidden = g.is_some_and(|g| g.show_hidden);
         let hint = g.and_then(|g| g.hint.clone());
@@ -321,7 +331,7 @@ impl Render for GamesPage {
             .flex_none()
             .items_center()
             .gap(px(12.))
-            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("Games"))
+            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(tr("Games").into_owned()))
             .child(
                 div()
                     .flex_1()
@@ -351,13 +361,13 @@ impl Render for GamesPage {
                             cx.notify();
                         })
                     })))
-                    .child(div().text_size(px(13.)).child("Show hidden")),
+                    .child(div().text_size(px(13.)).child(tr("Show hidden").into_owned())),
             )
-            .child(button("games-rescan", "Scan again", Look::Outline, !loading, None, &t, games(|g, _| g.rescan())))
-            .when(db_mode == 1, |d| d.child(button("games-art", "Update art", Look::Outline, !syncing, None, &t, games(|g, env| g.db_update(env)))))
+            .child(button("games-rescan", tr("Scan again").into_owned(), Look::Outline, !loading, None, &t, games(|g, _| g.rescan())))
+            .when(db_mode == 1, |d| d.child(button("games-art", tr("Update art").into_owned(), Look::Outline, !syncing, None, &t, games(|g, env| g.db_update(env)))))
             .when(db_mode == 2, |d| {
-                d.child(div().text_size(px(13.)).text_color(t.muted_foreground).child("Online art: off"))
-                    .child(button("games-change", "Change", Look::Outline, true, None, &t, games(|g, env| g.db_change(env))))
+                d.child(div().text_size(px(13.)).text_color(t.muted_foreground).child(tr("Online art: off").into_owned()))
+                    .child(button("games-change", tr("Change").into_owned(), Look::Outline, true, None, &t, games(|g, env| g.db_change(env))))
             })
             .child(div().flex_1().min_w_0().text_right().text_ellipsis().overflow_hidden().whitespace_nowrap().text_size(px(13.)).text_color(t.muted_foreground).child(status));
         let hint = hint.map(|text| {
@@ -371,10 +381,10 @@ impl Render for GamesPage {
                 .bg(t.card)
                 .rounded(theme::RADIUS_MD)
                 .child(div().flex_1().min_w_0().text_size(px(13.)).child(text))
-                .child(button("hint-dismiss", "Dismiss", Look::Outline, true, None, &t, games(|g, env| g.hint_dismiss(env))))
-                .child(button("hint-update", "Update game database", Look::Primary, true, None, &t, games(|g, env| g.hint_update(env))))
+                .child(button("hint-dismiss", tr("Dismiss").into_owned(), Look::Outline, true, None, &t, games(|g, env| g.hint_dismiss(env))))
+                .child(button("hint-update", tr("Update game database").into_owned(), Look::Primary, true, None, &t, games(|g, env| g.hint_update(env))))
         });
-        let message = |text: &'static str| div().text_center().text_size(px(14.)).text_color(t.muted_foreground).child(text);
+        let message = |text: String| div().text_center().text_size(px(14.)).text_color(t.muted_foreground).child(text);
         let (page_entity, grid, focus_handle) = (cx.entity(), state.clone(), self.grid.clone());
         let ring = t.ring;
         let measure = {
@@ -429,15 +439,15 @@ impl Render for GamesPage {
                     .items_center()
                     .justify_center()
                     .gap(px(12.))
-                    .child(message(if loading { "Looking for games…" } else { "No Steam or Epic games found on this PC." }))
-                    .child(button("games-scan-again", "Scan again", Look::Outline, !loading, None, &t, games(|g, _| g.rescan())))
+                    .child(message(if loading { tr("Looking for games…").into_owned() } else { tr("No Steam or Epic games found on this computer.").into_owned() }))
+                    .child(button("games-scan-again", tr("Scan again").into_owned(), Look::Outline, !loading, None, &t, games(|g, _| g.rescan())))
             })
-            .when(total > 0 && count == 0, |d| d.flex().items_center().justify_center().child(message("No games match.")));
+            .when(total > 0 && count == 0, |d| d.flex().items_center().justify_center().child(message(tr("No games match.").into_owned())));
         page.child(header)
             .child(tools)
             .children(hint)
             .children(hero)
-            .when(wide && count > 0, |d| d.child(div().flex_none().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(format!("All games ({count})"))))
+            .when(wide && count > 0, |d| d.child(div().flex_none().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(trf("All games ({0})", &[&count]))))
             .child(area)
     }
 }
@@ -465,7 +475,7 @@ pub fn overlay(
             })
         }
     };
-    let choice = |id: &'static str, label: &'static str, look: Look, enabled: bool, f: Answer| {
+    let choice = |id: &'static str, label: String, look: Look, enabled: bool, f: Answer| {
         let go = run(f);
         face(id, label, look, enabled, t).when(enabled, |d| {
             d.tab_index(0).on_click(move |e: &ClickEvent, _, cx| {
@@ -485,9 +495,9 @@ pub fn overlay(
         .child(modal::text(detail, t))
         .child(
             modal::buttons()
-                .child(choice("sync-never", "Don't ask again", Look::Outline, armed, |g, env| g.sync_never(env)))
+                .child(choice("sync-never", tr("Don't ask again").into_owned(), Look::Outline, armed, |g, env| g.sync_never(env)))
                 .child(
-                    face("sync-later", "Not now", Look::Outline, true, t)
+                    face("sync-later", tr("Not now").into_owned(), Look::Outline, true, t)
                         .track_focus(&not_now.clone().tab_stop(true))
                         .on_click({
                             let go = run(later);
@@ -498,7 +508,7 @@ pub fn overlay(
                             }
                         }),
                 )
-                .child(choice("sync-now", "Sync now", Look::Primary, armed, |g, env| g.sync_now(env))),
+                .child(choice("sync-now", tr("Sync now").into_owned(), Look::Primary, armed, |g, env| g.sync_now(env))),
         );
     Some(modal::modal("sync-dialog", dialog, card, act(move |_, cx| close(cx)), t))
 }

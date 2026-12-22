@@ -307,7 +307,7 @@ impl Host for UiHost<'_> {
         self.0.borrow_mut().recording_name = s.into();
     }
     fn set_encoder_line(&self, s: String) {
-        self.0.borrow_mut().encoder_line = s;
+        self.0.borrow_mut().encoder_line = recorder::i18n::tr_parts(&s);
     }
     fn set_status(&self, s: String) {
         self.0.borrow_mut().put_status(s);
@@ -426,7 +426,7 @@ impl Host for UiHost<'_> {
         };
         std::thread::spawn(move || {
             if let Err(code) = play(&path) {
-                let line = format!("{saved}; auto-play failed (ShellExecute code {code})");
+                let line = trf("{0}; auto-play failed (ShellExecute code {1})", &[&saved, &code]);
                 let _ = jobs.send(Msg::PlayFailed(at, line));
             }
         });

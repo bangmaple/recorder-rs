@@ -2,6 +2,7 @@
 //! switched off, the window closing). Only this module decides what the dialog says; agent-supplied text is shown only
 //! when it passes the file-name rules, never as free text.
 
+use crate::i18n::{tr, trf};
 use crate::control::activity::sanitize;
 use crate::control::{names, policy::same_file_name, Request, DENIED, TIMED_OUT};
 use crate::settings::AudioSource;
@@ -25,19 +26,19 @@ pub struct Texts {
 
 pub fn audio_label(a: AudioSource) -> &'static str {
     match a {
-        AudioSource::None => "None",
-        AudioSource::System => "System sound",
-        AudioSource::Mic => "Microphone",
-        AudioSource::Both => "System sound and microphone",
+        AudioSource::None => "None", // tr
+        AudioSource::System => "System sound", // tr
+        AudioSource::Mic => "Microphone", // tr
+        AudioSource::Both => "System sound and microphone", // tr
     }
 }
 
 pub fn max_label(secs: Option<u32>) -> String {
     match secs {
-        None => "No time limit".into(),
-        Some(s) if s < 60 => format!("Max {s} s"),
-        Some(s) if s % 60 == 0 => format!("Max {} min", s / 60),
-        Some(s) => format!("Max {} min {} s", s / 60, s % 60),
+        None => tr("No time limit").into_owned(),
+        Some(s) if s < 60 => trf("Max {0} s", &[&s]),
+        Some(s) if s % 60 == 0 => trf("Max {0} min", &[&(s / 60)]),
+        Some(s) => trf("Max {0} min {1} s", &[&(s / 60), &(s % 60)]),
     }
 }
 
@@ -46,7 +47,7 @@ pub fn max_label(secs: Option<u32>) -> String {
 /// placeholder. Shown in full (`name_ok` caps it at 255 characters and the dialog wraps it): a cut name could hide
 /// the part that tells two recordings apart.
 pub fn shown_name(name: &str) -> String {
-    if names::name_ok(name) && !name.contains(|c| QUOTES.contains(c)) { sanitize(name, 255) } else { "<invalid name>".into() }
+    if names::name_ok(name) && !name.contains(|c| QUOTES.contains(c)) { sanitize(name, 255) } else { tr("<invalid name>").into_owned() }
 }
 
 /// What the dialog says for `req`. `current_audio` is what a start without `audio` records with; `editor_name` is the
@@ -55,18 +56,18 @@ pub fn texts(req: &Request, current_audio: AudioSource, editor_name: Option<&str
     let t = |title: &str, detail: String, warning: &str| Texts { title: title.into(), detail, warning: warning.into() };
     match req {
         Request::StartRecording { audio, max_seconds } => t(
-            "An agent wants to start recording",
-            format!("Audio: {}. {}. Your screen will be recorded.", audio_label(audio.map_or(current_audio, Into::into)), max_label(*max_seconds)),
+            &tr("An agent wants to start recording"),
+            trf("Audio: {0}. {1}. Your screen will be recorded.", &[&tr(audio_label(audio.map_or(current_audio, Into::into))), &max_label(*max_seconds)]),
             "",
         ),
         Request::DeleteRecording { name, .. } => t(
-            "An agent wants to delete a recording",
-            format!("Move \"{}\" to the {}?", shown_name(name), crate::videos::BIN),
-            if editor_name.is_some_and(|e| same_file_name(e, name)) { "This recording is open in the editor." } else { "" },
+            &tr("An agent wants to delete a recording"),
+            trf("Move \"{0}\" to the {1}?", &[&shown_name(name), &tr(crate::videos::BIN)]),
+            &if editor_name.is_some_and(|e| same_file_name(e, name)) { tr("This recording is open in the editor.") } else { "".into() },
         ),
         Request::OpenInEditor { name } => t(
-            "An agent wants to open a recording in the editor",
-            format!("Open \"{}\" and replace the current edit? Your cuts and changes will be lost.", shown_name(name)),
+            &tr("An agent wants to open a recording in the editor"),
+            trf("Open \"{0}\" and replace the current edit? Your cuts and changes will be lost.", &[&shown_name(name)]),
             "",
         ),
         Request::Status
@@ -75,12 +76,12 @@ pub fn texts(req: &Request, current_audio: AudioSource, editor_name: Option<&str
         | Request::StopRecording
         | Request::ExportVideo(_)
         | Request::TranscribeToSrt { .. }
-        | Request::JobStatus { .. } => t("An agent needs your answer", "Allow this request?".into(), ""),
+        | Request::JobStatus { .. } => t(&tr("An agent needs your answer"), tr("Allow this request?").into_owned(), ""),
     }
 }
 
 /// Said in the status line when the agent gave up while its question was open.
-pub const WITHDREW: &str = "The agent withdrew its request";
+pub const WITHDREW: &str = "The agent withdrew its request"; // tr
 
 struct Pending<A> {
     answer: A,

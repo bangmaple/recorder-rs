@@ -168,7 +168,7 @@ pub fn estimate_line(s: &Session) -> String {
     };
     let fps = s.fps.unwrap_or_else(|| if first.fps.is_finite() && first.fps > 0.0 { first.fps.round() as u32 } else { 0 });
     let fps = if fps == 0 { "? fps".to_string() } else { format!("{fps} fps") };
-    format!("Estimated output: {w}\u{d7}{h}, {fps}, {}", format_time(s.total_duration_s()))
+    crate::i18n::trf("Estimated output: {0}\u{d7}{1}, {2}, {3}", &[&w, &h, &fps, &format_time(s.total_duration_s())])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,17 +200,17 @@ pub fn model_status(dir: &Path, choice: ModelChoice) -> ModelStatus {
 /// The line under the model Select. A running download wins, then a model on disk, then the last failure.
 pub fn status_text(status: ModelStatus, downloading: bool, error: Option<&str>) -> String {
     match (downloading, status, error) {
-        (true, _, _) => "Downloading\u{2026}".into(),
-        (_, ModelStatus::Present(bytes), _) => format!("Ready ({} MiB)", (bytes + MIB / 2) / MIB),
-        (_, ModelStatus::Missing, Some(e)) => format!("Download failed: {e}"),
-        (_, ModelStatus::Missing, None) => "Not downloaded".into(),
+        (true, _, _) => crate::i18n::tr("Downloading\u{2026}").into_owned(),
+        (_, ModelStatus::Present(bytes), _) => crate::i18n::trf("Ready ({0} MiB)", &[&((bytes + MIB / 2) / MIB)]),
+        (_, ModelStatus::Missing, Some(e)) => crate::i18n::trf("Download failed: {0}", &[&e]),
+        (_, ModelStatus::Missing, None) => crate::i18n::tr("Not downloaded").into_owned(),
     }
 }
 
 /// Shown (and checked by Export) when subtitles are on but the chosen model is not on disk.
 pub fn missing_model_message(s: &Session, status: ModelStatus) -> Option<String> {
     (s.subtitles_after_export.is_some() && status == ModelStatus::Missing)
-        .then(|| format!("Download the {} model to make subtitles", model_name(s.sub_model)))
+        .then(|| crate::i18n::trf("Download the {0} model to make subtitles", &[&model_name(s.sub_model)]))
 }
 
 /// Everything the two panels show besides the Select indices, for the session's chosen model.

@@ -267,7 +267,7 @@ impl<I: Clone> Preview<I> {
 
     pub fn note(&self) -> String {
         match &self.error {
-            Some(e) => format!("Preview failed: {e}"),
+            Some(e) => crate::i18n::trf("Preview failed: {0}", &[&e]),
             None => note_for(&self.adj).unwrap_or_default().to_string(),
         }
     }

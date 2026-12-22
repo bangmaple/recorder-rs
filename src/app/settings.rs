@@ -31,10 +31,10 @@ pub const ENCODERS: [EncoderPref; 3] = [EncoderPref::Auto, EncoderPref::Videotoo
 /// The Select entry (`value`, label) of an encoder choice; the labels are product names, not translated.
 fn encoder_item(e: EncoderPref) -> (&'static str, &'static str) {
     match e {
-        EncoderPref::Auto => ("auto", "Automatic"),
+        EncoderPref::Auto => ("auto", "Automatic"), // tr
         EncoderPref::Nvenc => ("nvenc", "NVENC"),
         EncoderPref::Amf => ("amf", "AMF"),
-        EncoderPref::Software => ("software", "Software"),
+        EncoderPref::Software => ("software", "Software"), // tr
         EncoderPref::Vaapi => ("vaapi", "VAAPI"),
         EncoderPref::Videotoolbox => ("videotoolbox", "VideoToolbox"),
     }
@@ -156,7 +156,11 @@ pub fn language_repick(last: Option<LanguagePref>, language_index: i32) -> Optio
 
 /// The lock line of the settings pages.
 pub fn lock_text(recording: bool) -> &'static str {
-    if recording { "Locked while recording" } else { "Locked while working" }
+    if recording {
+        "Locked while recording" // tr
+    } else {
+        "Locked while working" // tr
+    }
 }
 
 /// The toolbar speaker toggle: flips the system-audio bit of the audio select (0 none, 1 system, 2 mic, 3 both).

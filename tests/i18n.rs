@@ -196,7 +196,8 @@ fn no_invisible_chars_in_catalog() {
     for lang in LANGS {
         for e in po(lang) {
             for s in &e.msgstr {
-                assert!(!s.chars().any(recorder::control::names::is_invisible), "{lang}: invisible char in {:?}", e.id);
+                // a line break is layout, when the source text has one too
+                assert!(!s.chars().any(|c| recorder::control::names::is_invisible(c) && !(c == '\n' && e.id.contains('\n'))), "{lang}: invisible char in {:?}", e.id);
             }
         }
     }

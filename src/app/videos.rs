@@ -24,8 +24,8 @@ pub fn copy_payload(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
 /// Status text for an Edit click that could not open the file (`None`: nothing to say, e.g. it is being deleted).
 pub fn edit_refusal(err: &DeleteError, name: &str) -> Option<String> {
     match err {
-        DeleteError::Recording => Some(format!("{name} is being recorded")),
-        DeleteError::Changed => Some("That file changed — nothing opened".to_string()),
+        DeleteError::Recording => Some(crate::i18n::trf("{0} is being recorded", &[&name])),
+        DeleteError::Changed => Some(crate::i18n::tr("That file changed — nothing opened").into_owned()),
         DeleteError::Busy | DeleteError::InFlight => None,
     }
 }

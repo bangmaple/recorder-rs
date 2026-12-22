@@ -2,6 +2,7 @@
 //! of `recorder::app` and gpui's executor.
 #![allow(dead_code)] // the views that read the rest are filled in one by one
 
+use recorder::i18n::{tr, trf};
 use std::{
     path::{Path, PathBuf},
     sync::{mpsc, Arc},
@@ -167,7 +168,7 @@ impl AppState {
         }));
         if started.is_err() {
             self.ed.editor.probe_failed(&probe);
-            self.set_status("cannot start the probe worker", cx);
+            self.set_status(tr("cannot start the probe worker").into_owned(), cx);
             return;
         }
         on_reply(reply, cx, move |this, results, cx| match results {
@@ -224,7 +225,7 @@ impl AppState {
         });
         if let Err(e) = started {
             self.ed.files_open = false;
-            self.set_status(format!("Could not open the file dialog: {e}"), cx);
+            self.set_status(trf("Could not open the file dialog: {0}", &[&e]), cx);
             return;
         }
         on_reply(reply, cx, |this, picked, cx| {

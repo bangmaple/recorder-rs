@@ -46,6 +46,8 @@ pub struct GeneralPage {
     dir: Entity<InputState>,
     dir_width: Pixels,
     was_locked: bool,
+    /// The language the placeholder was set in.
+    shown_lang: recorder::i18n::Lang,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -62,7 +64,7 @@ impl GeneralPage {
         let after = Choice::new(after_labels(), after_index, window, cx);
         let model = cx.new(|cx| TranscriptModel::new(state.clone(), window, cx));
         let dir = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("Default recordings folder");
+            let mut input = InputState::new(window, cx).placeholder(tr("Default recordings folder").into_owned());
             input.set_value(out_dir, window, cx);
             input
         });
@@ -108,6 +110,7 @@ impl GeneralPage {
             model,
             dir,
             dir_width: px(0.),
+            shown_lang: recorder::i18n::lang(),
             was_locked,
             _subscriptions: subscriptions,
         }
@@ -232,10 +235,10 @@ impl GeneralPage {
             .h(px(36.))
             .disabled(locked)
             .child(svg().path(Icon::FolderOpen.path()).size(px(16.)).text_color(foreground))
-            .child("Browse")
+            .child(tr("Browse").into_owned())
             .on_click(move |_, window, cx| state.update(cx, |s, cx| s.browse(Some(window), s.opener, s.spawner, cx)));
         setting_row(
-            "Output folder",
+            tr("Output folder").into_owned(),
             div()
                 .flex()
                 .w_full()
@@ -247,7 +250,7 @@ impl GeneralPage {
 }
 
 fn language_labels() -> Vec<SharedString> {
-    let system: SharedString = tr("Use Windows language").into_owned().into();
+    let system: SharedString = tr("Use system language").into_owned().into();
     // native names are not translated
     std::iter::once(system)
         .chain(["English", "Tiếng Việt", "Français", "简体中文", "日本語"].map(SharedString::from))
@@ -255,7 +258,9 @@ fn language_labels() -> Vec<SharedString> {
 }
 
 fn after_labels() -> Vec<SharedString> {
-    let mut v: Vec<SharedString> = ["Open in editor", "Play in default player", "Do nothing"].map(SharedString::from).to_vec();
+    let mut v: Vec<SharedString> = ["Open in editor", "Play in default player", "Do nothing"] // tr
+        .map(|l| SharedString::from(tr(l).into_owned()))
+        .to_vec();
     v.push(tr("Show what's next").into_owned().into());
     v
 }
@@ -289,13 +294,13 @@ fn hotkey_rows(t: &Tokens) -> [gpui::Div; 2] {
         .child("F12");
     [
         setting_row(
-            "Hotkey",
+            tr("Hotkey").into_owned(),
             div()
                 .flex()
                 .items_center()
                 .gap(px(8.))
                 .child(key)
-                .child(note("starts and stops recording", t)),
+                .child(note(tr("starts and stops recording").into_owned(), t)),
         ),
         setting_row("", note(translated(tr("Shift+F12 pauses and resumes")), t)),
     ]
@@ -314,6 +319,12 @@ fn select_screen_clicked(state: &Entity<AppState>, cx: &mut gpui::App) {
 
 impl Render for GeneralPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let language_now = recorder::i18n::lang();
+        if language_now != self.shown_lang {
+            self.shown_lang = language_now;
+            let placeholder = tr("Default recordings folder").into_owned();
+            self.dir.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+        }
         let t = theme::current(cx);
         let s = self.state.read(cx);
         let (language, after) = (s.controls.language_index, s.controls.after_record_index);
@@ -347,7 +358,7 @@ impl Render for GeneralPage {
             .flex_col()
             .gap(px(16.))
             .pr(px(12.))
-            .child(page_title("General"))
+            .child(page_title(tr("General").into_owned()))
             // applies live and is not locked while recording
             .child(setting_row(
                 translated(tr("Language")),
@@ -355,7 +366,7 @@ impl Render for GeneralPage {
             ))
             .child(folder_row)
             .child(setting_row(
-                "After recording",
+                tr("After recording").into_owned(),
                 hinted("after", lock.clone(), self.after.render(locked)),
             ))
             .child(note(translated(tr("Audio recordings open in your player")), &t))
@@ -368,12 +379,12 @@ impl Render for GeneralPage {
                     .child(switch(
                         "auto-transcript",
                         auto_transcript,
-                        "Create a text transcript (.srt) after each recording".into(),
+                        tr("Create a text transcript (.srt) after each recording").into_owned().into(),
                         |s, on, cx| s.edit(cx, |c| c.auto_transcript = on),
                     ))
                     .child(note(
-                        "Uses the local whisper model; runs in the background at low priority. \
-                         Download the model below if missing.",
+                        tr("Uses the local whisper model; runs in the background at low priority. \
+                         Download the model below if missing.").into_owned(),
                         &t,
                     ))
                     .child(self.model.clone()),

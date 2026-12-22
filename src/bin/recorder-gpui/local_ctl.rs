@@ -35,7 +35,7 @@ pub fn on_ui_thread(h: &UiHost, c: &Ctx, cmd: Cmd) -> Result<String, String> {
             return Ok(h.read(|s| status_json(s.recording, s.paused, s.busy, &s.elapsed, &s.status)));
         }
         #[cfg(not(unix))]
-        Cmd::Status => return Err("--status is not available on Windows".into()),
+        Cmd::Status => return Err(recorder::i18n::tr("--status is not available on Windows").into_owned()),
     }
     Ok(format!("{} requested", cmd.word()))
 }

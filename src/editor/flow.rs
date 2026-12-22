@@ -147,10 +147,10 @@ pub fn claim_srt(video: &Path) -> Result<PathBuf, String> {
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(_) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
+            Err(e) => return Err(crate::i18n::trf("cannot create {0}: {1}", &[&path.display(), &e])),
         }
     }
-    Err(format!("no free subtitle name for {}", video.display()))
+    Err(crate::i18n::trf("no free subtitle name for {0}", &[&video.display()]))
 }
 
 /// Deletes `path` when it is still the empty file `claim_srt` made (the transcriber did not get to write it).
@@ -163,9 +163,9 @@ pub fn release_srt(path: &Path) {
 /// The stage line: `Exporting 42 %` (`fraction` is the export's own 0..1), `Transcribing…`, `Adding subtitles…`.
 pub fn stage_text(stage: Stage, fraction: f64) -> String {
     match stage {
-        Stage::Exporting => format!("Exporting {} %", (fraction.clamp(0.0, 1.0) * 100.0).floor() as u32),
-        Stage::Transcribing => "Transcribing\u{2026}".into(),
-        Stage::AddingSubtitles => "Adding subtitles\u{2026}".into(),
+        Stage::Exporting => crate::i18n::trf("Exporting {0} %", &[&((fraction.clamp(0.0, 1.0) * 100.0).floor() as u32)]),
+        Stage::Transcribing => crate::i18n::tr("Transcribing\u{2026}").into_owned(),
+        Stage::AddingSubtitles => crate::i18n::tr("Adding subtitles\u{2026}").into_owned(),
     }
 }
 
@@ -233,7 +233,7 @@ pub fn run_export_flow(
         None => None,
         Some(_) => Some(
             model_present_in(model_dir, snap.model)
-                .ok_or_else(|| format!("Download the {} model first (Output \u{25b8} Subtitles)", model_name(snap.model)))?,
+                .ok_or_else(|| crate::i18n::trf("Download the {0} model first (Output \u{25b8} Subtitles)", &[&model_name(snap.model)]))?,
         ),
     };
     let export_hi = match snap.subtitles {
@@ -249,14 +249,14 @@ pub fn run_export_flow(
     // the engine only leaves the first clip's folder when that folder refuses new files
     if first.path.parent() != snap.project.clips[0].path.parent() {
         let dir = first.path.parent().map_or_else(String::new, |d| d.display().to_string());
-        res.notes.push(format!("The folder of the original does not accept new files; saved in {dir}"));
+        res.notes.push(crate::i18n::trf("The folder of the original does not accept new files; saved in {0}", &[&dir]));
     }
     let (Some(choice), Some(model)) = (snap.subtitles, model) else {
         return Ok(res);
     };
 
     if cancel.load(Ordering::SeqCst) {
-        res.notes.push("Cancelled before the subtitles were made; the video was saved without them".into());
+        res.notes.push(crate::i18n::tr("Cancelled before the subtitles were made; the video was saved without them").into_owned());
         return Ok(res);
     }
     report.stage(stage_text(Stage::Transcribing, 0.0));
@@ -264,7 +264,7 @@ pub fn run_export_flow(
     let srt = match steps.claim_srt(&first.path) {
         Ok(p) => p,
         Err(e) => {
-            res.notes.push(format!("Could not make the subtitles: {e}; the video was saved without them"));
+            res.notes.push(crate::i18n::trf("Could not make the subtitles: {0}; the video was saved without them", &[&e]));
             return Ok(res);
         }
     };
@@ -278,8 +278,8 @@ pub fn run_export_flow(
         made = steps.transcribe_with_progress(&first.path, &model, lang, false, &srt, cancel, &mut moved);
     }
     if let Err(e) = made {
-        let why = if cancel.load(Ordering::SeqCst) { "Cancelled while making the subtitles".to_string() } else { format!("Could not make the subtitles: {e}") };
-        res.notes.push(format!("{why}; the video was saved without them"));
+        let why = if cancel.load(Ordering::SeqCst) { crate::i18n::tr("Cancelled while making the subtitles").into_owned() } else { crate::i18n::trf("Could not make the subtitles: {0}", &[&e]) };
+        res.notes.push(crate::i18n::trf("{0}; the video was saved without them", &[&why]));
         release_srt(&srt);
         return Ok(res);
     }
@@ -295,12 +295,12 @@ pub fn run_export_flow(
 
     // second pass: the finished video alone, whole clip, with the subtitles
     let lost = |res: &mut FlowResult, why: String| {
-        res.notes.push(format!("{why}; the video without subtitles was saved, the subtitles are in {}", file_name(&srt)));
+        res.notes.push(crate::i18n::trf("{0}; the video without subtitles was saved, the subtitles are in {1}", &[&why, &file_name(&srt)]));
     };
     let info = match steps.probe(&first.path) {
         Ok(i) => i,
         Err(e) => {
-            lost(&mut res, format!("Could not add the subtitles: {e}"));
+            lost(&mut res, crate::i18n::trf("Could not add the subtitles: {0}", &[&e]));
             return Ok(res);
         }
     };
@@ -321,12 +321,12 @@ pub fn run_export_flow(
     report.stage(stage_text(Stage::AddingSubtitles, 0.0));
     match steps.export(&second, fallback, &mut |f| report.overall(0.55 + f.clamp(0.0, 1.0) * 0.45), cancel) {
         Ok(done) => {
-            res.notes.push(format!("Kept the version without subtitles: {}", file_name(&res.video)));
+            res.notes.push(crate::i18n::trf("Kept the version without subtitles: {0}", &[&file_name(&res.video)]));
             res.video = done.path;
             res.leftover_part = res.leftover_part.or(done.leftover_part);
         }
-        Err(e) if cancel.load(Ordering::SeqCst) => lost(&mut res, format!("Cancelled while adding the subtitles ({e})")),
-        Err(e) => lost(&mut res, format!("Could not add the subtitles: {e}")),
+        Err(e) if cancel.load(Ordering::SeqCst) => lost(&mut res, crate::i18n::trf("Cancelled while adding the subtitles ({0})", &[&e])),
+        Err(e) => lost(&mut res, crate::i18n::trf("Could not add the subtitles: {0}", &[&e])),
     }
     Ok(res)
 }

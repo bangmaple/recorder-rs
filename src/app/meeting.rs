@@ -46,7 +46,7 @@ pub const SAMPLE_GAP: Duration = Duration::from_secs(1);
 pub const SAMPLES: usize = 3;
 
 pub fn capture_warning(app: MeetingApp) -> String {
-    format!("{} may be blocking screen capture: its window may be black in the recording.", app.label())
+    crate::i18n::trf("{0} may be blocking screen capture: its window may be black in the recording.", &[&app.label()])
 }
 
 /// What the capture check measures and waits with; tests swap in a fake clock so nothing really sleeps.
@@ -113,14 +113,14 @@ pub fn gui(h: &dyn MeetingHost, ctx: &Ctx) -> Gui {
 pub fn prompt_text(a: MeetingApp) -> String {
     // off Windows no window title is read, so a browser holding the mic may be Meet or anything else
     if a == MeetingApp::Meet && !cfg!(windows) {
-        return "Your browser is using the microphone (Google Meet?) — Record?".into();
+        return crate::i18n::tr("Your browser is using the microphone (Google Meet?) — Record?").into_owned();
     }
-    format!("Meeting detected ({}) — Record?", a.label())
+    crate::i18n::trf("Meeting detected ({0}) — Record?", &[&a.label()])
 }
 
 /// The prompt's "never again" button.
 pub fn never_text(a: MeetingApp) -> String {
-    format!("Never for {}", a.label())
+    crate::i18n::trf("Never for {0}", &[&a.label()])
 }
 
 fn close_prompt(h: &dyn MeetingHost, st: &mut State) {
@@ -160,8 +160,8 @@ pub fn step(h: &dyn MeetingHost, ctx: &Ctx, st: &mut State, seen: Option<Meeting
     }
     if st.saving && !ctx.is_busy() {
         st.saving = false;
-        if let Some(rest) = h.status().strip_prefix("Saved ") {
-            let s = format!("Recording saved {rest}");
+        if let Some(rest) = h.status().strip_prefix(&crate::i18n::trf("Saved {0}", &[&""])) {
+            let s = crate::i18n::trf("Recording saved {0}", &[&rest]);
             h.set_status(s);
         }
     }

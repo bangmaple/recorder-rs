@@ -27,11 +27,18 @@ fn string_at(b: &[char], mut i: usize) -> (String, usize) {
     while i < b.len() && b[i] != '"' {
         if b[i] == '\\' && i + 1 < b.len() {
             i += 1;
-            s.push(match b[i] {
-                'n' => '\n',
-                't' => '\t',
-                c => c,
-            });
+            match b[i] {
+                'n' => s.push('\n'),
+                't' => s.push('\t'),
+                // `\` at the end of a line: the newline and the next line's indent are not part of the text
+                '\n' => i = skip_ws(b, i) - 1,
+                'u' if b.get(i + 1) == Some(&'{') => {
+                    let hex: String = b[i + 2..].iter().take_while(|c| **c != '}').collect();
+                    i += 2 + hex.len();
+                    s.extend(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32));
+                }
+                c => s.push(c),
+            }
         } else {
             s.push(b[i]);
         }
@@ -158,16 +165,29 @@ pub fn scan_rust(src: &str, file: &str) -> Vec<Msg> {
         }
         None
     });
-    // `const X: &str = "…"; // tr`
+    // a line ending in `// tr` (a const or a table): every literal on it is a message
     for (n, l) in src.lines().enumerate() {
-        let t = l.trim_start();
-        let t = t.strip_prefix("pub ").unwrap_or(t);
-        if t.starts_with("const ") && t.contains(": &str = \"") && t.trim_end().ends_with("// tr") {
-            let lb: Vec<char> = l.chars().collect();
-            let q = lb.iter().position(|&c| c == '"').unwrap();
-            out.push(Msg { ctx: "rs".into(), id: string_at(&lb, q).0, plural: None, file: file.into(), line: n + 1 });
+        if l.trim_end().ends_with("// tr") {
+            for (_, id) in literals(l) {
+                out.push(Msg { ctx: "rs".into(), id, plural: None, file: file.into(), line: n + 1 });
+            }
         }
     }
+    out
+}
+
+/// Every string literal outside comments: (char index of the opening quote, unescaped text).
+pub fn literals(src: &str) -> Vec<(usize, String)> {
+    let b: Vec<char> = src.chars().collect();
+    let mut out = Vec::new();
+    walk(&b, |i| {
+        if b[i] != '"' {
+            return None;
+        }
+        let (s, end) = string_at(&b, i);
+        out.push((i, s));
+        Some(end)
+    });
     out
 }
 

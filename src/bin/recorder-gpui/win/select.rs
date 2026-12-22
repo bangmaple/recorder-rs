@@ -60,7 +60,7 @@ async fn bring_up(done: Done, cx: &mut AsyncApp) {
         let shared = session.clone();
         let open = cx.update(|cx| {
             cx.open_window(super::options(Some(DisplayId::new(m.handle))), move |window, cx| {
-                window.set_window_title("Select area");
+                window.set_window_title(&tr("Select area"));
                 let s = shared.clone();
                 window.on_window_should_close(cx, move |_, cx| {
                     // once this close request has been answered: `finish` removes the window

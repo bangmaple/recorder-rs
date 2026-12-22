@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
-pub const NOT_RECORDING: &str = "Not recording";
+pub const NOT_RECORDING: &str = "Not recording"; // tr
 
 /// Work for the UI thread.
 pub type Job = Box<dyn FnOnce(&dyn Host) + Send>;
@@ -118,9 +118,9 @@ pub type ReplyFn = Box<dyn FnOnce(Reply) + Send>;
 /// Runs on the UI thread when a start has landed (origin set), only for a meeting recording; dropped otherwise.
 pub type Landed = Box<dyn FnOnce(&dyn Host, &Ctx) + Send>;
 
-const CONTINUING: &str = "Game window changed — continuing in a new file";
+const CONTINUING: &str = "Game window changed — continuing in a new file"; // tr
 /// Why a game window that no longer exists is not recorded.
-pub const WINDOW_GONE: &str = "The game window is gone";
+pub const WINDOW_GONE: &str = "The game window is gone"; // tr
 
 /// `busy` gates the UI (cleared on the UI thread); `working` marks a live worker so shutdown can wait for it.
 #[derive(Clone)]
@@ -395,7 +395,7 @@ pub fn select_screen(h: &dyn Host, c: &Ctx, authorize: fn() -> Result<(), String
         return;
     }
     h.set_busy(true);
-    h.set_status("Choose the screen in the dialog of your desktop…".into());
+    h.set_status("Choose the screen in the dialog of your desktop…".into()); // tr
     let (post, c) = (h.post(), c.clone());
     std::thread::spawn(move || {
         let res = authorize();
@@ -487,7 +487,7 @@ pub fn start_from(
         return Err(m.into());
     }
     if origin == Origin::Meeting && h.strip_required() && !h.indicator_shown() {
-        return Err("A meeting recording needs its indicator".into());
+        return Err("A meeting recording needs its indicator".into()); // tr
     }
     let start_note = h.start_note();
     start_with(
@@ -612,7 +612,7 @@ fn start_with(h: &dyn Host, c: &Ctx, origin: Origin, max_seconds: Option<u32>, g
     let post = h.post();
     let c = c.clone();
     c.working.store(true, SeqCst);
-    h.set_status("Starting…".into());
+    h.set_status(crate::i18n::tr("Starting…").into_owned());
     if let Err(e) = c.persist(h) {
         eprintln!("{e}"); // not fatal for recording; the same save is retried on the next change and at exit
     }
@@ -644,7 +644,7 @@ fn start_with(h: &dyn Host, c: &Ctx, origin: Origin, max_seconds: Option<u32>, g
 pub fn stop_when_ready(h: &dyn Host, c: &Ctx) {
     if stop_from(h, c).is_err_and(|e| e == BUSY) && (!h.recording() || c.switching.load(SeqCst)) {
         c.stop_requested.store(true, SeqCst);
-        h.set_status("Starting… Stop will apply when ready".into());
+        h.set_status(crate::i18n::tr("Starting… Stop will apply when ready").into_owned());
     }
 }
 
@@ -666,7 +666,7 @@ fn stop_inner(h: &dyn Host, c: &Ctx, capture_ended: bool) -> Result<(), String> 
     let post = h.post();
     let c = c.clone();
     c.working.store(true, SeqCst);
-    h.set_status("Saving…".into());
+    h.set_status(crate::i18n::tr("Saving…").into_owned());
     let game = (c.origin() == Some(Origin::Game)).then(|| c.game()).flatten();
     let (ran, path) = lock(&c.session).as_ref().map(|(t, p)| (t.elapsed(), p.clone())).unzip();
     let (dropped, lagged) = (rec.dropped_flag(), rec.lag_flag());
@@ -708,7 +708,7 @@ fn finish_start(post: Post, c: Ctx, res: Result<(PathBuf, String), String>, orig
                 }
                 h.set_recording(true);
                 h.refresh_display();
-                h.set_status(format!("Recording {} · {info}", path.display()));
+                h.set_status(crate::i18n::trf("Recording {0} · {1}", &[&path.display(), &info]));
                 h.set_encoder_line(info);
                 h.hook_started(&Settings { source: src.clone(), ..h.settings() }, origin);
                 *lock(&c.source) = Some(src);
@@ -863,8 +863,8 @@ pub fn sweep_dirs(configured: PathBuf) -> Vec<PathBuf> {
 pub fn stop_status(res: &Result<(), String>, path: &std::path::Path, file_len: Option<u64>) -> String {
     let mb = file_len.unwrap_or(0) as f64 / 1e6;
     match (res, file_len) {
-        (Ok(()), _) => format!("Saved {} ({mb:.1} MB)", path.display()),
-        (Err(e), Some(n)) if n > 0 => format!("Saved {} (ended early: {e})", path.display()),
+        (Ok(()), _) => crate::i18n::trf("Saved {0} ({1} MB)", &[&path.display(), &format!("{mb:.1}")]),
+        (Err(e), Some(n)) if n > 0 => crate::i18n::trf("Saved {0} (ended early: {1})", &[&path.display(), &e]),
         (Err(e), _) => e.clone(),
     }
 }

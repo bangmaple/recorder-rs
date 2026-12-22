@@ -1,5 +1,6 @@
 //! The Audio page (`ui/pages/audio.slint`).
 
+use recorder::i18n::{tr};
 use gpui::{
     div, px, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     Styled, Subscription, Window,
@@ -13,8 +14,8 @@ use crate::{
 };
 
 fn source_labels() -> Vec<SharedString> {
-    ["None", "System sound", "Microphone", "Both"]
-        .map(SharedString::from)
+    ["None", "System sound", "Microphone", "Both"] // tr
+        .map(|l| SharedString::from(tr(l).into_owned()))
         .to_vec()
 }
 
@@ -77,16 +78,16 @@ impl Render for AudioPage {
             .flex_col()
             .gap(px(16.))
             .pr(px(12.))
-            .child(page_title("Audio"))
+            .child(page_title(tr("Audio").into_owned()))
             .child(setting_row(
-                "Source",
+                tr("Source").into_owned(),
                 hinted("source", lock, self.source.render(locked)),
             ))
             .child(
                 div()
                     .text_size(px(13.))
                     .text_color(t.muted_foreground)
-                    .child("Also available as the speaker and microphone buttons in the toolbar."),
+                    .child(tr("Also available as the speaker and microphone buttons in the toolbar.").into_owned()),
             )
             .child(div().debug_selector(|| "page-bottom".into()).h(px(1.)).flex_none())
     }

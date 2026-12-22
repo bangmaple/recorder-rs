@@ -31,10 +31,10 @@ impl ClipState {
     /// A clip shorter than `MIN_SEG` (or without a duration) could not hold a valid part, so it cannot be edited.
     fn new(path: PathBuf, info: MediaInfo) -> Result<Self, String> {
         if !info.duration_s.is_finite() || info.duration_s <= 0.0 {
-            return Err("Clip has no readable duration".into());
+            return Err(crate::i18n::tr("Clip has no readable duration").into_owned());
         }
         if info.duration_s < MIN_SEG {
-            return Err("Clip is too short to edit".into());
+            return Err(crate::i18n::tr("Clip is too short to edit").into_owned());
         }
         let segs = vec![(0.0, info.duration_s)];
         Ok(ClipState { path, info, segs })
@@ -112,10 +112,10 @@ impl Session {
 
     pub fn remove_clip(&mut self, i: usize) -> Result<(), String> {
         if i >= self.clips.len() {
-            return Err("No such clip".into());
+            return Err(crate::i18n::tr("No such clip").into_owned());
         }
         if self.clips.len() == 1 {
-            return Err("Keep at least one clip".into());
+            return Err(crate::i18n::tr("Keep at least one clip").into_owned());
         }
         self.clips.remove(i);
         if i < self.selected {
@@ -201,7 +201,7 @@ impl Session {
         let p = self.playhead;
         let segs = &mut self.cur_mut().segs;
         let Some(i) = segs.iter().position(|&(s, e)| p - s >= MIN_SEG && e - p >= MIN_SEG) else {
-            return Err("Nothing to split here".into());
+            return Err(crate::i18n::tr("Nothing to split here").into_owned());
         };
         let (s, e) = segs[i];
         segs[i] = (s, p);
@@ -213,10 +213,10 @@ impl Session {
     pub fn remove_segment(&mut self, i: usize) -> Result<(), String> {
         let segs = &mut self.cur_mut().segs;
         if i >= segs.len() {
-            return Err("No such part".into());
+            return Err(crate::i18n::tr("No such part").into_owned());
         }
         if segs.len() == 1 {
-            return Err("Keep at least one part".into());
+            return Err(crate::i18n::tr("Keep at least one part").into_owned());
         }
         segs.remove(i);
         Ok(())

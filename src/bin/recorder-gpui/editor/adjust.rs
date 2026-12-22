@@ -1,5 +1,6 @@
 //! The adjustments panel (`ui/pages/editor-adjust.slint`, with its slider and folding section).
 
+use recorder::i18n::{tr};
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
@@ -205,6 +206,7 @@ impl AdjustPanel {
         let t = theme::current(cx);
         let index = row.index;
         let (name, label, min, max, _) = ADJ_FIELDS[index];
+        let label = recorder::i18n::tr_known(label).into_owned();
         let value = adjust_ui::get(adj, name).unwrap_or(0);
         let text = if min < 0 && value > 0 {
             format!("+{value}")
@@ -439,7 +441,7 @@ impl Render for AdjustPanel {
                 reset_button("all", adjust_ui::is_neutral(&adj))
                     .outline()
                     .small()
-                    .label("Reset all"),
+                    .label(tr("Reset all").into_owned()),
             ),
         );
 
@@ -450,13 +452,13 @@ impl Render for AdjustPanel {
                     .truncate()
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Adjustments"),
+                    .child(tr("Adjustments").into_owned()),
             )
             .child(all);
         for (i, (section, title)) in [
-            (Section::Light, "Light"),
-            (Section::Color, "Color"),
-            (Section::Detail, "Detail"),
+            (Section::Light, "Light"), // tr
+            (Section::Color, "Color"), // tr
+            (Section::Detail, "Detail"), // tr
         ]
         .into_iter()
         .enumerate()

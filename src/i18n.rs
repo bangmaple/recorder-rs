@@ -150,6 +150,11 @@ pub fn fmt_mb(bytes: u64) -> String {
     format!("{} {}", decimal(bytes as f64 / 1_048_576.0, 1), tr("MB"))
 }
 
+/// A composed line (`message · note · note`): each catalogued part translated, the rest (paths, numbers) kept.
+pub fn tr_parts(s: &str) -> String {
+    s.split(" \u{b7} ").map(|p| tr_known(p).into_owned()).collect::<Vec<_>>().join(" \u{b7} ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +241,11 @@ mod tests {
             assert_eq!(tr_known("ffmpeg exited with code 1"), "ffmpeg exited with code 1");
             assert_eq!(tr_known("MB"), "Mo");
         });
+    }
+
+    #[test]
+    fn tr_parts_translates_each_catalogued_note() {
+        with_lang(Lang::Fr, || assert_eq!(tr_parts("C:/a.mp4 \u{b7} MB"), "C:/a.mp4 \u{b7} Mo"));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! The preview picture and the Compare button (`ui/components/preview-pane.slint`).
 
+use recorder::i18n::tr;
 use std::sync::Arc;
 
 use gpui::{
@@ -74,7 +75,7 @@ impl Render for PreviewPane {
                         .truncate()
                         .text_size(px(13.))
                         .text_color(t.muted_foreground)
-                        .child("No preview yet"),
+                        .child(tr("No preview yet").into_owned()),
                 ),
         };
         let spinner = busy.then(|| {
@@ -155,7 +156,7 @@ pub fn compare_button(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
                 .small()
                 .h(px(24.))
                 .icon(gpui_component::Icon::empty().path(Icon::Eye.path()))
-                .label("Compare")
+                .label(tr("Compare").into_owned())
                 .disabled(!enabled),
         )
 }
