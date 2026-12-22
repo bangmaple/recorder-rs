@@ -5,6 +5,7 @@ use recorder::engine::CaptureSource;
 use recorder::settings::AreaSel;
 
 pub use recorder::app::source::{apply_origin_rules, audio_note, end_note, resolve, with_dropped, Need, SourceSys};
+use recorder::app::source::{window_alive, window_start_note};
 
 pub struct RealSys;
 
@@ -30,20 +31,16 @@ pub fn target_alive(src: &CaptureSource) -> bool {
     if let Some(f) = fake().as_ref() {
         return f.alive;
     }
-    match src {
-        CaptureSource::Window { hwnd } => recorder::capture::windows::is_window(*hwnd),
-        _ => true,
-    }
+    window_alive(src)
 }
 
 /// The status note at start: a window that excludes itself from capture still records (advisory only).
 pub fn start_note(src: &CaptureSource) -> Option<String> {
-    let CaptureSource::Window { hwnd } = src else { return None };
     #[cfg(test)]
-    if let Some(f) = fake().as_ref() {
+    if let (CaptureSource::Window { .. }, Some(f)) = (src, fake().as_ref()) {
         return f.blocks.then(|| recorder::i18n::tr_known(WINDOW_BLOCKS).into_owned());
     }
-    (recorder::capture::windows::blocks_capture(*hwnd) == Some(true)).then(|| recorder::i18n::tr_known(WINDOW_BLOCKS).into_owned())
+    window_start_note(src)
 }
 
 /// Test stand-in for the desktop: read on the UI thread and the start worker, so a process-wide slot (tests that set

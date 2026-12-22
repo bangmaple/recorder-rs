@@ -1,6 +1,6 @@
 //! Which capture source a recording uses: the record mode resolved against the system, and the per-origin rules.
 
-use crate::capture::windows::WINDOW_CLOSED;
+use crate::capture::windows::{WINDOW_BLOCKS, WINDOW_CLOSED};
 use crate::control::policy::Origin;
 use crate::engine::CaptureSource;
 use crate::settings::{AreaSel, AudioSource, RecordMode, Settings};
@@ -51,6 +51,20 @@ pub fn resolve(mode: RecordMode, s: &Settings, sys: &dyn SourceSys) -> Need {
         RecordMode::Game => Need::OpenGames,
         RecordMode::Audio if s.audio == AudioSource::None => Need::Refuse(crate::i18n::tr_known(crate::engine::ffmpeg_args::NO_AUDIO_SOURCE).into_owned()),
         RecordMode::Audio => Need::Ready(CaptureSource::AudioOnly),
+    }
+}
+
+/// The status note at start: a window that excludes itself from capture still records (advisory only).
+pub fn window_start_note(src: &CaptureSource) -> Option<String> {
+    let CaptureSource::Window { hwnd } = src else { return None };
+    (crate::capture::windows::blocks_capture(*hwnd) == Some(true)).then(|| crate::i18n::tr_known(WINDOW_BLOCKS).into_owned())
+}
+
+/// Whether the target of `src` still exists after the capture ended (only a window can go away).
+pub fn window_alive(src: &CaptureSource) -> bool {
+    match src {
+        CaptureSource::Window { hwnd } => crate::capture::windows::is_window(*hwnd),
+        _ => true,
     }
 }
 

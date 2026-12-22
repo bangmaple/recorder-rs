@@ -8,10 +8,17 @@ use super::source::{self, Need};
 use super::videos::{refresh_videos, set_active, shell_off_ui, shell_open_worker};
 use crate::App;
 pub use recorder::control::policy::Origin;
+use recorder::app::record::{after_action, effective_after, elapsed_excluding, opens_after_record, stop_status, sweep_dirs};
+use recorder::app::record::game::{drop_empty, next_game_part};
+pub use recorder::app::record::game::{GameHooks, GameStart};
+pub use recorder::app::record::NOT_RECORDING;
 use recorder::control::{Reply, Response, BUSY};
 use recorder::engine::{self, CaptureSource, Recorder};
-use recorder::games::record::{cap_size, game_file_name, on_capture_ended, Ended, FULLSCREEN_WARNING};
-use recorder::games::run::{any_alive, live_window, GameWin, Stamp, WinRunSources};
+use recorder::games::record::{cap_size, game_file_name, FULLSCREEN_WARNING};
+#[cfg(test)]
+use recorder::games::run::{GameWin, Stamp};
+#[cfg(test)]
+use recorder::app::record::game::MIN_PART;
 use recorder::games::GameKey;
 use recorder::settings::{ensure_output_dir, file_name_for, AfterRecord, AudioSource, Codec, Engine as EngineKind, GameCapture, Settings};
 use slint::{ComponentHandle, Timer, TimerMode, Weak};
@@ -39,74 +46,9 @@ pub type ReplyFn = Box<dyn FnOnce(Reply) + Send>;
 /// Runs on the UI thread when a start has landed (origin set), only for a meeting recording; dropped otherwise.
 pub type Landed = Box<dyn FnOnce(&App, &Ctx) + Send>;
 
-pub const NOT_RECORDING: &str = "Not recording";
 const CONTINUING: &str = "Game window changed — continuing in a new file";
-/// A game recording continues into at most this many files (a window that dies at once cannot loop forever).
-const MAX_PARTS: u32 = 20;
-/// A part shorter than this did not end because the game changed its window (a failing capture would loop).
-const MIN_PART: Duration = Duration::from_secs(3);
 /// Why a game window that no longer exists is not recorded.
 const WINDOW_GONE: &str = "The game window is gone";
-
-/// The game being recorded (one file per `part`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct GameStart {
-    pub key: String,
-    pub title: String,
-    /// Process that owns the window being captured; its tree supplies the audio. Set again for every part.
-    pub pid: u32,
-    /// The game's processes when it was matched, each with its creation time.
-    pub pids: Vec<Stamp>,
-    pub hwnd: isize,
-    pub part: u32,
-}
-
-impl GameStart {
-    /// The window owner with its creation time.
-    fn stamp(&self) -> Option<Stamp> {
-        self.pids.iter().copied().find(|s| s.0 == self.pid)
-    }
-}
-
-/// Everything a game start and a capture end ask of the machine; tests replace it.
-#[derive(Clone)]
-pub struct GameHooks {
-    /// The window to capture among these processes (those that still run as themselves). Walks the process list and
-    /// the windows: worker thread only.
-    pub window_finder: Arc<dyn Fn(&[Stamp]) -> Option<GameWin> + Send + Sync>,
-    /// Whether any of these processes still runs as itself. Worker thread only.
-    pub alive: Arc<dyn Fn(&[Stamp]) -> bool + Send + Sync>,
-    pub fullscreen: Arc<dyn Fn(&[u32]) -> bool + Send + Sync>,
-    pub window_facts: Arc<dyn Fn(isize) -> Option<(i32, i32, u32)> + Send + Sync>,
-    pub gfxcapture: Arc<dyn Fn() -> bool + Send + Sync>,
-    /// Process id of the foreground window (Game mode picks the game in front).
-    pub foreground_pid: Arc<dyn Fn() -> Option<u32> + Send + Sync>,
-    /// A part that ended sooner than this is a failure, not a window change: no continuation.
-    pub min_part: Duration,
-}
-
-#[cfg(windows)]
-use engine::ffmpeg::gfxcapture_available;
-
-/// Window capture (`gfxcapture`) is a Windows-only ffmpeg filter.
-#[cfg(not(windows))]
-fn gfxcapture_available() -> bool {
-    false
-}
-
-impl Default for GameHooks {
-    fn default() -> Self {
-        GameHooks {
-            window_finder: Arc::new(|s| live_window(&WinRunSources, s)),
-            alive: Arc::new(|s| any_alive(&WinRunSources, s)),
-            fullscreen: Arc::new(recorder::games::record::fullscreen_now),
-            window_facts: Arc::new(recorder::games::record::window_facts),
-            gfxcapture: Arc::new(gfxcapture_available),
-            foreground_pid: Arc::new(recorder::games::record::foreground_pid),
-            min_part: MIN_PART,
-        }
-    }
-}
 
 /// `busy` gates the UI (cleared on the UI thread); `working` marks a live worker so shutdown can wait for it.
 #[derive(Clone)]
@@ -280,11 +222,6 @@ impl Ctx {
     }
 }
 
-/// Recorded time: wall time minus finished pauses minus the pause still running.
-fn elapsed_excluding(wall: Duration, (since, total): (Option<Instant>, Duration), now: Instant) -> Duration {
-    wall.saturating_sub(total).saturating_sub(since.map_or(Duration::ZERO, |t| now.saturating_duration_since(t)))
-}
-
 /// Pause button and Shift+F12: ends the running part (or starts the next) on a worker; refused while busy and for
 /// agent or game recordings. A stop asked for meanwhile is applied when the switch lands.
 pub fn pause_toggle(ui: &App, c: &Ctx) -> Result<(), String> {
@@ -348,17 +285,6 @@ impl Drop for ClearOnDrop {
     fn drop(&mut self) {
         self.0.store(false, SeqCst);
     }
-}
-
-/// The configured folder and the default Videos folder. shortcut: a recording paused into a folder that is no longer
-/// configured is not swept (its parts stay hidden `.part` files); upgrade to a remembered folder list if that bites.
-fn sweep_dirs(configured: PathBuf) -> Vec<PathBuf> {
-    let mut d = vec![effective_dir(configured)];
-    let def = Settings::default().output_dir;
-    if !d.contains(&def) {
-        d.push(def);
-    }
-    d
 }
 
 /// Startup: parts left by a crash or a kill while paused become visible files (worker thread; one folder, bounded).
@@ -661,42 +587,9 @@ fn finish_start(weak: Weak<App>, c: Ctx, res: Result<(PathBuf, String), String>,
     });
 }
 
-/// `file_len` is None when the file is missing. A failed stop with a non-empty file is still a usable recording.
-fn stop_status(res: &Result<(), String>, path: &std::path::Path, file_len: Option<u64>) -> String {
-    let mb = file_len.unwrap_or(0) as f64 / 1e6;
-    match (res, file_len) {
-        (Ok(()), _) => format!("Saved {} ({mb:.1} MB)", path.display()),
-        (Err(e), Some(n)) if n > 0 => format!("Saved {} (ended early: {e})", path.display()),
-        (Err(e), _) => e.clone(),
-    }
-}
-
 /// The Games page shows REC on the game being recorded and polls no processes meanwhile.
 fn sync_games(ui: &App, c: &Ctx) {
     super::games::recording_changed(ui, c.game().and_then(|g| GameKey::parse(&g.key)));
-}
-
-/// A game output that holds nothing is removed (a capture that never produced a frame leaves a 0-byte file).
-fn drop_empty(path: Option<&Path>) {
-    if let Some(p) = path.filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() == 0)) {
-        let _ = std::fs::remove_file(p);
-    }
-}
-
-/// The game file to continue into after its capture ended by itself, None when the recording is over. It goes on only
-/// when the part ran at least `min_part` (a failing capture would loop), the process that owns the captured window
-/// still runs as itself (a surviving launcher or helper does not count) and now shows another window. Worker thread.
-fn next_game_part(h: &GameHooks, g: GameStart, ran: Duration) -> Option<GameStart> {
-    if g.part >= MAX_PARTS || ran < h.min_part {
-        return None;
-    }
-    let me = g.stamp()?;
-    let alive = (h.alive)(&[me]);
-    let window = if alive { (h.window_finder)(&[me]).filter(|w| w.pid == g.pid && w.hwnd != g.hwnd) } else { None };
-    match (on_capture_ended(alive, window.map(|w| w.hwnd)), window) {
-        (Ended::Continue(hwnd), Some(w)) => Some(GameStart { hwnd, pid: w.pid, part: g.part + 1, ..g }),
-        _ => None,
-    }
 }
 
 fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<GameStart>, dropped: bool, warning: Option<String>) {
@@ -765,23 +658,10 @@ fn finish_stop(weak: Weak<App>, c: Ctx, res: Result<(), String>, next: Option<Ga
     });
 }
 
-/// A game session that goes on in a new file saves the finished one without opening or playing it.
-fn opens_after_record(saved_ok: bool, continuing: bool) -> bool {
-    saved_ok && !continuing
-}
-
 fn play_off_ui(ui: &App, path: PathBuf, saved: String) {
     shell_off_ui(ui, move || {
         shell_open_worker(&path).map_err(|code| format!("{saved}; auto-play failed (ShellExecute code {code})"))
     });
-}
-
-/// Which setting rules a finished recording: an agent's own, or the user's `after_record` for REC, F12, meetings.
-fn after_action(origin: Option<Origin>, s: &Settings) -> AfterRecord {
-    match origin {
-        Some(Origin::Agent) => s.after_record_agent,
-        _ => s.after_record,
-    }
 }
 
 /// What a successfully finished recording triggers. `editor` goes through the same entry as Videos > Edit (it asks
@@ -794,8 +674,7 @@ fn route_after_record(
     editor: impl FnOnce(&App, Vec<PathBuf>),
     play: impl FnOnce(&App, PathBuf, String),
 ) {
-    // the editor opens video only: audio goes to the player
-    let action = if action == AfterRecord::Editor && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("m4a")) { AfterRecord::Play } else { action };
+    let action = effective_after(action, &path);
     match action {
         AfterRecord::Editor => editor(ui, vec![path]),
         AfterRecord::Play => play(ui, path, saved),
@@ -1123,16 +1002,6 @@ pub(in crate::ui) mod fake {
 mod tests {
     use super::super::test_support;
     use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn elapsed_excludes_pauses() {
-        let now = Instant::now();
-        let s = Duration::from_secs;
-        assert_eq!(elapsed_excluding(s(100), (None, s(30)), now), s(70));
-        assert_eq!(elapsed_excluding(s(100), (Some(now - s(20)), s(30)), now), s(50));
-        assert_eq!(elapsed_excluding(s(10), (None, s(30)), now), Duration::ZERO);
-    }
 
     /// Recorder whose pause/resume waits for `release`, then fails (`fail`) or panics (`boom`) or succeeds.
     struct Switchy {
@@ -1383,31 +1252,10 @@ mod tests {
     }
 
     #[test]
-    fn sweep_dirs_are_the_configured_and_the_default_folder_once() {
-        let def = Settings::default().output_dir;
-        assert_eq!(sweep_dirs(PathBuf::from(r"D:\Clips")), [PathBuf::from(r"D:\Clips"), def.clone()]);
-        assert_eq!(sweep_dirs(def.clone()), [def.clone()]);
-        assert_eq!(sweep_dirs(PathBuf::new()), [def]);
-    }
-
-    #[test]
     fn only_the_first_instance_owns_the_sweep_lock() {
         let name = format!("recorder-rs-test-sweep-{}", std::process::id());
         assert!(recorder::platform::single_instance::lock(&name), "first owner");
         assert!(!recorder::platform::single_instance::lock(&name), "a second instance must not sweep");
-    }
-
-    #[test]
-    fn after_action_picks_the_setting_by_origin() {
-        let all = [AfterRecord::Editor, AfterRecord::Play, AfterRecord::Nothing];
-        for user in all {
-            for agent in all {
-                let s = Settings { after_record: user, after_record_agent: agent, ..Settings::default() };
-                for (origin, want) in [(Some(Origin::User), user), (Some(Origin::Meeting), user), (Some(Origin::Game), user), (None, user), (Some(Origin::Agent), agent)] {
-                    assert_eq!(after_action(origin, &s), want, "{origin:?} user={user:?} agent={agent:?}");
-                }
-            }
-        }
     }
 
     #[test]
@@ -1823,13 +1671,6 @@ mod tests {
     }
 
     #[test]
-    fn the_editor_opens_only_after_the_last_file() {
-        assert!(opens_after_record(true, false));
-        assert!(!opens_after_record(true, true), "a part that continues");
-        assert!(!opens_after_record(false, false), "a failed save");
-    }
-
-    #[test]
     fn ctx_tracks_origin_and_deadline() {
         let ctx = Ctx::default();
         let t0 = Instant::now();
@@ -1893,13 +1734,4 @@ mod tests {
         assert_eq!(f.stops(), 0);
     }
 
-    #[test]
-    fn stop_status_cases() {
-        let p = Path::new("a.mp4");
-        assert_eq!(stop_status(&Ok(()), p, Some(2_000_000)), "Saved a.mp4 (2.0 MB)");
-        let err: Result<(), String> = Err("ffmpeg exited with 1".into());
-        assert_eq!(stop_status(&err, p, Some(10)), "Saved a.mp4 (ended early: ffmpeg exited with 1)");
-        assert_eq!(stop_status(&err, p, Some(0)), "ffmpeg exited with 1");
-        assert_eq!(stop_status(&err, p, None), "ffmpeg exited with 1");
-    }
 }
