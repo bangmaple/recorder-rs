@@ -2,6 +2,7 @@
 //! with `concat -c copy`. Part 1 is the final file name, so a crash while paused still leaves a playable recording.
 
 use super::{Recorder, Warning};
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -97,15 +98,39 @@ fn orphan(name: &str) -> Option<(&str, u32, &str)> {
     (ext_ok && !stem.is_empty()).then_some((stem, k, ext))
 }
 
+/// `<stem>.live.part.lock` is held locked (an OS advisory lock, dropped by the kernel when the process dies) for as long
+/// as a recording has parts, so another instance's sweep leaves its files alone. It sits next to the parts, so every
+/// app and environment that sees them sees it. Released recorder-rs builds neither take nor test it.
+const LIVE: &str = ".live.part.lock";
+
+fn live_path(dir: &Path, stem: &str) -> PathBuf {
+    dir.join(format!("{stem}{LIVE}"))
+}
+
+/// None when the filesystem cannot lock: the recording goes on unprotected, and no file is left to claim otherwise.
+fn hold_live(base: &Path) -> Option<File> {
+    let path = live_path(base.parent()?, &stem_ext(base).0);
+    let f = File::options().write(true).create(true).truncate(false).open(&path).ok()?;
+    if f.try_lock().is_err() {
+        let _ = std::fs::remove_file(path);
+        return None;
+    }
+    Some(f)
+}
+
+fn is_live(dir: &Path, stem: &str) -> bool {
+    File::open(live_path(dir, stem)).is_ok_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
 /// A list `<stem>.concat.part.txt` always; a join `<stem>.joined.part.(mp4|m4a)` only when `<stem>.<ext>` exists
 /// and is larger (else the join may be the one full copy).
 fn leftover(dir: &Path, name: &str) -> bool {
-    if name.strip_suffix(".concat.part.txt").is_some_and(|s| !s.is_empty()) {
-        return true;
+    if let Some(stem) = name.strip_suffix(".concat.part.txt").filter(|s| !s.is_empty()) {
+        return !is_live(dir, stem);
     }
     let Some((rest, ext)) = name.rsplit_once('.') else { return false };
     let Some(stem) = rest.strip_suffix(".joined.part").filter(|s| !s.is_empty()) else { return false };
-    if !(ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("m4a")) {
+    if !(ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("m4a")) || is_live(dir, stem) {
         return false;
     }
     std::fs::metadata(dir.join(format!("{stem}.{ext}"))).is_ok_and(|m| m.is_file() && m.len() > len(&dir.join(name)))
@@ -121,13 +146,14 @@ pub fn sweep_orphans(dir: &Path) -> Vec<(PathBuf, PathBuf)> {
         if !e.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
-        if leftover(dir, &name) {
+        // a lock nobody holds is left by a crash
+        if leftover(dir, &name) || name.strip_suffix(LIVE).is_some_and(|s| !is_live(dir, s)) {
             let _ = std::fs::remove_file(e.path());
             continue;
         }
         let Some((stem, k, ext)) = orphan(&name) else { continue };
         let to = dir.join(format!("{stem} (part {k}).{ext}"));
-        if !to.exists() && std::fs::rename(e.path(), &to).is_ok() {
+        if !is_live(dir, stem) && !to.exists() && std::fs::rename(e.path(), &to).is_ok() {
             done.push((e.path(), to));
         }
     }
@@ -230,11 +256,13 @@ pub struct Segmented {
     dropped: Arc<AtomicBool>,
     warning: Warning,
     probe: Probe,
+    /// Held from the first resume (before it there is no part to protect) until the parts are joined.
+    live: Option<File>,
 }
 
 impl Segmented {
     pub fn new(first: Box<dyn Recorder>, base: &Path, start: StartPart, join: Join) -> Segmented {
-        Segmented { info: first.info(), parts: vec![base.to_path_buf()], cur: Some(first), start, join, dropped: Arc::default(), warning: Arc::default(), probe: Box::new(probe_facts) }
+        Segmented { info: first.info(), parts: vec![base.to_path_buf()], cur: Some(first), start, join, dropped: Arc::default(), warning: Arc::default(), probe: Box::new(probe_facts), live: None }
     }
 
     fn end_part(&mut self) -> Result<(), String> {
@@ -249,9 +277,18 @@ impl Segmented {
 impl Recorder for Segmented {
     fn stop(mut self: Box<Self>) -> Result<(), String> {
         let last = self.end_part();
+        let missing = self.parts.iter().skip(1).filter(|p| matches!(p.try_exists(), Ok(false))).count();
         // a failed join kept every part on disk: a warning, not a failed recording
-        if let Err(w) = join_parts(&self.parts, &self.join, &self.probe) {
+        let mut warn = join_parts(&self.parts, &self.join, &self.probe).err();
+        if missing > 0 {
+            let m = crate::i18n::trf("Parts missing from the saved recording: {0}", &[&missing]);
+            warn = Some(warn.map_or(m.clone(), |w| format!("{w}. {m}")));
+        }
+        if let Some(w) = warn {
             *self.warning.lock().unwrap_or_else(|e| e.into_inner()) = Some(w);
+        }
+        if self.live.take().is_some() {
+            let _ = std::fs::remove_file(live_path(self.parts[0].parent().unwrap_or(Path::new("")), &stem_ext(&self.parts[0]).0));
         }
         last
     }
@@ -280,6 +317,10 @@ impl Recorder for Segmented {
     fn resume(&mut self) -> Result<(), String> {
         if self.cur.is_some() {
             return Ok(());
+        }
+        // before the part exists, so no sweep can see it unlocked
+        if self.live.is_none() {
+            self.live = hold_live(&self.parts[0]);
         }
         // never write over a file already there (a leftover of an earlier run): the next free k
         let mut k = self.parts.len() as u32 + 1;
@@ -662,6 +703,42 @@ mod tests {
         Box::new(seg).stop().unwrap();
         assert_eq!(warn.lock().unwrap().as_deref(), Some("Saved as 3 parts (joining failed: No space left on device)"));
         assert_eq!(std::fs::read(&base).unwrap(), b"one");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Another instance's startup sweep (a separate lock handle) while this recording is live, then the same after a crash.
+    #[test]
+    fn sweep_leaves_a_live_recording_alone() {
+        let d = tmp("live");
+        let (mut seg, _, base) = rig(&d, true);
+        seg.pause().unwrap();
+        seg.resume().unwrap();
+        // what stop's join writes: the sweep must not delete these under it either
+        let (list, joined) = (d.join("rec.concat.part.txt"), d.join("rec.joined.part.mp4"));
+        std::fs::write(&list, b"l").unwrap();
+        std::fs::write(&joined, b"j").unwrap();
+        assert_eq!(sweep_orphans(&d), []);
+        assert!(part_path(&base, 2).exists() && list.exists() && joined.exists());
+        drop(seg); // the process dies: the lock is released, the lock file stays
+        assert_eq!(sweep_orphans(&d), [(part_path(&base, 2), d.join("rec (part 2).mp4"))]);
+        let mut names: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["rec (part 2).mp4", "rec.mp4"], "no stale lock or leftovers");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_missing_part_is_reported_at_stop() {
+        let d = tmp("missing");
+        let (mut seg, _, base) = rig(&d, true);
+        for _ in 0..3 {
+            seg.pause().unwrap();
+            seg.resume().unwrap();
+        }
+        std::fs::remove_file(part_path(&base, 3)).unwrap();
+        let warn = seg.warning_slot().unwrap();
+        Box::new(seg).stop().unwrap();
+        assert_eq!(warn.lock().unwrap().as_deref(), Some("Parts missing from the saved recording: 1"));
         let _ = std::fs::remove_dir_all(&d);
     }
 }
