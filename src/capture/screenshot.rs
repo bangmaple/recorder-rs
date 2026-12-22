@@ -51,7 +51,7 @@ pub fn region_blocked() -> Option<&'static str> {
     }
 }
 
-/// `file:///a/b%20c.png` to `/a/b c.png`; None for any other scheme, a host part, or bytes that are not UTF-8.
+/// `file:///a/b%20c.png` to `/a/b c.png` (on Windows `file:///C:/x` to `C:/x`); None for any other scheme, a host part, or bytes that are not UTF-8.
 pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     if !rest.starts_with('/') {
@@ -70,7 +70,10 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
             i += 1;
         }
     }
-    String::from_utf8(out).ok().map(PathBuf::from)
+    let path = String::from_utf8(out).ok()?;
+    // a Windows file URI carries the drive after the root slash
+    let drive = cfg!(windows) && path.as_bytes().get(2) == Some(&b':');
+    Some(PathBuf::from(if drive { &path[1..] } else { &path[..] }))
 }
 
 /// Asks the desktop for a full-screen shot and files it in `dir` as `shot_<time>.png` (never replacing a file). The
@@ -260,7 +263,9 @@ mod tests {
         let mut png = PNG_MAGIC.to_vec();
         png.extend_from_slice(&[0; 16]);
         std::fs::write(&src, &png).unwrap();
-        let uri = format!("file://{}", src.to_string_lossy().replace(' ', "%20"));
+        // `file:///tmp/x` on Unix, `file:///C:/x` on Windows
+        let slashed = src.to_string_lossy().replace('\\', "/").replace(' ', "%20");
+        let uri = format!("file:///{}", slashed.trim_start_matches('/'));
         let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
         let got = take_via_portal(&mut FakePortal(Ok(uri.clone())), &pictures, t).unwrap();
         assert_eq!(got.parent().unwrap(), pictures);
