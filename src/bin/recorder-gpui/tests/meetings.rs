@@ -198,3 +198,30 @@ fn banner_is_dismissed_by_keyboard_and_stays_away(cx: &mut TestAppContext) {
     }
     assert!(ui.cx.debug_bounds("capture-banner").is_none());
 }
+
+#[gpui::test]
+fn tab_and_arrows_cycle_the_prompts_three_buttons(cx: &mut TestAppContext) {
+    let (mut ui, src) = open(cx, "meet-cycle", detecting());
+    for keys in [
+        "tab tab tab tab",
+        "tab right right right",
+        "tab left left left",
+        "tab shift-tab shift-tab shift-tab",
+    ] {
+        ui.set(|s, cx| {
+            s.meetings.prompt = None;
+            cx.notify();
+        });
+        src.on.store(false, Ordering::SeqCst);
+        // the last round's button keeps the focus handle; start each round from nowhere
+        ui.cx.update(|window, cx| window.blur(cx));
+        ui.set(|s, cx| {
+            s.meetings.prompt = Some(MeetingApp::Teams);
+            s.meetings.armed = true;
+            cx.notify();
+        });
+        ui.press(keys);
+        ui.press("enter");
+        assert!(ui.get(|s| s.meetings.prompt.is_none() && !s.recording), "{keys} did not come back to Not now");
+    }
+}

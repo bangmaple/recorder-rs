@@ -312,3 +312,16 @@ fn regenerating_asks_inline_and_clear_stays_cleared(cx: &mut TestAppContext) {
     a.wait(Duration::from_secs(1));
     assert!(a.ui.get(|s| s.agents.activity.is_empty()));
 }
+
+#[gpui::test]
+fn a_press_begun_before_arming_does_not_grant(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "consent-early-press", false);
+    let reply = a.ask(start());
+    let at = a.ui.at("consent-allow").center();
+    a.ui.cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::default());
+    a.arm();
+    a.ui.cx.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::default());
+    a.ui.cx.run_until_parked();
+    let got = reply.try_recv().map(|r| r.map(|_| ()));
+    assert!(a.open() && got.is_err(), "the press began unarmed: open={} {got:?}", a.open());
+}

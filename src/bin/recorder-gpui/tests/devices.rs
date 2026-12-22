@@ -171,3 +171,59 @@ fn the_chosen_window_is_what_window_mode_records(cx: &mut TestAppContext) {
     assert_eq!(crate::devices::chosen_window("notepad.exe"), Some(7));
     assert_eq!(crate::devices::chosen_window("calc.exe"), None);
 }
+
+#[gpui::test]
+fn arrows_never_leave_the_device_dialog(cx: &mut TestAppContext) {
+    let mut ui = open(cx, "dev-arrows");
+    for n in 1..=8 {
+        open_device(&mut ui);
+        for _ in 0..n {
+            ui.press("right");
+        }
+        ui.press("escape");
+        assert!(ui.cx.debug_bounds("device-dialog").is_none(), "{n} x right left the dialog");
+    }
+}
+
+#[gpui::test]
+fn arrows_never_leave_the_window_picker(cx: &mut TestAppContext) {
+    let mut ui = open(cx, "pick-arrows");
+    for n in 1..=8 {
+        ui.click("tile-2");
+        wait(&mut ui, |s| s.devices.windows.open);
+        ui.cx.run_until_parked();
+        // off the search field, which keeps the arrows for its caret
+        ui.press("tab");
+        for _ in 0..n {
+            ui.press("right");
+        }
+        ui.press("escape");
+        assert!(ui.get(|s| !s.devices.windows.open), "{n} x right left the picker");
+    }
+}
+
+#[gpui::test]
+fn a_disabled_button_does_not_drop_the_focus_behind_the_dialog(cx: &mut TestAppContext) {
+    let mut ui = open(cx, "dev-lost");
+    open_device(&mut ui);
+    // Refresh: it disables itself while it works
+    ui.press("shift-tab");
+    ui.press("enter");
+    assert!(ui.get(|s| s.devices.picker.model.working));
+    ui.press("tab");
+    ui.press("escape");
+    assert!(ui.cx.debug_bounds("device-dialog").is_none());
+}
+
+#[gpui::test]
+fn a_device_dropdown_still_works_from_the_keyboard(cx: &mut TestAppContext) {
+    let mut ui = open(cx, "dev-select");
+    open_device(&mut ui);
+    for _ in 0..4 {
+        ui.press("shift-tab");
+    }
+    ui.keys("enter");
+    ui.keys("down");
+    ui.keys("enter");
+    assert_eq!(ui.get(|s| s.devices.picker.model.video_index), 1);
+}
