@@ -25,8 +25,8 @@ pub trait SourceSys {
     fn device_ok(&self, alt: &str) -> bool;
 }
 
-/// The source for a user recording in `mode`. Only Fullscreen exists so far: the other tiles stay disabled until
-/// their task, so their arms are unreachable from the UI.
+/// The source for a user recording in `mode`. Every mode resolves here: each arm says what the recording still needs
+/// (a saved choice, the games screen) or refuses.
 pub fn resolve(mode: RecordMode, s: &Settings, sys: &dyn SourceSys) -> Need {
     match mode {
         RecordMode::Fullscreen => Need::Ready(CaptureSource::Fullscreen),

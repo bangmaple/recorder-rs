@@ -1,6 +1,7 @@
 //! `%APPDATA%/recorder-rs/errors.log` and the "exit-save failed" marker that surfaces the failure at the next start.
 //! When the settings folder cannot be written (the likely reason a save failed), the temp folder is the fallback.
 
+use crate::platform::paths;
 use crate::settings::Settings;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -9,8 +10,11 @@ use std::time::SystemTime;
 const ERRORS_LOG: &str = "errors.log";
 /// Left by a failed exit-save; the next start shows its text once and removes it.
 const EXIT_SAVE_MARKER: &str = "exit-save-failed";
-const FALLBACK_LOG: &str = "recorder-rs-errors.log";
-const FALLBACK_MARKER: &str = "recorder-rs-exit-save-failed";
+
+/// The temp-folder file names for the app folder `name`: the error log and the exit-save marker.
+fn fallback_names(name: &str) -> (String, String) {
+    (format!("{name}-errors.log"), format!("{name}-exit-save-failed"))
+}
 
 /// The per-user app folder that holds settings.json.
 fn app_dir() -> PathBuf {
@@ -43,7 +47,8 @@ fn record_exit_save_failure_in(primary: &Path, fallback: &Path, err: &str) {
 /// Any message for the next start (shown once, like a failed exit-save).
 fn record_message_in(primary: &Path, fallback: &Path, msg: &str) {
     if !record_in(primary, ERRORS_LOG, EXIT_SAVE_MARKER, msg) {
-        record_in(fallback, FALLBACK_LOG, FALLBACK_MARKER, msg);
+        let (log, marker) = fallback_names(paths::app_name());
+        record_in(fallback, &log, &marker, msg);
     }
 }
 
@@ -61,7 +66,8 @@ fn consume_marker(marker: &Path, last_save: Option<SystemTime>, remove: &impl Fn
 
 fn take_exit_save_failure_with(primary: &Path, fallback: &Path, last_save: Option<SystemTime>, remove: impl Fn(&Path) -> std::io::Result<()>) -> Option<String> {
     let mut found: Vec<String> = Vec::new();
-    for marker in [primary.join(EXIT_SAVE_MARKER), fallback.join(FALLBACK_MARKER)] {
+    let (_, fallback_marker) = fallback_names(paths::app_name());
+    for marker in [primary.join(EXIT_SAVE_MARKER), fallback.join(fallback_marker)] {
         if let Some(m) = consume_marker(&marker, last_save, &remove) {
             if !found.contains(&m) {
                 found.push(m);
@@ -114,6 +120,12 @@ mod tests {
     }
 
     #[test]
+    fn fallback_names_follow_the_app_name() {
+        assert_eq!(fallback_names("recorder-rs"), ("recorder-rs-errors.log".to_string(), "recorder-rs-exit-save-failed".to_string()));
+        assert_eq!(fallback_names("recorder-gpui"), ("recorder-gpui-errors.log".to_string(), "recorder-gpui-exit-save-failed".to_string()));
+    }
+
+    #[test]
     fn a_restart_failure_is_shown_once_at_the_next_start() {
         let (p, f) = (temp("restart-p"), temp("restart-f"));
         record_message_in(&p, &f, "Updated; restart failed, start the app manually");
@@ -161,7 +173,7 @@ mod tests {
     fn exit_save_failure_falls_back_when_the_primary_is_unwritable() {
         let (primary, fallback) = (unwritable("p2"), temp("f2"));
         record_exit_save_failure_in(&primary, &fallback, "disk full");
-        let text = fs::read_to_string(fallback.join(FALLBACK_LOG)).expect("fallback log");
+        let text = fs::read_to_string(fallback.join(fallback_names(paths::app_name()).0)).expect("fallback log");
         assert!(text.trim_end().ends_with("Could not save settings at exit: disk full"), "{text:?}");
         let shown = take_exit_save_failure_in(&primary, &fallback, None);
         assert_eq!(shown.as_deref(), Some("Could not save settings at exit: disk full"));

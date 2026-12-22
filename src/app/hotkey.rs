@@ -22,7 +22,7 @@ pub fn decode(f12_edge: bool, shift: bool, ctrl: bool, alt_or_win: bool) -> Opti
     }
 }
 
-/// The portal's `HotAction` (a mirror in the lib, which cannot name this enum) as this module's, variant for variant.
+/// The portal's `HotAction` (its own copy in `platform::linux::shortcuts`, which does not name this enum) as this module's, variant for variant.
 #[cfg(target_os = "linux")]
 pub fn from_portal(a: crate::platform::linux::shortcuts::HotAction) -> HotAction {
     use crate::platform::linux::shortcuts::HotAction as P;

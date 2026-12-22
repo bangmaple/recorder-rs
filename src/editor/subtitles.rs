@@ -140,20 +140,21 @@ pub fn host_allowed(url: &str) -> bool {
     port.is_none_or(|p| p == "443") && (host == "huggingface.co" || cdn || lfs)
 }
 
-/// Where downloaded models live; falls back to a relative `recorder-rs/models` when the needed env var is missing.
+/// Where downloaded models live, under the app folder; falls back to a relative `<app>/models` when the needed env var is missing.
+/// Each app keeps its own models (model delete is destructive), so the GPUI binary never sees the Slint app's.
 pub fn model_dir() -> PathBuf {
-    model_dir_from(std::env::consts::OS, &|k| std::env::var(k).ok())
+    model_dir_from(std::env::consts::OS, &|k| std::env::var(k).ok(), crate::platform::paths::app_name())
 }
 
-/// Pure core of `model_dir` so every OS branch is testable on one machine.
-fn model_dir_from(os: &str, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+/// Pure core of `model_dir` so every OS branch is testable on one machine. `app` is the app folder name.
+fn model_dir_from(os: &str, env: &dyn Fn(&str) -> Option<String>, app: &str) -> PathBuf {
     let get = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = match os {
         "windows" => get("APPDATA"),
         "macos" => get("HOME").map(|h| h.join("Library").join("Application Support")),
         _ => get("XDG_DATA_HOME").or_else(|| get("HOME").map(|h| h.join(".local").join("share"))),
     };
-    base.unwrap_or_default().join("recorder-rs").join("models")
+    base.unwrap_or_default().join(app).join("models")
 }
 
 /// ffmpeg arguments (no program name) that transcribe `src` into an SRT at `out_srt`.
@@ -850,30 +851,38 @@ mod tests {
     }
 
     #[test]
+    fn model_dir_follows_the_app_name() {
+        let d = model_dir_from("linux", &env_of(&[("XDG_DATA_HOME", "/xdg")]), "recorder-gpui");
+        assert_eq!(d, PathBuf::from("/xdg").join("recorder-gpui").join("models"));
+        let d = model_dir_from("windows", &env_of(&[("APPDATA", r"C:\Users\x\AppData\Roaming")]), "recorder-gpui");
+        assert_eq!(d, PathBuf::from(r"C:\Users\x\AppData\Roaming").join("recorder-gpui").join("models"));
+    }
+
+    #[test]
     fn model_dir_windows_uses_appdata() {
-        let d = model_dir_from("windows", &env_of(&[("APPDATA", r"C:\Users\x\AppData\Roaming")]));
+        let d = model_dir_from("windows", &env_of(&[("APPDATA", r"C:\Users\x\AppData\Roaming")]), "recorder-rs");
         assert_eq!(d, PathBuf::from(r"C:\Users\x\AppData\Roaming").join("recorder-rs").join("models"));
     }
 
     #[test]
     fn model_dir_macos_uses_application_support() {
-        let d = model_dir_from("macos", &env_of(&[("HOME", "/Users/x")]));
+        let d = model_dir_from("macos", &env_of(&[("HOME", "/Users/x")]), "recorder-rs");
         let want = PathBuf::from("/Users/x").join("Library").join("Application Support").join("recorder-rs").join("models");
         assert_eq!(d, want);
     }
 
     #[test]
     fn model_dir_linux_prefers_xdg_then_home() {
-        let d = model_dir_from("linux", &env_of(&[("XDG_DATA_HOME", "/xdg"), ("HOME", "/h")]));
+        let d = model_dir_from("linux", &env_of(&[("XDG_DATA_HOME", "/xdg"), ("HOME", "/h")]), "recorder-rs");
         assert_eq!(d, PathBuf::from("/xdg").join("recorder-rs").join("models"));
-        let d = model_dir_from("linux", &env_of(&[("XDG_DATA_HOME", ""), ("HOME", "/h")]));
+        let d = model_dir_from("linux", &env_of(&[("XDG_DATA_HOME", ""), ("HOME", "/h")]), "recorder-rs");
         assert_eq!(d, PathBuf::from("/h").join(".local").join("share").join("recorder-rs").join("models"));
     }
 
     #[test]
     fn model_dir_without_env_is_relative() {
         for os in ["windows", "macos", "linux"] {
-            assert_eq!(model_dir_from(os, &env_of(&[])), PathBuf::from("recorder-rs").join("models"), "{os}");
+            assert_eq!(model_dir_from(os, &env_of(&[]), "recorder-rs"), PathBuf::from("recorder-rs").join("models"), "{os}");
         }
     }
 

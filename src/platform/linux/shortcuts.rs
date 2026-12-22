@@ -3,7 +3,7 @@
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 
-/// Mirrors the UI's `HotAction` (the bin owns that enum; the lib cannot name it). The caller maps variant for variant.
+/// Mirrors `app::hotkey::HotAction`, variant for variant; the caller maps between the two (`app::hotkey::from_portal`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HotAction {
     Record,
