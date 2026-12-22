@@ -15,6 +15,12 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=recorder-rs=/STACK:16777216,1048576");
     }
 
+    // the exe's own static imports are resolved from System32 only, so a system-named DLL beside it (Downloads) is not
+    // loaded. MSVC linker only; `platform::process::harden_startup` covers later loads on every Windows build.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
+
     embed_ffmpeg();
 
     println!("cargo:rerun-if-changed=i18n");
@@ -52,7 +58,17 @@ fn main() {
     std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("catalog.rs"), out).unwrap();
 }
 
-/// Feature `embed-ffmpeg` for Windows: `$OUT_DIR/payload.rs` includes every file of the folder
+/// The names that may be embedded (the same list as `packaging/windows/build.sh`).
+fn allowed_payload(name: &str) -> bool {
+    const LIBS: [&str; 8] = ["avcodec", "avdevice", "avfilter", "avformat", "avutil", "swresample", "swscale", "postproc"];
+    name == "ffmpeg.exe"
+        || name == "ffprobe.exe"
+        || name.strip_suffix(".dll").and_then(|s| s.split_once('-')).is_some_and(|(lib, v)| {
+            LIBS.contains(&lib) && !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+/// Feature `embed-ffmpeg` for Windows: `$OUT_DIR/payload.rs` includes every file (names: `allowed_payload`) of the folder
 /// `RECORDER_FFMPEG_PAYLOAD` (ffmpeg.exe, ffprobe.exe and, for a shared build, their DLLs) with its SHA-256.
 fn embed_ffmpeg() {
     use sha2::{Digest, Sha256};
@@ -72,6 +88,7 @@ fn embed_ffmpeg() {
     for path in &files {
         println!("cargo:rerun-if-changed={}", path.display());
         let name = path.file_name().unwrap().to_str().expect("payload file names must be UTF-8");
+        assert!(allowed_payload(name), "{name} is not a file an ffmpeg build ships: remove it from {}", dir.display());
         let sha: String = Sha256::digest(std::fs::read(path).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
         all.update(format!("{name}\0{sha}\n"));
         writeln!(body, "    Payload {{ name: {name:?}, bytes: include_bytes!({path:?}), sha256: {sha:?} }},").unwrap();

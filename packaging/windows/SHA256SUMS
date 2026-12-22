@@ -1,0 +1,4 @@
+# SHA-256 of every file in the ffmpeg payload folder ("<hash>  <name>"). build.sh refuses any file not matching.
+# TO BE FILLED IN by the owner from the pinned ffmpeg build; add one line per DLL of a shared build.
+REPLACE_WITH_REAL_SHA256  ffmpeg.exe
+REPLACE_WITH_REAL_SHA256  ffprobe.exe

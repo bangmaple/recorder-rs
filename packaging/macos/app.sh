@@ -12,7 +12,9 @@ install -m755 "$app" "$c/MacOS/$name"
 install -m755 "$ffmpeg" "$c/MacOS/ffmpeg"
 install -m755 "$ffprobe" "$c/MacOS/ffprobe"
 # a dynamic ffmpeg (Homebrew) would not start on a Mac without it
-if command -v otool >/dev/null && otool -L "$c/MacOS/ffmpeg" "$c/MacOS/ffprobe" | grep -E '^\s+(/opt/|/usr/local/|@rpath)'; then
+# fails closed: no otool, an otool error or any library outside macOS itself stops the build
+deps=$("${OTOOL:-otool}" -L "$c/MacOS/ffmpeg" "$c/MacOS/ffprobe") || { echo "cannot check the ffmpeg/ffprobe libraries (otool)" >&2; exit 1; }
+if grep -E '^[[:space:]]' <<<"$deps" | grep -Ev '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
   echo "ffmpeg/ffprobe need libraries that are not part of macOS: use a static build" >&2; exit 1
 fi
 cat > "$c/Info.plist" <<PLIST

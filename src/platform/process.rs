@@ -300,3 +300,26 @@ mod tests {
         assert_eq!(spawn(c).unwrap().wait().unwrap().code(), Some(3));
     }
 }
+
+/// First thing in both apps' `main`, before any thread exists.
+/// Windows: later `LoadLibrary` calls search System32 only (full paths still load), never the exe's folder or `PATH`.
+/// AppImage: `AppRun` put the bundled libraries on `LD_LIBRARY_PATH`, which this process has already read; children
+/// (the host's `curl`, `pactl`) get the host's value back. Bundled helpers set it again in their own wrappers.
+pub fn harden_startup() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
+        if let Err(e) = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } {
+            eprintln!("cannot restrict the DLL search path: {e}");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(host) = std::env::var_os("RECORDER_HOST_LD_LIBRARY_PATH") {
+        if host.is_empty() {
+            std::env::remove_var("LD_LIBRARY_PATH");
+        } else {
+            std::env::set_var("LD_LIBRARY_PATH", host);
+        }
+        std::env::remove_var("RECORDER_HOST_LD_LIBRARY_PATH");
+    }
+}

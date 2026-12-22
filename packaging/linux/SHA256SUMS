@@ -1,0 +1,4 @@
+# SHA-256 of the downloaded programs put into the AppImage ("<hash>  <name>"). appimage.sh refuses anything else.
+# TO BE FILLED IN by the owner from the pinned ffmpeg build. PACTL/PAREC need a line only if not owned by root.
+REPLACE_WITH_REAL_SHA256  ffmpeg
+REPLACE_WITH_REAL_SHA256  ffprobe

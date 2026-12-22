@@ -49,6 +49,7 @@ impl<M, U> ShutdownSteps for Exit<M, U> {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    recorder::platform::process::harden_startup();
     // `recorder-rs --toggle|--pause|--screenshot|--status`: talk to the running app and exit, no window
     #[cfg(unix)]
     if let Some(code) = recorder::app::cli::run(&recorder::app::cli::utf8_args(std::env::args_os().skip(1))) {
