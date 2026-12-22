@@ -2985,3 +2985,6 @@ msgstr ""
 msgctxt "rs"
 msgid "Nothing to trim"
 msgstr ""
+
+msgid "The microphone preview stopped"
+msgstr "マイクのプレビューが停止しました"
