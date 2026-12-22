@@ -8,6 +8,7 @@ use std::{
 
 use gpui::{px, size, Modifiers, TestAppContext};
 use recorder::app::{
+    cli::Cmd,
     hotkey::HotAction,
     record::{
         start_from, testkit, toggle, Ctx, Origin, StartFn,
@@ -320,5 +321,51 @@ fn home_fits_the_window_at_both_sizes(cx: &mut TestAppContext) {
             let b = ui.at(tile);
             assert!(b.right() <= px(w) && b.bottom() <= caption.top() && b.size.height >= px(80.), "{w}x{h} {tile}: {b:?}");
         }
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn socket_commands_drive_the_app_without_a_window(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let (ui, counts, out) = rec_ui(cx, "sock", Settings::default());
+    std::fs::set_permissions(&out.0, std::fs::Permissions::from_mode(0o700)).expect("mode");
+    let name = out.0.join("ui.sock").to_string_lossy().into_owned();
+    let state = ui.fx.state.clone();
+    ui.cx.update(|window, _| window.remove_window());
+    let app = ui.cx.cx.clone();
+    let _server = app
+        .update(|cx| crate::local_ctl::serve(&state, &name, cx))
+        .expect("serve");
+    let call = |cmd: Cmd| {
+        let n = name.clone();
+        let h = std::thread::spawn(move || {
+            recorder::control::pipe::call_local(&n, &recorder::app::cli::request(cmd), Duration::from_secs(10))
+        });
+        let cx = app.clone();
+        while !h.is_finished() {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h.join().expect("client").expect("reply")
+    };
+    assert_eq!(call(Cmd::Toggle), r#"{"Ok":"toggle requested"}"#);
+    pump_app(app.clone(), &state, |s| !s.busy && s.recording);
+    assert_eq!(call(Cmd::Pause), r#"{"Ok":"pause requested"}"#);
+    pump_app(app.clone(), &state, |s| !s.busy && s.paused);
+    assert!(call(Cmd::Status).contains(r#"\"recording\":true"#));
+    assert_eq!(call(Cmd::Screenshot), r#"{"Ok":"screenshot requested"}"#);
+    pump_app(app.clone(), &state, |s| s.status.starts_with("Screenshot saved "));
+    assert_eq!(counts.starts(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_command_socket_is_this_apps_own() {
+    super::app_names();
+    if std::env::var_os("XDG_RUNTIME_DIR").is_some() {
+        let name = recorder::control::pipe::ui_socket_name().expect("name");
+        assert!(name.ends_with("recorder-gpui-test/ui.sock"), "{name}");
     }
 }

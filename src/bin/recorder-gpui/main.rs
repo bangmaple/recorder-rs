@@ -3,6 +3,8 @@
 mod assets;
 mod host;
 mod lang;
+#[cfg(unix)]
+mod local_ctl;
 mod nav;
 mod pages;
 mod shell;
@@ -23,6 +25,11 @@ use crate::state::AppState;
 fn main() {
     // first, so the folders (config, state, runtime) are this app's own and never the Slint app's
     recorder::platform::paths::set_app_name("recorder-gpui");
+    // `recorder-gpui --toggle|--pause|--screenshot|--status`: talk to the running app and exit, no window
+    #[cfg(unix)]
+    if let Some(code) = recorder::app::cli::run(&recorder::app::cli::utf8_args(std::env::args_os().skip(1))) {
+        std::process::exit(code);
+    }
     gpui_platform::application().with_assets(assets::Assets).run(|cx| {
         gpui_component::init(cx);
         let state = cx.new(|cx| {
@@ -41,6 +48,8 @@ fn main() {
         state.update(cx, |s, cx| s.check_whisper(cx));
         // parts of a recording interrupted while paused become visible files
         host::with_host(&state, cx, |h, _| recorder::app::record::sweep_on_start(h));
+        #[cfg(unix)]
+        local_ctl::wire(&state, cx);
         let window = shell::open(state, cx);
         cx.spawn(async move |_| {
             if let Err(error) = window.await {

@@ -9,6 +9,8 @@ use std::{
 };
 
 use gpui::{App, Entity};
+#[cfg(unix)]
+use recorder::app::{cli::Cmd, local_ctl::Reply};
 use recorder::app::{
     hotkey::HotAction,
     record::{effective_after, tick, Ctx, Host, Job, Post},
@@ -34,6 +36,9 @@ pub enum Msg {
     Hot(HotAction),
     /// What the shortcut portal bound, or why nothing is.
     ShortcutsText(String),
+    /// A request on the command socket.
+    #[cfg(unix)]
+    Command(Cmd, Reply),
 }
 
 /// The machine facts recording and screenshots ask for; tests put fakes here.
@@ -280,6 +285,10 @@ fn deliver(state: &Entity<AppState>, msg: Msg, cx: &mut App) {
     with_host(state, cx, |h, c| match msg {
         Msg::Hot(action) => crate::shortcuts::run(h, c, action),
         Msg::ShortcutsText(text) => h.0.borrow_mut().shortcuts_text = text,
+        #[cfg(unix)]
+        Msg::Command(cmd, reply) => {
+            let _ = reply.send(crate::local_ctl::on_ui_thread(h, c, cmd));
+        }
         Msg::Record(job) => job(h),
         Msg::Shot(job) => job(h),
         Msg::PlayFailed(at, line) => {

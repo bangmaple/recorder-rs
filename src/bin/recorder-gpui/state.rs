@@ -114,6 +114,9 @@ pub struct AppState {
     pub home_tab: usize,
     /// Why no recording may start now (an installing update).
     pub update_blocked: Option<&'static str>,
+    /// The command socket; dropped at shutdown.
+    #[cfg(unix)]
+    pub server: Option<recorder::control::pipe::Server>,
     store: Store,
     path: PathBuf,
     display: Option<(u32, u32)>,
@@ -172,6 +175,8 @@ impl AppState {
             transcriber: Transcriber::new(Arc::new(recorder::transcript::Real)),
             home_tab: 0,
             update_blocked: None,
+            #[cfg(unix)]
+            server: None,
             store,
             path,
             display,
