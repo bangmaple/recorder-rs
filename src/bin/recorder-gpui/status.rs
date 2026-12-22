@@ -15,6 +15,9 @@ const LINES: usize = 3;
 /// Space left of the summary, right of the status and between the texts.
 const SIDE: f32 = 20.;
 const GAP: f32 = 8.;
+const METER: f32 = 120.;
+/// Where the summary starts while the meters show.
+const METER_SIDE: f32 = 148.;
 
 fn run(text: &str, family: &SharedString, color: gpui::Hsla) -> TextRun {
     TextRun {
@@ -51,9 +54,16 @@ pub fn status_row(s: &AppState, family: &SharedString, window: &Window, t: &Toke
     let summary = width_of(&s.summary, family, window).ceil().min(total * 0.45);
     let link: Option<SharedString> = (s.area_link && !s.locked()).then(|| tr("Change area").into_owned().into());
     let link_width = link.as_ref().map_or(0., |l| width_of(l, family, window).ceil());
-    let room = (total - 2. * SIDE - summary - link_width - 2. * GAP).max(0.);
+    // the meters push the summary to the right
+    let left = if s.meter.is_some() { METER_SIDE } else { SIDE };
+    let room = (total - left - SIDE - summary - link_width - 2. * GAP).max(0.);
     let status = s.status.clone();
-    let truncated = lines(&status, room, family, window) > LINES;
+    let shown: SharedString = if s.recording {
+        format!("{}  {} MB  ·  {}", s.elapsed, s.file_size, status).into()
+    } else {
+        status.clone()
+    };
+    let truncated = lines(&shown, room, family, window) > LINES;
 
     div()
         .debug_selector(|| "status-row".into())
@@ -64,7 +74,10 @@ pub fn status_row(s: &AppState, family: &SharedString, window: &Window, t: &Toke
         .min_h(px(40.))
         .max_h(px(72.))
         .py(px(8.))
-        .px(px(SIDE))
+        .relative()
+        .pl(px(left))
+        .pr(px(SIDE))
+        .children(s.meter.map(|levels| meters(levels, t)))
         .text_size(px(TEXT))
         .line_height(px(LINE))
         .text_color(t.muted_foreground)
@@ -84,11 +97,35 @@ pub fn status_row(s: &AppState, family: &SharedString, window: &Window, t: &Toke
                 .text_color(t.primary)
                 .children(link.map(|l| div().debug_selector(|| "change-area".into()).cursor_pointer().child(l))),
         )
-        .child(status_text(status, truncated, total))
+        .child(status_text(shown, status, truncated, total))
 }
 
-fn status_text(status: SharedString, truncated: bool, total: f32) -> Stateful<Div> {
-    let full = status.clone();
+/// Two level bars above the summary.
+fn meters((left, right): (f32, f32), t: &Tokens) -> Div {
+    let (track, fill) = (t.muted, t.primary);
+    let bar = move |name: &'static str, level: f32| {
+        div().w_full().h(px(4.)).bg(track).child(
+            div()
+                .debug_selector(move || name.into())
+                .h_full()
+                .w(px(METER * level.clamp(0., 1.)))
+                .bg(fill),
+        )
+    };
+    div()
+        .absolute()
+        .left(px(SIDE))
+        .top(px(2.))
+        .w(px(METER))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(bar("meter-l", left))
+        .child(bar("meter-r", right))
+}
+
+/// `shown` carries the time and size while recording; `full`, the hint, is the plain status.
+fn status_text(shown: SharedString, full: SharedString, truncated: bool, total: f32) -> Stateful<Div> {
     let text = div()
         .id("status")
         .flex_1()
@@ -97,7 +134,7 @@ fn status_text(status: SharedString, truncated: bool, total: f32) -> Stateful<Di
         .text_right()
         .line_clamp(LINES)
         .text_ellipsis()
-        .child(status);
+        .child(shown);
     if !truncated {
         return text;
     }

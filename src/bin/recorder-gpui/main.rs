@@ -37,6 +37,8 @@ fn main() {
         state::save_on_quit(&state, cx);
         host::start_loops(state.clone(), cx);
         state.update(cx, |s, cx| s.check_whisper(cx));
+        // parts of a recording interrupted while paused become visible files
+        host::with_host(&state, cx, |h, _| recorder::app::record::sweep_on_start(h));
         let window = shell::open(state, cx);
         cx.spawn(async move |_| {
             if let Err(error) = window.await {
