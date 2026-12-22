@@ -350,3 +350,23 @@ msgstr "Cette vidéo n'a pas d'image de durée connue à réduire"
 msgctxt "rs"
 msgid "Cannot fit in {0} MB: the smallest possible size is about {1} MB"
 msgstr "Impossible de tenir dans {0} Mo : la plus petite taille possible est d'environ {1} Mo"
+
+#: src/app/simple.rs
+msgctxt "rs"
+msgid "Records your screen, then asks Pass or Fail."
+msgstr "Enregistre votre écran, puis demande Réussi ou Échec."
+
+#: src/app/simple.rs
+msgctxt "rs"
+msgid "Records your screen and sound, with a transcript after."
+msgstr "Enregistre votre écran et le son, avec une transcription ensuite."
+
+#: src/app/simple.rs
+msgctxt "rs"
+msgid "Records sound only, with a transcript after."
+msgstr "Enregistre uniquement le son, avec une transcription ensuite."
+
+#: src/engine/ffmpeg_args.rs
+msgctxt "rs"
+msgid "Turn on system sound or the microphone to record audio"
+msgstr "Activez le son du système ou le micro pour enregistrer l’audio"

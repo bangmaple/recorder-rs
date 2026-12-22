@@ -350,3 +350,23 @@ msgstr "Tệp này không có video với thời lượng xác định để thu
 msgctxt "rs"
 msgid "Cannot fit in {0} MB: the smallest possible size is about {1} MB"
 msgstr "Không thể vừa trong {0} MB: dung lượng nhỏ nhất có thể là khoảng {1} MB"
+
+#: src/app/simple.rs
+msgctxt "rs"
+msgid "Records your screen, then asks Pass or Fail."
+msgstr "Ghi lại màn hình, sau đó hỏi Đạt hay Không đạt."
+
+#: src/app/simple.rs
+msgctxt "rs"
+msgid "Records your screen and sound, with a transcript after."
+msgstr "Ghi lại màn hình và âm thanh, sau đó có bản chép lời."
+
+#: src/app/simple.rs
+msgctxt "rs"
+msgid "Records sound only, with a transcript after."
+msgstr "Chỉ ghi âm thanh, sau đó có bản chép lời."
+
+#: src/engine/ffmpeg_args.rs
+msgctxt "rs"
+msgid "Turn on system sound or the microphone to record audio"
+msgstr "Hãy bật âm thanh hệ thống hoặc micrô để ghi âm"

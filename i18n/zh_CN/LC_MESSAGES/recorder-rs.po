@@ -350,3 +350,23 @@ msgstr "此文件没有可压缩的已知时长的视频"
 msgctxt "rs"
 msgid "Cannot fit in {0} MB: the smallest possible size is about {1} MB"
 msgstr "无法压缩到 {0} MB：可能的最小大小约为 {1} MB"
+
+#: src/app/simple.rs
+msgctxt "rs"
+msgid "Records your screen, then asks Pass or Fail."
+msgstr "录制屏幕，然后询问通过还是失败。"
+
+#: src/app/simple.rs
+msgctxt "rs"
+msgid "Records your screen and sound, with a transcript after."
+msgstr "录制屏幕和声音，之后生成转录文本。"
+
+#: src/app/simple.rs
+msgctxt "rs"
+msgid "Records sound only, with a transcript after."
+msgstr "仅录制声音，之后生成转录文本。"
+
+#: src/engine/ffmpeg_args.rs
+msgctxt "rs"
+msgid "Turn on system sound or the microphone to record audio"
+msgstr "请打开系统声音或麦克风以录制音频"
