@@ -14,9 +14,9 @@ sum() { local s; s=$(sha256sum < "$1"); echo "${s%% *}  ${2:-${1##*/}}"; }
 fake "$t/otool" 'printf "x:\n\t/usr/lib/libSystem.B.dylib (v)\n"'
 export OTOOL="$t/otool"
 
-# the checked-in lists hold placeholders: nothing is accepted, and ldd never sees an unverified file
+# the checked-in lists do not name the fakes: nothing is accepted, and ldd never sees an unverified file
 fake "$t/ldd" 'echo "$@" >> '"$t"'/ldd.args'
-if PATH="$t:$PATH" RUNTIME="$t/runtime" "$here/linux/appimage.sh" "$t/recorder-gpui" "$t/ffmpeg" "$t/ffprobe" "$t/appimagetool" "$t/x" 2>/dev/null; then echo "a placeholder hash was accepted"; exit 1; fi
+if PATH="$t:$PATH" RUNTIME="$t/runtime" "$here/linux/appimage.sh" "$t/recorder-gpui" "$t/ffmpeg" "$t/ffprobe" "$t/appimagetool" "$t/x" 2>/dev/null; then echo "an unlisted program was accepted"; exit 1; fi
 test ! -e "$t/ldd.args"; rm "$t/ldd"
 for f in ffmpeg ffprobe pactl; do sum "$t/$f"; done > "$here/linux/SHA256SUMS"
 
