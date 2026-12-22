@@ -1,8 +1,17 @@
 //! The base of the GPUI overlay windows (recording strip, area outline, area selector): hidden `PopUp` windows whose
 //! `HWND` is handed to `recorder::platform::win_overlay`. Tests record the calls instead of making them.
 
+pub mod indicator;
+
 use gpui::{size, App, Bounds, DisplayId, ForegroundExecutor, QuitMode, Window, WindowBackgroundAppearance, WindowBounds, WindowId, WindowKind, WindowOptions};
 use recorder::capture::RectPx;
+
+/// Startup (Windows): prepares the hidden windows and installs this front end's openers.
+#[cfg(windows)]
+pub fn install(cx: &mut App) {
+    indicator::prepare(cx);
+    recorder::app::indicator::use_opener(indicator::open);
+}
 
 /// A hidden, frameless, never-focused popup; `win_overlay` styles, places and shows it.
 pub fn options(display: Option<DisplayId>) -> WindowOptions {

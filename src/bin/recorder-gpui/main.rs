@@ -36,6 +36,8 @@ fn main() {
         });
         state::save_on_quit(&state, cx);
         state.update(cx, |s, cx| s.check_whisper(cx));
+        #[cfg(windows)]
+        win::install(cx);
         let window = shell::open(state, cx);
         cx.spawn(async move |_| {
             if let Err(error) = window.await {
