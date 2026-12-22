@@ -402,6 +402,8 @@ pub struct FfmpegRecorder {
     audio: Option<AudioPipeline>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     stderr_thread: Option<JoinHandle<()>>,
+    /// When ffmpeg started pulling frames ("Stream mapping:"): time zero of sound and of timed video.
+    gate: Arc<OnceLock<Instant>>,
     dropped: Arc<AtomicBool>,
     info: String,
 }
@@ -535,6 +537,11 @@ pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
 }
 
 impl FfmpegRecorder {
+    #[cfg(unix)]
+    pub(crate) fn gate(&self) -> Arc<OnceLock<Instant>> {
+        self.gate.clone()
+    }
+
     /// Appends a status note (encoder fallback, engine override) to the one-line description.
     pub(crate) fn add_note(&mut self, note: Option<&str>) {
         self.info = with_note(std::mem::take(&mut self.info), note);
@@ -628,10 +635,10 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     // ffmpeg starts each input at t=0 by itself: audio t=0 is our first byte, video t=0 is ddagrab's first frame, which
     // comes ~0.3 s later (input/encoder init). Without a gate that is a constant 0.3 s lag of sound behind picture.
     // ffmpeg prints "Stream mapping:" right before it starts pulling frames, so audio is dropped until then.
-    let started = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new(OnceLock::new());
     let dropped = Arc::new(AtomicBool::new(false));
     let stderr_thread = child.stderr.take().map(|e| {
-        let (tail, started, dropped) = (stderr_tail.clone(), started.clone(), dropped.clone());
+        let (tail, gate, dropped) = (stderr_tail.clone(), gate.clone(), dropped.clone());
         std::thread::spawn(move || {
             let mut r = BufReader::new(e);
             let mut buf = Vec::new();
@@ -645,7 +652,7 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
                     dropped.store(true, Ordering::SeqCst);
                 }
                 if line.starts_with("Stream mapping:") {
-                    started.store(true, Ordering::SeqCst);
+                    let _ = gate.set(Instant::now());
                 }
                 if let Ok(mut t) = tail.lock() {
                     if t.len() == 5 {
@@ -658,11 +665,11 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     });
 
     let audio = if with_audio {
-        let pipe = stdin.clone();
+        let (pipe, started) = (stdin.clone(), gate.clone());
         let spawned = Instant::now();
         let sink = Box::new(move |samples: &[f32]| {
             // shortcut: if the marker line never shows (different ffmpeg wording), fall back to ungated audio after 5 s.
-            if !started.load(Ordering::SeqCst) && spawned.elapsed() < AUDIO_GATE_FALLBACK {
+            if started.get().is_none() && spawned.elapsed() < AUDIO_GATE_FALLBACK {
                 return;
             }
             let bytes: Vec<u8> = samples.iter().flat_map(|f| f.to_le_bytes()).collect();
@@ -690,7 +697,7 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     let writer = fd3.map(|p| p.writer);
     #[cfg(not(unix))]
     let writer = None;
-    Ok((FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, dropped, info }, writer))
+    Ok((FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, gate, dropped, info }, writer))
 }
 
 /// `concat -c copy` of the listed parts into `out` (runs on the stop worker; bounded like a stop).
@@ -879,7 +886,7 @@ pub(crate) mod tests {
             d.join("code").display()
         );
         let s = Settings { audio: crate::settings::AudioSource::None, ..Settings::default() };
-        let pipe_in = super::super::video_input::pipe::args(64, 64, crate::capture::pacer::PixFmt::Bgrx, 60);
+        let pipe_in = super::super::video_input::pipe::args();
         for (code, tag) in [("0", "ok"), ("3", "fail")] {
             std::fs::write(d.join("code"), code).unwrap();
             let prog = fake_program(&format!("fd3-{tag}"), "exit 0", &script);

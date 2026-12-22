@@ -1,17 +1,10 @@
-//! The raw video input of ffmpeg for frame sources that are not an ffmpeg device (PipeWire): BGRA frames on fd 3.
-//! `args` is a pure string builder (every OS); the fd 3 plumbing is Unix only.
-use crate::capture::pacer::PixFmt;
+//! The video input of ffmpeg for frame sources that are not an ffmpeg device (PipeWire): BGRA pictures with their times
+//! (`capture::mkv`) on fd 3. `args` is a pure string builder (every OS); the fd 3 plumbing is Unix only.
 
-/// Input argv for `w`x`h` raw frames read from file descriptor 3. Both `Bgrx` and `Bgra` read as `bgra`: the alpha
-/// byte is ignored by the encoder's conversion to 4:2:0.
-pub fn args(w: u32, h: u32, fmt: PixFmt, fps: u32) -> Vec<String> {
-    let _ = fmt; // Bgrx and Bgra are both read as bgra
-    ["-f", "rawvideo", "-pix_fmt", "bgra", "-video_size"]
-        .map(String::from)
-        .into_iter()
-        .chain([format!("{w}x{h}"), "-framerate".into(), fps.to_string()])
-        .chain(["-use_wallclock_as_timestamps", "0", "-i", "pipe:3"].map(String::from))
-        .collect()
+/// Input argv for the stream on file descriptor 3. The probe limits make ffmpeg start on the first picture instead of
+/// waiting for more (the writer holds the rest until ffmpeg has started).
+pub fn args() -> Vec<String> {
+    ["-probesize", "32", "-analyzeduration", "0", "-fpsprobesize", "0", "-f", "matroska", "-i", "pipe:3"].map(String::from).to_vec()
 }
 
 /// A pipe whose read end appears as fd 3 in the child. See `attach_fd3`.
@@ -92,11 +85,8 @@ mod tests {
     }
 
     #[test]
-    fn pipe_args_match_ffmpeg_9() {
-        let want = "-f rawvideo -pix_fmt bgra -video_size 1920x1080 -framerate 60 -use_wallclock_as_timestamps 0 -i pipe:3";
-        assert_eq!(joined(args(1920, 1080, PixFmt::Bgra, 60)), want);
-        assert_eq!(joined(args(1920, 1080, PixFmt::Bgrx, 60)), want, "Bgrx reads as bgra too");
-        assert_eq!(joined(args(640, 360, PixFmt::Bgra, 30)), want.replace("1920x1080", "640x360").replace("framerate 60", "framerate 30"));
+    fn pipe_args_read_a_timed_stream_without_waiting_for_more() {
+        assert_eq!(joined(args()), "-probesize 32 -analyzeduration 0 -fpsprobesize 0 -f matroska -i pipe:3");
     }
 
     #[cfg(unix)]
@@ -127,11 +117,11 @@ mod tests {
             assert!(child.wait().unwrap().success());
         }
 
-        /// 60 BGRA frames at 60 fps through fd 3 make a one second file. Skipped without ffmpeg/ffprobe. The codec is
+        /// Two pictures one second apart through fd 3 make a one second constant-rate file with the right colours. Skipped without ffmpeg/ffprobe. The codec is
         /// mpeg4 (built into every ffmpeg; this host has no libx264).
         #[test]
         fn raw_pipe_encodes_testsrc_frames() {
-            use crate::capture::pacer::Frame;
+            use crate::capture::pacer::{Frame, PixFmt};
             let have = |p: &str| Command::new(p).arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
             if !have("ffmpeg") || !have("ffprobe") {
                 eprintln!("skipped: ffmpeg/ffprobe not on PATH");
@@ -142,8 +132,8 @@ mod tests {
             let out = dir.join("out.mp4");
             let mut c = Command::new("ffmpeg");
             c.args(["-hide_banner", "-loglevel", "error", "-y"])
-                .args(args(64, 64, PixFmt::Bgrx, 60))
-                .args(["-c:v", "mpeg4", "-pix_fmt", "yuv420p", "-f", "mp4"])
+                .args(args())
+                .args(["-fps_mode", "cfr", "-r", "60", "-c:v", "mpeg4", "-pix_fmt", "yuv420p", "-f", "mp4"])
                 .arg(&out)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -157,10 +147,12 @@ mod tests {
                 let _ = err.read_to_string(&mut s);
                 s
             });
-            for i in 0..60u32 {
-                let px = [(i * 4) as u8, 128, 255 - (i * 4) as u8, 255];
-                let f = Frame { w: 64, h: 64, stride: 256, format: PixFmt::Bgrx, data: px.repeat(64 * 64) };
-                f.write_tight(&mut pipe.writer).unwrap();
+            use std::io::Write as _;
+            pipe.writer.write_all(&crate::capture::mkv::header(64, 64, 60)).unwrap();
+            // red in BGRA
+            let f = Frame { w: 64, h: 64, stride: 256, format: PixFmt::Bgrx, data: [0, 0, 255, 255].repeat(64 * 64) };
+            for ms in [0, 500, 950, 966, 983] {
+                crate::capture::mkv::write_frame(&mut pipe.writer, &f, ms).unwrap();
             }
             drop(pipe);
             let status = child.wait().unwrap();
@@ -172,6 +164,8 @@ mod tests {
                 .output()
                 .unwrap();
             let dur: f64 = String::from_utf8_lossy(&probe.stdout).trim().parse().unwrap();
+            let rgb = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&out).args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout;
+            assert!(rgb[0] > 200 && rgb[1] < 60 && rgb[2] < 60, "colour order: {:?}", &rgb[..3]);
             let _ = std::fs::remove_dir_all(&dir);
             assert!((dur - 1.0).abs() <= 0.1, "duration {dur}");
         }

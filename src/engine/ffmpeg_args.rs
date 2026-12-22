@@ -339,6 +339,7 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     }
     let device = matches!(s.source, CaptureSource::Device { .. });
     let device_audio = matches!(&s.source, CaptureSource::Device { audio: Some(_), .. });
+    let piped = video_in.is_some();
     a.extend(match (video_in, &s.game) {
         (Some(v), _) => v,
         (None, Some(g)) => for_game_on(windows, g, s.fps.min(60), caps)?,
@@ -358,6 +359,10 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
         a.extend(["-map", "1:a"].map(String::from));
     } else if device_audio {
         a.extend(["-map", "0:a"].map(String::from));
+    }
+    // the frame pipe sends a picture when it changes: ffmpeg repeats it to the constant rate the editor expects
+    if piped {
+        a.extend(["-fps_mode".into(), "cfr".into(), "-r".into(), s.fps.to_string()]);
     }
     // a window that is minimised or hidden delivers no frames: repeat the last one so video keeps the audio's length
     if s.game.is_some_and(|g| g.window) {
@@ -738,11 +743,11 @@ mod tests {
     #[test]
     fn vaapi_works_with_the_raw_pipe_input_too() {
         let s = Settings { codec: Codec::H264, ..Settings::default() };
-        let pipe_in = crate::engine::video_input::pipe::args(2560, 1440, crate::capture::pacer::PixFmt::Bgra, 30);
+        let pipe_in = crate::engine::video_input::pipe::args();
         let a = build_args_with(false, None, &s, Encoder::Vaapi, true, Path::new("out.mp4"), &GFX, Some(pipe_in)).unwrap();
-        assert!(in_order(&a, &["-vaapi_device /dev/dri/renderD128", "-f rawvideo -pix_fmt bgra", "-i pipe:3", "-i pipe:0", "-vf format=nv12,hwupload", "-c:v h264_vaapi -rc_mode CQP -qp 25"]), "{a:?}");
+        assert!(in_order(&a, &["-vaapi_device /dev/dri/renderD128", "-f matroska -i pipe:3", "-i pipe:0", "-vf format=nv12,hwupload", "-c:v h264_vaapi -rc_mode CQP -qp 25"]), "{a:?}");
         assert!(a.iter().position(|x| x == "-vaapi_device").unwrap() < a.iter().position(|x| x == "-i").unwrap(), "the device is declared before the inputs");
-        let silent = build_args_with(false, None, &s, Encoder::Vaapi, false, Path::new("out.mp4"), &GFX, Some(crate::engine::video_input::pipe::args(64, 64, crate::capture::pacer::PixFmt::Bgrx, 30))).unwrap();
+        let silent = build_args_with(false, None, &s, Encoder::Vaapi, false, Path::new("out.mp4"), &GFX, Some(crate::engine::video_input::pipe::args())).unwrap();
         assert!(silent.join(" ").contains("-vf format=nv12,hwupload"), "{silent:?}");
     }
 
@@ -779,15 +784,16 @@ mod tests {
     #[test]
     fn piped_video_input_replaces_the_capture_input() {
         let s = Settings::default();
-        let pipe_in = crate::engine::video_input::pipe::args(1920, 1080, crate::capture::pacer::PixFmt::Bgrx, 60);
+        let pipe_in = crate::engine::video_input::pipe::args();
         let piped = |enc, audio| build_args_with(false, None, &s, enc, audio, Path::new("out.mp4"), &GFX, Some(pipe_in.clone())).unwrap();
         let a = piped(Encoder::Nvenc, true);
         let j = a.join(" ");
-        assert!(j.starts_with("-y -f rawvideo -pix_fmt bgra -video_size 1920x1080 -framerate 60 -use_wallclock_as_timestamps 0 -i pipe:3 -f f32le"), "{j}");
+        assert!(j.starts_with("-y -probesize 32 -analyzeduration 0 -fpsprobesize 0 -f matroska -i pipe:3 -f f32le"), "{j}");
+        assert!(j.contains("-fps_mode cfr -r 60"), "uneven frame times become a constant rate: {j}");
         assert!(in_order(&a, &["-i pipe:3", "-i pipe:0", "-map 0:v", "-map 1:a", "-c:v hevc_nvenc", "-bf 0", "-delay 0", "-c:a aac", "-shortest"]), "{j}");
         assert!(!j.contains("ddagrab") && !j.contains("x11grab"), "{j}");
         let a = piped(Encoder::Software, false).join(" ");
-        assert!(a.starts_with("-y -f rawvideo") && a.contains("-map 0:v") && !a.contains("-map 1:a") && !a.contains("-vf"), "{a}");
+        assert!(a.contains("-f matroska -i pipe:3") && a.contains("-map 0:v") && !a.contains("-map 1:a") && !a.contains("-vf"), "{a}");
     }
 
     #[test]
