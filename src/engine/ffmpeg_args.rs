@@ -306,6 +306,29 @@ pub const NO_GFX_WINDOW: &str = "This ffmpeg build cannot record a single window
 pub const NO_AUDIO_SOURCE: &str = "Turn on system sound or the microphone to record audio"; // tr
 const MAX_DSHOW_NAME: usize = 512;
 
+/// What GDI capture (`gdigrab`) records: Windows' fallback where Direct3D 11 capture does not work (virtual GPUs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gdi {
+    /// A rectangle of the virtual desktop (x, y, w, h); None: all of it.
+    Desktop(Option<(i32, i32, u32, u32)>),
+    Window(u64),
+}
+
+fn gdi_input(g: Gdi, fps: u32) -> Vec<String> {
+    let mut a: Vec<String> = ["-f", "gdigrab", "-framerate"].map(String::from).to_vec();
+    a.push(fps.to_string());
+    match g {
+        Gdi::Desktop(rect) => {
+            if let Some((x, y, w, h)) = rect {
+                a.extend(["-offset_x".into(), x.to_string(), "-offset_y".into(), y.to_string(), "-video_size".into(), format!("{w}x{h}")]);
+            }
+            a.extend(["-i", "desktop"].map(String::from));
+        }
+        Gdi::Window(hwnd) => a.extend(["-i".into(), format!("hwnd={hwnd}")]),
+    }
+    a
+}
+
 /// What this ffmpeg and desktop can capture. `window_on_primary`: the window rect (x, y, w, h) relative to the primary
 /// monitor when the window is on it, None otherwise; only used when gfxcapture is missing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -382,6 +405,7 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     let piped = video_in.is_some();
     a.extend(match (video_in, &s.game) {
         (Some(v), _) => v,
+        (None, None) if s.gdi.is_some() => s.gdi.map(|g| gdi_input(g, s.fps)).unwrap_or_default(),
         (None, Some(g)) => for_game_on(windows, g, s.fps.min(60), caps)?,
         (None, None) => for_source_with(windows, display, &s.source, s.fps, caps)?,
     });
@@ -409,7 +433,11 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
         a.extend(["-fps_mode", "cfr"].map(String::from));
     }
     let zero_copy = windows && !device && enc == Encoder::Qsv && s.qsv_zero_copy && s.scale_to.is_none();
-    if zero_copy {
+    if s.gdi.is_some() {
+        // system-memory frames (nothing to download); a window may have odd sides, which 4:2:0 cannot take
+        let scale = s.scale_to.map(|(w, h)| format!(",scale={w}:{h}")).unwrap_or_default();
+        a.extend(["-vf".to_string(), format!("crop=trunc(iw/2)*2:trunc(ih/2)*2{scale}")]);
+    } else if zero_copy {
         a.extend(["-vf", QSV_FILTER].map(String::from));
     } else if let Some(f) = video_filter(windows, vaapi, device, enc, s.capture_size, s.scale_to) {
         a.extend(["-vf".to_string(), f]);

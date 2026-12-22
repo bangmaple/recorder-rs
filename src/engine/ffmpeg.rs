@@ -448,6 +448,7 @@ pub(crate) fn write_samples<W: Write>(pipe: &Mutex<Option<W>>, cuts: &Cuts, samp
 }
 
 pub struct FfmpegRecorder {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // read by the portal recorder only
     cuts: Arc<Cuts>,
     child: Arc<Mutex<Child>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
@@ -737,8 +738,67 @@ pub(crate) fn fit_input_queue(program: &str, args: &mut Vec<String>) {
     }
 }
 
+pub const GDI_CAPTURE: &str = "Direct3D screen capture is not available: recording with GDI capture"; // tr
+
+/// One frame from Desktop Duplication: fails where the GPU offers no D3D11 capture (virtual machines).
+fn d3d11_trial_args() -> Vec<String> {
+    ["-hide_banner", "-v", "error", "-f", "lavfi", "-i", "ddagrab=output_idx=0:framerate=30", "-frames:v", "1", "-vf", "hwdownload,format=bgra", "-f", "null", "-"]
+        .map(String::from)
+        .to_vec()
+}
+
+const D3D11_TRIAL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Only a success is remembered: a locked or switching desktop fails for a while, too.
+fn d3d11_capture_works(program: &str) -> bool {
+    static OK: AtomicBool = AtomicBool::new(false);
+    // a spawn failure is left for the real start to report
+    let ok = OK.load(Ordering::SeqCst) || run_trial(program, d3d11_trial_args(), D3D11_TRIAL_TIMEOUT).unwrap_or(true);
+    OK.store(ok, Ordering::SeqCst);
+    ok
+}
+
+/// Sets `s.gdi` for a screen, area or window recording when Direct3D capture does not work, and returns the note that
+/// says so. `primary`: the primary display's size; `monitor`: a monitor's x, y, width and height. Games are left alone.
+fn capture_fallback(s: &mut Settings, works: &dyn Fn() -> bool, primary: Option<(u32, u32)>, monitor: &dyn Fn(u64) -> Option<(i32, i32, u32, u32)>) -> Option<&'static str> {
+    use super::ffmpeg_args::Gdi;
+    if s.game.is_some() {
+        return None;
+    }
+    let target = match s.source {
+        CaptureSource::Fullscreen => Some(Gdi::Desktop(primary.map(|(w, h)| (0, 0, w & !1, h & !1)))),
+        CaptureSource::Area { hmonitor, crop: [l, t, r, b] } => monitor(hmonitor).map(|(x, y, w, h)| {
+            let side = |full: u32, cut: u32| full.saturating_sub(cut) & !1;
+            Gdi::Desktop(Some((x + l as i32, y + t as i32, side(w, l + r), side(h, t + b))))
+        }),
+        CaptureSource::Window { hwnd } => Some(Gdi::Window(hwnd)),
+        _ => return None,
+    };
+    if works() {
+        return None;
+    }
+    s.gdi = target;
+    target.map(|_| GDI_CAPTURE)
+}
+
+#[cfg(windows)]
+fn monitor_rect(hmonitor: u64) -> Option<(i32, i32, u32, u32)> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: `mi` is sized as the call expects; a stale handle makes it return false
+    let ok = unsafe { GetMonitorInfoW(HMONITOR(hmonitor as *mut _), &mut mi) }.as_bool();
+    let r = mi.rcMonitor;
+    ok.then(|| (r.left, r.top, (r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32))
+}
+
+#[cfg(not(windows))]
+fn monitor_rect(_hmonitor: u64) -> Option<(i32, i32, u32, u32)> {
+    None
+}
+
 pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
     let (mut s, enc, note) = choose_encoder(s)?;
+    let gdi = if cfg!(windows) { capture_fallback(&mut s, &|| d3d11_capture_works(ffmpeg_program()), crate::platform::primary_size(), &monitor_rect) } else { None };
     let slow = tune_software(&mut s, enc);
     let size = known_size(&s);
     let rate = fit_rate(ffmpeg_program(), &mut s, enc, size);
@@ -747,6 +807,7 @@ pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
     r.add_note(note.as_deref());
     r.add_note(slow);
     r.add_note(rate);
+    r.add_note(gdi.map(|n| crate::i18n::tr(n)).as_deref());
     Ok(r)
 }
 
@@ -1067,6 +1128,35 @@ pub(crate) mod tests {
         assert!(!is_dropped_line("frame=  10 fps=30"));
     }
     use crate::settings::Settings;
+
+    #[test]
+    fn a_gpu_without_d3d11_capture_records_through_gdi_and_says_so() {
+        use super::super::ffmpeg_args::Gdi;
+        let monitor = |h: u64| (h == 7).then_some((1920, -200, 2560, 1440));
+        let pick = |source: CaptureSource, works: bool| {
+            let mut s = Settings { source, ..Settings::default() };
+            let note = capture_fallback(&mut s, &|| works, Some((1920, 1080)), &monitor);
+            (s.gdi, note)
+        };
+        let area = CaptureSource::Area { hmonitor: 7, crop: [10, 20, 30, 41] };
+        assert_eq!(pick(CaptureSource::Fullscreen, false), (Some(Gdi::Desktop(Some((0, 0, 1920, 1080)))), Some(GDI_CAPTURE)));
+        assert_eq!(pick(area.clone(), false), (Some(Gdi::Desktop(Some((1930, -180, 2520, 1378)))), Some(GDI_CAPTURE)));
+        assert_eq!(pick(CaptureSource::Window { hwnd: 42 }, false), (Some(Gdi::Window(42)), Some(GDI_CAPTURE)));
+        assert_eq!(pick(CaptureSource::Fullscreen, true), (None, None));
+        assert_eq!(pick(area, true), (None, None));
+        let mut s = Settings { source: CaptureSource::AudioOnly, ..Settings::default() };
+        assert_eq!(capture_fallback(&mut s, &|| panic!("nothing to capture"), None, &monitor), None);
+
+        let argv = |gdi, enc| {
+            let s = Settings { gdi: Some(gdi), audio: crate::settings::AudioSource::None, fps: 30, ..Settings::default() };
+            super::super::ffmpeg_args::build_args(&s, enc, false, Path::new("o.mp4"), &InputCaps::default()).unwrap().join(" ")
+        };
+        let a = argv(Gdi::Desktop(Some((1930, -180, 2520, 1378))), Encoder::Software);
+        assert!(a.starts_with("-y -f gdigrab -framerate 30 -offset_x 1930 -offset_y -180 -video_size 2520x1378 -i desktop -map 0:v -vf crop=trunc(iw/2)*2:trunc(ih/2)*2 -c:v "), "{a}");
+        let a = argv(Gdi::Window(42), Encoder::Nvenc);
+        assert!(a.starts_with("-y -f gdigrab -framerate 30 -i hwnd=42 -map 0:v -vf crop="), "{a}");
+        assert!(!a.contains("ddagrab") && !a.contains("hwdownload"), "{a}");
+    }
 
     #[test]
     fn missing_ffmpeg_is_clear_error() {
