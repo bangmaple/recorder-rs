@@ -268,7 +268,7 @@ fn hero(state: &Entity<AppState>, s: &AppState, wide: bool, t: &Tokens) -> Optio
                             .flex()
                             .gap(px(8.))
                             .child(button("game-play", "Play", Look::Primary, !s.busy && !live, None, t, with_key(|s, k, cx| s.games(cx, |g, env| g.play(env, k)))))
-                            .when(live, |d| d.child(button("game-record", if recording { "Stop" } else { "Record" }, Look::Danger, true, None, t, record)))
+                            .when(live, |d| d.child(button("game-record", if recording { "Stop".into() } else { recorder::i18n::tr("Record").into_owned() }, Look::Danger, true, None, t, record)))
                             .child(button(
                                 "game-hide",
                                 if hidden { "Unhide" } else { "Hide" },

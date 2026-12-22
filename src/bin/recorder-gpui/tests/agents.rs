@@ -150,6 +150,9 @@ fn allow_is_ignored_until_armed_then_answers_once(cx: &mut TestAppContext) {
     let mut a = agent(cx, "consent-arm", false);
     let reply = a.ask(delete());
     a.pump(|ui| ui.get(|s| s.agents.consent.is_open()));
+    a.ui.cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(480.)));
+    a.ui.cx.run_until_parked();
+    super::sweep::inside(&mut a.ui, 640., 480., &["consent-dialog", "consent-allow", "consent-deny"]);
     a.ui.click("consent-allow");
     assert!(a.open() && reply.try_recv().is_err(), "an unarmed click does nothing");
     a.arm();

@@ -109,6 +109,9 @@ fn devices_are_listed_only_on_open_and_ok_saves(cx: &mut TestAppContext) {
     open_device(&mut ui);
     assert_eq!(LISTED.load(Ordering::SeqCst), 1);
     ui.at("device-preview");
+    ui.cx.simulate_resize(size(px(640.), px(480.)));
+    ui.cx.run_until_parked();
+    super::sweep::inside(&mut ui, 640., 480., &["device-dialog", "device-refresh", "device-cancel", "device-ok"]);
     ui.click("device-ok");
     assert!(ui.cx.debug_bounds("device-dialog").is_none());
     assert!(ui.get(|s| s.devices.preview.is_none()), "the frame is dropped with the dialog");
@@ -142,6 +145,9 @@ fn the_picker_searches_and_escape_records_nothing(cx: &mut TestAppContext) {
     ui.click("tile-2");
     wait(&mut ui, |s| s.devices.windows.open);
     ui.cx.run_until_parked();
+    ui.cx.simulate_resize(size(px(640.), px(480.)));
+    ui.cx.run_until_parked();
+    super::sweep::inside(&mut ui, 640., 480., &["window-picker", "window-search"]);
     ui.at("window-row-1");
     ui.click("window-row-1");
     assert!(ui.get(|s| s.devices.windows.open), "a minimised window cannot be chosen");

@@ -280,6 +280,9 @@ fn sync_dialog_ignores_enter_until_armed_then_means_not_now(cx: &mut TestAppCont
     let (mut ui, _rig) = open(cx, "games-sync", 3, false, GameDbChoice::Ask);
     let asking = |ui: &mut Ui| ui.get(|s| s.games.core.as_ref().unwrap().sync_dialog.is_some());
     assert!(asking(&mut ui));
+    ui.cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(480.)));
+    ui.cx.run_until_parked();
+    super::sweep::inside(&mut ui, 640., 480., &["sync-dialog", "sync-never", "sync-later", "sync-now"]);
     // a fresh dialog, so the arming time starts now
     ui.click("sync-later");
     ui.set(|s, cx| s.games(cx, |g, env| {
