@@ -129,7 +129,8 @@ fn hold_live(base: &Path) -> Option<Live> {
 }
 
 fn is_live(dir: &Path, stem: &str) -> bool {
-    File::open(live_path(dir, stem)).is_ok_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
+    // `Live` unlocks on drop: a lock taken by this probe must not outlive it in a child that is being spawned
+    File::open(live_path(dir, stem)).map(Live).is_ok_and(|f| matches!(f.0.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
 /// A list `<stem>.concat.part.txt` always; a join `<stem>.joined.part.(mp4|m4a)` only when `<stem>.<ext>` exists
