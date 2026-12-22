@@ -1,5 +1,6 @@
 //! The finished card: what was just saved and what to do with it next.
 
+use recorder::i18n::{trf};
 use std::path::{Path, PathBuf};
 
 use gpui::{
@@ -56,7 +57,7 @@ impl AppState {
 
     fn play_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.open_outside(
-            move |play| play(&path).map_err(|code| format!("cannot open {} (ShellExecute code {code})", path.display())),
+            move |play| play(&path).map_err(|code| trf("cannot open {0} (ShellExecute code {1})", &[&path.display(), &code])),
             cx,
         );
     }
@@ -141,36 +142,36 @@ pub fn card(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> Option<impl I
                     .flex()
                     .flex_wrap()
                     .gap(px(8.))
-                    .child(action("finished-play", label("Play"), true, |s, p, cx| s.play_path(p.into(), cx)))
-                    .child(action("finished-folder", label("Open folder"), true, |s, p, cx| {
+                    .child(action("finished-play", label("Play"), true, |s, p, cx| s.play_path(p.into(), cx))) // tr
+                    .child(action("finished-folder", label("Open folder"), true, |s, p, cx| { // tr
                         if let Some(dir) = p.parent() {
                             s.play_path(dir.into(), cx);
                         }
                     }))
                     .when(video, |d| {
-                        d.child(action("finished-edit", label("Edit"), true, |s, p, cx| s.open_editor(vec![p.into()], cx)))
+                        d.child(action("finished-edit", label("Edit"), true, |s, p, cx| s.open_editor(vec![p.into()], cx))) // tr
                             // Task 12 turns it on
-                            .child(action("finished-shrink", label("Shrink to size"), false, |_, _, _| {}))
+                            .child(action("finished-shrink", label("Shrink to size"), false, |_, _, _| {})) // tr
                     })
-                    .child(action("finished-copy-file", label("Copy file"), true, |s, p, cx| match (s.sys.copy_file)(p) {
+                    .child(action("finished-copy-file", label("Copy file"), true, |s, p, cx| match (s.sys.copy_file)(p) { // tr
                         Ok(()) => s.set_status(tr("File copied").into_owned(), cx),
                         Err(e) => s.set_status(e, cx),
                     }))
-                    .child(action("finished-copy-path", label("Copy path"), true, |s, p, cx| {
+                    .child(action("finished-copy-path", label("Copy path"), true, |s, p, cx| { // tr
                         cx.write_to_clipboard(ClipboardItem::new_string(p.display().to_string()));
                         s.set_status(tr("Path copied").into_owned(), cx);
                     }))
-                    .child(action("finished-transcript", label("Transcript"), s.no_whisper.is_empty(), |s, p, cx| {
+                    .child(action("finished-transcript", label("Transcript"), s.no_whisper.is_empty(), |s, p, cx| { // tr
                         s.transcript(p.into(), cx)
                     }))
                     // Task 13 turns it on
-                    .child(action("finished-workflow", label("Set up a workflow"), false, |_, _, _| {}))
-                    .child(action("finished-dismiss", label("Dismiss"), true, |s, _, cx| s.dismiss_finished(cx))),
+                    .child(action("finished-workflow", label("Set up a workflow"), false, |_, _, _| {})) // tr
+                    .child(action("finished-dismiss", label("Dismiss"), true, |s, _, cx| s.dismiss_finished(cx))), // tr
             )
             .when(offer, |d| {
                 d.child(div().flex().child(action(
                     "finished-open-editor-instead",
-                    label("Open the editor instead"),
+                    label("Open the editor instead"), // tr
                     true,
                     |s, _, cx| s.open_editor_instead(cx),
                 )))

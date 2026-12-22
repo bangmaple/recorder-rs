@@ -479,7 +479,10 @@ fn language_switch_sets_the_cjk_font() {
     for l in [Lang::Ja, Lang::ZhCn] {
         act(&mut cx, window, |cx| lang::apply(l, cx));
         assert_eq!(recorder::i18n::lang(), l);
-        if !font_for(l).is_empty() {
+        if cfg!(target_os = "linux") {
+            // a named variable CJK family renders Thin: the system UI font plus fallback renders Regular
+            assert_eq!(family(&mut cx), default);
+        } else if !font_for(l).is_empty() {
             assert_eq!(family(&mut cx), font_for(l));
             // a theme switch reloads gpui-component's theme; the language's font must survive it
             act(&mut cx, window, |cx| theme::apply(cx, true));

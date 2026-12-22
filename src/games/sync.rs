@@ -66,9 +66,9 @@ pub fn hint_state(h: &HintInput) -> Hint {
 pub fn hint_text(h: &Hint) -> String {
     match *h {
         Hint::Hidden => String::new(),
-        Hint::Stale { days } if days < 0 => "Game art has not been updated yet.".into(),
-        Hint::Stale { days } => format!("Game art was last updated {days} days ago."),
-        Hint::MissingArt { n } => format!("{n} games have no poster art."),
+        Hint::Stale { days } if days < 0 => crate::i18n::tr("Game art has not been updated yet.").into_owned(),
+        Hint::Stale { days } => crate::i18n::trf("Game art was last updated {0} days ago.", &[&days]),
+        Hint::MissingArt { n } => crate::i18n::trf("{0} games have no poster art.", &[&n]),
     }
 }
 
@@ -83,15 +83,15 @@ pub struct SyncReport {
 
 pub fn status_text(r: &SyncReport) -> String {
     if r.cancelled {
-        "Art update paused while recording".into()
+        crate::i18n::tr("Art update paused while recording").into_owned()
     } else if r.offline {
-        "You're offline. Using games and art found on this PC.".into()
+        crate::i18n::tr("You're offline. Using games and art found on this computer.").into_owned()
     } else if r.rate_limited {
-        "Steam asked us to slow down. Try again later.".into()
+        crate::i18n::tr("Steam asked us to slow down. Try again later.").into_owned()
     } else if r.missing > 0 {
-        format!("Updated art for {} games · {} still without art", r.fetched, r.missing)
+        crate::i18n::trf("Updated art for {0} games · {1} still without art", &[&r.fetched, &r.missing])
     } else {
-        format!("Updated art for {} games", r.fetched)
+        crate::i18n::trf("Updated art for {0} games", &[&r.fetched])
     }
 }
 
@@ -114,16 +114,15 @@ pub fn db_after_sync(r: &SyncReport, now: i64) -> (Option<i64>, Option<i64>) {
 
 pub fn dialog_text(n: usize) -> String {
     let tenths = 3 * n;
-    format!(
+    crate::i18n::trf(
         "Sync game database & artwork now?\n\
          Recorder can look up your games online to get poster art.\n\
-         • Sent: the Steam app ids of your games (up to 50 per request). Never file paths, your user name or your PC's name.\n\
+         • Sent: the Steam app ids of your games (up to 50 per request). Never file paths, your user name or your computer's name.\n\
          • From: Steam's public store service (api.steampowered.com) and its image servers (steamstatic.com).\n\
-         • Size: about 0.3 MB per game without art on this PC ({n} games: about {}.{} MB).\n\
+         • Size: about 0.3 MB per game without art on this computer ({0} games: about {1}.{2} MB).\n\
          Epic games keep their icon posters for now.\n\
          You can change this later on the Games page.",
-        tenths / 10,
-        tenths % 10
+        &[&n, &(tenths / 10), &(tenths % 10)],
     )
 }
 

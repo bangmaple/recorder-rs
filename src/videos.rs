@@ -183,12 +183,12 @@ pub fn format_date(t: SystemTime) -> String {
 }
 
 /// What this system calls the place a deleted file goes.
-pub const BIN: &str = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
+pub const BIN: &str = if cfg!(windows) { "Recycle Bin" } else { "Trash" }; // tr
 
 #[cfg(windows)]
-pub const NO_BIN: &str = "This volume has no Recycle Bin; the recording was not deleted";
+pub const NO_BIN: &str = "This volume has no Recycle Bin; the recording was not deleted"; // tr
 #[cfg(not(windows))]
-pub const NO_BIN: &str = "This volume has no Trash; the recording was not deleted";
+pub const NO_BIN: &str = "This volume has no Trash; the recording was not deleted"; // tr
 
 /// The one delete of both apps, the Videos tabs and agents alike. Where the volume has no trash (a share, a removable
 /// drive) the `trash` crate would delete for good without a word, so it is refused there.
@@ -196,7 +196,7 @@ pub fn delete_to_trash(path: &Path) -> Result<(), String> {
     if !crate::control::volume::has_recycle_bin(path) {
         return Err(NO_BIN.to_string());
     }
-    trash::delete(path).map_err(|e| format!("cannot move {} to the trash: {e}", path.display()))
+    trash::delete(path).map_err(|e| crate::i18n::trf("cannot move {0} to the trash: {1}", &[&path.display(), &e]))
 }
 
 /// `(name, size, date)` strings of a list row.

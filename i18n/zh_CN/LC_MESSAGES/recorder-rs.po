@@ -238,8 +238,8 @@ msgstr "macOS 上暂不支持录制指示器"
 
 #: src/bin/recorder-gpui/pages/general.rs
 msgctxt "rs"
-msgid "Use Windows language"
-msgstr "使用 Windows 语言"
+msgid "Use system language"
+msgstr "使用系统语言"
 
 #: src/bin/recorder-gpui/pages/general.rs
 msgctxt "rs"
@@ -350,3 +350,1983 @@ msgstr "此文件没有可压缩的已知时长的视频"
 msgctxt "rs"
 msgid "Cannot fit in {0} MB: the smallest possible size is about {1} MB"
 msgstr "无法压缩到 {0} MB：可能的最小大小约为 {1} MB"
+
+msgctxt "rs"
+msgid "ffmpeg not found"
+msgstr "未找到 ffmpeg"
+
+msgctxt "rs"
+msgid "No time limit"
+msgstr "无时间限制"
+
+msgctxt "rs"
+msgid "Max {0} s"
+msgstr "最长 {0} 秒"
+
+msgctxt "rs"
+msgid "Max {0} min"
+msgstr "最长 {0} 分钟"
+
+msgctxt "rs"
+msgid "Max {0} min {1} s"
+msgstr "最长 {0} 分 {1} 秒"
+
+msgctxt "rs"
+msgid "<invalid name>"
+msgstr "<无效名称>"
+
+msgctxt "rs"
+msgid "An agent wants to start recording"
+msgstr "代理想要开始录制"
+
+msgctxt "rs"
+msgid "Audio: {0}. {1}. Your screen will be recorded."
+msgstr "音频：{0}。{1}。您的屏幕将被录制。"
+
+msgctxt "rs"
+msgid "An agent wants to delete a recording"
+msgstr "代理想要删除一个录制文件"
+
+msgctxt "rs"
+msgid "Move \"{0}\" to the {1}?"
+msgstr "将“{0}”移到{1}？"
+
+msgctxt "rs"
+msgid "This recording is open in the editor."
+msgstr "此录制文件已在编辑器中打开。"
+
+msgctxt "rs"
+msgid "An agent wants to open a recording in the editor"
+msgstr "代理想要在编辑器中打开录制文件"
+
+msgctxt "rs"
+msgid "Open \"{0}\" and replace the current edit? Your cuts and changes will be lost."
+msgstr "打开“{0}”并替换当前编辑？您的剪切和更改将丢失。"
+
+msgctxt "rs"
+msgid "An agent needs your answer"
+msgstr "代理需要您的答复"
+
+msgctxt "rs"
+msgid "Allow this request?"
+msgstr "允许此请求？"
+
+msgctxt "rs"
+msgid "None"
+msgstr "无"
+
+msgctxt "rs"
+msgid "System sound"
+msgstr "系统声音"
+
+msgctxt "rs"
+msgid "Microphone"
+msgstr "麦克风"
+
+msgctxt "rs"
+msgid "System sound and microphone"
+msgstr "系统声音和麦克风"
+
+msgctxt "rs"
+msgid "The agent withdrew its request"
+msgstr "代理撤回了请求"
+
+msgctxt "rs"
+msgid "Looking for devices…"
+msgstr "正在查找设备…"
+
+msgctxt "rs"
+msgid "Could not list devices"
+msgstr "无法列出设备"
+
+msgctxt "rs"
+msgid "No capture device found. Connect one and press Refresh"
+msgstr "未找到采集设备。请连接设备后按“刷新”"
+
+msgctxt "rs"
+msgid "This device cannot be used; pick another one"
+msgstr "此设备无法使用；请选择其他设备"
+
+msgctxt "rs"
+msgid "Reading the device…"
+msgstr "正在读取设备…"
+
+msgctxt "rs"
+msgid "bad preview frame"
+msgstr "预览帧错误"
+
+msgctxt "rs"
+msgid "Choose the output folder"
+msgstr "选择输出文件夹"
+
+msgctxt "rs"
+msgid "Choose files"
+msgstr "选择文件"
+
+msgctxt "rs"
+msgid "Video"
+msgstr "视频"
+
+msgctxt "rs"
+msgid "Saved {0} ({1} MB)"
+msgstr "已保存：{0}（{1} MB）"
+
+msgctxt "rs"
+msgid "Could not delete the temporary file {0}"
+msgstr "无法删除临时文件 {0}"
+
+msgctxt "rs"
+msgid "Nothing to export"
+msgstr "没有可导出的内容"
+
+msgctxt "rs"
+msgid "Exporting {0} %"
+msgstr "正在导出 {0} %"
+
+msgctxt "rs"
+msgid "the export stopped unexpectedly"
+msgstr "导出意外停止"
+
+msgctxt "rs"
+msgid "Could not start the export: {0}"
+msgstr "无法开始导出：{0}"
+
+msgctxt "rs"
+msgid "Export cancelled"
+msgstr "导出已取消"
+
+msgctxt "rs"
+msgid "Cancelling…"
+msgstr "正在取消…"
+
+msgctxt "rs"
+msgid "Locked while recording"
+msgstr "录制时锁定"
+
+msgctxt "rs"
+msgid "Could not save the game list."
+msgstr "无法保存游戏列表。"
+
+msgctxt "rs"
+msgid "This game cannot be launched."
+msgstr "无法启动此游戏。"
+
+msgctxt "rs"
+msgid "Could not find the game window. Bring the game to the front and try again."
+msgstr "找不到游戏窗口。请将游戏置于前台后重试。"
+
+msgctxt "rs"
+msgid "The launcher could not be started."
+msgstr "无法启动启动器。"
+
+msgctxt "rs"
+msgid "Could not save the settings."
+msgstr "无法保存设置。"
+
+msgctxt "rs"
+msgid "Updating game art…"
+msgstr "正在更新游戏图片…"
+
+msgctxt "rs"
+msgid "Art update waits until the game or recording ends."
+msgstr "图片更新将在游戏或录制结束后进行。"
+
+msgctxt "rs"
+msgid "The game list is busy. Try again in a moment."
+msgstr "游戏列表正忙，请稍后重试。"
+
+msgctxt "rs"
+msgid "That game is no longer running."
+msgstr "该游戏已不在运行。"
+
+msgctxt "rs"
+msgid "A game recording is already starting."
+msgstr "游戏录制正在启动中。"
+
+msgctxt "rs"
+msgid "Could not check for running games."
+msgstr "无法检查正在运行的游戏。"
+
+msgctxt "rs"
+msgid "Start a game from Games, or press F12 while the game is in front"
+msgstr "请从“游戏”页启动游戏，或在游戏位于前台时按 F12"
+
+msgctxt "rs"
+msgid "Paused"
+msgstr "已暂停"
+
+msgctxt "rs"
+msgid "Recording meeting ({0})"
+msgstr "正在录制会议（{0}）"
+
+msgctxt "rs"
+msgid "{0} may be blocking screen capture: its window may be black in the recording."
+msgstr "{0} 可能阻止了屏幕捕获：其窗口在录像中可能为黑色。"
+
+msgctxt "rs"
+msgid "Your browser is using the microphone (Google Meet?) — Record?"
+msgstr "您的浏览器正在使用麦克风（Google Meet？）——要录制吗？"
+
+msgctxt "rs"
+msgid "Meeting detected ({0}) — Record?"
+msgstr "检测到会议（{0}）——要录制吗？"
+
+msgctxt "rs"
+msgid "Never for {0}"
+msgstr "对 {0} 永不"
+
+msgctxt "rs"
+msgid "Saved {0}"
+msgstr "已保存：{0}"
+
+msgctxt "rs"
+msgid "Recording saved {0}"
+msgstr "录像已保存 {0}"
+
+msgctxt "rs"
+msgid "Downloading… {0} %"
+msgstr "正在下载… {0} %"
+
+msgctxt "rs"
+msgid "not verified yet"
+msgstr "尚未验证"
+
+msgctxt "rs"
+msgid "the download stopped unexpectedly"
+msgstr "下载意外停止"
+
+msgctxt "rs"
+msgid "cannot start the download: {0}"
+msgstr "无法开始下载：{0}"
+
+msgctxt "rs"
+msgid "No camera found"
+msgstr "未找到摄像头"
+
+msgctxt "rs"
+msgid "Camera stopped"
+msgstr "摄像头已停止"
+
+msgctxt "rs"
+msgid "Preview failed: {0}"
+msgstr "预览失败：{0}"
+
+msgctxt "rs"
+msgid "Recording resumed"
+msgstr "已继续录制"
+
+msgctxt "rs"
+msgid "Recovered {0} parts of an interrupted recording"
+msgstr "已恢复中断录制的 {0} 个片段"
+
+msgctxt "rs"
+msgid "Choose a capture device first"
+msgstr "请先选择采集设备"
+
+msgctxt "rs"
+msgid "Choose what to record first"
+msgstr "请先选择要录制的内容"
+
+msgctxt "rs"
+msgid "Starting…"
+msgstr "正在启动…"
+
+msgctxt "rs"
+msgid "Starting… Stop will apply when ready"
+msgstr "正在启动…就绪后将执行停止"
+
+msgctxt "rs"
+msgid "Saving…"
+msgstr "正在保存…"
+
+msgctxt "rs"
+msgid "Recording {0} · {1}"
+msgstr "正在录制 {0} · {1}"
+
+msgctxt "rs"
+msgid "Transcript skipped: the recording is in parts"
+msgstr "已跳过转录：录像分为多个部分"
+
+msgctxt "rs"
+msgid "Saved {0} (ended early: {1})"
+msgstr "已保存：{0}（提前结束：{1}）"
+
+msgctxt "rs"
+msgid "Not recording"
+msgstr "未在录制"
+
+msgctxt "rs"
+msgid "Game window changed — continuing in a new file"
+msgstr "游戏窗口已改变——在新文件中继续"
+
+msgctxt "rs"
+msgid "The game window is gone"
+msgstr "游戏窗口已消失"
+
+msgctxt "rs"
+msgid "Choose the screen in the dialog of your desktop…"
+msgstr "请在桌面对话框中选择屏幕…"
+
+msgctxt "rs"
+msgid "A meeting recording needs its indicator"
+msgstr "会议录制需要录制指示器"
+
+msgctxt "rs"
+msgid "Screenshot failed"
+msgstr "截图失败"
+
+msgctxt "rs"
+msgid "No display found"
+msgstr "未找到显示器"
+
+msgctxt "rs"
+msgid "Screenshot saved {0} (copied)"
+msgstr "截图已保存 {0}（已复制）"
+
+msgctxt "rs"
+msgid "Screenshot saved {0}"
+msgstr "截图已保存 {0}"
+
+msgctxt "rs"
+msgid "{0} fps"
+msgstr "{0} fps"
+
+msgctxt "rs"
+msgid "Fullscreen"
+msgstr "全屏"
+
+msgctxt "rs"
+msgid "Area {0} × {1}"
+msgstr "区域 {0} × {1}"
+
+msgctxt "rs"
+msgid "Area"
+msgstr "区域"
+
+msgctxt "rs"
+msgid "Display {0}"
+msgstr "显示器 {0}"
+
+msgctxt "rs"
+msgid "Window"
+msgstr "窗口"
+
+msgctxt "rs"
+msgid "Device"
+msgstr "设备"
+
+msgctxt "rs"
+msgid "Game"
+msgstr "游戏"
+
+msgctxt "rs"
+msgid "System"
+msgstr "系统"
+
+msgctxt "rs"
+msgid "Mic"
+msgstr "麦克风"
+
+msgctxt "rs"
+msgid "System + Mic"
+msgstr "系统 + 麦克风"
+
+msgctxt "rs"
+msgid "No sound"
+msgstr "无声音"
+
+msgctxt "rs"
+msgid "Audio only"
+msgstr "仅音频"
+
+msgctxt "rs"
+msgid "Automatic"
+msgstr "自动"
+
+msgctxt "rs"
+msgid "Software"
+msgstr "软件"
+
+msgctxt "rs"
+msgid "Locked while working"
+msgstr "处理时锁定"
+
+msgctxt "rs"
+msgid "The saved device audio is not usable; recording without it"
+msgstr "已保存的音频设备不可用；将不使用它录制"
+
+msgctxt "rs"
+msgid "An update is being installed; the app restarts in a moment"
+msgstr "正在安装更新；应用即将重启"
+
+msgctxt "rs"
+msgid "Updated; restart failed, start the app manually"
+msgstr "已更新；重启失败，请手动启动应用"
+
+msgctxt "rs"
+msgid "Finish the recording first"
+msgstr "请先完成录制"
+
+msgctxt "rs"
+msgid "Wait for the export to finish"
+msgstr "请等待导出完成"
+
+msgctxt "rs"
+msgid "Wait for the agent job to finish"
+msgstr "请等待代理任务完成"
+
+msgctxt "rs"
+msgid "Wait for the model download to finish"
+msgstr "请等待模型下载完成"
+
+msgctxt "rs"
+msgid "Wait for the transcript to finish"
+msgstr "请等待转录完成"
+
+msgctxt "rs"
+msgid "Image too large to copy"
+msgstr "图像过大，无法复制"
+
+msgctxt "rs"
+msgid "{0} is being recorded"
+msgstr "{0} 正在录制中"
+
+msgctxt "rs"
+msgid "That file changed — nothing opened"
+msgstr "该文件已更改——未打开任何内容"
+
+msgctxt "rs"
+msgid "No sound capture backend on this system"
+msgstr "此系统没有声音采集后端"
+
+msgctxt "rs"
+msgid "Agent access is off: {0}"
+msgstr "代理访问已关闭：{0}"
+
+msgctxt "rs"
+msgid "Agent access token regenerated"
+msgstr "代理访问令牌已重新生成"
+
+msgctxt "rs"
+msgid "Could not regenerate the token: {0}"
+msgstr "无法重新生成令牌：{0}"
+
+msgctxt "rs"
+msgid "Could not clear the agent activity: {0}"
+msgstr "无法清除代理活动记录：{0}"
+
+msgctxt "rs"
+msgid "Setup command copied"
+msgstr "设置命令已复制"
+
+msgctxt "rs"
+msgid "Do nothing"
+msgstr "不执行任何操作"
+
+msgctxt "rs"
+msgid "Open in editor"
+msgstr "在编辑器中打开"
+
+msgctxt "rs"
+msgid "Play in default player"
+msgstr "用默认播放器播放"
+
+msgctxt "rs"
+msgid "Agents"
+msgstr "代理"
+
+msgctxt "rs"
+msgid "AI agents such as Claude Code can see your recordings and their details, and ask to start or stop a recording, export, transcribe, open in the editor or delete files. Starting a recording and deleting a file always need your click on a confirmation here. Everything agents ask for is listed below."
+msgstr "Claude Code 等 AI 代理可以查看您的录制文件及其详情，并请求开始或停止录制、导出、转录、在编辑器中打开或删除文件。开始录制和删除文件始终需要您在此点击确认。代理的所有请求都列在下方。"
+
+msgctxt "rs"
+msgid "Allow AI agents to control the recorder"
+msgstr "允许 AI 代理控制录制器"
+
+msgctxt "rs"
+msgid "Agents may stop my recordings"
+msgstr "代理可以停止我的录制"
+
+msgctxt "rs"
+msgid "When off, an agent can only stop a recording it started itself, never one you started with REC or F12."
+msgstr "关闭时，代理只能停止它自己开始的录制，绝不能停止您用 REC 或 F12 开始的录制。"
+
+msgctxt "rs"
+msgid "After an agent's recording"
+msgstr "代理录制结束后"
+
+msgctxt "rs"
+msgid "Connect an agent"
+msgstr "连接代理"
+
+msgctxt "rs"
+msgid "Copies the Claude Code command that registers recorder-mcp; it contains no secret."
+msgstr "复制用于注册 recorder-mcp 的 Claude Code 命令；其中不含任何机密。"
+
+msgctxt "rs"
+msgid "Copy setup command"
+msgstr "复制设置命令"
+
+msgctxt "rs"
+msgid "Access token"
+msgstr "访问令牌"
+
+msgctxt "rs"
+msgid "A new token is made each time access is switched on and kept in {token}. Only your account can read it."
+msgstr "每次开启访问都会生成新令牌并保存在 {token} 中。只有您的账户可以读取。"
+
+msgctxt "rs"
+msgid "Regenerate token"
+msgstr "重新生成令牌"
+
+msgctxt "rs"
+msgid "Agents that are connected now stop working until they reconnect."
+msgstr "已连接的代理将停止工作，直到重新连接。"
+
+msgctxt "rs"
+msgid "Cancel"
+msgstr "取消"
+
+msgctxt "rs"
+msgid "Regenerate"
+msgstr "重新生成"
+
+msgctxt "rs"
+msgid "Agent activity"
+msgstr "代理活动"
+
+msgctxt "rs"
+msgid "Clear"
+msgstr "清除"
+
+msgctxt "rs"
+msgid "No agent activity yet."
+msgstr "暂无代理活动。"
+
+msgctxt "rs"
+msgid "Allow"
+msgstr "允许"
+
+msgctxt "rs"
+msgid "Denied automatically in {0} s"
+msgstr "{0} 秒后自动拒绝"
+
+msgctxt "rs"
+msgid "Deny"
+msgstr "拒绝"
+
+msgctxt "rs"
+msgid "Search windows"
+msgstr "搜索窗口"
+
+msgctxt "rs"
+msgid "Restore the window to record it"
+msgstr "请还原窗口后录制"
+
+msgctxt "rs"
+msgid "Choose a window to record"
+msgstr "选择要录制的窗口"
+
+msgctxt "rs"
+msgid "No window to record"
+msgstr "没有可录制的窗口"
+
+msgctxt "rs"
+msgid "Device recording"
+msgstr "设备录制"
+
+msgctxt "rs"
+msgid "No preview"
+msgstr "无预览"
+
+msgctxt "rs"
+msgid "Refresh"
+msgstr "刷新"
+
+msgctxt "rs"
+msgid "Video device"
+msgstr "视频设备"
+
+msgctxt "rs"
+msgid "Format"
+msgstr "格式"
+
+msgctxt "rs"
+msgid "Audio"
+msgstr "音频"
+
+msgctxt "rs"
+msgid "Reset all"
+msgstr "全部重置"
+
+msgctxt "rs"
+msgid "Adjustments"
+msgstr "调整"
+
+msgctxt "rs"
+msgid "Light"
+msgstr "光线"
+
+msgctxt "rs"
+msgid "Color"
+msgstr "颜色"
+
+msgctxt "rs"
+msgid "Detail"
+msgstr "细节"
+
+msgctxt "rs"
+msgid "Add files"
+msgstr "添加文件"
+
+msgctxt "rs"
+msgid "Saved in {0}, which is not the Videos folder"
+msgstr "已保存到 {0}，并非视频文件夹"
+
+msgctxt "rs"
+msgid "Export"
+msgstr "导出"
+
+msgctxt "rs"
+msgid "Your cuts and changes will be lost."
+msgstr "您的剪切和更改将丢失。"
+
+msgctxt "rs"
+msgid "Keep editing"
+msgstr "继续编辑"
+
+msgctxt "rs"
+msgid "Replace"
+msgstr "替换"
+
+msgctxt "rs"
+msgid "Open a recording from Videos, or add files"
+msgstr "从“视频”打开录制文件，或添加文件"
+
+msgctxt "rs"
+msgid "Split"
+msgstr "分割"
+
+msgctxt "rs"
+msgid "Remove"
+msgstr "移除"
+
+msgctxt "rs"
+msgid "Remove part"
+msgstr "移除片段"
+
+msgctxt "rs"
+msgid "Undo"
+msgstr "撤销"
+
+msgctxt "rs"
+msgid "Undo cuts"
+msgstr "撤销剪切"
+
+msgctxt "rs"
+msgid "cannot start the probe worker"
+msgstr "无法启动探测进程"
+
+msgctxt "rs"
+msgid "Could not open the file dialog: {0}"
+msgstr "无法打开文件对话框：{0}"
+
+msgctxt "rs"
+msgid "Smooth (motion interpolation)"
+msgstr "平滑（运动插帧）"
+
+msgctxt "rs"
+msgid "Frame rate"
+msgstr "帧率"
+
+msgctxt "rs"
+msgid "Slow, can smear fast motion"
+msgstr "速度慢，快速运动可能出现拖影"
+
+msgctxt "rs"
+msgid "Resolution"
+msgstr "分辨率"
+
+msgctxt "rs"
+msgid "Upscaling"
+msgstr "放大"
+
+msgctxt "rs"
+msgid "Quality"
+msgstr "质量"
+
+msgctxt "rs"
+msgid "Model (74 MiB, fast)"
+msgstr "模型（74 MiB，快速）"
+
+msgctxt "rs"
+msgid "Model (141 MiB, better)"
+msgstr "模型（141 MiB，更好）"
+
+msgctxt "rs"
+msgid "Model (141 MiB, multilingual)"
+msgstr "模型（141 MiB，多语言）"
+
+msgctxt "rs"
+msgid "Model (465 MiB, multilingual)"
+msgstr "模型（465 MiB，多语言）"
+
+msgctxt "rs"
+msgid "Model (547 MiB, best)"
+msgstr "模型（547 MiB，最佳）"
+
+msgctxt "rs"
+msgid "Make subtitles"
+msgstr "生成字幕"
+
+msgctxt "rs"
+msgid "Subtitles are made from the exported video."
+msgstr "字幕根据导出的视频生成。"
+
+msgctxt "rs"
+msgid "Keep original"
+msgstr "保持原样"
+
+msgctxt "rs"
+msgid "24 fps"
+msgstr "24 fps"
+
+msgctxt "rs"
+msgid "30 fps"
+msgstr "30 fps"
+
+msgctxt "rs"
+msgid "60 fps"
+msgstr "60 fps"
+
+msgctxt "rs"
+msgid "120 fps"
+msgstr "120 fps"
+
+msgctxt "rs"
+msgid "2160p (4K)"
+msgstr "2160p (4K)"
+
+msgctxt "rs"
+msgid "1440p"
+msgstr "1440p"
+
+msgctxt "rs"
+msgid "1080p"
+msgstr "1080p"
+
+msgctxt "rs"
+msgid "720p"
+msgstr "720p"
+
+msgctxt "rs"
+msgid "480p"
+msgstr "480p"
+
+msgctxt "rs"
+msgid "Small"
+msgstr "小"
+
+msgctxt "rs"
+msgid "Balanced"
+msgstr "均衡"
+
+msgctxt "rs"
+msgid "High"
+msgstr "高"
+
+msgctxt "rs"
+msgid "Off"
+msgstr "关闭"
+
+msgctxt "rs"
+msgid "Sidecar .srt"
+msgstr "外挂 .srt"
+
+msgctxt "rs"
+msgid "Embed in video"
+msgstr "嵌入视频"
+
+msgctxt "rs"
+msgid "Burn in"
+msgstr "烧录到画面"
+
+msgctxt "rs"
+msgid "Auto-detect"
+msgstr "自动检测"
+
+msgctxt "rs"
+msgid "English"
+msgstr "英语"
+
+msgctxt "rs"
+msgid "Vietnamese"
+msgstr "越南语"
+
+msgctxt "rs"
+msgid "Japanese"
+msgstr "日语"
+
+msgctxt "rs"
+msgid "Korean"
+msgstr "韩语"
+
+msgctxt "rs"
+msgid "Chinese"
+msgstr "中文"
+
+msgctxt "rs"
+msgid "Spanish"
+msgstr "西班牙语"
+
+msgctxt "rs"
+msgid "French"
+msgstr "法语"
+
+msgctxt "rs"
+msgid "German"
+msgstr "德语"
+
+msgctxt "rs"
+msgid "Auto (H.264)"
+msgstr "自动 (H.264)"
+
+msgctxt "rs"
+msgid "Output"
+msgstr "输出"
+
+msgctxt "rs"
+msgid "Codec (smaller files)"
+msgstr "编码器（文件更小）"
+
+msgctxt "rs"
+msgid "Codec (most compatible)"
+msgstr "编码器（兼容性最好）"
+
+msgctxt "rs"
+msgid "Subtitles"
+msgstr "字幕"
+
+msgctxt "rs"
+msgid "Download"
+msgstr "下载"
+
+msgctxt "rs"
+msgid "No preview yet"
+msgstr "暂无预览"
+
+msgctxt "rs"
+msgid "Compare"
+msgstr "对比"
+
+msgctxt "rs"
+msgid "cannot open {0} (ShellExecute code {1})"
+msgstr "无法打开 {0}（ShellExecute 代码 {1}）"
+
+msgctxt "rs"
+msgid "{0}; auto-play failed (ShellExecute code {1})"
+msgstr "{0}；自动播放失败（ShellExecute 代码 {1}）"
+
+msgctxt "rs"
+msgid "An export is running"
+msgstr "正在导出"
+
+msgctxt "rs"
+msgid "Closing now cancels it."
+msgstr "现在关闭将取消导出。"
+
+msgctxt "rs"
+msgid "Keep exporting"
+msgstr "继续导出"
+
+msgctxt "rs"
+msgid "Stop export and close"
+msgstr "停止导出并关闭"
+
+msgctxt "rs"
+msgid "--status is not available on Windows"
+msgstr "Windows 上不支持 --status"
+
+msgctxt "rs"
+msgid "Meetings"
+msgstr "会议"
+
+msgctxt "rs"
+msgid "Detection"
+msgstr "检测"
+
+msgctxt "rs"
+msgid "Detect meetings"
+msgstr "检测会议"
+
+msgctxt "rs"
+msgid "Off by default. When on, the app only asks you; it never records on its own unless you choose Start automatically for an app below."
+msgstr "默认关闭。开启后应用只会询问您；除非您在下方为某个应用选择“自动开始”，否则绝不会自行录制。"
+
+msgctxt "rs"
+msgid "Privacy: everything stays on this computer. Detection reads whether the microphone is in use, the names of running programs and window titles (never stored)."
+msgstr "隐私：所有数据都保留在本机。检测会读取麦克风是否在使用、正在运行的程序名称和窗口标题（绝不保存）。"
+
+msgctxt "rs"
+msgid "Record only the meeting app's audio"
+msgstr "仅录制会议应用的声音"
+
+msgctxt "rs"
+msgid "If the app's own audio cannot be captured, all system sound is recorded instead and the recording says so."
+msgstr "如果无法采集该应用自身的声音，将改为录制全部系统声音，并在录像中注明。"
+
+msgctxt "rs"
+msgid "Meeting detection is on"
+msgstr "会议检测已开启"
+
+msgctxt "rs"
+msgid "Detection only asks you before anything is recorded. It reads whether the microphone is in use and the names of running programs and open window titles; titles are never stored. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording."
+msgstr "检测只会在录制任何内容之前询问您。它会读取麦克风是否在使用、正在运行的程序名称和打开窗口的标题；标题绝不保存。除非您将某个应用设为“自动开始”，否则未经您点击不会录制任何内容。\n\n您有责任告知其他参与者您正在录制。"
+
+msgctxt "rs"
+msgid "Ask me"
+msgstr "询问我"
+
+msgctxt "rs"
+msgid "Start automatically"
+msgstr "自动开始"
+
+msgctxt "rs"
+msgid "Never"
+msgstr "永不"
+
+msgctxt "rs"
+msgid "Not now"
+msgstr "暂不"
+
+msgctxt "rs"
+msgid "Home"
+msgstr "主页"
+
+msgctxt "rs"
+msgid "Games"
+msgstr "游戏"
+
+msgctxt "rs"
+msgid "General"
+msgstr "常规"
+
+msgctxt "rs"
+msgid "Editor"
+msgstr "编辑器"
+
+msgctxt "rs"
+msgid "new"
+msgstr "新"
+
+msgctxt "rs"
+msgid "About"
+msgstr "关于"
+
+msgctxt "rs"
+msgid "Checking…"
+msgstr "正在检查…"
+
+msgctxt "rs"
+msgid "Application"
+msgstr "应用"
+
+msgctxt "rs"
+msgid "Version"
+msgstr "版本"
+
+msgctxt "rs"
+msgid "Clean-room recorder; contains no third-party recorder code."
+msgstr "净室实现的录制器；不含任何第三方录制器代码。"
+
+msgctxt "rs"
+msgid "Source"
+msgstr "来源"
+
+msgctxt "rs"
+msgid "Also available as the speaker and microphone buttons in the toolbar."
+msgstr "也可通过工具栏中的扬声器和麦克风按钮设置。"
+
+msgctxt "rs"
+msgid "Both"
+msgstr "两者"
+
+msgctxt "rs"
+msgid "Search games"
+msgstr "搜索游戏"
+
+msgctxt "rs"
+msgid "Hidden"
+msgstr "已隐藏"
+
+msgctxt "rs"
+msgid "Stop"
+msgstr "停止"
+
+msgctxt "rs"
+msgid "Unhide"
+msgstr "取消隐藏"
+
+msgctxt "rs"
+msgid "Hide"
+msgstr "隐藏"
+
+msgctxt "rs"
+msgid "Looking for games…"
+msgstr "正在查找游戏…"
+
+msgctxt "rs"
+msgid "Show hidden"
+msgstr "显示已隐藏"
+
+msgctxt "rs"
+msgid "Scan again"
+msgstr "重新扫描"
+
+msgctxt "rs"
+msgid "Update art"
+msgstr "更新图片"
+
+msgctxt "rs"
+msgid "Online art: off"
+msgstr "在线图片：关闭"
+
+msgctxt "rs"
+msgid "Change"
+msgstr "更改"
+
+msgctxt "rs"
+msgid "Update game database"
+msgstr "更新游戏数据库"
+
+msgctxt "rs"
+msgid "No Steam or Epic games found on this computer."
+msgstr "本机上未找到 Steam 或 Epic 游戏。"
+
+msgctxt "rs"
+msgid "No games match."
+msgstr "没有匹配的游戏。"
+
+msgctxt "rs"
+msgid "All games ({0})"
+msgstr "全部游戏（{0}）"
+
+msgctxt "rs"
+msgid "Don't ask again"
+msgstr "不再询问"
+
+msgctxt "rs"
+msgid "Sync now"
+msgstr "立即同步"
+
+msgctxt "rs"
+msgid "Default recordings folder"
+msgstr "默认录制文件夹"
+
+msgctxt "rs"
+msgid "Browse"
+msgstr "浏览"
+
+msgctxt "rs"
+msgid "Output folder"
+msgstr "输出文件夹"
+
+msgctxt "rs"
+msgid "Show what's next"
+msgstr "显示后续操作"
+
+msgctxt "rs"
+msgid "Hotkey"
+msgstr "热键"
+
+msgctxt "rs"
+msgid "starts and stops recording"
+msgstr "开始和停止录制"
+
+msgctxt "rs"
+msgid "Shift+F12 pauses and resumes"
+msgstr "Shift+F12 暂停和继续"
+
+msgctxt "rs"
+msgid "After recording"
+msgstr "录制结束后"
+
+msgctxt "rs"
+msgid "Audio recordings open in your player"
+msgstr "音频录制将在您的播放器中打开"
+
+msgctxt "rs"
+msgid "Create a text transcript (.srt) after each recording"
+msgstr "每次录制后生成文字转录 (.srt)"
+
+msgctxt "rs"
+msgid "Uses the local whisper model; runs in the background at low priority. Download the model below if missing."
+msgstr "使用本地 whisper 模型；在后台以低优先级运行。如缺少模型请在下方下载。"
+
+msgctxt "rs"
+msgid "Screenshots"
+msgstr "截图"
+
+msgctxt "rs"
+msgid "Copy screenshots to the clipboard"
+msgstr "将截图复制到剪贴板"
+
+msgctxt "rs"
+msgid "Ctrl+F12 takes a screenshot, Ctrl+Shift+F12 a region"
+msgstr "Ctrl+F12 截图，Ctrl+Shift+F12 区域截图"
+
+msgctxt "rs"
+msgid "Select the recording mode you want to use."
+msgstr "选择要使用的录制模式。"
+
+msgctxt "rs"
+msgid "Get Started"
+msgstr "开始使用"
+
+msgctxt "rs"
+msgid "Videos"
+msgstr "视频"
+
+msgctxt "rs"
+msgid "Images"
+msgstr "图片"
+
+msgctxt "rs"
+msgid "Audios"
+msgstr "音频"
+
+msgctxt "rs"
+msgid "Rectangle area"
+msgstr "矩形区域"
+
+msgctxt "rs"
+msgid "Specific window"
+msgstr "指定窗口"
+
+msgctxt "rs"
+msgid "Game recording"
+msgstr "游戏录制"
+
+msgctxt "rs"
+msgid "Delete"
+msgstr "删除"
+
+msgctxt "rs"
+msgid "Transcript model"
+msgstr "转录模型"
+
+msgctxt "rs"
+msgid "Transcript language"
+msgstr "转录语言"
+
+msgctxt "rs"
+msgid "H.264 (compatible)"
+msgstr "H.264（兼容）"
+
+msgctxt "rs"
+msgid "AV1 (smallest)"
+msgstr "AV1（最小）"
+
+msgctxt "rs"
+msgid "Top left"
+msgstr "左上"
+
+msgctxt "rs"
+msgid "Top right"
+msgstr "右上"
+
+msgctxt "rs"
+msgid "Bottom left"
+msgstr "左下"
+
+msgctxt "rs"
+msgid "Bottom right"
+msgstr "右下"
+
+msgctxt "rs"
+msgid "Medium"
+msgstr "中"
+
+msgctxt "rs"
+msgid "Large"
+msgstr "大"
+
+msgctxt "rs"
+msgid "Circle"
+msgstr "圆形"
+
+msgctxt "rs"
+msgid "Rectangle"
+msgstr "矩形"
+
+msgctxt "rs"
+msgid "Text to show"
+msgstr "要显示的文字"
+
+msgctxt "rs"
+msgid "Mouse"
+msgstr "鼠标"
+
+msgctxt "rs"
+msgid "Show click ripples"
+msgstr "显示点击波纹"
+
+msgctxt "rs"
+msgid "Highlight the cursor"
+msgstr "高亮光标"
+
+msgctxt "rs"
+msgid "Overlays add a little desktop work; turn them off for games."
+msgstr "叠加层会略微增加桌面负担；录制游戏时请关闭。"
+
+msgctxt "rs"
+msgid "Overlays are recorded in Screen and Area modes"
+msgstr "叠加层在屏幕和区域模式下录制"
+
+msgctxt "rs"
+msgid "Webcam"
+msgstr "摄像头"
+
+msgctxt "rs"
+msgid "Show the webcam"
+msgstr "显示摄像头"
+
+msgctxt "rs"
+msgid "Mirror"
+msgstr "镜像"
+
+msgctxt "rs"
+msgid "Preview 10 s"
+msgstr "预览 10 秒"
+
+msgctxt "rs"
+msgid "The camera is on only while recording or previewing. Agents and meetings never use it."
+msgstr "摄像头仅在录制或预览时开启。代理和会议录制绝不使用它。"
+
+msgctxt "rs"
+msgid "Text"
+msgstr "文字"
+
+msgctxt "rs"
+msgid "Show text on the recording"
+msgstr "在录像上显示文字"
+
+msgctxt "rs"
+msgid "Show the time"
+msgstr "显示时间"
+
+msgctxt "rs"
+msgid "Chosen when recording starts"
+msgstr "开始录制时选定"
+
+msgctxt "rs"
+msgid "Engine"
+msgstr "引擎"
+
+msgctxt "rs"
+msgid "Codec"
+msgstr "编码器"
+
+msgctxt "rs"
+msgid "Encoder"
+msgstr "编码方式"
+
+msgctxt "rs"
+msgid "Encoder in use"
+msgstr "当前编码器"
+
+msgctxt "rs"
+msgid "Automatic (H.264 on CPU)"
+msgstr "自动（CPU 上的 H.264）"
+
+msgctxt "rs"
+msgid "HEVC (smaller)"
+msgstr "HEVC（更小）"
+
+msgctxt "rs"
+msgid "Could not open the folder dialog: {0}"
+msgstr "无法打开文件夹对话框：{0}"
+
+msgctxt "rs"
+msgid "Change area"
+msgstr "更改区域"
+
+msgctxt "rs"
+msgid "Device mode records the device's audio"
+msgstr "设备模式录制设备自身的声音"
+
+msgctxt "rs"
+msgid "Screen"
+msgstr "屏幕"
+
+msgctxt "rs"
+msgid "Updates"
+msgstr "更新"
+
+msgctxt "rs"
+msgid "Release notes"
+msgstr "发行说明"
+
+msgctxt "rs"
+msgid "Later"
+msgstr "以后"
+
+msgctxt "rs"
+msgid "Check automatically"
+msgstr "自动检查"
+
+msgctxt "rs"
+msgid "Image copied"
+msgstr "图片已复制"
+
+msgctxt "rs"
+msgid "That file changed — nothing deleted"
+msgstr "该文件已更改——未删除任何内容"
+
+msgctxt "rs"
+msgid "Moved {0} to the {1}"
+msgstr "已将 {0} 移到{1}"
+
+msgctxt "rs"
+msgid "No images in {}"
+msgstr "{} 中没有图片"
+
+msgctxt "rs"
+msgid "No audio files in {}"
+msgstr "{} 中没有音频文件"
+
+msgctxt "rs"
+msgid "No recordings in {0}"
+msgstr "{0} 中没有录制文件"
+
+msgctxt "rs"
+msgid "Open"
+msgstr "打开"
+
+msgctxt "rs"
+msgid "Copy"
+msgstr "复制"
+
+msgctxt "rs"
+msgid "Delete recording"
+msgstr "删除录制文件"
+
+msgctxt "rs"
+msgid "Move \""
+msgstr "将“"
+
+msgctxt "rs"
+msgid "\" to the {0}?"
+msgstr "”移到{0}？"
+
+msgctxt "rs"
+msgid "Move to Recycle Bin"
+msgstr "移到回收站"
+
+msgctxt "rs"
+msgid "Move to Trash"
+msgstr "移到废纸篓"
+
+msgctxt "rs"
+msgid "Date"
+msgstr "日期"
+
+msgctxt "rs"
+msgid "Name"
+msgstr "名称"
+
+msgctxt "rs"
+msgid "Size"
+msgstr "大小"
+
+msgctxt "rs"
+msgid "Being recorded"
+msgstr "正在录制"
+
+msgctxt "rs"
+msgid "Moving to the Recycle Bin…"
+msgstr "正在移到回收站…"
+
+msgctxt "rs"
+msgid "Moving to the Trash…"
+msgstr "正在移到废纸篓…"
+
+msgctxt "rs"
+msgid "Recording"
+msgstr "录制中"
+
+msgctxt "rs"
+msgid "Recording area"
+msgstr "录制区域"
+
+msgctxt "rs"
+msgid "Select area"
+msgstr "选择区域"
+
+msgctxt "rs"
+msgid "The device is in use by another app"
+msgstr "设备正被其他应用使用"
+
+msgctxt "rs"
+msgid "Windows blocked access to this device. Settings > Privacy & security > Camera > Let desktop apps access your camera"
+msgstr "Windows 阻止了对此设备的访问。设置 > 隐私和安全性 > 相机 > 允许桌面应用访问相机"
+
+msgctxt "rs"
+msgid "Some frames were dropped (device faster than encoding)"
+msgstr "部分帧被丢弃（设备快于编码速度）"
+
+msgctxt "rs"
+msgid "The device did not answer in time"
+msgstr "设备未及时响应"
+
+msgctxt "rs"
+msgid "The device sent no picture"
+msgstr "设备未发送画面"
+
+msgctxt "rs"
+msgid "bad file name"
+msgstr "文件名无效"
+
+msgctxt "rs"
+msgid "cannot write the screenshot"
+msgstr "无法写入截图"
+
+msgctxt "rs"
+msgid "too many files with this name"
+msgstr "同名文件过多"
+
+msgctxt "rs"
+msgid "cannot read the screen"
+msgstr "无法读取屏幕"
+
+msgctxt "rs"
+msgid "screen capture failed"
+msgstr "屏幕捕获失败"
+
+msgctxt "rs"
+msgid "cannot allocate the screenshot"
+msgstr "无法为截图分配内存"
+
+msgctxt "rs"
+msgid "The screenshot is black: the window may block capture or run in exclusive fullscreen"
+msgstr "截图为黑色：窗口可能阻止捕获或处于独占全屏"
+
+msgctxt "rs"
+msgid "The screenshot is too large"
+msgstr "截图过大"
+
+msgctxt "rs"
+msgid "The window is minimised or off screen: showing the whole screen"
+msgstr "窗口已最小化或在屏幕外：改为整个屏幕"
+
+msgctxt "rs"
+msgid "bad screenshot size"
+msgstr "截图尺寸无效"
+
+msgctxt "rs"
+msgid "Camera already used as the recording source"
+msgstr "摄像头已用作录制源"
+
+msgctxt "rs"
+msgid "Camera unavailable: {0}"
+msgstr "摄像头不可用：{0}"
+
+msgctxt "rs"
+msgid "The window closed; recording saved"
+msgstr "窗口已关闭；录像已保存"
+
+msgctxt "rs"
+msgid "This window blocks recording; the video will be black or empty"
+msgstr "此窗口阻止录制；视频将为黑屏或空白"
+
+msgctxt "rs"
+msgid "Recordings started by an agent cannot be paused"
+msgstr "无法暂停由代理开始的录制"
+
+msgctxt "rs"
+msgid "Game recordings cannot be paused"
+msgstr "无法暂停游戏录制"
+
+msgctxt "rs"
+msgid "Who started this recording is unknown; it cannot be paused"
+msgstr "无法确定此录制由谁开始；不能暂停"
+
+msgctxt "rs"
+msgid "Exposure"
+msgstr "曝光"
+
+msgctxt "rs"
+msgid "Highlights"
+msgstr "高光"
+
+msgctxt "rs"
+msgid "Shadows"
+msgstr "阴影"
+
+msgctxt "rs"
+msgid "Contrast"
+msgstr "对比度"
+
+msgctxt "rs"
+msgid "Brightness"
+msgstr "亮度"
+
+msgctxt "rs"
+msgid "Black point"
+msgstr "黑点"
+
+msgctxt "rs"
+msgid "Saturation"
+msgstr "饱和度"
+
+msgctxt "rs"
+msgid "Vibrance"
+msgstr "自然饱和度"
+
+msgctxt "rs"
+msgid "Warmth"
+msgstr "色温"
+
+msgctxt "rs"
+msgid "Tint"
+msgstr "色调"
+
+msgctxt "rs"
+msgid "Sharpness"
+msgstr "锐度"
+
+msgctxt "rs"
+msgid "Definition"
+msgstr "清晰度"
+
+msgctxt "rs"
+msgid "Noise reduction"
+msgstr "降噪"
+
+msgctxt "rs"
+msgid "Vignette"
+msgstr "暗角"
+
+msgctxt "rs"
+msgid "cannot create {0}: {1}"
+msgstr "无法创建 {0}：{1}"
+
+msgctxt "rs"
+msgid "no free subtitle name for {0}"
+msgstr "{0} 没有可用的字幕文件名"
+
+msgctxt "rs"
+msgid "Transcribing…"
+msgstr "正在转录…"
+
+msgctxt "rs"
+msgid "Adding subtitles…"
+msgstr "正在添加字幕…"
+
+msgctxt "rs"
+msgid "Download the {0} model first (Output ▸ Subtitles)"
+msgstr "请先下载 {0} 模型（输出 ▸ 字幕）"
+
+msgctxt "rs"
+msgid "The folder of the original does not accept new files; saved in {0}"
+msgstr "原文件所在文件夹无法写入新文件；已保存到 {0}"
+
+msgctxt "rs"
+msgid "Cancelled before the subtitles were made; the video was saved without them"
+msgstr "在生成字幕前已取消；视频已保存但不含字幕"
+
+msgctxt "rs"
+msgid "Could not make the subtitles: {0}; the video was saved without them"
+msgstr "无法生成字幕：{0}；视频已保存但不含字幕"
+
+msgctxt "rs"
+msgid "Cancelled while making the subtitles"
+msgstr "生成字幕时已取消"
+
+msgctxt "rs"
+msgid "Could not make the subtitles: {0}"
+msgstr "无法生成字幕：{0}"
+
+msgctxt "rs"
+msgid "{0}; the video was saved without them"
+msgstr "{0}；视频已保存但不含字幕"
+
+msgctxt "rs"
+msgid "{0}; the video without subtitles was saved, the subtitles are in {1}"
+msgstr "{0}；已保存不含字幕的视频，字幕位于 {1}"
+
+msgctxt "rs"
+msgid "Could not add the subtitles: {0}"
+msgstr "无法添加字幕：{0}"
+
+msgctxt "rs"
+msgid "Kept the version without subtitles: {0}"
+msgstr "已保留无字幕版本：{0}"
+
+msgctxt "rs"
+msgid "Cancelled while adding the subtitles ({0})"
+msgstr "添加字幕时已取消（{0}）"
+
+msgctxt "rs"
+msgid "Estimated output: {0}×{1}, {2}, {3}"
+msgstr "预计输出：{0}×{1}，{2}，{3}"
+
+msgctxt "rs"
+msgid "Downloading…"
+msgstr "正在下载…"
+
+msgctxt "rs"
+msgid "Ready ({0} MiB)"
+msgstr "就绪（{0} MiB）"
+
+msgctxt "rs"
+msgid "Download failed: {0}"
+msgstr "下载失败：{0}"
+
+msgctxt "rs"
+msgid "Not downloaded"
+msgstr "未下载"
+
+msgctxt "rs"
+msgid "Download the {0} model to make subtitles"
+msgstr "下载 {0} 模型以生成字幕"
+
+msgctxt "rs"
+msgid "English-only model; pick a multilingual model"
+msgstr "仅英语模型；请选择多语言模型"
+
+msgctxt "rs"
+msgid "Clip has no readable duration"
+msgstr "片段没有可读取的时长"
+
+msgctxt "rs"
+msgid "Clip is too short to edit"
+msgstr "片段过短，无法编辑"
+
+msgctxt "rs"
+msgid "No such clip"
+msgstr "没有该片段"
+
+msgctxt "rs"
+msgid "Keep at least one clip"
+msgstr "至少保留一个片段"
+
+msgctxt "rs"
+msgid "Nothing to split here"
+msgstr "此处无可分割内容"
+
+msgctxt "rs"
+msgid "No such part"
+msgstr "没有该部分"
+
+msgctxt "rs"
+msgid "Keep at least one part"
+msgstr "至少保留一个部分"
+
+msgctxt "rs"
+msgid "Fast"
+msgstr "快速"
+
+msgctxt "rs"
+msgid "Accurate"
+msgstr "精确"
+
+msgctxt "rs"
+msgid "This ffmpeg build has no whisper filter (needs ffmpeg 8.0 or newer built with whisper)"
+msgstr "此 ffmpeg 版本没有 whisper 滤镜（需要内置 whisper 的 ffmpeg 8.0 或更高版本）"
+
+msgctxt "rs"
+msgid "Download failed: checksum mismatch"
+msgstr "下载失败：校验和不匹配"
+
+msgctxt "rs"
+msgid "not enough free disk space"
+msgstr "磁盘可用空间不足"
+
+msgctxt "rs"
+msgid "the model folder is a link; not downloading"
+msgstr "模型文件夹是链接；不下载"
+
+msgctxt "rs"
+msgid "This ffmpeg has no software video encoder for this format (libx264, libopenh264 or libx265)"
+msgstr "此 ffmpeg 没有该格式的软件视频编码器（libx264、libopenh264 或 libx265）"
+
+msgctxt "rs"
+msgid "No GPU HEVC encoder: recording H.264"
+msgstr "没有 GPU HEVC 编码器：以 H.264 录制"
+
+msgctxt "rs"
+msgid "No GPU encoder: recording at 30 fps"
+msgstr "没有 GPU 编码器：以 30 fps 录制"
+
+msgctxt "rs"
+msgid "The encoder cannot keep up at this size: recording at 30 fps"
+msgstr "编码器无法应对此尺寸：以 30 fps 录制"
+
+msgctxt "rs"
+msgid "The encoder cannot keep up: recording at a smaller size"
+msgstr "编码器跟不上：以较小尺寸录制"
+
+msgctxt "rs"
+msgid "The encoder fell behind while recording: the video may stutter"
+msgstr "录制时编码器落后：视频可能卡顿"
+
+msgctxt "rs"
+msgid "The encoder may not keep up at this size: frames can be lost"
+msgstr "编码器可能无法应对此尺寸：可能丢帧"
+
+msgctxt "rs"
+msgid "No GPU AV1 encoder: recording with the default codec"
+msgstr "没有 GPU AV1 编码器：使用默认编码器录制"
+
+msgctxt "rs"
+msgid "NVIDIA encoder failed to start (a driver update may fix it): using another encoder"
+msgstr "NVIDIA 编码器启动失败（更新驱动可能解决）：改用其他编码器"
+
+msgctxt "rs"
+msgid "Hardware encoder failed to start: recording on the CPU"
+msgstr "硬件编码器启动失败：使用 CPU 录制"
+
+msgctxt "rs"
+msgid "This ffmpeg build cannot record an area; update ffmpeg (9.0 or newer)"
+msgstr "此 ffmpeg 无法录制区域；请更新 ffmpeg（9.0 或更高版本）"
+
+msgctxt "rs"
+msgid "This ffmpeg build cannot record a single window; update ffmpeg"
+msgstr "此 ffmpeg 无法录制单个窗口；请更新 ffmpeg"
+
+msgctxt "rs"
+msgid "Turn on system sound or the microphone to record audio"
+msgstr "请开启系统声音或麦克风以录音"
+
+msgctxt "rs"
+msgid "ffmpeg engine (native records Fullscreen only)"
+msgstr "使用 ffmpeg 引擎（native 仅支持全屏）"
+
+msgctxt "rs"
+msgid "ffmpeg engine (native picks its own encoder)"
+msgstr "使用 ffmpeg 引擎（native 自行选择编码器）"
+
+msgctxt "rs"
+msgid "Chosen encoder unavailable; using automatic choice"
+msgstr "所选编码器不可用；自动选择"
+
+msgctxt "rs"
+msgid "This recording cannot be paused"
+msgstr "此录制无法暂停"
+
+msgctxt "rs"
+msgid "Saved as {0} parts (joining failed: {1})"
+msgstr "已保存为 {0} 个部分（合并失败：{1}）"
+
+msgctxt "rs"
+msgid "1 part kept as {0}"
+msgstr "1 个部分保留为 {0}"
+
+msgctxt "rs"
+msgid "{0} parts kept as {1}"
+msgstr "{0} 个部分保留为 {1}"
+
+msgctxt "rs"
+msgid "Parts missing from the saved recording: {0}"
+msgstr "保存的录像缺少部分：{0}"
+
+msgctxt "rs"
+msgid "No recording indicator here: you are always asked first, and a browser using the microphone may not be Google Meet"
+msgstr "此处没有录制指示器：总会先询问您，并且使用麦克风的浏览器不一定是 Google Meet"
+
+msgctxt "rs"
+msgid "Show window"
+msgstr "显示窗口"
+
+msgctxt "rs"
+msgid "Quit"
+msgstr "退出"
+
+msgctxt "rs"
+msgid "Recording started"
+msgstr "录制已开始"
+
+msgctxt "rs"
+msgid "Recording stopped"
+msgstr "录制已停止"
+
+msgctxt "rs"
+msgid "cannot start the copy worker"
+msgstr "无法启动复制进程"
+
+msgctxt "rs"
+msgid "Locked while recording or exporting"
+msgstr "录制或导出时锁定"
+
+msgctxt "rs"
+msgid "Check for updates"
+msgstr "检查更新"
+
+msgctxt "rs"
+msgid "Install and restart"
+msgstr "安装并重启"
+
+msgctxt "rs"
+msgid "cannot read the image"
+msgstr "无法读取图片"
+
+msgctxt "rs"
+msgid "image too large"
+msgstr "图片过大"
+
+msgctxt "rs"
+msgid "Game art has not been updated yet."
+msgstr "游戏图片尚未更新。"
+
+msgctxt "rs"
+msgid "Game art was last updated {0} days ago."
+msgstr "游戏图片上次更新于 {0} 天前。"
+
+msgctxt "rs"
+msgid "{0} games have no poster art."
+msgstr "{0} 个游戏没有封面图。"
+
+msgctxt "rs"
+msgid "Art update paused while recording"
+msgstr "录制时暂停图片更新"
+
+msgctxt "rs"
+msgid "You're offline. Using games and art found on this computer."
+msgstr "您处于离线状态。使用本机上找到的游戏和图片。"
+
+msgctxt "rs"
+msgid "Steam asked us to slow down. Try again later."
+msgstr "Steam 要求降低请求频率，请稍后重试。"
+
+msgctxt "rs"
+msgid "Updated art for {0} games · {1} still without art"
+msgstr "已更新 {0} 个游戏的图片 · 仍有 {1} 个缺少图片"
+
+msgctxt "rs"
+msgid "Updated art for {0} games"
+msgstr "已更新 {0} 个游戏的图片"
+
+msgctxt "rs"
+msgid "Sync game database & artwork now?\nRecorder can look up your games online to get poster art.\n• Sent: the Steam app ids of your games (up to 50 per request). Never file paths, your user name or your computer's name.\n• From: Steam's public store service (api.steampowered.com) and its image servers (steamstatic.com).\n• Size: about 0.3 MB per game without art on this computer ({0} games: about {1}.{2} MB).\nEpic games keep their icon posters for now.\nYou can change this later on the Games page."
+msgstr "现在同步游戏数据库和图片吗？\nRecorder 可以在线查询您的游戏以获取封面图。\n• 发送内容：您游戏的 Steam 应用 ID（每次请求最多 50 个）。绝不发送文件路径、用户名或计算机名称。\n• 来源：Steam 的公开商店服务 (api.steampowered.com) 及其图片服务器 (steamstatic.com)。\n• 大小：本机上每个缺少图片的游戏约 0.3 MB（{0} 个游戏：约 {1}.{2} MB）。\nEpic 游戏暂时保留图标封面。\n您以后可在“游戏”页更改此设置。"
+
+msgctxt "rs"
+msgid "Updates: no update source configured"
+msgstr "更新：未配置更新源"
+
+msgctxt "rs"
+msgid "Update check failed: {0}"
+msgstr "检查更新失败：{0}"
+
+msgctxt "rs"
+msgid "GitHub rate limit reached; try again later"
+msgstr "已达到 GitHub 请求限制；请稍后重试"
+
+msgctxt "rs"
+msgid "No releases published yet"
+msgstr "尚无已发布版本"
+
+msgctxt "rs"
+msgid "Release has no Windows build"
+msgstr "该版本没有 Windows 安装包"
+
+msgctxt "rs"
+msgid "Update is too large"
+msgstr "更新文件过大"
+
+msgctxt "rs"
+msgid "Update failed verification and was deleted"
+msgstr "更新未通过校验，已删除"
+
+msgctxt "rs"
+msgid "Finish recording, export and agent jobs first"
+msgstr "请先完成录制、导出和代理任务"
+
+msgctxt "rs"
+msgid "Install failed: no write access to the app folder; download manually"
+msgstr "安装失败：没有应用文件夹的写入权限；请手动下载"
+
+msgctxt "rs"
+msgid "Install failed; rename recorder-rs.exe.old back to recorder-rs.exe"
+msgstr "安装失败；请将 recorder-rs.exe.old 改回 recorder-rs.exe"
+
+msgctxt "rs"
+msgid "Install failed"
+msgstr "安装失败"
+
+msgctxt "rs"
+msgid "Update cancelled"
+msgstr "更新已取消"
+
+msgctxt "rs"
+msgid "This version is already installed or newer"
+msgstr "已安装此版本或更新版本"
+
+msgctxt "rs"
+msgid "Update failed unexpectedly"
+msgstr "更新意外失败"
+
+msgctxt "rs"
+msgid "Version {0}"
+msgstr "版本 {0}"
+
+msgctxt "rs"
+msgid "Checking for updates…"
+msgstr "正在检查更新…"
+
+msgctxt "rs"
+msgid "Up to date (v{0})"
+msgstr "已是最新版本 (v{0})"
+
+msgctxt "rs"
+msgid "Version {0} available"
+msgstr "有可用版本 {0}"
+
+msgctxt "rs"
+msgid "Downloading {0}… {1}%"
+msgstr "正在下载 {0}… {1}%"
+
+msgctxt "rs"
+msgid "Version {0} ready"
+msgstr "版本 {0} 已就绪"
+
+msgctxt "rs"
+msgid "Installing…"
+msgstr "正在安装…"
+
+msgctxt "rs"
+msgid "Restarting…"
+msgstr "正在重启…"
+
+msgctxt "rs"
+msgid "Recycle Bin"
+msgstr "回收站"
+
+msgctxt "rs"
+msgid "Trash"
+msgstr "废纸篓"
+
+msgctxt "rs"
+msgid "This volume has no Recycle Bin; the recording was not deleted"
+msgstr "此卷没有回收站；录制文件未删除"
+
+msgctxt "rs"
+msgid "This volume has no Trash; the recording was not deleted"
+msgstr "此卷没有废纸篓；录制文件未删除"
+
+msgctxt "rs"
+msgid "Move to the Recycle Bin failed unexpectedly"
+msgstr "移到回收站时意外失败"
+
+msgctxt "rs"
+msgid "This game runs in exclusive fullscreen. If the recording freezes, switch the game to Borderless or Windowed."
+msgstr "此游戏以独占全屏运行。如果录像卡住，请将游戏切换为无边框或窗口模式。"
+
+msgctxt "rs"
+msgid "cannot move {0} to the trash: {1}"
+msgstr "无法将 {0} 移到回收站：{1}"
+
+msgctxt "rs"
+msgid "Show in Videos"
+msgstr "在“视频”中显示"

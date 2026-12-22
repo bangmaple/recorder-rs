@@ -35,7 +35,7 @@ thread_local! {
 pub fn prepare(cx: &mut App) {
     PREPARED.with(|p| p.borrow_mut().take());
     let open = cx.open_window(super::options(None), |window, cx| {
-        window.set_window_title("Recording area");
+        window.set_window_title(&recorder::i18n::tr("Recording area"));
         window.on_window_should_close(cx, |_, _| false);
         cx.new(|_| Outline)
     });

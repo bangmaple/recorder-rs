@@ -1,6 +1,7 @@
 //! The agent consent dialog over `recorder::app::consent`. Only a mouse click on an armed Allow grants: Allow is not
 //! focusable, Enter, Space, Escape and the backdrop deny.
 
+use recorder::i18n::{tr, trf};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -170,7 +171,7 @@ pub fn overlay(
         let state = state.clone();
         let armed = ui.armed.get();
         // no handler while unarmed: a press begun then must not count when released after arming
-        face("consent-allow", "Allow", Look::Primary, armed, t).when(armed, |d| {
+        face("consent-allow", tr("Allow").into_owned(), Look::Primary, armed, t).when(armed, |d| {
             d.on_click(move |e: &ClickEvent, _, cx| {
                 // the keyboard can only ever refuse
                 if matches!(e, ClickEvent::Mouse(_)) {
@@ -186,10 +187,10 @@ pub fn overlay(
         .child(modal::title(texts.title.clone()))
         .child(div().debug_selector(|| "consent-detail".into()).child(modal::text(texts.detail.clone(), t)))
         .children((!texts.warning.is_empty()).then(|| div().text_size(px(14.)).text_color(t.destructive_text).child(texts.warning.clone())))
-        .child(modal::text(format!("Denied automatically in {} s", ui.seconds_left.get()), t))
+        .child(modal::text(trf("Denied automatically in {0} s", &[&ui.seconds_left.get()]), t))
         .child(
             modal::buttons()
-                .child(button("consent-deny", "Deny", Look::Outline, true, Some(deny), t, refuse.clone()))
+                .child(button("consent-deny", tr("Deny").into_owned(), Look::Outline, true, Some(deny), t, refuse.clone()))
                 .child(allow),
         );
     Some(modal::modal("consent-dialog", dialog, card, refuse, t))

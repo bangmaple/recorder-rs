@@ -238,8 +238,8 @@ msgstr "Chỉ báo ghi hình chưa khả dụng trên macOS"
 
 #: src/bin/recorder-gpui/pages/general.rs
 msgctxt "rs"
-msgid "Use Windows language"
-msgstr "Dùng ngôn ngữ của Windows"
+msgid "Use system language"
+msgstr "Dùng ngôn ngữ hệ thống"
 
 #: src/bin/recorder-gpui/pages/general.rs
 msgctxt "rs"
@@ -350,3 +350,1983 @@ msgstr "Tệp này không có video với thời lượng xác định để thu
 msgctxt "rs"
 msgid "Cannot fit in {0} MB: the smallest possible size is about {1} MB"
 msgstr "Không thể vừa trong {0} MB: dung lượng nhỏ nhất có thể là khoảng {1} MB"
+
+msgctxt "rs"
+msgid "ffmpeg not found"
+msgstr "Không tìm thấy ffmpeg"
+
+msgctxt "rs"
+msgid "No time limit"
+msgstr "Không giới hạn thời gian"
+
+msgctxt "rs"
+msgid "Max {0} s"
+msgstr "Tối đa {0} giây"
+
+msgctxt "rs"
+msgid "Max {0} min"
+msgstr "Tối đa {0} phút"
+
+msgctxt "rs"
+msgid "Max {0} min {1} s"
+msgstr "Tối đa {0} phút {1} giây"
+
+msgctxt "rs"
+msgid "<invalid name>"
+msgstr "<tên không hợp lệ>"
+
+msgctxt "rs"
+msgid "An agent wants to start recording"
+msgstr "Một tác nhân muốn bắt đầu ghi"
+
+msgctxt "rs"
+msgid "Audio: {0}. {1}. Your screen will be recorded."
+msgstr "Âm thanh: {0}. {1}. Màn hình của bạn sẽ được ghi."
+
+msgctxt "rs"
+msgid "An agent wants to delete a recording"
+msgstr "Một tác nhân muốn xóa một bản ghi"
+
+msgctxt "rs"
+msgid "Move \"{0}\" to the {1}?"
+msgstr "Chuyển \"{0}\" vào {1}?"
+
+msgctxt "rs"
+msgid "This recording is open in the editor."
+msgstr "Bản ghi này đang mở trong trình chỉnh sửa."
+
+msgctxt "rs"
+msgid "An agent wants to open a recording in the editor"
+msgstr "Một tác nhân muốn mở một bản ghi trong trình chỉnh sửa"
+
+msgctxt "rs"
+msgid "Open \"{0}\" and replace the current edit? Your cuts and changes will be lost."
+msgstr "Mở \"{0}\" và thay thế bản chỉnh sửa hiện tại? Các đoạn cắt và thay đổi sẽ bị mất."
+
+msgctxt "rs"
+msgid "An agent needs your answer"
+msgstr "Một tác nhân cần bạn trả lời"
+
+msgctxt "rs"
+msgid "Allow this request?"
+msgstr "Cho phép yêu cầu này?"
+
+msgctxt "rs"
+msgid "None"
+msgstr "Không có"
+
+msgctxt "rs"
+msgid "System sound"
+msgstr "Âm thanh hệ thống"
+
+msgctxt "rs"
+msgid "Microphone"
+msgstr "Micrô"
+
+msgctxt "rs"
+msgid "System sound and microphone"
+msgstr "Âm thanh hệ thống và micrô"
+
+msgctxt "rs"
+msgid "The agent withdrew its request"
+msgstr "Tác nhân đã rút lại yêu cầu"
+
+msgctxt "rs"
+msgid "Looking for devices…"
+msgstr "Đang tìm thiết bị…"
+
+msgctxt "rs"
+msgid "Could not list devices"
+msgstr "Không thể liệt kê thiết bị"
+
+msgctxt "rs"
+msgid "No capture device found. Connect one and press Refresh"
+msgstr "Không tìm thấy thiết bị ghi. Hãy cắm thiết bị rồi nhấn Làm mới"
+
+msgctxt "rs"
+msgid "This device cannot be used; pick another one"
+msgstr "Không thể dùng thiết bị này; hãy chọn thiết bị khác"
+
+msgctxt "rs"
+msgid "Reading the device…"
+msgstr "Đang đọc thiết bị…"
+
+msgctxt "rs"
+msgid "bad preview frame"
+msgstr "khung xem trước bị lỗi"
+
+msgctxt "rs"
+msgid "Choose the output folder"
+msgstr "Chọn thư mục đầu ra"
+
+msgctxt "rs"
+msgid "Choose files"
+msgstr "Chọn tệp"
+
+msgctxt "rs"
+msgid "Video"
+msgstr "Video"
+
+msgctxt "rs"
+msgid "Saved {0} ({1} MB)"
+msgstr "Đã lưu {0} ({1} MB)"
+
+msgctxt "rs"
+msgid "Could not delete the temporary file {0}"
+msgstr "Không thể xóa tệp tạm {0}"
+
+msgctxt "rs"
+msgid "Nothing to export"
+msgstr "Không có gì để xuất"
+
+msgctxt "rs"
+msgid "Exporting {0} %"
+msgstr "Đang xuất {0} %"
+
+msgctxt "rs"
+msgid "the export stopped unexpectedly"
+msgstr "quá trình xuất đã dừng đột ngột"
+
+msgctxt "rs"
+msgid "Could not start the export: {0}"
+msgstr "Không thể bắt đầu xuất: {0}"
+
+msgctxt "rs"
+msgid "Export cancelled"
+msgstr "Đã hủy xuất"
+
+msgctxt "rs"
+msgid "Cancelling…"
+msgstr "Đang hủy…"
+
+msgctxt "rs"
+msgid "Locked while recording"
+msgstr "Bị khóa khi đang ghi"
+
+msgctxt "rs"
+msgid "Could not save the game list."
+msgstr "Không thể lưu danh sách trò chơi."
+
+msgctxt "rs"
+msgid "This game cannot be launched."
+msgstr "Không thể khởi chạy trò chơi này."
+
+msgctxt "rs"
+msgid "Could not find the game window. Bring the game to the front and try again."
+msgstr "Không tìm thấy cửa sổ trò chơi. Hãy đưa trò chơi lên trước rồi thử lại."
+
+msgctxt "rs"
+msgid "The launcher could not be started."
+msgstr "Không thể khởi động trình khởi chạy."
+
+msgctxt "rs"
+msgid "Could not save the settings."
+msgstr "Không thể lưu cài đặt."
+
+msgctxt "rs"
+msgid "Updating game art…"
+msgstr "Đang cập nhật hình ảnh trò chơi…"
+
+msgctxt "rs"
+msgid "Art update waits until the game or recording ends."
+msgstr "Việc cập nhật hình ảnh chờ đến khi trò chơi hoặc bản ghi kết thúc."
+
+msgctxt "rs"
+msgid "The game list is busy. Try again in a moment."
+msgstr "Danh sách trò chơi đang bận. Hãy thử lại sau giây lát."
+
+msgctxt "rs"
+msgid "That game is no longer running."
+msgstr "Trò chơi đó không còn chạy."
+
+msgctxt "rs"
+msgid "A game recording is already starting."
+msgstr "Đã có một bản ghi trò chơi đang bắt đầu."
+
+msgctxt "rs"
+msgid "Could not check for running games."
+msgstr "Không thể kiểm tra trò chơi đang chạy."
+
+msgctxt "rs"
+msgid "Start a game from Games, or press F12 while the game is in front"
+msgstr "Hãy khởi chạy trò chơi từ mục Trò chơi, hoặc nhấn F12 khi trò chơi đang ở trước"
+
+msgctxt "rs"
+msgid "Paused"
+msgstr "Đã tạm dừng"
+
+msgctxt "rs"
+msgid "Recording meeting ({0})"
+msgstr "Đang ghi cuộc họp ({0})"
+
+msgctxt "rs"
+msgid "{0} may be blocking screen capture: its window may be black in the recording."
+msgstr "{0} có thể đang chặn chụp màn hình: cửa sổ của nó có thể bị đen trong bản ghi."
+
+msgctxt "rs"
+msgid "Your browser is using the microphone (Google Meet?) — Record?"
+msgstr "Trình duyệt của bạn đang dùng micrô (Google Meet?) — Ghi lại?"
+
+msgctxt "rs"
+msgid "Meeting detected ({0}) — Record?"
+msgstr "Phát hiện cuộc họp ({0}) — Ghi lại?"
+
+msgctxt "rs"
+msgid "Never for {0}"
+msgstr "Không bao giờ cho {0}"
+
+msgctxt "rs"
+msgid "Saved {0}"
+msgstr "Đã lưu {0}"
+
+msgctxt "rs"
+msgid "Recording saved {0}"
+msgstr "Đã lưu bản ghi {0}"
+
+msgctxt "rs"
+msgid "Downloading… {0} %"
+msgstr "Đang tải xuống… {0} %"
+
+msgctxt "rs"
+msgid "not verified yet"
+msgstr "chưa được xác minh"
+
+msgctxt "rs"
+msgid "the download stopped unexpectedly"
+msgstr "quá trình tải đã dừng đột ngột"
+
+msgctxt "rs"
+msgid "cannot start the download: {0}"
+msgstr "không thể bắt đầu tải: {0}"
+
+msgctxt "rs"
+msgid "No camera found"
+msgstr "Không tìm thấy camera"
+
+msgctxt "rs"
+msgid "Camera stopped"
+msgstr "Camera đã dừng"
+
+msgctxt "rs"
+msgid "Preview failed: {0}"
+msgstr "Xem trước thất bại: {0}"
+
+msgctxt "rs"
+msgid "Recording resumed"
+msgstr "Đã tiếp tục ghi"
+
+msgctxt "rs"
+msgid "Recovered {0} parts of an interrupted recording"
+msgstr "Đã khôi phục {0} phần của bản ghi bị gián đoạn"
+
+msgctxt "rs"
+msgid "Choose a capture device first"
+msgstr "Hãy chọn thiết bị ghi trước"
+
+msgctxt "rs"
+msgid "Choose what to record first"
+msgstr "Hãy chọn nội dung cần ghi trước"
+
+msgctxt "rs"
+msgid "Starting…"
+msgstr "Đang bắt đầu…"
+
+msgctxt "rs"
+msgid "Starting… Stop will apply when ready"
+msgstr "Đang bắt đầu… Lệnh dừng sẽ áp dụng khi sẵn sàng"
+
+msgctxt "rs"
+msgid "Saving…"
+msgstr "Đang lưu…"
+
+msgctxt "rs"
+msgid "Recording {0} · {1}"
+msgstr "Đang ghi {0} · {1}"
+
+msgctxt "rs"
+msgid "Transcript skipped: the recording is in parts"
+msgstr "Bỏ qua bản chép lời: bản ghi gồm nhiều phần"
+
+msgctxt "rs"
+msgid "Saved {0} (ended early: {1})"
+msgstr "Đã lưu {0} (kết thúc sớm: {1})"
+
+msgctxt "rs"
+msgid "Not recording"
+msgstr "Không ghi"
+
+msgctxt "rs"
+msgid "Game window changed — continuing in a new file"
+msgstr "Cửa sổ trò chơi đã thay đổi — tiếp tục trong tệp mới"
+
+msgctxt "rs"
+msgid "The game window is gone"
+msgstr "Cửa sổ trò chơi không còn"
+
+msgctxt "rs"
+msgid "Choose the screen in the dialog of your desktop…"
+msgstr "Chọn màn hình trong hộp thoại của hệ thống…"
+
+msgctxt "rs"
+msgid "A meeting recording needs its indicator"
+msgstr "Bản ghi cuộc họp cần có chỉ báo đang ghi"
+
+msgctxt "rs"
+msgid "Screenshot failed"
+msgstr "Chụp màn hình thất bại"
+
+msgctxt "rs"
+msgid "No display found"
+msgstr "Không tìm thấy màn hình"
+
+msgctxt "rs"
+msgid "Screenshot saved {0} (copied)"
+msgstr "Đã lưu ảnh chụp {0} (đã sao chép)"
+
+msgctxt "rs"
+msgid "Screenshot saved {0}"
+msgstr "Đã lưu ảnh chụp {0}"
+
+msgctxt "rs"
+msgid "{0} fps"
+msgstr "{0} fps"
+
+msgctxt "rs"
+msgid "Fullscreen"
+msgstr "Toàn màn hình"
+
+msgctxt "rs"
+msgid "Area {0} × {1}"
+msgstr "Vùng {0} × {1}"
+
+msgctxt "rs"
+msgid "Area"
+msgstr "Vùng"
+
+msgctxt "rs"
+msgid "Display {0}"
+msgstr "Màn hình {0}"
+
+msgctxt "rs"
+msgid "Window"
+msgstr "Cửa sổ"
+
+msgctxt "rs"
+msgid "Device"
+msgstr "Thiết bị"
+
+msgctxt "rs"
+msgid "Game"
+msgstr "Trò chơi"
+
+msgctxt "rs"
+msgid "System"
+msgstr "Hệ thống"
+
+msgctxt "rs"
+msgid "Mic"
+msgstr "Micrô"
+
+msgctxt "rs"
+msgid "System + Mic"
+msgstr "Hệ thống + Micrô"
+
+msgctxt "rs"
+msgid "No sound"
+msgstr "Không âm thanh"
+
+msgctxt "rs"
+msgid "Audio only"
+msgstr "Chỉ âm thanh"
+
+msgctxt "rs"
+msgid "Automatic"
+msgstr "Tự động"
+
+msgctxt "rs"
+msgid "Software"
+msgstr "Phần mềm"
+
+msgctxt "rs"
+msgid "Locked while working"
+msgstr "Bị khóa khi đang xử lý"
+
+msgctxt "rs"
+msgid "The saved device audio is not usable; recording without it"
+msgstr "Không dùng được thiết bị âm thanh đã lưu; ghi không có thiết bị đó"
+
+msgctxt "rs"
+msgid "An update is being installed; the app restarts in a moment"
+msgstr "Đang cài bản cập nhật; ứng dụng sẽ khởi động lại ngay"
+
+msgctxt "rs"
+msgid "Updated; restart failed, start the app manually"
+msgstr "Đã cập nhật; khởi động lại thất bại, hãy mở ứng dụng thủ công"
+
+msgctxt "rs"
+msgid "Finish the recording first"
+msgstr "Hãy kết thúc bản ghi trước"
+
+msgctxt "rs"
+msgid "Wait for the export to finish"
+msgstr "Chờ xuất xong"
+
+msgctxt "rs"
+msgid "Wait for the agent job to finish"
+msgstr "Chờ tác vụ của tác nhân xong"
+
+msgctxt "rs"
+msgid "Wait for the model download to finish"
+msgstr "Chờ tải mô hình xong"
+
+msgctxt "rs"
+msgid "Wait for the transcript to finish"
+msgstr "Chờ chép lời xong"
+
+msgctxt "rs"
+msgid "Image too large to copy"
+msgstr "Ảnh quá lớn để sao chép"
+
+msgctxt "rs"
+msgid "{0} is being recorded"
+msgstr "{0} đang được ghi"
+
+msgctxt "rs"
+msgid "That file changed — nothing opened"
+msgstr "Tệp đó đã thay đổi — không mở gì"
+
+msgctxt "rs"
+msgid "No sound capture backend on this system"
+msgstr "Hệ thống này không có phần ghi âm thanh"
+
+msgctxt "rs"
+msgid "Agent access is off: {0}"
+msgstr "Đã tắt quyền truy cập của tác nhân: {0}"
+
+msgctxt "rs"
+msgid "Agent access token regenerated"
+msgstr "Đã tạo lại mã truy cập của tác nhân"
+
+msgctxt "rs"
+msgid "Could not regenerate the token: {0}"
+msgstr "Không thể tạo lại mã: {0}"
+
+msgctxt "rs"
+msgid "Could not clear the agent activity: {0}"
+msgstr "Không thể xóa nhật ký hoạt động của tác nhân: {0}"
+
+msgctxt "rs"
+msgid "Setup command copied"
+msgstr "Đã sao chép lệnh thiết lập"
+
+msgctxt "rs"
+msgid "Do nothing"
+msgstr "Không làm gì"
+
+msgctxt "rs"
+msgid "Open in editor"
+msgstr "Mở trong trình chỉnh sửa"
+
+msgctxt "rs"
+msgid "Play in default player"
+msgstr "Phát bằng trình phát mặc định"
+
+msgctxt "rs"
+msgid "Agents"
+msgstr "Tác nhân"
+
+msgctxt "rs"
+msgid "AI agents such as Claude Code can see your recordings and their details, and ask to start or stop a recording, export, transcribe, open in the editor or delete files. Starting a recording and deleting a file always need your click on a confirmation here. Everything agents ask for is listed below."
+msgstr "Các tác nhân AI như Claude Code có thể xem bản ghi và thông tin của chúng, và yêu cầu bắt đầu hoặc dừng ghi, xuất, chép lời, mở trong trình chỉnh sửa hoặc xóa tệp. Bắt đầu ghi và xóa tệp luôn cần bạn bấm xác nhận tại đây. Mọi yêu cầu của tác nhân được liệt kê bên dưới."
+
+msgctxt "rs"
+msgid "Allow AI agents to control the recorder"
+msgstr "Cho phép tác nhân AI điều khiển trình ghi"
+
+msgctxt "rs"
+msgid "Agents may stop my recordings"
+msgstr "Tác nhân được dừng bản ghi của tôi"
+
+msgctxt "rs"
+msgid "When off, an agent can only stop a recording it started itself, never one you started with REC or F12."
+msgstr "Khi tắt, tác nhân chỉ dừng được bản ghi do chính nó bắt đầu, không bao giờ dừng bản ghi bạn bắt đầu bằng REC hoặc F12."
+
+msgctxt "rs"
+msgid "After an agent's recording"
+msgstr "Sau khi tác nhân ghi xong"
+
+msgctxt "rs"
+msgid "Connect an agent"
+msgstr "Kết nối tác nhân"
+
+msgctxt "rs"
+msgid "Copies the Claude Code command that registers recorder-mcp; it contains no secret."
+msgstr "Sao chép lệnh Claude Code để đăng ký recorder-mcp; lệnh không chứa bí mật nào."
+
+msgctxt "rs"
+msgid "Copy setup command"
+msgstr "Sao chép lệnh thiết lập"
+
+msgctxt "rs"
+msgid "Access token"
+msgstr "Mã truy cập"
+
+msgctxt "rs"
+msgid "A new token is made each time access is switched on and kept in {token}. Only your account can read it."
+msgstr "Mỗi lần bật quyền truy cập, một mã mới được tạo và lưu trong {token}. Chỉ tài khoản của bạn đọc được."
+
+msgctxt "rs"
+msgid "Regenerate token"
+msgstr "Tạo lại mã"
+
+msgctxt "rs"
+msgid "Agents that are connected now stop working until they reconnect."
+msgstr "Các tác nhân đang kết nối sẽ ngừng hoạt động cho đến khi kết nối lại."
+
+msgctxt "rs"
+msgid "Cancel"
+msgstr "Hủy"
+
+msgctxt "rs"
+msgid "Regenerate"
+msgstr "Tạo lại"
+
+msgctxt "rs"
+msgid "Agent activity"
+msgstr "Hoạt động của tác nhân"
+
+msgctxt "rs"
+msgid "Clear"
+msgstr "Xóa"
+
+msgctxt "rs"
+msgid "No agent activity yet."
+msgstr "Chưa có hoạt động nào của tác nhân."
+
+msgctxt "rs"
+msgid "Allow"
+msgstr "Cho phép"
+
+msgctxt "rs"
+msgid "Denied automatically in {0} s"
+msgstr "Tự động từ chối sau {0} giây"
+
+msgctxt "rs"
+msgid "Deny"
+msgstr "Từ chối"
+
+msgctxt "rs"
+msgid "Search windows"
+msgstr "Tìm cửa sổ"
+
+msgctxt "rs"
+msgid "Restore the window to record it"
+msgstr "Khôi phục cửa sổ để ghi"
+
+msgctxt "rs"
+msgid "Choose a window to record"
+msgstr "Chọn cửa sổ để ghi"
+
+msgctxt "rs"
+msgid "No window to record"
+msgstr "Không có cửa sổ nào để ghi"
+
+msgctxt "rs"
+msgid "Device recording"
+msgstr "Ghi từ thiết bị"
+
+msgctxt "rs"
+msgid "No preview"
+msgstr "Không có bản xem trước"
+
+msgctxt "rs"
+msgid "Refresh"
+msgstr "Làm mới"
+
+msgctxt "rs"
+msgid "Video device"
+msgstr "Thiết bị video"
+
+msgctxt "rs"
+msgid "Format"
+msgstr "Định dạng"
+
+msgctxt "rs"
+msgid "Audio"
+msgstr "Âm thanh"
+
+msgctxt "rs"
+msgid "Reset all"
+msgstr "Đặt lại tất cả"
+
+msgctxt "rs"
+msgid "Adjustments"
+msgstr "Điều chỉnh"
+
+msgctxt "rs"
+msgid "Light"
+msgstr "Ánh sáng"
+
+msgctxt "rs"
+msgid "Color"
+msgstr "Màu sắc"
+
+msgctxt "rs"
+msgid "Detail"
+msgstr "Chi tiết"
+
+msgctxt "rs"
+msgid "Add files"
+msgstr "Thêm tệp"
+
+msgctxt "rs"
+msgid "Saved in {0}, which is not the Videos folder"
+msgstr "Đã lưu trong {0}, không phải thư mục Videos"
+
+msgctxt "rs"
+msgid "Export"
+msgstr "Xuất"
+
+msgctxt "rs"
+msgid "Your cuts and changes will be lost."
+msgstr "Các đoạn cắt và thay đổi của bạn sẽ bị mất."
+
+msgctxt "rs"
+msgid "Keep editing"
+msgstr "Tiếp tục chỉnh sửa"
+
+msgctxt "rs"
+msgid "Replace"
+msgstr "Thay thế"
+
+msgctxt "rs"
+msgid "Open a recording from Videos, or add files"
+msgstr "Mở một bản ghi từ Videos, hoặc thêm tệp"
+
+msgctxt "rs"
+msgid "Split"
+msgstr "Tách"
+
+msgctxt "rs"
+msgid "Remove"
+msgstr "Xóa bỏ"
+
+msgctxt "rs"
+msgid "Remove part"
+msgstr "Xóa đoạn"
+
+msgctxt "rs"
+msgid "Undo"
+msgstr "Hoàn tác"
+
+msgctxt "rs"
+msgid "Undo cuts"
+msgstr "Hoàn tác cắt"
+
+msgctxt "rs"
+msgid "cannot start the probe worker"
+msgstr "không thể khởi động trình đọc tệp"
+
+msgctxt "rs"
+msgid "Could not open the file dialog: {0}"
+msgstr "Không thể mở hộp thoại tệp: {0}"
+
+msgctxt "rs"
+msgid "Smooth (motion interpolation)"
+msgstr "Mượt (nội suy chuyển động)"
+
+msgctxt "rs"
+msgid "Frame rate"
+msgstr "Tốc độ khung hình"
+
+msgctxt "rs"
+msgid "Slow, can smear fast motion"
+msgstr "Chậm, có thể làm nhòe chuyển động nhanh"
+
+msgctxt "rs"
+msgid "Resolution"
+msgstr "Độ phân giải"
+
+msgctxt "rs"
+msgid "Upscaling"
+msgstr "Phóng to"
+
+msgctxt "rs"
+msgid "Quality"
+msgstr "Chất lượng"
+
+msgctxt "rs"
+msgid "Model (74 MiB, fast)"
+msgstr "Mô hình (74 MiB, nhanh)"
+
+msgctxt "rs"
+msgid "Model (141 MiB, better)"
+msgstr "Mô hình (141 MiB, tốt hơn)"
+
+msgctxt "rs"
+msgid "Model (141 MiB, multilingual)"
+msgstr "Mô hình (141 MiB, đa ngôn ngữ)"
+
+msgctxt "rs"
+msgid "Model (465 MiB, multilingual)"
+msgstr "Mô hình (465 MiB, đa ngôn ngữ)"
+
+msgctxt "rs"
+msgid "Model (547 MiB, best)"
+msgstr "Mô hình (547 MiB, tốt nhất)"
+
+msgctxt "rs"
+msgid "Make subtitles"
+msgstr "Tạo phụ đề"
+
+msgctxt "rs"
+msgid "Subtitles are made from the exported video."
+msgstr "Phụ đề được tạo từ video đã xuất."
+
+msgctxt "rs"
+msgid "Keep original"
+msgstr "Giữ nguyên"
+
+msgctxt "rs"
+msgid "24 fps"
+msgstr "24 fps"
+
+msgctxt "rs"
+msgid "30 fps"
+msgstr "30 fps"
+
+msgctxt "rs"
+msgid "60 fps"
+msgstr "60 fps"
+
+msgctxt "rs"
+msgid "120 fps"
+msgstr "120 fps"
+
+msgctxt "rs"
+msgid "2160p (4K)"
+msgstr "2160p (4K)"
+
+msgctxt "rs"
+msgid "1440p"
+msgstr "1440p"
+
+msgctxt "rs"
+msgid "1080p"
+msgstr "1080p"
+
+msgctxt "rs"
+msgid "720p"
+msgstr "720p"
+
+msgctxt "rs"
+msgid "480p"
+msgstr "480p"
+
+msgctxt "rs"
+msgid "Small"
+msgstr "Nhỏ"
+
+msgctxt "rs"
+msgid "Balanced"
+msgstr "Cân bằng"
+
+msgctxt "rs"
+msgid "High"
+msgstr "Cao"
+
+msgctxt "rs"
+msgid "Off"
+msgstr "Tắt"
+
+msgctxt "rs"
+msgid "Sidecar .srt"
+msgstr "Tệp .srt kèm theo"
+
+msgctxt "rs"
+msgid "Embed in video"
+msgstr "Nhúng vào video"
+
+msgctxt "rs"
+msgid "Burn in"
+msgstr "Ghi cứng vào hình"
+
+msgctxt "rs"
+msgid "Auto-detect"
+msgstr "Tự nhận diện"
+
+msgctxt "rs"
+msgid "English"
+msgstr "Tiếng Anh"
+
+msgctxt "rs"
+msgid "Vietnamese"
+msgstr "Tiếng Việt"
+
+msgctxt "rs"
+msgid "Japanese"
+msgstr "Tiếng Nhật"
+
+msgctxt "rs"
+msgid "Korean"
+msgstr "Tiếng Hàn"
+
+msgctxt "rs"
+msgid "Chinese"
+msgstr "Tiếng Trung"
+
+msgctxt "rs"
+msgid "Spanish"
+msgstr "Tiếng Tây Ban Nha"
+
+msgctxt "rs"
+msgid "French"
+msgstr "Tiếng Pháp"
+
+msgctxt "rs"
+msgid "German"
+msgstr "Tiếng Đức"
+
+msgctxt "rs"
+msgid "Auto (H.264)"
+msgstr "Tự động (H.264)"
+
+msgctxt "rs"
+msgid "Output"
+msgstr "Đầu ra"
+
+msgctxt "rs"
+msgid "Codec (smaller files)"
+msgstr "Codec (tệp nhỏ hơn)"
+
+msgctxt "rs"
+msgid "Codec (most compatible)"
+msgstr "Codec (tương thích nhất)"
+
+msgctxt "rs"
+msgid "Subtitles"
+msgstr "Phụ đề"
+
+msgctxt "rs"
+msgid "Download"
+msgstr "Tải xuống"
+
+msgctxt "rs"
+msgid "No preview yet"
+msgstr "Chưa có bản xem trước"
+
+msgctxt "rs"
+msgid "Compare"
+msgstr "So sánh"
+
+msgctxt "rs"
+msgid "cannot open {0} (ShellExecute code {1})"
+msgstr "không thể mở {0} (mã ShellExecute {1})"
+
+msgctxt "rs"
+msgid "{0}; auto-play failed (ShellExecute code {1})"
+msgstr "{0}; tự phát thất bại (mã ShellExecute {1})"
+
+msgctxt "rs"
+msgid "An export is running"
+msgstr "Đang xuất video"
+
+msgctxt "rs"
+msgid "Closing now cancels it."
+msgstr "Đóng bây giờ sẽ hủy việc xuất."
+
+msgctxt "rs"
+msgid "Keep exporting"
+msgstr "Tiếp tục xuất"
+
+msgctxt "rs"
+msgid "Stop export and close"
+msgstr "Dừng xuất và đóng"
+
+msgctxt "rs"
+msgid "--status is not available on Windows"
+msgstr "--status không dùng được trên Windows"
+
+msgctxt "rs"
+msgid "Meetings"
+msgstr "Cuộc họp"
+
+msgctxt "rs"
+msgid "Detection"
+msgstr "Phát hiện"
+
+msgctxt "rs"
+msgid "Detect meetings"
+msgstr "Phát hiện cuộc họp"
+
+msgctxt "rs"
+msgid "Off by default. When on, the app only asks you; it never records on its own unless you choose Start automatically for an app below."
+msgstr "Mặc định tắt. Khi bật, ứng dụng chỉ hỏi bạn; nó không bao giờ tự ghi trừ khi bạn chọn Tự động bắt đầu cho một ứng dụng bên dưới."
+
+msgctxt "rs"
+msgid "Privacy: everything stays on this computer. Detection reads whether the microphone is in use, the names of running programs and window titles (never stored)."
+msgstr "Quyền riêng tư: mọi thứ ở lại trên máy này. Việc phát hiện đọc trạng thái micrô đang được dùng, tên chương trình đang chạy và tiêu đề cửa sổ (không bao giờ lưu)."
+
+msgctxt "rs"
+msgid "Record only the meeting app's audio"
+msgstr "Chỉ ghi âm thanh của ứng dụng họp"
+
+msgctxt "rs"
+msgid "If the app's own audio cannot be captured, all system sound is recorded instead and the recording says so."
+msgstr "Nếu không thu được âm thanh riêng của ứng dụng, toàn bộ âm thanh hệ thống được ghi thay thế và bản ghi sẽ ghi rõ."
+
+msgctxt "rs"
+msgid "Meeting detection is on"
+msgstr "Đã bật phát hiện cuộc họp"
+
+msgctxt "rs"
+msgid "Detection only asks you before anything is recorded. It reads whether the microphone is in use and the names of running programs and open window titles; titles are never stored. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording."
+msgstr "Việc phát hiện chỉ hỏi bạn trước khi ghi bất cứ thứ gì. Nó đọc trạng thái micrô đang được dùng, tên chương trình đang chạy và tiêu đề cửa sổ đang mở; tiêu đề không bao giờ được lưu. Không có gì được ghi nếu bạn chưa bấm, trừ khi bạn đặt một ứng dụng là Tự động bắt đầu.\n\nBạn có trách nhiệm báo cho những người tham gia khác rằng bạn đang ghi."
+
+msgctxt "rs"
+msgid "Ask me"
+msgstr "Hỏi tôi"
+
+msgctxt "rs"
+msgid "Start automatically"
+msgstr "Tự động bắt đầu"
+
+msgctxt "rs"
+msgid "Never"
+msgstr "Không bao giờ"
+
+msgctxt "rs"
+msgid "Not now"
+msgstr "Để sau"
+
+msgctxt "rs"
+msgid "Home"
+msgstr "Trang chủ"
+
+msgctxt "rs"
+msgid "Games"
+msgstr "Trò chơi"
+
+msgctxt "rs"
+msgid "General"
+msgstr "Chung"
+
+msgctxt "rs"
+msgid "Editor"
+msgstr "Trình chỉnh sửa"
+
+msgctxt "rs"
+msgid "new"
+msgstr "mới"
+
+msgctxt "rs"
+msgid "About"
+msgstr "Giới thiệu"
+
+msgctxt "rs"
+msgid "Checking…"
+msgstr "Đang kiểm tra…"
+
+msgctxt "rs"
+msgid "Application"
+msgstr "Ứng dụng"
+
+msgctxt "rs"
+msgid "Version"
+msgstr "Phiên bản"
+
+msgctxt "rs"
+msgid "Clean-room recorder; contains no third-party recorder code."
+msgstr "Trình ghi viết theo phương pháp clean-room; không chứa mã của trình ghi bên thứ ba."
+
+msgctxt "rs"
+msgid "Source"
+msgstr "Nguồn"
+
+msgctxt "rs"
+msgid "Also available as the speaker and microphone buttons in the toolbar."
+msgstr "Cũng có ở các nút loa và micrô trên thanh công cụ."
+
+msgctxt "rs"
+msgid "Both"
+msgstr "Cả hai"
+
+msgctxt "rs"
+msgid "Search games"
+msgstr "Tìm trò chơi"
+
+msgctxt "rs"
+msgid "Hidden"
+msgstr "Đã ẩn"
+
+msgctxt "rs"
+msgid "Stop"
+msgstr "Dừng"
+
+msgctxt "rs"
+msgid "Unhide"
+msgstr "Hiện lại"
+
+msgctxt "rs"
+msgid "Hide"
+msgstr "Ẩn"
+
+msgctxt "rs"
+msgid "Looking for games…"
+msgstr "Đang tìm trò chơi…"
+
+msgctxt "rs"
+msgid "Show hidden"
+msgstr "Hiện mục đã ẩn"
+
+msgctxt "rs"
+msgid "Scan again"
+msgstr "Quét lại"
+
+msgctxt "rs"
+msgid "Update art"
+msgstr "Cập nhật hình ảnh"
+
+msgctxt "rs"
+msgid "Online art: off"
+msgstr "Hình ảnh trực tuyến: tắt"
+
+msgctxt "rs"
+msgid "Change"
+msgstr "Thay đổi"
+
+msgctxt "rs"
+msgid "Update game database"
+msgstr "Cập nhật cơ sở dữ liệu trò chơi"
+
+msgctxt "rs"
+msgid "No Steam or Epic games found on this computer."
+msgstr "Không tìm thấy trò chơi Steam hoặc Epic nào trên máy này."
+
+msgctxt "rs"
+msgid "No games match."
+msgstr "Không có trò chơi phù hợp."
+
+msgctxt "rs"
+msgid "All games ({0})"
+msgstr "Tất cả trò chơi ({0})"
+
+msgctxt "rs"
+msgid "Don't ask again"
+msgstr "Đừng hỏi lại"
+
+msgctxt "rs"
+msgid "Sync now"
+msgstr "Đồng bộ ngay"
+
+msgctxt "rs"
+msgid "Default recordings folder"
+msgstr "Thư mục bản ghi mặc định"
+
+msgctxt "rs"
+msgid "Browse"
+msgstr "Duyệt"
+
+msgctxt "rs"
+msgid "Output folder"
+msgstr "Thư mục đầu ra"
+
+msgctxt "rs"
+msgid "Show what's next"
+msgstr "Hiện bước tiếp theo"
+
+msgctxt "rs"
+msgid "Hotkey"
+msgstr "Phím tắt"
+
+msgctxt "rs"
+msgid "starts and stops recording"
+msgstr "bắt đầu và dừng ghi"
+
+msgctxt "rs"
+msgid "Shift+F12 pauses and resumes"
+msgstr "Shift+F12 tạm dừng và tiếp tục"
+
+msgctxt "rs"
+msgid "After recording"
+msgstr "Sau khi ghi"
+
+msgctxt "rs"
+msgid "Audio recordings open in your player"
+msgstr "Bản ghi âm sẽ mở trong trình phát của bạn"
+
+msgctxt "rs"
+msgid "Create a text transcript (.srt) after each recording"
+msgstr "Tạo bản chép lời (.srt) sau mỗi lần ghi"
+
+msgctxt "rs"
+msgid "Uses the local whisper model; runs in the background at low priority. Download the model below if missing."
+msgstr "Dùng mô hình whisper trên máy; chạy nền với ưu tiên thấp. Tải mô hình bên dưới nếu chưa có."
+
+msgctxt "rs"
+msgid "Screenshots"
+msgstr "Ảnh chụp màn hình"
+
+msgctxt "rs"
+msgid "Copy screenshots to the clipboard"
+msgstr "Sao chép ảnh chụp vào bộ nhớ tạm"
+
+msgctxt "rs"
+msgid "Ctrl+F12 takes a screenshot, Ctrl+Shift+F12 a region"
+msgstr "Ctrl+F12 chụp màn hình, Ctrl+Shift+F12 chụp một vùng"
+
+msgctxt "rs"
+msgid "Select the recording mode you want to use."
+msgstr "Chọn chế độ ghi bạn muốn dùng."
+
+msgctxt "rs"
+msgid "Get Started"
+msgstr "Bắt đầu"
+
+msgctxt "rs"
+msgid "Videos"
+msgstr "Video"
+
+msgctxt "rs"
+msgid "Images"
+msgstr "Hình ảnh"
+
+msgctxt "rs"
+msgid "Audios"
+msgstr "Âm thanh"
+
+msgctxt "rs"
+msgid "Rectangle area"
+msgstr "Vùng chữ nhật"
+
+msgctxt "rs"
+msgid "Specific window"
+msgstr "Cửa sổ cụ thể"
+
+msgctxt "rs"
+msgid "Game recording"
+msgstr "Ghi trò chơi"
+
+msgctxt "rs"
+msgid "Delete"
+msgstr "Xóa tệp"
+
+msgctxt "rs"
+msgid "Transcript model"
+msgstr "Mô hình chép lời"
+
+msgctxt "rs"
+msgid "Transcript language"
+msgstr "Ngôn ngữ chép lời"
+
+msgctxt "rs"
+msgid "H.264 (compatible)"
+msgstr "H.264 (tương thích)"
+
+msgctxt "rs"
+msgid "AV1 (smallest)"
+msgstr "AV1 (nhỏ nhất)"
+
+msgctxt "rs"
+msgid "Top left"
+msgstr "Trên bên trái"
+
+msgctxt "rs"
+msgid "Top right"
+msgstr "Trên bên phải"
+
+msgctxt "rs"
+msgid "Bottom left"
+msgstr "Dưới bên trái"
+
+msgctxt "rs"
+msgid "Bottom right"
+msgstr "Dưới bên phải"
+
+msgctxt "rs"
+msgid "Medium"
+msgstr "Vừa"
+
+msgctxt "rs"
+msgid "Large"
+msgstr "Lớn"
+
+msgctxt "rs"
+msgid "Circle"
+msgstr "Tròn"
+
+msgctxt "rs"
+msgid "Rectangle"
+msgstr "Chữ nhật"
+
+msgctxt "rs"
+msgid "Text to show"
+msgstr "Văn bản hiển thị"
+
+msgctxt "rs"
+msgid "Mouse"
+msgstr "Chuột"
+
+msgctxt "rs"
+msgid "Show click ripples"
+msgstr "Hiện gợn sóng khi bấm"
+
+msgctxt "rs"
+msgid "Highlight the cursor"
+msgstr "Làm nổi con trỏ"
+
+msgctxt "rs"
+msgid "Overlays add a little desktop work; turn them off for games."
+msgstr "Lớp phủ làm máy bận thêm một chút; hãy tắt khi ghi trò chơi."
+
+msgctxt "rs"
+msgid "Overlays are recorded in Screen and Area modes"
+msgstr "Lớp phủ được ghi ở chế độ Màn hình và Vùng"
+
+msgctxt "rs"
+msgid "Webcam"
+msgstr "Webcam"
+
+msgctxt "rs"
+msgid "Show the webcam"
+msgstr "Hiện webcam"
+
+msgctxt "rs"
+msgid "Mirror"
+msgstr "Lật gương"
+
+msgctxt "rs"
+msgid "Preview 10 s"
+msgstr "Xem trước 10 giây"
+
+msgctxt "rs"
+msgid "The camera is on only while recording or previewing. Agents and meetings never use it."
+msgstr "Camera chỉ bật khi đang ghi hoặc xem trước. Tác nhân và cuộc họp không bao giờ dùng nó."
+
+msgctxt "rs"
+msgid "Text"
+msgstr "Văn bản"
+
+msgctxt "rs"
+msgid "Show text on the recording"
+msgstr "Hiện văn bản trên bản ghi"
+
+msgctxt "rs"
+msgid "Show the time"
+msgstr "Hiện thời gian"
+
+msgctxt "rs"
+msgid "Chosen when recording starts"
+msgstr "Được chọn khi bắt đầu ghi"
+
+msgctxt "rs"
+msgid "Engine"
+msgstr "Bộ máy ghi"
+
+msgctxt "rs"
+msgid "Codec"
+msgstr "Codec"
+
+msgctxt "rs"
+msgid "Encoder"
+msgstr "Bộ mã hóa"
+
+msgctxt "rs"
+msgid "Encoder in use"
+msgstr "Bộ mã hóa đang dùng"
+
+msgctxt "rs"
+msgid "Automatic (H.264 on CPU)"
+msgstr "Tự động (H.264 trên CPU)"
+
+msgctxt "rs"
+msgid "HEVC (smaller)"
+msgstr "HEVC (nhỏ hơn)"
+
+msgctxt "rs"
+msgid "Could not open the folder dialog: {0}"
+msgstr "Không thể mở hộp thoại thư mục: {0}"
+
+msgctxt "rs"
+msgid "Change area"
+msgstr "Đổi vùng"
+
+msgctxt "rs"
+msgid "Device mode records the device's audio"
+msgstr "Chế độ thiết bị ghi âm thanh của thiết bị"
+
+msgctxt "rs"
+msgid "Screen"
+msgstr "Màn hình"
+
+msgctxt "rs"
+msgid "Updates"
+msgstr "Cập nhật"
+
+msgctxt "rs"
+msgid "Release notes"
+msgstr "Ghi chú phát hành"
+
+msgctxt "rs"
+msgid "Later"
+msgstr "Để sau"
+
+msgctxt "rs"
+msgid "Check automatically"
+msgstr "Tự động kiểm tra"
+
+msgctxt "rs"
+msgid "Image copied"
+msgstr "Đã sao chép ảnh"
+
+msgctxt "rs"
+msgid "That file changed — nothing deleted"
+msgstr "Tệp đó đã thay đổi — không xóa gì"
+
+msgctxt "rs"
+msgid "Moved {0} to the {1}"
+msgstr "Đã chuyển {0} vào {1}"
+
+msgctxt "rs"
+msgid "No images in {}"
+msgstr "Không có hình ảnh trong {}"
+
+msgctxt "rs"
+msgid "No audio files in {}"
+msgstr "Không có tệp âm thanh trong {}"
+
+msgctxt "rs"
+msgid "No recordings in {0}"
+msgstr "Không có bản ghi trong {0}"
+
+msgctxt "rs"
+msgid "Open"
+msgstr "Mở"
+
+msgctxt "rs"
+msgid "Copy"
+msgstr "Sao chép"
+
+msgctxt "rs"
+msgid "Delete recording"
+msgstr "Xóa bản ghi"
+
+msgctxt "rs"
+msgid "Move \""
+msgstr "Chuyển \""
+
+msgctxt "rs"
+msgid "\" to the {0}?"
+msgstr "\" vào {0}?"
+
+msgctxt "rs"
+msgid "Move to Recycle Bin"
+msgstr "Chuyển vào Thùng rác"
+
+msgctxt "rs"
+msgid "Move to Trash"
+msgstr "Chuyển vào Thùng rác"
+
+msgctxt "rs"
+msgid "Date"
+msgstr "Ngày"
+
+msgctxt "rs"
+msgid "Name"
+msgstr "Tên"
+
+msgctxt "rs"
+msgid "Size"
+msgstr "Kích thước"
+
+msgctxt "rs"
+msgid "Being recorded"
+msgstr "Đang được ghi"
+
+msgctxt "rs"
+msgid "Moving to the Recycle Bin…"
+msgstr "Đang chuyển vào Thùng rác…"
+
+msgctxt "rs"
+msgid "Moving to the Trash…"
+msgstr "Đang chuyển vào Thùng rác…"
+
+msgctxt "rs"
+msgid "Recording"
+msgstr "Đang ghi"
+
+msgctxt "rs"
+msgid "Recording area"
+msgstr "Vùng ghi"
+
+msgctxt "rs"
+msgid "Select area"
+msgstr "Chọn vùng"
+
+msgctxt "rs"
+msgid "The device is in use by another app"
+msgstr "Thiết bị đang được ứng dụng khác sử dụng"
+
+msgctxt "rs"
+msgid "Windows blocked access to this device. Settings > Privacy & security > Camera > Let desktop apps access your camera"
+msgstr "Windows đã chặn quyền truy cập thiết bị này. Cài đặt > Quyền riêng tư và bảo mật > Camera > Cho phép ứng dụng trên máy tính truy cập camera"
+
+msgctxt "rs"
+msgid "Some frames were dropped (device faster than encoding)"
+msgstr "Một số khung hình bị bỏ (thiết bị nhanh hơn tốc độ mã hóa)"
+
+msgctxt "rs"
+msgid "The device did not answer in time"
+msgstr "Thiết bị không phản hồi kịp"
+
+msgctxt "rs"
+msgid "The device sent no picture"
+msgstr "Thiết bị không gửi hình ảnh"
+
+msgctxt "rs"
+msgid "bad file name"
+msgstr "tên tệp không hợp lệ"
+
+msgctxt "rs"
+msgid "cannot write the screenshot"
+msgstr "không thể ghi ảnh chụp màn hình"
+
+msgctxt "rs"
+msgid "too many files with this name"
+msgstr "có quá nhiều tệp trùng tên này"
+
+msgctxt "rs"
+msgid "cannot read the screen"
+msgstr "không thể đọc màn hình"
+
+msgctxt "rs"
+msgid "screen capture failed"
+msgstr "chụp màn hình thất bại"
+
+msgctxt "rs"
+msgid "cannot allocate the screenshot"
+msgstr "không thể cấp bộ nhớ cho ảnh chụp"
+
+msgctxt "rs"
+msgid "The screenshot is black: the window may block capture or run in exclusive fullscreen"
+msgstr "Ảnh chụp bị đen: cửa sổ có thể chặn việc chụp hoặc đang chạy toàn màn hình độc quyền"
+
+msgctxt "rs"
+msgid "The screenshot is too large"
+msgstr "Ảnh chụp quá lớn"
+
+msgctxt "rs"
+msgid "The window is minimised or off screen: showing the whole screen"
+msgstr "Cửa sổ đang thu nhỏ hoặc ngoài màn hình: hiển thị toàn màn hình"
+
+msgctxt "rs"
+msgid "bad screenshot size"
+msgstr "kích thước ảnh chụp không hợp lệ"
+
+msgctxt "rs"
+msgid "Camera already used as the recording source"
+msgstr "Camera đang được dùng làm nguồn ghi"
+
+msgctxt "rs"
+msgid "Camera unavailable: {0}"
+msgstr "Không dùng được camera: {0}"
+
+msgctxt "rs"
+msgid "The window closed; recording saved"
+msgstr "Cửa sổ đã đóng; đã lưu bản ghi"
+
+msgctxt "rs"
+msgid "This window blocks recording; the video will be black or empty"
+msgstr "Cửa sổ này chặn việc ghi; video sẽ bị đen hoặc trống"
+
+msgctxt "rs"
+msgid "Recordings started by an agent cannot be paused"
+msgstr "Không thể tạm dừng bản ghi do tác nhân bắt đầu"
+
+msgctxt "rs"
+msgid "Game recordings cannot be paused"
+msgstr "Không thể tạm dừng bản ghi trò chơi"
+
+msgctxt "rs"
+msgid "Who started this recording is unknown; it cannot be paused"
+msgstr "Không rõ ai bắt đầu bản ghi này; không thể tạm dừng"
+
+msgctxt "rs"
+msgid "Exposure"
+msgstr "Phơi sáng"
+
+msgctxt "rs"
+msgid "Highlights"
+msgstr "Vùng sáng"
+
+msgctxt "rs"
+msgid "Shadows"
+msgstr "Vùng tối"
+
+msgctxt "rs"
+msgid "Contrast"
+msgstr "Tương phản"
+
+msgctxt "rs"
+msgid "Brightness"
+msgstr "Độ sáng"
+
+msgctxt "rs"
+msgid "Black point"
+msgstr "Điểm đen"
+
+msgctxt "rs"
+msgid "Saturation"
+msgstr "Độ bão hòa"
+
+msgctxt "rs"
+msgid "Vibrance"
+msgstr "Độ rực"
+
+msgctxt "rs"
+msgid "Warmth"
+msgstr "Độ ấm"
+
+msgctxt "rs"
+msgid "Tint"
+msgstr "Sắc thái"
+
+msgctxt "rs"
+msgid "Sharpness"
+msgstr "Độ sắc nét"
+
+msgctxt "rs"
+msgid "Definition"
+msgstr "Độ rõ"
+
+msgctxt "rs"
+msgid "Noise reduction"
+msgstr "Giảm nhiễu"
+
+msgctxt "rs"
+msgid "Vignette"
+msgstr "Tối góc"
+
+msgctxt "rs"
+msgid "cannot create {0}: {1}"
+msgstr "không thể tạo {0}: {1}"
+
+msgctxt "rs"
+msgid "no free subtitle name for {0}"
+msgstr "không còn tên phụ đề trống cho {0}"
+
+msgctxt "rs"
+msgid "Transcribing…"
+msgstr "Đang chép lời…"
+
+msgctxt "rs"
+msgid "Adding subtitles…"
+msgstr "Đang thêm phụ đề…"
+
+msgctxt "rs"
+msgid "Download the {0} model first (Output ▸ Subtitles)"
+msgstr "Hãy tải mô hình {0} trước (Đầu ra ▸ Phụ đề)"
+
+msgctxt "rs"
+msgid "The folder of the original does not accept new files; saved in {0}"
+msgstr "Thư mục của tệp gốc không nhận tệp mới; đã lưu vào {0}"
+
+msgctxt "rs"
+msgid "Cancelled before the subtitles were made; the video was saved without them"
+msgstr "Đã hủy trước khi tạo phụ đề; video được lưu không có phụ đề"
+
+msgctxt "rs"
+msgid "Could not make the subtitles: {0}; the video was saved without them"
+msgstr "Không thể tạo phụ đề: {0}; video được lưu không có phụ đề"
+
+msgctxt "rs"
+msgid "Cancelled while making the subtitles"
+msgstr "Đã hủy khi đang tạo phụ đề"
+
+msgctxt "rs"
+msgid "Could not make the subtitles: {0}"
+msgstr "Không thể tạo phụ đề: {0}"
+
+msgctxt "rs"
+msgid "{0}; the video was saved without them"
+msgstr "{0}; video được lưu không có phụ đề"
+
+msgctxt "rs"
+msgid "{0}; the video without subtitles was saved, the subtitles are in {1}"
+msgstr "{0}; đã lưu video không phụ đề, phụ đề nằm trong {1}"
+
+msgctxt "rs"
+msgid "Could not add the subtitles: {0}"
+msgstr "Không thể thêm phụ đề: {0}"
+
+msgctxt "rs"
+msgid "Kept the version without subtitles: {0}"
+msgstr "Đã giữ bản không phụ đề: {0}"
+
+msgctxt "rs"
+msgid "Cancelled while adding the subtitles ({0})"
+msgstr "Đã hủy khi đang thêm phụ đề ({0})"
+
+msgctxt "rs"
+msgid "Estimated output: {0}×{1}, {2}, {3}"
+msgstr "Đầu ra ước tính: {0}×{1}, {2}, {3}"
+
+msgctxt "rs"
+msgid "Downloading…"
+msgstr "Đang tải xuống…"
+
+msgctxt "rs"
+msgid "Ready ({0} MiB)"
+msgstr "Sẵn sàng ({0} MiB)"
+
+msgctxt "rs"
+msgid "Download failed: {0}"
+msgstr "Tải xuống thất bại: {0}"
+
+msgctxt "rs"
+msgid "Not downloaded"
+msgstr "Chưa tải xuống"
+
+msgctxt "rs"
+msgid "Download the {0} model to make subtitles"
+msgstr "Tải mô hình {0} để tạo phụ đề"
+
+msgctxt "rs"
+msgid "English-only model; pick a multilingual model"
+msgstr "Mô hình chỉ có tiếng Anh; hãy chọn mô hình đa ngôn ngữ"
+
+msgctxt "rs"
+msgid "Clip has no readable duration"
+msgstr "Đoạn phim không có thời lượng đọc được"
+
+msgctxt "rs"
+msgid "Clip is too short to edit"
+msgstr "Đoạn phim quá ngắn để chỉnh sửa"
+
+msgctxt "rs"
+msgid "No such clip"
+msgstr "Không có đoạn phim đó"
+
+msgctxt "rs"
+msgid "Keep at least one clip"
+msgstr "Phải giữ ít nhất một đoạn phim"
+
+msgctxt "rs"
+msgid "Nothing to split here"
+msgstr "Không có gì để tách ở đây"
+
+msgctxt "rs"
+msgid "No such part"
+msgstr "Không có đoạn đó"
+
+msgctxt "rs"
+msgid "Keep at least one part"
+msgstr "Phải giữ ít nhất một đoạn"
+
+msgctxt "rs"
+msgid "Fast"
+msgstr "Nhanh"
+
+msgctxt "rs"
+msgid "Accurate"
+msgstr "Chính xác"
+
+msgctxt "rs"
+msgid "This ffmpeg build has no whisper filter (needs ffmpeg 8.0 or newer built with whisper)"
+msgstr "Bản ffmpeg này không có bộ lọc whisper (cần ffmpeg 8.0 trở lên được build kèm whisper)"
+
+msgctxt "rs"
+msgid "Download failed: checksum mismatch"
+msgstr "Tải xuống thất bại: sai mã kiểm tra"
+
+msgctxt "rs"
+msgid "not enough free disk space"
+msgstr "không đủ dung lượng đĩa trống"
+
+msgctxt "rs"
+msgid "the model folder is a link; not downloading"
+msgstr "thư mục mô hình là liên kết; không tải xuống"
+
+msgctxt "rs"
+msgid "This ffmpeg has no software video encoder for this format (libx264, libopenh264 or libx265)"
+msgstr "Bản ffmpeg này không có bộ mã hóa video phần mềm cho định dạng này (libx264, libopenh264 hoặc libx265)"
+
+msgctxt "rs"
+msgid "No GPU HEVC encoder: recording H.264"
+msgstr "Không có bộ mã hóa HEVC trên GPU: ghi bằng H.264"
+
+msgctxt "rs"
+msgid "No GPU encoder: recording at 30 fps"
+msgstr "Không có bộ mã hóa GPU: ghi ở 30 fps"
+
+msgctxt "rs"
+msgid "The encoder cannot keep up at this size: recording at 30 fps"
+msgstr "Bộ mã hóa không theo kịp kích thước này: ghi ở 30 fps"
+
+msgctxt "rs"
+msgid "The encoder cannot keep up: recording at a smaller size"
+msgstr "Bộ mã hóa không theo kịp: ghi ở kích thước nhỏ hơn"
+
+msgctxt "rs"
+msgid "The encoder fell behind while recording: the video may stutter"
+msgstr "Bộ mã hóa bị chậm khi đang ghi: video có thể bị giật"
+
+msgctxt "rs"
+msgid "The encoder may not keep up at this size: frames can be lost"
+msgstr "Bộ mã hóa có thể không theo kịp kích thước này: có thể mất khung hình"
+
+msgctxt "rs"
+msgid "No GPU AV1 encoder: recording with the default codec"
+msgstr "Không có bộ mã hóa AV1 trên GPU: ghi bằng codec mặc định"
+
+msgctxt "rs"
+msgid "NVIDIA encoder failed to start (a driver update may fix it): using another encoder"
+msgstr "Bộ mã hóa NVIDIA không khởi động được (cập nhật trình điều khiển có thể sửa): dùng bộ mã hóa khác"
+
+msgctxt "rs"
+msgid "Hardware encoder failed to start: recording on the CPU"
+msgstr "Bộ mã hóa phần cứng không khởi động được: ghi bằng CPU"
+
+msgctxt "rs"
+msgid "This ffmpeg build cannot record an area; update ffmpeg (9.0 or newer)"
+msgstr "Bản ffmpeg này không ghi được một vùng; hãy cập nhật ffmpeg (9.0 trở lên)"
+
+msgctxt "rs"
+msgid "This ffmpeg build cannot record a single window; update ffmpeg"
+msgstr "Bản ffmpeg này không ghi được một cửa sổ riêng; hãy cập nhật ffmpeg"
+
+msgctxt "rs"
+msgid "Turn on system sound or the microphone to record audio"
+msgstr "Hãy bật âm thanh hệ thống hoặc micrô để ghi âm"
+
+msgctxt "rs"
+msgid "ffmpeg engine (native records Fullscreen only)"
+msgstr "Bộ máy ffmpeg (native chỉ ghi Toàn màn hình)"
+
+msgctxt "rs"
+msgid "ffmpeg engine (native picks its own encoder)"
+msgstr "Bộ máy ffmpeg (native tự chọn bộ mã hóa)"
+
+msgctxt "rs"
+msgid "Chosen encoder unavailable; using automatic choice"
+msgstr "Bộ mã hóa đã chọn không dùng được; chuyển sang tự động chọn"
+
+msgctxt "rs"
+msgid "This recording cannot be paused"
+msgstr "Không thể tạm dừng bản ghi này"
+
+msgctxt "rs"
+msgid "Saved as {0} parts (joining failed: {1})"
+msgstr "Đã lưu thành {0} phần (ghép thất bại: {1})"
+
+msgctxt "rs"
+msgid "1 part kept as {0}"
+msgstr "1 phần được giữ là {0}"
+
+msgctxt "rs"
+msgid "{0} parts kept as {1}"
+msgstr "{0} phần được giữ là {1}"
+
+msgctxt "rs"
+msgid "Parts missing from the saved recording: {0}"
+msgstr "Thiếu các phần trong bản ghi đã lưu: {0}"
+
+msgctxt "rs"
+msgid "No recording indicator here: you are always asked first, and a browser using the microphone may not be Google Meet"
+msgstr "Ở đây không có chỉ báo đang ghi: bạn luôn được hỏi trước, và trình duyệt dùng micrô có thể không phải là Google Meet"
+
+msgctxt "rs"
+msgid "Show window"
+msgstr "Hiện cửa sổ"
+
+msgctxt "rs"
+msgid "Quit"
+msgstr "Thoát"
+
+msgctxt "rs"
+msgid "Recording started"
+msgstr "Đã bắt đầu ghi"
+
+msgctxt "rs"
+msgid "Recording stopped"
+msgstr "Đã dừng ghi"
+
+msgctxt "rs"
+msgid "cannot start the copy worker"
+msgstr "không thể khởi động trình sao chép"
+
+msgctxt "rs"
+msgid "Locked while recording or exporting"
+msgstr "Bị khóa khi đang ghi hoặc xuất"
+
+msgctxt "rs"
+msgid "Check for updates"
+msgstr "Kiểm tra cập nhật"
+
+msgctxt "rs"
+msgid "Install and restart"
+msgstr "Cài đặt và khởi động lại"
+
+msgctxt "rs"
+msgid "cannot read the image"
+msgstr "không thể đọc ảnh"
+
+msgctxt "rs"
+msgid "image too large"
+msgstr "ảnh quá lớn"
+
+msgctxt "rs"
+msgid "Game art has not been updated yet."
+msgstr "Hình ảnh trò chơi chưa được cập nhật."
+
+msgctxt "rs"
+msgid "Game art was last updated {0} days ago."
+msgstr "Hình ảnh trò chơi được cập nhật lần cuối {0} ngày trước."
+
+msgctxt "rs"
+msgid "{0} games have no poster art."
+msgstr "{0} trò chơi chưa có ảnh bìa."
+
+msgctxt "rs"
+msgid "Art update paused while recording"
+msgstr "Tạm dừng cập nhật hình ảnh khi đang ghi"
+
+msgctxt "rs"
+msgid "You're offline. Using games and art found on this computer."
+msgstr "Bạn đang ngoại tuyến. Dùng trò chơi và hình ảnh tìm thấy trên máy này."
+
+msgctxt "rs"
+msgid "Steam asked us to slow down. Try again later."
+msgstr "Steam yêu cầu giảm tốc độ. Hãy thử lại sau."
+
+msgctxt "rs"
+msgid "Updated art for {0} games · {1} still without art"
+msgstr "Đã cập nhật hình ảnh cho {0} trò chơi · {1} trò chơi vẫn chưa có"
+
+msgctxt "rs"
+msgid "Updated art for {0} games"
+msgstr "Đã cập nhật hình ảnh cho {0} trò chơi"
+
+msgctxt "rs"
+msgid "Sync game database & artwork now?\nRecorder can look up your games online to get poster art.\n• Sent: the Steam app ids of your games (up to 50 per request). Never file paths, your user name or your computer's name.\n• From: Steam's public store service (api.steampowered.com) and its image servers (steamstatic.com).\n• Size: about 0.3 MB per game without art on this computer ({0} games: about {1}.{2} MB).\nEpic games keep their icon posters for now.\nYou can change this later on the Games page."
+msgstr "Đồng bộ cơ sở dữ liệu và hình ảnh trò chơi ngay?\nRecorder có thể tra cứu trò chơi của bạn trên mạng để lấy ảnh bìa.\n• Gửi đi: mã ứng dụng Steam của các trò chơi (tối đa 50 mỗi yêu cầu). Không bao giờ gửi đường dẫn tệp, tên người dùng hay tên máy tính.\n• Nguồn: dịch vụ cửa hàng công khai của Steam (api.steampowered.com) và máy chủ ảnh (steamstatic.com).\n• Dung lượng: khoảng 0,3 MB cho mỗi trò chơi chưa có ảnh trên máy này ({0} trò chơi: khoảng {1},{2} MB).\nTrò chơi Epic tạm thời giữ ảnh biểu tượng.\nBạn có thể đổi sau tại trang Trò chơi."
+
+msgctxt "rs"
+msgid "Updates: no update source configured"
+msgstr "Cập nhật: chưa cấu hình nguồn cập nhật"
+
+msgctxt "rs"
+msgid "Update check failed: {0}"
+msgstr "Kiểm tra cập nhật thất bại: {0}"
+
+msgctxt "rs"
+msgid "GitHub rate limit reached; try again later"
+msgstr "Đã đạt giới hạn truy cập GitHub; hãy thử lại sau"
+
+msgctxt "rs"
+msgid "No releases published yet"
+msgstr "Chưa có bản phát hành nào"
+
+msgctxt "rs"
+msgid "Release has no Windows build"
+msgstr "Bản phát hành không có bản dựng cho Windows"
+
+msgctxt "rs"
+msgid "Update is too large"
+msgstr "Bản cập nhật quá lớn"
+
+msgctxt "rs"
+msgid "Update failed verification and was deleted"
+msgstr "Bản cập nhật không qua được kiểm tra và đã bị xóa"
+
+msgctxt "rs"
+msgid "Finish recording, export and agent jobs first"
+msgstr "Hãy kết thúc ghi, xuất và tác vụ của tác nhân trước"
+
+msgctxt "rs"
+msgid "Install failed: no write access to the app folder; download manually"
+msgstr "Cài đặt thất bại: không có quyền ghi vào thư mục ứng dụng; hãy tải thủ công"
+
+msgctxt "rs"
+msgid "Install failed; rename recorder-rs.exe.old back to recorder-rs.exe"
+msgstr "Cài đặt thất bại; hãy đổi tên recorder-rs.exe.old thành recorder-rs.exe"
+
+msgctxt "rs"
+msgid "Install failed"
+msgstr "Cài đặt thất bại"
+
+msgctxt "rs"
+msgid "Update cancelled"
+msgstr "Đã hủy cập nhật"
+
+msgctxt "rs"
+msgid "This version is already installed or newer"
+msgstr "Phiên bản này đã được cài hoặc mới hơn"
+
+msgctxt "rs"
+msgid "Update failed unexpectedly"
+msgstr "Cập nhật thất bại ngoài dự kiến"
+
+msgctxt "rs"
+msgid "Version {0}"
+msgstr "Phiên bản {0}"
+
+msgctxt "rs"
+msgid "Checking for updates…"
+msgstr "Đang kiểm tra cập nhật…"
+
+msgctxt "rs"
+msgid "Up to date (v{0})"
+msgstr "Đã là bản mới nhất (v{0})"
+
+msgctxt "rs"
+msgid "Version {0} available"
+msgstr "Có phiên bản {0}"
+
+msgctxt "rs"
+msgid "Downloading {0}… {1}%"
+msgstr "Đang tải {0}… {1}%"
+
+msgctxt "rs"
+msgid "Version {0} ready"
+msgstr "Phiên bản {0} đã sẵn sàng"
+
+msgctxt "rs"
+msgid "Installing…"
+msgstr "Đang cài đặt…"
+
+msgctxt "rs"
+msgid "Restarting…"
+msgstr "Đang khởi động lại…"
+
+msgctxt "rs"
+msgid "Recycle Bin"
+msgstr "Thùng rác"
+
+msgctxt "rs"
+msgid "Trash"
+msgstr "Thùng rác"
+
+msgctxt "rs"
+msgid "This volume has no Recycle Bin; the recording was not deleted"
+msgstr "Ổ này không có Thùng rác; bản ghi chưa bị xóa"
+
+msgctxt "rs"
+msgid "This volume has no Trash; the recording was not deleted"
+msgstr "Ổ này không có Thùng rác; bản ghi chưa bị xóa"
+
+msgctxt "rs"
+msgid "Move to the Recycle Bin failed unexpectedly"
+msgstr "Chuyển vào Thùng rác thất bại ngoài dự kiến"
+
+msgctxt "rs"
+msgid "This game runs in exclusive fullscreen. If the recording freezes, switch the game to Borderless or Windowed."
+msgstr "Trò chơi này chạy toàn màn hình độc quyền. Nếu bản ghi bị đứng hình, hãy chuyển trò chơi sang Không viền hoặc Cửa sổ."
+
+msgctxt "rs"
+msgid "cannot move {0} to the trash: {1}"
+msgstr "không thể chuyển {0} vào thùng rác: {1}"
+
+msgctxt "rs"
+msgid "Show in Videos"
+msgstr "Hiện trong Videos"

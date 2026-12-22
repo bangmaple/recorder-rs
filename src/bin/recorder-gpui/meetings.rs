@@ -204,7 +204,7 @@ pub struct MeetingsPage {
 }
 
 fn choice_labels() -> Vec<gpui::SharedString> {
-    ["Ask me", "Start automatically", "Never"].map(|s| tr(s).into_owned().into()).to_vec()
+    ["Ask me", "Start automatically", "Never"].map(|s| tr(s).into_owned().into()).to_vec() // tr
 }
 
 fn indexes(s: &AppState) -> [i32; 3] {
@@ -269,19 +269,19 @@ impl Render for MeetingsPage {
             .flex_col()
             .gap(px(16.))
             .pr(px(12.))
-            .child(page_title("Meetings"))
-            .child(section("Detection"))
-            .child(switch("meeting-detect", detect, "Detect meetings", &why, !why.is_empty(), |c, on| c.meeting_detect = on))
+            .child(page_title(tr("Meetings").into_owned()))
+            .child(section("Detection")) // tr
+            .child(switch("meeting-detect", detect, "Detect meetings", &why, !why.is_empty(), |c, on| c.meeting_detect = on)) // tr
             .when(!why.is_empty(), |d| d.child(note(why.clone().into())))
             .when(why.is_empty() && !strip.is_empty(), |d| d.child(note(strip.clone().into())))
-            .child(note(translated("Off by default. When on, the app only asks you; it never records on its own unless you choose Start automatically for an app below.")))
-            .child(note(translated("Privacy: everything stays on this PC. Detection reads whether the microphone is in use, the names of running programs and window titles (never stored).")))
+            .child(note(translated("Off by default. When on, the app only asks you; it never records on its own unless you choose Start automatically for an app below."))) // tr
+            .child(note(translated("Privacy: everything stays on this computer. Detection reads whether the microphone is in use, the names of running programs and window titles (never stored)."))) // tr
             .child(row("Teams", "meeting-teams", &self.choices[0]))
             .child(row("Zoom", "meeting-zoom", &self.choices[1]))
             .child(row("Google Meet", "meeting-meet", &self.choices[2]))
-            .child(section("Audio"))
-            .child(switch("meeting-audio", only, "Record only the meeting app's audio", &per_app, !detect || !per_app.is_empty(), |c, on| c.meeting_audio_only = on))
-            .child(note(translated("If the app's own audio cannot be captured, all system sound is recorded instead and the recording says so.")))
+            .child(section("Audio")) // tr
+            .child(switch("meeting-audio", only, "Record only the meeting app's audio", &per_app, !detect || !per_app.is_empty(), |c, on| c.meeting_audio_only = on)) // tr
+            .child(note(translated("If the app's own audio cannot be captured, all system sound is recorded instead and the recording says so."))) // tr
     }
 }
 
@@ -299,8 +299,8 @@ pub fn notice(state: &Entity<AppState>, ok: &FocusHandle, dialog: &FocusHandle, 
         .flex()
         .flex_col()
         .gap(px(12.))
-        .child(modal::title("Meeting detection is on"))
-        .child(modal::text("Detection only asks you before anything is recorded. It reads whether the microphone is in use and the names of running programs and open window titles; titles are never stored. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording.", t))
+        .child(modal::title(tr("Meeting detection is on").into_owned()))
+        .child(modal::text(tr("Detection only asks you before anything is recorded. It reads whether the microphone is in use and the names of running programs and open window titles; titles are never stored. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording.").into_owned(), t))
         .child(modal::buttons().child(button("notice-ok", "OK", Look::Primary, true, Some(ok), t, done.clone())));
     Some(modal::modal("meeting-notice", dialog, card, done, t))
 }
@@ -354,8 +354,8 @@ pub fn prompt(state: &Entity<AppState>, not_now_focus: &FocusHandle, group: &Foc
             .child(
                 modal::buttons()
                     .child(choice("meeting-never", core::never_text(app).into(), Look::Outline, never).tab_index(0).focus_visible(move |d| d.border_color(ring)))
-                    .child(choice("meeting-not-now", translated("Not now"), Look::Outline, not_now).track_focus(&not_now_focus.clone().tab_stop(true)).focus_visible(move |d| d.border_color(ring)))
-                    .child(choice("meeting-record", translated("Record"), Look::Primary, record).tab_index(0).focus_visible(move |d| d.border_color(ring))),
+                    .child(choice("meeting-not-now", translated("Not now"), Look::Outline, not_now).track_focus(&not_now_focus.clone().tab_stop(true)).focus_visible(move |d| d.border_color(ring))) // tr
+                    .child(choice("meeting-record", translated("Record"), Look::Primary, record).tab_index(0).focus_visible(move |d| d.border_color(ring))), // tr
             )
             .into_any_element(),
     )
@@ -384,7 +384,7 @@ pub fn banner(state: &Entity<AppState>, cx: &App, t: &Tokens) -> Option<AnyEleme
             .border_color(t.destructive)
             .bg(t.card)
             .child(div().flex_1().min_w_0().text_size(px(13.)).child(text))
-            .child(button("capture-dismiss", "Dismiss", Look::Outline, true, None, t, dismiss))
+            .child(button("capture-dismiss", tr("Dismiss").into_owned(), Look::Outline, true, None, t, dismiss))
             .into_any_element(),
     )
 }

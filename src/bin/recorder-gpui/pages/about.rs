@@ -1,5 +1,6 @@
 //! The About page (`ui/pages/about.slint`).
 
+use recorder::i18n::{tr};
 use gpui::{div, px, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled};
 
 use crate::{
@@ -9,7 +10,7 @@ use crate::{
 };
 
 pub fn about(s: &AppState, t: &Tokens) -> impl IntoElement {
-    let ffmpeg: SharedString = s.ffmpeg_version.clone().unwrap_or_else(|| "Checking…".into()).into();
+    let ffmpeg: SharedString = s.ffmpeg_version.clone().unwrap_or_else(|| tr("Checking…").into_owned()).into();
     let value = |id: &'static str, text: SharedString| {
         div()
             .debug_selector({
@@ -25,13 +26,13 @@ pub fn about(s: &AppState, t: &Tokens) -> impl IntoElement {
         .flex_col()
         .gap(px(16.))
         .pr(px(12.))
-        .child(page_title("About"))
+        .child(page_title(tr("About").into_owned()))
         .child(setting_row(
-            "Application",
+            tr("Application").into_owned(),
             value("app", "recorder-rs".into()).font_weight(FontWeight::MEDIUM),
         ))
         .child(setting_row(
-            "Version",
+            tr("Version").into_owned(),
             value("version", env!("CARGO_PKG_VERSION").into()),
         ))
         .child(setting_row(
@@ -44,7 +45,7 @@ pub fn about(s: &AppState, t: &Tokens) -> impl IntoElement {
             div()
                 .text_size(px(13.))
                 .text_color(t.muted_foreground)
-                .child("Clean-room recorder; contains no third-party recorder code."),
+                .child(tr("Clean-room recorder; contains no third-party recorder code.").into_owned()),
         )
         .child(div().debug_selector(|| "page-bottom".into()).h(px(1.)).flex_none())
 }

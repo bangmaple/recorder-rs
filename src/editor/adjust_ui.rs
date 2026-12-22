@@ -27,20 +27,20 @@ impl Section {
 
 /// (Slint name, label, min, max, section), in the order the panel shows them.
 pub const ADJ_FIELDS: [(&str, &str, i32, i32, Section); 14] = [
-    ("exposure", "Exposure", -100, 100, Section::Light),
-    ("highlights", "Highlights", -100, 100, Section::Light),
-    ("shadows", "Shadows", -100, 100, Section::Light),
-    ("contrast", "Contrast", -100, 100, Section::Light),
-    ("brightness", "Brightness", -100, 100, Section::Light),
-    ("black-point", "Black point", -100, 100, Section::Light),
-    ("saturation", "Saturation", -100, 100, Section::Color),
-    ("vibrance", "Vibrance", -100, 100, Section::Color),
-    ("warmth", "Warmth", -100, 100, Section::Color),
-    ("tint", "Tint", -100, 100, Section::Color),
-    ("sharpness", "Sharpness", 0, 100, Section::Detail),
-    ("definition", "Definition", 0, 100, Section::Detail),
-    ("noise-reduction", "Noise reduction", 0, 100, Section::Detail),
-    ("vignette", "Vignette", 0, 100, Section::Detail),
+    ("exposure", "Exposure", -100, 100, Section::Light), // tr
+    ("highlights", "Highlights", -100, 100, Section::Light), // tr
+    ("shadows", "Shadows", -100, 100, Section::Light), // tr
+    ("contrast", "Contrast", -100, 100, Section::Light), // tr
+    ("brightness", "Brightness", -100, 100, Section::Light), // tr
+    ("black-point", "Black point", -100, 100, Section::Light), // tr
+    ("saturation", "Saturation", -100, 100, Section::Color), // tr
+    ("vibrance", "Vibrance", -100, 100, Section::Color), // tr
+    ("warmth", "Warmth", -100, 100, Section::Color), // tr
+    ("tint", "Tint", -100, 100, Section::Color), // tr
+    ("sharpness", "Sharpness", 0, 100, Section::Detail), // tr
+    ("definition", "Definition", 0, 100, Section::Detail), // tr
+    ("noise-reduction", "Noise reduction", 0, 100, Section::Detail), // tr
+    ("vignette", "Vignette", 0, 100, Section::Detail), // tr
 ];
 
 /// Every field of `Adjustments` in table order. The destructure has no `..`: a new engine field stops compiling

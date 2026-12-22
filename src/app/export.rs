@@ -65,14 +65,14 @@ pub type Post = Arc<dyn Fn(Update) + Send + Sync>;
 
 /// `Saved <path> (<MB> MB)`, like the recorder's stop line.
 pub fn saved_text(video: &Path, megabytes: f64) -> String {
-    format!("Saved {} ({megabytes:.1} MB)", video.display())
+    crate::i18n::trf("Saved {0} ({1} MB)", &[&video.display(), &format!("{megabytes:.1}")])
 }
 
 /// The warning line: a temporary file that could not be deleted, then the flow's notes.
 pub fn warning_text(r: &FlowResult) -> String {
     let mut lines = Vec::new();
     if let Some(p) = &r.leftover_part {
-        lines.push(format!("Could not delete the temporary file {}", p.display()));
+        lines.push(crate::i18n::trf("Could not delete the temporary file {0}", &[&p.display()]));
     }
     lines.extend(r.notes.iter().cloned());
     lines.join("\n")
@@ -117,10 +117,12 @@ impl Export {
         }
         let refusal = gate
             .update_blocked
-            .or(gate.recording.then_some("Locked while recording"))
+            .or(gate.recording.then_some(
+                "Locked while recording", // tr
+            ))
             .or(gate.agent_busy.then_some(crate::control::JOB_BUSY));
         if let Some(why) = refusal {
-            self.show_failure(why);
+            self.show_failure(&crate::i18n::tr_known(why));
             return false;
         }
         let prepared = session.map(|s| match output_ui::missing_model_message(s, output_ui::model_status(&model_folder, s.sub_model)) {
@@ -129,7 +131,7 @@ impl Export {
         });
         let snap = match prepared {
             None => {
-                self.show_failure("Nothing to export");
+                self.show_failure(&crate::i18n::tr("Nothing to export"));
                 return false;
             }
             Some(Err(msg)) => {
@@ -140,13 +142,13 @@ impl Export {
         };
         let (cancel, working) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(true)));
         self.run = Some(Run { cancel: cancel.clone(), working: working.clone() });
-        self.view = ExportView { exporting: true, stage: "Exporting 0 %".into(), blocked: self.view.blocked, ..ExportView::default() };
+        self.view = ExportView { exporting: true, stage: crate::i18n::trf("Exporting {0} %", &[&0]).into(), blocked: self.view.blocked, ..ExportView::default() };
         let job = Box::new(move || {
             let flow = std::panic::catch_unwind(AssertUnwindSafe(|| {
                 let (p, t) = (post.clone(), post.clone());
                 run_export_flow(&snap, &model_folder, &*steps, &cancel, &mut |f| p(Update::Progress(f)), &mut |s| t(Update::Stage(s.to_string())))
             }))
-            .unwrap_or_else(|_| Err("the export stopped unexpectedly".to_string()));
+            .unwrap_or_else(|_| Err(crate::i18n::tr("the export stopped unexpectedly").into_owned()));
             let megabytes = flow.as_ref().ok().and_then(|r| std::fs::metadata(&r.video).ok()).map_or(0.0, |m| m.len() as f64 / 1e6);
             working.store(false, Ordering::SeqCst); // before the delivery: closing the app has no event loop to wait for
             post(Update::Finished(Outcome { result: flow, megabytes }));
@@ -154,7 +156,7 @@ impl Export {
         if let Err(e) = spawn(job) {
             self.run = None;
             self.view.exporting = false;
-            self.show_failure(&format!("Could not start the export: {e}"));
+            self.show_failure(&crate::i18n::trf("Could not start the export: {0}", &[&e]));
         }
         true
     }
@@ -190,7 +192,7 @@ impl Export {
                 return Some(text);
             }
             Err(e) if e == "export cancelled" => {
-                self.view.result = "Export cancelled".into();
+                self.view.result = crate::i18n::tr("Export cancelled").into_owned().into();
                 self.view.warning.clear();
                 self.view.failed = false;
                 self.view.can_reveal = false;
@@ -204,7 +206,7 @@ impl Export {
     pub fn cancel(&mut self) {
         if let Some(r) = &self.run {
             r.cancel.store(true, Ordering::SeqCst);
-            self.view.stage = "Cancelling\u{2026}".into();
+            self.view.stage = crate::i18n::tr("Cancelling\u{2026}").into_owned().into();
             self.view.cancelling = true;
         }
     }

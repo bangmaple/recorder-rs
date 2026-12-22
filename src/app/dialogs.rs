@@ -48,14 +48,14 @@ fn prepare<W: HasWindowHandle + HasDisplayHandle>(dialog: rfd::FileDialog, owner
 
 /// The folder dialog for `owner`. Nothing is opened here.
 pub fn prepare_folder<W: HasWindowHandle + HasDisplayHandle>(owner: Option<&W>, start: Option<PathBuf>) -> Prepared {
-    prepare(rfd::FileDialog::new().set_title("Choose the output folder"), owner, start)
+    prepare(rfd::FileDialog::new().set_title(crate::i18n::tr("Choose the output folder")), owner, start)
 }
 
 /// The file dialog for `owner`, optionally limited to video files. Nothing is opened here.
 pub fn prepare_files<W: HasWindowHandle + HasDisplayHandle>(owner: Option<&W>, start: Option<PathBuf>, video_only: bool) -> Prepared {
-    let mut dialog = rfd::FileDialog::new().set_title("Choose files");
+    let mut dialog = rfd::FileDialog::new().set_title(crate::i18n::tr("Choose files"));
     if video_only {
-        dialog = dialog.add_filter("Video", &VIDEO_EXTENSIONS);
+        dialog = dialog.add_filter(crate::i18n::tr("Video"), &VIDEO_EXTENSIONS);
     }
     prepare(dialog, owner, start)
 }

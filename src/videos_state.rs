@@ -123,7 +123,7 @@ pub fn run_off_thread<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + 
 }
 
 /// Status shown when the delete worker panicked.
-pub const DELETE_PANICKED: &str = "Move to the Recycle Bin failed unexpectedly";
+pub const DELETE_PANICKED: &str = "Move to the Recycle Bin failed unexpectedly"; // tr
 
 /// Runs the delete; a panic becomes an error, so the caller always gets a result and can clear its in-flight mark.
 pub fn guard_delete(op: impl FnOnce() -> Result<(), String>) -> Result<(), String> {

@@ -238,8 +238,8 @@ msgstr "L'indicateur d'enregistrement n'est pas encore disponible sous macOS"
 
 #: src/bin/recorder-gpui/pages/general.rs
 msgctxt "rs"
-msgid "Use Windows language"
-msgstr "Utiliser la langue de Windows"
+msgid "Use system language"
+msgstr "Utiliser la langue du système"
 
 #: src/bin/recorder-gpui/pages/general.rs
 msgctxt "rs"
@@ -350,3 +350,1983 @@ msgstr "Cette vidéo n'a pas d'image de durée connue à réduire"
 msgctxt "rs"
 msgid "Cannot fit in {0} MB: the smallest possible size is about {1} MB"
 msgstr "Impossible de tenir dans {0} Mo : la plus petite taille possible est d'environ {1} Mo"
+
+msgctxt "rs"
+msgid "ffmpeg not found"
+msgstr "ffmpeg introuvable"
+
+msgctxt "rs"
+msgid "No time limit"
+msgstr "Aucune limite de durée"
+
+msgctxt "rs"
+msgid "Max {0} s"
+msgstr "{0} s maximum"
+
+msgctxt "rs"
+msgid "Max {0} min"
+msgstr "{0} min maximum"
+
+msgctxt "rs"
+msgid "Max {0} min {1} s"
+msgstr "{0} min {1} s maximum"
+
+msgctxt "rs"
+msgid "<invalid name>"
+msgstr "<nom non valide>"
+
+msgctxt "rs"
+msgid "An agent wants to start recording"
+msgstr "Un agent veut démarrer un enregistrement"
+
+msgctxt "rs"
+msgid "Audio: {0}. {1}. Your screen will be recorded."
+msgstr "Audio : {0}. {1}. Votre écran sera enregistré."
+
+msgctxt "rs"
+msgid "An agent wants to delete a recording"
+msgstr "Un agent veut supprimer un enregistrement"
+
+msgctxt "rs"
+msgid "Move \"{0}\" to the {1}?"
+msgstr "Déplacer « {0} » vers {1} ?"
+
+msgctxt "rs"
+msgid "This recording is open in the editor."
+msgstr "Cet enregistrement est ouvert dans l'éditeur."
+
+msgctxt "rs"
+msgid "An agent wants to open a recording in the editor"
+msgstr "Un agent veut ouvrir un enregistrement dans l'éditeur"
+
+msgctxt "rs"
+msgid "Open \"{0}\" and replace the current edit? Your cuts and changes will be lost."
+msgstr "Ouvrir « {0} » et remplacer le montage actuel ? Vos coupes et modifications seront perdues."
+
+msgctxt "rs"
+msgid "An agent needs your answer"
+msgstr "Un agent attend votre réponse"
+
+msgctxt "rs"
+msgid "Allow this request?"
+msgstr "Autoriser cette demande ?"
+
+msgctxt "rs"
+msgid "None"
+msgstr "Aucun"
+
+msgctxt "rs"
+msgid "System sound"
+msgstr "Son du système"
+
+msgctxt "rs"
+msgid "Microphone"
+msgstr "Microphone"
+
+msgctxt "rs"
+msgid "System sound and microphone"
+msgstr "Son du système et microphone"
+
+msgctxt "rs"
+msgid "The agent withdrew its request"
+msgstr "L'agent a retiré sa demande"
+
+msgctxt "rs"
+msgid "Looking for devices…"
+msgstr "Recherche de périphériques…"
+
+msgctxt "rs"
+msgid "Could not list devices"
+msgstr "Impossible de lister les périphériques"
+
+msgctxt "rs"
+msgid "No capture device found. Connect one and press Refresh"
+msgstr "Aucun périphérique de capture. Branchez-en un puis cliquez sur Actualiser"
+
+msgctxt "rs"
+msgid "This device cannot be used; pick another one"
+msgstr "Ce périphérique est inutilisable ; choisissez-en un autre"
+
+msgctxt "rs"
+msgid "Reading the device…"
+msgstr "Lecture du périphérique…"
+
+msgctxt "rs"
+msgid "bad preview frame"
+msgstr "image d'aperçu non valide"
+
+msgctxt "rs"
+msgid "Choose the output folder"
+msgstr "Choisir le dossier de sortie"
+
+msgctxt "rs"
+msgid "Choose files"
+msgstr "Choisir des fichiers"
+
+msgctxt "rs"
+msgid "Video"
+msgstr "Vidéo"
+
+msgctxt "rs"
+msgid "Saved {0} ({1} MB)"
+msgstr "Enregistré : {0} ({1} Mo)"
+
+msgctxt "rs"
+msgid "Could not delete the temporary file {0}"
+msgstr "Impossible de supprimer le fichier temporaire {0}"
+
+msgctxt "rs"
+msgid "Nothing to export"
+msgstr "Rien à exporter"
+
+msgctxt "rs"
+msgid "Exporting {0} %"
+msgstr "Exportation {0} %"
+
+msgctxt "rs"
+msgid "the export stopped unexpectedly"
+msgstr "l'exportation s'est arrêtée de façon inattendue"
+
+msgctxt "rs"
+msgid "Could not start the export: {0}"
+msgstr "Impossible de démarrer l'exportation : {0}"
+
+msgctxt "rs"
+msgid "Export cancelled"
+msgstr "Exportation annulée"
+
+msgctxt "rs"
+msgid "Cancelling…"
+msgstr "Annulation…"
+
+msgctxt "rs"
+msgid "Locked while recording"
+msgstr "Verrouillé pendant l'enregistrement"
+
+msgctxt "rs"
+msgid "Could not save the game list."
+msgstr "Impossible d'enregistrer la liste des jeux."
+
+msgctxt "rs"
+msgid "This game cannot be launched."
+msgstr "Impossible de lancer ce jeu."
+
+msgctxt "rs"
+msgid "Could not find the game window. Bring the game to the front and try again."
+msgstr "Fenêtre du jeu introuvable. Mettez le jeu au premier plan et réessayez."
+
+msgctxt "rs"
+msgid "The launcher could not be started."
+msgstr "Impossible de démarrer le lanceur."
+
+msgctxt "rs"
+msgid "Could not save the settings."
+msgstr "Impossible d'enregistrer les réglages."
+
+msgctxt "rs"
+msgid "Updating game art…"
+msgstr "Mise à jour des illustrations…"
+
+msgctxt "rs"
+msgid "Art update waits until the game or recording ends."
+msgstr "La mise à jour des illustrations attend la fin du jeu ou de l'enregistrement."
+
+msgctxt "rs"
+msgid "The game list is busy. Try again in a moment."
+msgstr "La liste des jeux est occupée. Réessayez dans un instant."
+
+msgctxt "rs"
+msgid "That game is no longer running."
+msgstr "Ce jeu n'est plus en cours d'exécution."
+
+msgctxt "rs"
+msgid "A game recording is already starting."
+msgstr "Un enregistrement de jeu démarre déjà."
+
+msgctxt "rs"
+msgid "Could not check for running games."
+msgstr "Impossible de vérifier les jeux en cours."
+
+msgctxt "rs"
+msgid "Start a game from Games, or press F12 while the game is in front"
+msgstr "Lancez un jeu depuis Jeux, ou appuyez sur F12 quand le jeu est au premier plan"
+
+msgctxt "rs"
+msgid "Paused"
+msgstr "En pause"
+
+msgctxt "rs"
+msgid "Recording meeting ({0})"
+msgstr "Enregistrement de la réunion ({0})"
+
+msgctxt "rs"
+msgid "{0} may be blocking screen capture: its window may be black in the recording."
+msgstr "{0} bloque peut-être la capture d'écran : sa fenêtre peut apparaître noire."
+
+msgctxt "rs"
+msgid "Your browser is using the microphone (Google Meet?) — Record?"
+msgstr "Votre navigateur utilise le microphone (Google Meet ?) — Enregistrer ?"
+
+msgctxt "rs"
+msgid "Meeting detected ({0}) — Record?"
+msgstr "Réunion détectée ({0}) — Enregistrer ?"
+
+msgctxt "rs"
+msgid "Never for {0}"
+msgstr "Jamais pour {0}"
+
+msgctxt "rs"
+msgid "Saved {0}"
+msgstr "Enregistré : {0}"
+
+msgctxt "rs"
+msgid "Recording saved {0}"
+msgstr "Enregistrement sauvegardé : {0}"
+
+msgctxt "rs"
+msgid "Downloading… {0} %"
+msgstr "Téléchargement… {0} %"
+
+msgctxt "rs"
+msgid "not verified yet"
+msgstr "pas encore vérifié"
+
+msgctxt "rs"
+msgid "the download stopped unexpectedly"
+msgstr "le téléchargement s'est arrêté de façon inattendue"
+
+msgctxt "rs"
+msgid "cannot start the download: {0}"
+msgstr "impossible de démarrer le téléchargement : {0}"
+
+msgctxt "rs"
+msgid "No camera found"
+msgstr "Aucune caméra trouvée"
+
+msgctxt "rs"
+msgid "Camera stopped"
+msgstr "Caméra arrêtée"
+
+msgctxt "rs"
+msgid "Preview failed: {0}"
+msgstr "Échec de l'aperçu : {0}"
+
+msgctxt "rs"
+msgid "Recording resumed"
+msgstr "Enregistrement repris"
+
+msgctxt "rs"
+msgid "Recovered {0} parts of an interrupted recording"
+msgstr "{0} parties d'un enregistrement interrompu récupérées"
+
+msgctxt "rs"
+msgid "Choose a capture device first"
+msgstr "Choisissez d'abord un périphérique de capture"
+
+msgctxt "rs"
+msgid "Choose what to record first"
+msgstr "Choisissez d'abord quoi enregistrer"
+
+msgctxt "rs"
+msgid "Starting…"
+msgstr "Démarrage…"
+
+msgctxt "rs"
+msgid "Starting… Stop will apply when ready"
+msgstr "Démarrage… L'arrêt sera appliqué dès que possible"
+
+msgctxt "rs"
+msgid "Saving…"
+msgstr "Sauvegarde…"
+
+msgctxt "rs"
+msgid "Recording {0} · {1}"
+msgstr "Enregistrement de {0} · {1}"
+
+msgctxt "rs"
+msgid "Transcript skipped: the recording is in parts"
+msgstr "Transcription ignorée : l'enregistrement est en plusieurs parties"
+
+msgctxt "rs"
+msgid "Saved {0} (ended early: {1})"
+msgstr "Enregistré : {0} (terminé prématurément : {1})"
+
+msgctxt "rs"
+msgid "Not recording"
+msgstr "Aucun enregistrement en cours"
+
+msgctxt "rs"
+msgid "Game window changed — continuing in a new file"
+msgstr "La fenêtre du jeu a changé — suite dans un nouveau fichier"
+
+msgctxt "rs"
+msgid "The game window is gone"
+msgstr "La fenêtre du jeu a disparu"
+
+msgctxt "rs"
+msgid "Choose the screen in the dialog of your desktop…"
+msgstr "Choisissez l'écran dans la boîte de dialogue du bureau…"
+
+msgctxt "rs"
+msgid "A meeting recording needs its indicator"
+msgstr "L'enregistrement d'une réunion nécessite son indicateur"
+
+msgctxt "rs"
+msgid "Screenshot failed"
+msgstr "Échec de la capture d'écran"
+
+msgctxt "rs"
+msgid "No display found"
+msgstr "Aucun écran trouvé"
+
+msgctxt "rs"
+msgid "Screenshot saved {0} (copied)"
+msgstr "Capture enregistrée : {0} (copiée)"
+
+msgctxt "rs"
+msgid "Screenshot saved {0}"
+msgstr "Capture enregistrée : {0}"
+
+msgctxt "rs"
+msgid "{0} fps"
+msgstr "{0} i/s"
+
+msgctxt "rs"
+msgid "Fullscreen"
+msgstr "Plein écran"
+
+msgctxt "rs"
+msgid "Area {0} × {1}"
+msgstr "Zone {0} × {1}"
+
+msgctxt "rs"
+msgid "Area"
+msgstr "Zone"
+
+msgctxt "rs"
+msgid "Display {0}"
+msgstr "Écran {0}"
+
+msgctxt "rs"
+msgid "Window"
+msgstr "Fenêtre"
+
+msgctxt "rs"
+msgid "Device"
+msgstr "Périphérique"
+
+msgctxt "rs"
+msgid "Game"
+msgstr "Jeu"
+
+msgctxt "rs"
+msgid "System"
+msgstr "Système"
+
+msgctxt "rs"
+msgid "Mic"
+msgstr "Micro"
+
+msgctxt "rs"
+msgid "System + Mic"
+msgstr "Système + micro"
+
+msgctxt "rs"
+msgid "No sound"
+msgstr "Sans son"
+
+msgctxt "rs"
+msgid "Audio only"
+msgstr "Audio seul"
+
+msgctxt "rs"
+msgid "Automatic"
+msgstr "Automatique"
+
+msgctxt "rs"
+msgid "Software"
+msgstr "Logiciel"
+
+msgctxt "rs"
+msgid "Locked while working"
+msgstr "Verrouillé pendant le traitement"
+
+msgctxt "rs"
+msgid "The saved device audio is not usable; recording without it"
+msgstr "Le périphérique audio enregistré est inutilisable ; enregistrement sans lui"
+
+msgctxt "rs"
+msgid "An update is being installed; the app restarts in a moment"
+msgstr "Une mise à jour s'installe ; l'application redémarre dans un instant"
+
+msgctxt "rs"
+msgid "Updated; restart failed, start the app manually"
+msgstr "Mise à jour faite ; redémarrage impossible, lancez l'application à la main"
+
+msgctxt "rs"
+msgid "Finish the recording first"
+msgstr "Terminez d'abord l'enregistrement"
+
+msgctxt "rs"
+msgid "Wait for the export to finish"
+msgstr "Attendez la fin de l'exportation"
+
+msgctxt "rs"
+msgid "Wait for the agent job to finish"
+msgstr "Attendez la fin de la tâche de l'agent"
+
+msgctxt "rs"
+msgid "Wait for the model download to finish"
+msgstr "Attendez la fin du téléchargement du modèle"
+
+msgctxt "rs"
+msgid "Wait for the transcript to finish"
+msgstr "Attendez la fin de la transcription"
+
+msgctxt "rs"
+msgid "Image too large to copy"
+msgstr "Image trop grande pour être copiée"
+
+msgctxt "rs"
+msgid "{0} is being recorded"
+msgstr "{0} est en cours d'enregistrement"
+
+msgctxt "rs"
+msgid "That file changed — nothing opened"
+msgstr "Ce fichier a changé — rien n'a été ouvert"
+
+msgctxt "rs"
+msgid "No sound capture backend on this system"
+msgstr "Aucun moteur de capture audio sur ce système"
+
+msgctxt "rs"
+msgid "Agent access is off: {0}"
+msgstr "Accès des agents désactivé : {0}"
+
+msgctxt "rs"
+msgid "Agent access token regenerated"
+msgstr "Jeton d'accès des agents régénéré"
+
+msgctxt "rs"
+msgid "Could not regenerate the token: {0}"
+msgstr "Impossible de régénérer le jeton : {0}"
+
+msgctxt "rs"
+msgid "Could not clear the agent activity: {0}"
+msgstr "Impossible d'effacer l'activité des agents : {0}"
+
+msgctxt "rs"
+msgid "Setup command copied"
+msgstr "Commande de configuration copiée"
+
+msgctxt "rs"
+msgid "Do nothing"
+msgstr "Ne rien faire"
+
+msgctxt "rs"
+msgid "Open in editor"
+msgstr "Ouvrir dans l'éditeur"
+
+msgctxt "rs"
+msgid "Play in default player"
+msgstr "Lire avec le lecteur par défaut"
+
+msgctxt "rs"
+msgid "Agents"
+msgstr "Agents"
+
+msgctxt "rs"
+msgid "AI agents such as Claude Code can see your recordings and their details, and ask to start or stop a recording, export, transcribe, open in the editor or delete files. Starting a recording and deleting a file always need your click on a confirmation here. Everything agents ask for is listed below."
+msgstr "Des agents IA comme Claude Code peuvent voir vos enregistrements et leurs détails, et demander à démarrer ou arrêter un enregistrement, exporter, transcrire, ouvrir dans l'éditeur ou supprimer des fichiers. Démarrer un enregistrement et supprimer un fichier exigent toujours votre confirmation ici. Toutes les demandes des agents sont listées ci-dessous."
+
+msgctxt "rs"
+msgid "Allow AI agents to control the recorder"
+msgstr "Autoriser les agents IA à contrôler l'enregistreur"
+
+msgctxt "rs"
+msgid "Agents may stop my recordings"
+msgstr "Les agents peuvent arrêter mes enregistrements"
+
+msgctxt "rs"
+msgid "When off, an agent can only stop a recording it started itself, never one you started with REC or F12."
+msgstr "Désactivé, un agent ne peut arrêter qu'un enregistrement qu'il a lui-même démarré, jamais un lancé avec REC ou F12."
+
+msgctxt "rs"
+msgid "After an agent's recording"
+msgstr "Après l'enregistrement d'un agent"
+
+msgctxt "rs"
+msgid "Connect an agent"
+msgstr "Connecter un agent"
+
+msgctxt "rs"
+msgid "Copies the Claude Code command that registers recorder-mcp; it contains no secret."
+msgstr "Copie la commande Claude Code qui enregistre recorder-mcp ; elle ne contient aucun secret."
+
+msgctxt "rs"
+msgid "Copy setup command"
+msgstr "Copier la commande"
+
+msgctxt "rs"
+msgid "Access token"
+msgstr "Jeton d'accès"
+
+msgctxt "rs"
+msgid "A new token is made each time access is switched on and kept in {token}. Only your account can read it."
+msgstr "Un nouveau jeton est créé à chaque activation de l'accès et conservé dans {token}. Seul votre compte peut le lire."
+
+msgctxt "rs"
+msgid "Regenerate token"
+msgstr "Régénérer le jeton"
+
+msgctxt "rs"
+msgid "Agents that are connected now stop working until they reconnect."
+msgstr "Les agents connectés cessent de fonctionner jusqu'à leur reconnexion."
+
+msgctxt "rs"
+msgid "Cancel"
+msgstr "Annuler"
+
+msgctxt "rs"
+msgid "Regenerate"
+msgstr "Régénérer"
+
+msgctxt "rs"
+msgid "Agent activity"
+msgstr "Activité des agents"
+
+msgctxt "rs"
+msgid "Clear"
+msgstr "Effacer"
+
+msgctxt "rs"
+msgid "No agent activity yet."
+msgstr "Aucune activité d'agent pour l'instant."
+
+msgctxt "rs"
+msgid "Allow"
+msgstr "Autoriser"
+
+msgctxt "rs"
+msgid "Denied automatically in {0} s"
+msgstr "Refus automatique dans {0} s"
+
+msgctxt "rs"
+msgid "Deny"
+msgstr "Refuser"
+
+msgctxt "rs"
+msgid "Search windows"
+msgstr "Rechercher des fenêtres"
+
+msgctxt "rs"
+msgid "Restore the window to record it"
+msgstr "Restaurez la fenêtre pour l'enregistrer"
+
+msgctxt "rs"
+msgid "Choose a window to record"
+msgstr "Choisir une fenêtre à enregistrer"
+
+msgctxt "rs"
+msgid "No window to record"
+msgstr "Aucune fenêtre à enregistrer"
+
+msgctxt "rs"
+msgid "Device recording"
+msgstr "Enregistrement de périphérique"
+
+msgctxt "rs"
+msgid "No preview"
+msgstr "Aucun aperçu"
+
+msgctxt "rs"
+msgid "Refresh"
+msgstr "Actualiser"
+
+msgctxt "rs"
+msgid "Video device"
+msgstr "Périphérique vidéo"
+
+msgctxt "rs"
+msgid "Format"
+msgstr "Format"
+
+msgctxt "rs"
+msgid "Audio"
+msgstr "Audio"
+
+msgctxt "rs"
+msgid "Reset all"
+msgstr "Tout réinitialiser"
+
+msgctxt "rs"
+msgid "Adjustments"
+msgstr "Réglages"
+
+msgctxt "rs"
+msgid "Light"
+msgstr "Lumière"
+
+msgctxt "rs"
+msgid "Color"
+msgstr "Couleur"
+
+msgctxt "rs"
+msgid "Detail"
+msgstr "Détail"
+
+msgctxt "rs"
+msgid "Add files"
+msgstr "Ajouter des fichiers"
+
+msgctxt "rs"
+msgid "Saved in {0}, which is not the Videos folder"
+msgstr "Enregistré dans {0}, qui n'est pas le dossier Vidéos"
+
+msgctxt "rs"
+msgid "Export"
+msgstr "Exporter"
+
+msgctxt "rs"
+msgid "Your cuts and changes will be lost."
+msgstr "Vos coupes et modifications seront perdues."
+
+msgctxt "rs"
+msgid "Keep editing"
+msgstr "Continuer le montage"
+
+msgctxt "rs"
+msgid "Replace"
+msgstr "Remplacer"
+
+msgctxt "rs"
+msgid "Open a recording from Videos, or add files"
+msgstr "Ouvrez un enregistrement depuis Vidéos, ou ajoutez des fichiers"
+
+msgctxt "rs"
+msgid "Split"
+msgstr "Scinder"
+
+msgctxt "rs"
+msgid "Remove"
+msgstr "Retirer"
+
+msgctxt "rs"
+msgid "Remove part"
+msgstr "Retirer la partie"
+
+msgctxt "rs"
+msgid "Undo"
+msgstr "Annuler"
+
+msgctxt "rs"
+msgid "Undo cuts"
+msgstr "Annuler les coupes"
+
+msgctxt "rs"
+msgid "cannot start the probe worker"
+msgstr "impossible de démarrer l'analyse"
+
+msgctxt "rs"
+msgid "Could not open the file dialog: {0}"
+msgstr "Impossible d'ouvrir la boîte de dialogue : {0}"
+
+msgctxt "rs"
+msgid "Smooth (motion interpolation)"
+msgstr "Fluide (interpolation de mouvement)"
+
+msgctxt "rs"
+msgid "Frame rate"
+msgstr "Fréquence d'images"
+
+msgctxt "rs"
+msgid "Slow, can smear fast motion"
+msgstr "Lent, peut flouter les mouvements rapides"
+
+msgctxt "rs"
+msgid "Resolution"
+msgstr "Résolution"
+
+msgctxt "rs"
+msgid "Upscaling"
+msgstr "Agrandissement"
+
+msgctxt "rs"
+msgid "Quality"
+msgstr "Qualité"
+
+msgctxt "rs"
+msgid "Model (74 MiB, fast)"
+msgstr "Modèle (74 Mio, rapide)"
+
+msgctxt "rs"
+msgid "Model (141 MiB, better)"
+msgstr "Modèle (141 Mio, meilleur)"
+
+msgctxt "rs"
+msgid "Model (141 MiB, multilingual)"
+msgstr "Modèle (141 Mio, multilingue)"
+
+msgctxt "rs"
+msgid "Model (465 MiB, multilingual)"
+msgstr "Modèle (465 Mio, multilingue)"
+
+msgctxt "rs"
+msgid "Model (547 MiB, best)"
+msgstr "Modèle (547 Mio, le meilleur)"
+
+msgctxt "rs"
+msgid "Make subtitles"
+msgstr "Créer des sous-titres"
+
+msgctxt "rs"
+msgid "Subtitles are made from the exported video."
+msgstr "Les sous-titres sont créés à partir de la vidéo exportée."
+
+msgctxt "rs"
+msgid "Keep original"
+msgstr "Conserver l'original"
+
+msgctxt "rs"
+msgid "24 fps"
+msgstr "24 fps"
+
+msgctxt "rs"
+msgid "30 fps"
+msgstr "30 fps"
+
+msgctxt "rs"
+msgid "60 fps"
+msgstr "60 fps"
+
+msgctxt "rs"
+msgid "120 fps"
+msgstr "120 fps"
+
+msgctxt "rs"
+msgid "2160p (4K)"
+msgstr "2160p (4K)"
+
+msgctxt "rs"
+msgid "1440p"
+msgstr "1440p"
+
+msgctxt "rs"
+msgid "1080p"
+msgstr "1080p"
+
+msgctxt "rs"
+msgid "720p"
+msgstr "720p"
+
+msgctxt "rs"
+msgid "480p"
+msgstr "480p"
+
+msgctxt "rs"
+msgid "Small"
+msgstr "Petit"
+
+msgctxt "rs"
+msgid "Balanced"
+msgstr "Équilibré"
+
+msgctxt "rs"
+msgid "High"
+msgstr "Élevé"
+
+msgctxt "rs"
+msgid "Off"
+msgstr "Désactivé"
+
+msgctxt "rs"
+msgid "Sidecar .srt"
+msgstr "Fichier .srt séparé"
+
+msgctxt "rs"
+msgid "Embed in video"
+msgstr "Intégrés à la vidéo"
+
+msgctxt "rs"
+msgid "Burn in"
+msgstr "Incrustés"
+
+msgctxt "rs"
+msgid "Auto-detect"
+msgstr "Détection automatique"
+
+msgctxt "rs"
+msgid "English"
+msgstr "Anglais"
+
+msgctxt "rs"
+msgid "Vietnamese"
+msgstr "Vietnamien"
+
+msgctxt "rs"
+msgid "Japanese"
+msgstr "Japonais"
+
+msgctxt "rs"
+msgid "Korean"
+msgstr "Coréen"
+
+msgctxt "rs"
+msgid "Chinese"
+msgstr "Chinois"
+
+msgctxt "rs"
+msgid "Spanish"
+msgstr "Espagnol"
+
+msgctxt "rs"
+msgid "French"
+msgstr "Français"
+
+msgctxt "rs"
+msgid "German"
+msgstr "Allemand"
+
+msgctxt "rs"
+msgid "Auto (H.264)"
+msgstr "Auto (H.264)"
+
+msgctxt "rs"
+msgid "Output"
+msgstr "Sortie"
+
+msgctxt "rs"
+msgid "Codec (smaller files)"
+msgstr "Codec (fichiers plus petits)"
+
+msgctxt "rs"
+msgid "Codec (most compatible)"
+msgstr "Codec (le plus compatible)"
+
+msgctxt "rs"
+msgid "Subtitles"
+msgstr "Sous-titres"
+
+msgctxt "rs"
+msgid "Download"
+msgstr "Télécharger"
+
+msgctxt "rs"
+msgid "No preview yet"
+msgstr "Pas encore d'aperçu"
+
+msgctxt "rs"
+msgid "Compare"
+msgstr "Comparer"
+
+msgctxt "rs"
+msgid "cannot open {0} (ShellExecute code {1})"
+msgstr "impossible d'ouvrir {0} (code ShellExecute {1})"
+
+msgctxt "rs"
+msgid "{0}; auto-play failed (ShellExecute code {1})"
+msgstr "{0} ; échec de la lecture automatique (code ShellExecute {1})"
+
+msgctxt "rs"
+msgid "An export is running"
+msgstr "Une exportation est en cours"
+
+msgctxt "rs"
+msgid "Closing now cancels it."
+msgstr "Fermer maintenant l'annulera."
+
+msgctxt "rs"
+msgid "Keep exporting"
+msgstr "Continuer l'exportation"
+
+msgctxt "rs"
+msgid "Stop export and close"
+msgstr "Arrêter et fermer"
+
+msgctxt "rs"
+msgid "--status is not available on Windows"
+msgstr "--status n'est pas disponible sous Windows"
+
+msgctxt "rs"
+msgid "Meetings"
+msgstr "Réunions"
+
+msgctxt "rs"
+msgid "Detection"
+msgstr "Détection"
+
+msgctxt "rs"
+msgid "Detect meetings"
+msgstr "Détecter les réunions"
+
+msgctxt "rs"
+msgid "Off by default. When on, the app only asks you; it never records on its own unless you choose Start automatically for an app below."
+msgstr "Désactivé par défaut. Activé, l'application vous demande seulement ; elle n'enregistre jamais seule, sauf si vous choisissez Démarrer automatiquement pour une application ci-dessous."
+
+msgctxt "rs"
+msgid "Privacy: everything stays on this computer. Detection reads whether the microphone is in use, the names of running programs and window titles (never stored)."
+msgstr "Confidentialité : tout reste sur cet appareil. La détection lit si le microphone est utilisé, les noms des programmes en cours et les titres des fenêtres (jamais enregistrés)."
+
+msgctxt "rs"
+msgid "Record only the meeting app's audio"
+msgstr "Enregistrer uniquement le son de l'application de réunion"
+
+msgctxt "rs"
+msgid "If the app's own audio cannot be captured, all system sound is recorded instead and the recording says so."
+msgstr "Si le son propre de l'application ne peut pas être capté, tout le son du système est enregistré à la place et l'enregistrement le signale."
+
+msgctxt "rs"
+msgid "Meeting detection is on"
+msgstr "La détection des réunions est activée"
+
+msgctxt "rs"
+msgid "Detection only asks you before anything is recorded. It reads whether the microphone is in use and the names of running programs and open window titles; titles are never stored. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording."
+msgstr "La détection vous demande toujours avant d'enregistrer. Elle lit si le microphone est utilisé, les noms des programmes en cours et les titres des fenêtres ouvertes ; les titres ne sont jamais enregistrés. Rien n'est enregistré sans votre clic, sauf si vous réglez une application sur Démarrer automatiquement.\n\nIl vous appartient d'informer les autres participants que vous enregistrez."
+
+msgctxt "rs"
+msgid "Ask me"
+msgstr "Me demander"
+
+msgctxt "rs"
+msgid "Start automatically"
+msgstr "Démarrer automatiquement"
+
+msgctxt "rs"
+msgid "Never"
+msgstr "Jamais"
+
+msgctxt "rs"
+msgid "Not now"
+msgstr "Pas maintenant"
+
+msgctxt "rs"
+msgid "Home"
+msgstr "Accueil"
+
+msgctxt "rs"
+msgid "Games"
+msgstr "Jeux"
+
+msgctxt "rs"
+msgid "General"
+msgstr "Général"
+
+msgctxt "rs"
+msgid "Editor"
+msgstr "Éditeur"
+
+msgctxt "rs"
+msgid "new"
+msgstr "nouveau"
+
+msgctxt "rs"
+msgid "About"
+msgstr "À propos"
+
+msgctxt "rs"
+msgid "Checking…"
+msgstr "Vérification…"
+
+msgctxt "rs"
+msgid "Application"
+msgstr "Application"
+
+msgctxt "rs"
+msgid "Version"
+msgstr "Version"
+
+msgctxt "rs"
+msgid "Clean-room recorder; contains no third-party recorder code."
+msgstr "Enregistreur développé en salle blanche ; ne contient aucun code d'un enregistreur tiers."
+
+msgctxt "rs"
+msgid "Source"
+msgstr "Source"
+
+msgctxt "rs"
+msgid "Also available as the speaker and microphone buttons in the toolbar."
+msgstr "Aussi disponible avec les boutons haut-parleur et micro de la barre d'outils."
+
+msgctxt "rs"
+msgid "Both"
+msgstr "Les deux"
+
+msgctxt "rs"
+msgid "Search games"
+msgstr "Rechercher des jeux"
+
+msgctxt "rs"
+msgid "Hidden"
+msgstr "Masqué"
+
+msgctxt "rs"
+msgid "Stop"
+msgstr "Arrêter"
+
+msgctxt "rs"
+msgid "Unhide"
+msgstr "Afficher"
+
+msgctxt "rs"
+msgid "Hide"
+msgstr "Masquer"
+
+msgctxt "rs"
+msgid "Looking for games…"
+msgstr "Recherche des jeux…"
+
+msgctxt "rs"
+msgid "Show hidden"
+msgstr "Afficher les masqués"
+
+msgctxt "rs"
+msgid "Scan again"
+msgstr "Analyser à nouveau"
+
+msgctxt "rs"
+msgid "Update art"
+msgstr "Mettre à jour les illustrations"
+
+msgctxt "rs"
+msgid "Online art: off"
+msgstr "Illustrations en ligne : désactivées"
+
+msgctxt "rs"
+msgid "Change"
+msgstr "Modifier"
+
+msgctxt "rs"
+msgid "Update game database"
+msgstr "Mettre à jour la base de jeux"
+
+msgctxt "rs"
+msgid "No Steam or Epic games found on this computer."
+msgstr "Aucun jeu Steam ou Epic trouvé sur cet appareil."
+
+msgctxt "rs"
+msgid "No games match."
+msgstr "Aucun jeu ne correspond."
+
+msgctxt "rs"
+msgid "All games ({0})"
+msgstr "Tous les jeux ({0})"
+
+msgctxt "rs"
+msgid "Don't ask again"
+msgstr "Ne plus demander"
+
+msgctxt "rs"
+msgid "Sync now"
+msgstr "Synchroniser"
+
+msgctxt "rs"
+msgid "Default recordings folder"
+msgstr "Dossier d'enregistrement par défaut"
+
+msgctxt "rs"
+msgid "Browse"
+msgstr "Parcourir"
+
+msgctxt "rs"
+msgid "Output folder"
+msgstr "Dossier de sortie"
+
+msgctxt "rs"
+msgid "Show what's next"
+msgstr "Afficher la suite"
+
+msgctxt "rs"
+msgid "Hotkey"
+msgstr "Raccourci"
+
+msgctxt "rs"
+msgid "starts and stops recording"
+msgstr "démarre et arrête l'enregistrement"
+
+msgctxt "rs"
+msgid "Shift+F12 pauses and resumes"
+msgstr "Maj+F12 met en pause et reprend"
+
+msgctxt "rs"
+msgid "After recording"
+msgstr "Après l'enregistrement"
+
+msgctxt "rs"
+msgid "Audio recordings open in your player"
+msgstr "Les enregistrements audio s'ouvrent dans votre lecteur"
+
+msgctxt "rs"
+msgid "Create a text transcript (.srt) after each recording"
+msgstr "Créer une transcription (.srt) après chaque enregistrement"
+
+msgctxt "rs"
+msgid "Uses the local whisper model; runs in the background at low priority. Download the model below if missing."
+msgstr "Utilise le modèle whisper local ; s'exécute en arrière-plan en basse priorité. Téléchargez le modèle ci-dessous s'il manque."
+
+msgctxt "rs"
+msgid "Screenshots"
+msgstr "Captures d'écran"
+
+msgctxt "rs"
+msgid "Copy screenshots to the clipboard"
+msgstr "Copier les captures dans le presse-papiers"
+
+msgctxt "rs"
+msgid "Ctrl+F12 takes a screenshot, Ctrl+Shift+F12 a region"
+msgstr "Ctrl+F12 capture l'écran, Ctrl+Maj+F12 une zone"
+
+msgctxt "rs"
+msgid "Select the recording mode you want to use."
+msgstr "Choisissez le mode d'enregistrement voulu."
+
+msgctxt "rs"
+msgid "Get Started"
+msgstr "Démarrer"
+
+msgctxt "rs"
+msgid "Videos"
+msgstr "Vidéos"
+
+msgctxt "rs"
+msgid "Images"
+msgstr "Images"
+
+msgctxt "rs"
+msgid "Audios"
+msgstr "Audios"
+
+msgctxt "rs"
+msgid "Rectangle area"
+msgstr "Zone rectangulaire"
+
+msgctxt "rs"
+msgid "Specific window"
+msgstr "Fenêtre précise"
+
+msgctxt "rs"
+msgid "Game recording"
+msgstr "Enregistrement de jeu"
+
+msgctxt "rs"
+msgid "Delete"
+msgstr "Supprimer"
+
+msgctxt "rs"
+msgid "Transcript model"
+msgstr "Modèle de transcription"
+
+msgctxt "rs"
+msgid "Transcript language"
+msgstr "Langue de transcription"
+
+msgctxt "rs"
+msgid "H.264 (compatible)"
+msgstr "H.264 (compatible)"
+
+msgctxt "rs"
+msgid "AV1 (smallest)"
+msgstr "AV1 (le plus petit)"
+
+msgctxt "rs"
+msgid "Top left"
+msgstr "En haut à gauche"
+
+msgctxt "rs"
+msgid "Top right"
+msgstr "En haut à droite"
+
+msgctxt "rs"
+msgid "Bottom left"
+msgstr "En bas à gauche"
+
+msgctxt "rs"
+msgid "Bottom right"
+msgstr "En bas à droite"
+
+msgctxt "rs"
+msgid "Medium"
+msgstr "Moyen"
+
+msgctxt "rs"
+msgid "Large"
+msgstr "Grand"
+
+msgctxt "rs"
+msgid "Circle"
+msgstr "Cercle"
+
+msgctxt "rs"
+msgid "Rectangle"
+msgstr "Rectangle"
+
+msgctxt "rs"
+msgid "Text to show"
+msgstr "Texte à afficher"
+
+msgctxt "rs"
+msgid "Mouse"
+msgstr "Souris"
+
+msgctxt "rs"
+msgid "Show click ripples"
+msgstr "Afficher les ondes de clic"
+
+msgctxt "rs"
+msgid "Highlight the cursor"
+msgstr "Surligner le curseur"
+
+msgctxt "rs"
+msgid "Overlays add a little desktop work; turn them off for games."
+msgstr "Les incrustations ajoutent un peu de charge ; désactivez-les pour les jeux."
+
+msgctxt "rs"
+msgid "Overlays are recorded in Screen and Area modes"
+msgstr "Les incrustations sont enregistrées en modes Écran et Zone"
+
+msgctxt "rs"
+msgid "Webcam"
+msgstr "Webcam"
+
+msgctxt "rs"
+msgid "Show the webcam"
+msgstr "Afficher la webcam"
+
+msgctxt "rs"
+msgid "Mirror"
+msgstr "Miroir"
+
+msgctxt "rs"
+msgid "Preview 10 s"
+msgstr "Aperçu 10 s"
+
+msgctxt "rs"
+msgid "The camera is on only while recording or previewing. Agents and meetings never use it."
+msgstr "La caméra n'est active que pendant l'enregistrement ou l'aperçu. Les agents et les réunions ne l'utilisent jamais."
+
+msgctxt "rs"
+msgid "Text"
+msgstr "Texte"
+
+msgctxt "rs"
+msgid "Show text on the recording"
+msgstr "Afficher un texte sur l'enregistrement"
+
+msgctxt "rs"
+msgid "Show the time"
+msgstr "Afficher l'heure"
+
+msgctxt "rs"
+msgid "Chosen when recording starts"
+msgstr "Choisi au démarrage de l'enregistrement"
+
+msgctxt "rs"
+msgid "Engine"
+msgstr "Moteur"
+
+msgctxt "rs"
+msgid "Codec"
+msgstr "Codec"
+
+msgctxt "rs"
+msgid "Encoder"
+msgstr "Encodeur"
+
+msgctxt "rs"
+msgid "Encoder in use"
+msgstr "Encodeur utilisé"
+
+msgctxt "rs"
+msgid "Automatic (H.264 on CPU)"
+msgstr "Automatique (H.264 sur le CPU)"
+
+msgctxt "rs"
+msgid "HEVC (smaller)"
+msgstr "HEVC (plus petit)"
+
+msgctxt "rs"
+msgid "Could not open the folder dialog: {0}"
+msgstr "Impossible d'ouvrir le sélecteur de dossier : {0}"
+
+msgctxt "rs"
+msgid "Change area"
+msgstr "Changer de zone"
+
+msgctxt "rs"
+msgid "Device mode records the device's audio"
+msgstr "Le mode périphérique enregistre le son du périphérique"
+
+msgctxt "rs"
+msgid "Screen"
+msgstr "Écran"
+
+msgctxt "rs"
+msgid "Updates"
+msgstr "Mises à jour"
+
+msgctxt "rs"
+msgid "Release notes"
+msgstr "Notes de version"
+
+msgctxt "rs"
+msgid "Later"
+msgstr "Plus tard"
+
+msgctxt "rs"
+msgid "Check automatically"
+msgstr "Vérifier automatiquement"
+
+msgctxt "rs"
+msgid "Image copied"
+msgstr "Image copiée"
+
+msgctxt "rs"
+msgid "That file changed — nothing deleted"
+msgstr "Ce fichier a changé — rien n'a été supprimé"
+
+msgctxt "rs"
+msgid "Moved {0} to the {1}"
+msgstr "{0} déplacé vers {1}"
+
+msgctxt "rs"
+msgid "No images in {}"
+msgstr "Aucune image dans {}"
+
+msgctxt "rs"
+msgid "No audio files in {}"
+msgstr "Aucun fichier audio dans {}"
+
+msgctxt "rs"
+msgid "No recordings in {0}"
+msgstr "Aucun enregistrement dans {0}"
+
+msgctxt "rs"
+msgid "Open"
+msgstr "Ouvrir"
+
+msgctxt "rs"
+msgid "Copy"
+msgstr "Copier"
+
+msgctxt "rs"
+msgid "Delete recording"
+msgstr "Supprimer l'enregistrement"
+
+msgctxt "rs"
+msgid "Move \""
+msgstr "Déplacer « "
+
+msgctxt "rs"
+msgid "\" to the {0}?"
+msgstr " » vers {0} ?"
+
+msgctxt "rs"
+msgid "Move to Recycle Bin"
+msgstr "Mettre à la Corbeille"
+
+msgctxt "rs"
+msgid "Move to Trash"
+msgstr "Mettre à la corbeille"
+
+msgctxt "rs"
+msgid "Date"
+msgstr "Date"
+
+msgctxt "rs"
+msgid "Name"
+msgstr "Nom"
+
+msgctxt "rs"
+msgid "Size"
+msgstr "Taille"
+
+msgctxt "rs"
+msgid "Being recorded"
+msgstr "En cours d'enregistrement"
+
+msgctxt "rs"
+msgid "Moving to the Recycle Bin…"
+msgstr "Déplacement vers la Corbeille…"
+
+msgctxt "rs"
+msgid "Moving to the Trash…"
+msgstr "Déplacement vers la corbeille…"
+
+msgctxt "rs"
+msgid "Recording"
+msgstr "Enregistrement"
+
+msgctxt "rs"
+msgid "Recording area"
+msgstr "Zone d'enregistrement"
+
+msgctxt "rs"
+msgid "Select area"
+msgstr "Sélectionner une zone"
+
+msgctxt "rs"
+msgid "The device is in use by another app"
+msgstr "Le périphérique est utilisé par une autre application"
+
+msgctxt "rs"
+msgid "Windows blocked access to this device. Settings > Privacy & security > Camera > Let desktop apps access your camera"
+msgstr "Windows a bloqué l'accès à ce périphérique. Paramètres > Confidentialité et sécurité > Caméra > Autoriser les applications de bureau à accéder à la caméra"
+
+msgctxt "rs"
+msgid "Some frames were dropped (device faster than encoding)"
+msgstr "Des images ont été perdues (périphérique plus rapide que l'encodage)"
+
+msgctxt "rs"
+msgid "The device did not answer in time"
+msgstr "Le périphérique n'a pas répondu à temps"
+
+msgctxt "rs"
+msgid "The device sent no picture"
+msgstr "Le périphérique n'a envoyé aucune image"
+
+msgctxt "rs"
+msgid "bad file name"
+msgstr "nom de fichier non valide"
+
+msgctxt "rs"
+msgid "cannot write the screenshot"
+msgstr "impossible d'écrire la capture d'écran"
+
+msgctxt "rs"
+msgid "too many files with this name"
+msgstr "trop de fichiers portent ce nom"
+
+msgctxt "rs"
+msgid "cannot read the screen"
+msgstr "impossible de lire l'écran"
+
+msgctxt "rs"
+msgid "screen capture failed"
+msgstr "échec de la capture d'écran"
+
+msgctxt "rs"
+msgid "cannot allocate the screenshot"
+msgstr "impossible d'allouer la capture d'écran"
+
+msgctxt "rs"
+msgid "The screenshot is black: the window may block capture or run in exclusive fullscreen"
+msgstr "La capture est noire : la fenêtre bloque peut-être la capture ou est en plein écran exclusif"
+
+msgctxt "rs"
+msgid "The screenshot is too large"
+msgstr "La capture d'écran est trop grande"
+
+msgctxt "rs"
+msgid "The window is minimised or off screen: showing the whole screen"
+msgstr "La fenêtre est réduite ou hors écran : l'écran entier est montré"
+
+msgctxt "rs"
+msgid "bad screenshot size"
+msgstr "taille de capture non valide"
+
+msgctxt "rs"
+msgid "Camera already used as the recording source"
+msgstr "La caméra sert déjà de source d'enregistrement"
+
+msgctxt "rs"
+msgid "Camera unavailable: {0}"
+msgstr "Caméra indisponible : {0}"
+
+msgctxt "rs"
+msgid "The window closed; recording saved"
+msgstr "Fenêtre fermée ; enregistrement sauvegardé"
+
+msgctxt "rs"
+msgid "This window blocks recording; the video will be black or empty"
+msgstr "Cette fenêtre bloque l'enregistrement ; la vidéo sera noire ou vide"
+
+msgctxt "rs"
+msgid "Recordings started by an agent cannot be paused"
+msgstr "Impossible de mettre en pause un enregistrement démarré par un agent"
+
+msgctxt "rs"
+msgid "Game recordings cannot be paused"
+msgstr "Impossible de mettre en pause un enregistrement de jeu"
+
+msgctxt "rs"
+msgid "Who started this recording is unknown; it cannot be paused"
+msgstr "Origine de l'enregistrement inconnue ; impossible de le mettre en pause"
+
+msgctxt "rs"
+msgid "Exposure"
+msgstr "Exposition"
+
+msgctxt "rs"
+msgid "Highlights"
+msgstr "Hautes lumières"
+
+msgctxt "rs"
+msgid "Shadows"
+msgstr "Ombres"
+
+msgctxt "rs"
+msgid "Contrast"
+msgstr "Contraste"
+
+msgctxt "rs"
+msgid "Brightness"
+msgstr "Luminosité"
+
+msgctxt "rs"
+msgid "Black point"
+msgstr "Point noir"
+
+msgctxt "rs"
+msgid "Saturation"
+msgstr "Saturation"
+
+msgctxt "rs"
+msgid "Vibrance"
+msgstr "Vibrance"
+
+msgctxt "rs"
+msgid "Warmth"
+msgstr "Chaleur"
+
+msgctxt "rs"
+msgid "Tint"
+msgstr "Teinte"
+
+msgctxt "rs"
+msgid "Sharpness"
+msgstr "Netteté"
+
+msgctxt "rs"
+msgid "Definition"
+msgstr "Définition"
+
+msgctxt "rs"
+msgid "Noise reduction"
+msgstr "Réduction du bruit"
+
+msgctxt "rs"
+msgid "Vignette"
+msgstr "Vignettage"
+
+msgctxt "rs"
+msgid "cannot create {0}: {1}"
+msgstr "impossible de créer {0} : {1}"
+
+msgctxt "rs"
+msgid "no free subtitle name for {0}"
+msgstr "aucun nom de sous-titres libre pour {0}"
+
+msgctxt "rs"
+msgid "Transcribing…"
+msgstr "Transcription…"
+
+msgctxt "rs"
+msgid "Adding subtitles…"
+msgstr "Ajout des sous-titres…"
+
+msgctxt "rs"
+msgid "Download the {0} model first (Output ▸ Subtitles)"
+msgstr "Téléchargez d'abord le modèle {0} (Sortie ▸ Sous-titres)"
+
+msgctxt "rs"
+msgid "The folder of the original does not accept new files; saved in {0}"
+msgstr "Le dossier de l'original refuse les nouveaux fichiers ; enregistré dans {0}"
+
+msgctxt "rs"
+msgid "Cancelled before the subtitles were made; the video was saved without them"
+msgstr "Annulé avant la création des sous-titres ; la vidéo a été enregistrée sans eux"
+
+msgctxt "rs"
+msgid "Could not make the subtitles: {0}; the video was saved without them"
+msgstr "Impossible de créer les sous-titres : {0} ; la vidéo a été enregistrée sans eux"
+
+msgctxt "rs"
+msgid "Cancelled while making the subtitles"
+msgstr "Annulé pendant la création des sous-titres"
+
+msgctxt "rs"
+msgid "Could not make the subtitles: {0}"
+msgstr "Impossible de créer les sous-titres : {0}"
+
+msgctxt "rs"
+msgid "{0}; the video was saved without them"
+msgstr "{0} ; la vidéo a été enregistrée sans eux"
+
+msgctxt "rs"
+msgid "{0}; the video without subtitles was saved, the subtitles are in {1}"
+msgstr "{0} ; la vidéo sans sous-titres a été enregistrée, les sous-titres sont dans {1}"
+
+msgctxt "rs"
+msgid "Could not add the subtitles: {0}"
+msgstr "Impossible d'ajouter les sous-titres : {0}"
+
+msgctxt "rs"
+msgid "Kept the version without subtitles: {0}"
+msgstr "Version sans sous-titres conservée : {0}"
+
+msgctxt "rs"
+msgid "Cancelled while adding the subtitles ({0})"
+msgstr "Annulé pendant l'ajout des sous-titres ({0})"
+
+msgctxt "rs"
+msgid "Estimated output: {0}×{1}, {2}, {3}"
+msgstr "Sortie estimée : {0}×{1}, {2}, {3}"
+
+msgctxt "rs"
+msgid "Downloading…"
+msgstr "Téléchargement…"
+
+msgctxt "rs"
+msgid "Ready ({0} MiB)"
+msgstr "Prêt ({0} Mio)"
+
+msgctxt "rs"
+msgid "Download failed: {0}"
+msgstr "Échec du téléchargement : {0}"
+
+msgctxt "rs"
+msgid "Not downloaded"
+msgstr "Non téléchargé"
+
+msgctxt "rs"
+msgid "Download the {0} model to make subtitles"
+msgstr "Téléchargez le modèle {0} pour créer des sous-titres"
+
+msgctxt "rs"
+msgid "English-only model; pick a multilingual model"
+msgstr "Modèle anglais uniquement ; choisissez un modèle multilingue"
+
+msgctxt "rs"
+msgid "Clip has no readable duration"
+msgstr "Le clip n'a pas de durée lisible"
+
+msgctxt "rs"
+msgid "Clip is too short to edit"
+msgstr "Le clip est trop court pour être monté"
+
+msgctxt "rs"
+msgid "No such clip"
+msgstr "Clip inexistant"
+
+msgctxt "rs"
+msgid "Keep at least one clip"
+msgstr "Gardez au moins un clip"
+
+msgctxt "rs"
+msgid "Nothing to split here"
+msgstr "Rien à scinder ici"
+
+msgctxt "rs"
+msgid "No such part"
+msgstr "Partie inexistante"
+
+msgctxt "rs"
+msgid "Keep at least one part"
+msgstr "Gardez au moins une partie"
+
+msgctxt "rs"
+msgid "Fast"
+msgstr "Rapide"
+
+msgctxt "rs"
+msgid "Accurate"
+msgstr "Précis"
+
+msgctxt "rs"
+msgid "This ffmpeg build has no whisper filter (needs ffmpeg 8.0 or newer built with whisper)"
+msgstr "Ce ffmpeg n'a pas le filtre whisper (ffmpeg 8.0 ou plus récent compilé avec whisper requis)"
+
+msgctxt "rs"
+msgid "Download failed: checksum mismatch"
+msgstr "Échec du téléchargement : somme de contrôle incorrecte"
+
+msgctxt "rs"
+msgid "not enough free disk space"
+msgstr "espace disque insuffisant"
+
+msgctxt "rs"
+msgid "the model folder is a link; not downloading"
+msgstr "le dossier des modèles est un lien ; aucun téléchargement"
+
+msgctxt "rs"
+msgid "This ffmpeg has no software video encoder for this format (libx264, libopenh264 or libx265)"
+msgstr "Ce ffmpeg n'a pas d'encodeur vidéo logiciel pour ce format (libx264, libopenh264 ou libx265)"
+
+msgctxt "rs"
+msgid "No GPU HEVC encoder: recording H.264"
+msgstr "Pas d'encodeur HEVC sur le GPU : enregistrement en H.264"
+
+msgctxt "rs"
+msgid "No GPU encoder: recording at 30 fps"
+msgstr "Pas d'encodeur GPU : enregistrement à 30 i/s"
+
+msgctxt "rs"
+msgid "The encoder cannot keep up at this size: recording at 30 fps"
+msgstr "L'encodeur ne suit pas à cette taille : enregistrement à 30 i/s"
+
+msgctxt "rs"
+msgid "The encoder cannot keep up: recording at a smaller size"
+msgstr "L'encodeur ne suit pas : enregistrement à une taille réduite"
+
+msgctxt "rs"
+msgid "The encoder fell behind while recording: the video may stutter"
+msgstr "L'encodeur a pris du retard : la vidéo peut saccader"
+
+msgctxt "rs"
+msgid "The encoder may not keep up at this size: frames can be lost"
+msgstr "L'encodeur risque de ne pas suivre à cette taille : des images peuvent être perdues"
+
+msgctxt "rs"
+msgid "No GPU AV1 encoder: recording with the default codec"
+msgstr "Pas d'encodeur AV1 sur le GPU : codec par défaut utilisé"
+
+msgctxt "rs"
+msgid "NVIDIA encoder failed to start (a driver update may fix it): using another encoder"
+msgstr "L'encodeur NVIDIA n'a pas démarré (une mise à jour du pilote peut aider) : un autre encodeur est utilisé"
+
+msgctxt "rs"
+msgid "Hardware encoder failed to start: recording on the CPU"
+msgstr "L'encodeur matériel n'a pas démarré : enregistrement sur le CPU"
+
+msgctxt "rs"
+msgid "This ffmpeg build cannot record an area; update ffmpeg (9.0 or newer)"
+msgstr "Ce ffmpeg ne peut pas enregistrer une zone ; mettez ffmpeg à jour (9.0 ou plus récent)"
+
+msgctxt "rs"
+msgid "This ffmpeg build cannot record a single window; update ffmpeg"
+msgstr "Ce ffmpeg ne peut pas enregistrer une seule fenêtre ; mettez ffmpeg à jour"
+
+msgctxt "rs"
+msgid "Turn on system sound or the microphone to record audio"
+msgstr "Activez le son du système ou le microphone pour enregistrer l'audio"
+
+msgctxt "rs"
+msgid "ffmpeg engine (native records Fullscreen only)"
+msgstr "Moteur ffmpeg (native n'enregistre qu'en plein écran)"
+
+msgctxt "rs"
+msgid "ffmpeg engine (native picks its own encoder)"
+msgstr "Moteur ffmpeg (native choisit son propre encodeur)"
+
+msgctxt "rs"
+msgid "Chosen encoder unavailable; using automatic choice"
+msgstr "Encodeur choisi indisponible ; choix automatique"
+
+msgctxt "rs"
+msgid "This recording cannot be paused"
+msgstr "Impossible de mettre cet enregistrement en pause"
+
+msgctxt "rs"
+msgid "Saved as {0} parts (joining failed: {1})"
+msgstr "Enregistré en {0} parties (assemblage impossible : {1})"
+
+msgctxt "rs"
+msgid "1 part kept as {0}"
+msgstr "1 partie conservée sous {0}"
+
+msgctxt "rs"
+msgid "{0} parts kept as {1}"
+msgstr "{0} parties conservées sous {1}"
+
+msgctxt "rs"
+msgid "Parts missing from the saved recording: {0}"
+msgstr "Parties manquantes dans l'enregistrement : {0}"
+
+msgctxt "rs"
+msgid "No recording indicator here: you are always asked first, and a browser using the microphone may not be Google Meet"
+msgstr "Pas d'indicateur d'enregistrement ici : on vous demande toujours d'abord, et un navigateur qui utilise le micro n'est pas forcément Google Meet"
+
+msgctxt "rs"
+msgid "Show window"
+msgstr "Afficher la fenêtre"
+
+msgctxt "rs"
+msgid "Quit"
+msgstr "Quitter"
+
+msgctxt "rs"
+msgid "Recording started"
+msgstr "Enregistrement démarré"
+
+msgctxt "rs"
+msgid "Recording stopped"
+msgstr "Enregistrement arrêté"
+
+msgctxt "rs"
+msgid "cannot start the copy worker"
+msgstr "impossible de démarrer la copie"
+
+msgctxt "rs"
+msgid "Locked while recording or exporting"
+msgstr "Verrouillé pendant l'enregistrement ou l'exportation"
+
+msgctxt "rs"
+msgid "Check for updates"
+msgstr "Rechercher des mises à jour"
+
+msgctxt "rs"
+msgid "Install and restart"
+msgstr "Installer et redémarrer"
+
+msgctxt "rs"
+msgid "cannot read the image"
+msgstr "impossible de lire l'image"
+
+msgctxt "rs"
+msgid "image too large"
+msgstr "image trop grande"
+
+msgctxt "rs"
+msgid "Game art has not been updated yet."
+msgstr "Les illustrations des jeux n'ont pas encore été mises à jour."
+
+msgctxt "rs"
+msgid "Game art was last updated {0} days ago."
+msgstr "Dernière mise à jour des illustrations il y a {0} jours."
+
+msgctxt "rs"
+msgid "{0} games have no poster art."
+msgstr "{0} jeux n'ont pas d'affiche."
+
+msgctxt "rs"
+msgid "Art update paused while recording"
+msgstr "Mise à jour des illustrations suspendue pendant l'enregistrement"
+
+msgctxt "rs"
+msgid "You're offline. Using games and art found on this computer."
+msgstr "Vous êtes hors ligne. Les jeux et illustrations trouvés sur cet ordinateur sont utilisés."
+
+msgctxt "rs"
+msgid "Steam asked us to slow down. Try again later."
+msgstr "Steam demande de ralentir. Réessayez plus tard."
+
+msgctxt "rs"
+msgid "Updated art for {0} games · {1} still without art"
+msgstr "Illustrations mises à jour pour {0} jeux · {1} toujours sans illustration"
+
+msgctxt "rs"
+msgid "Updated art for {0} games"
+msgstr "Illustrations mises à jour pour {0} jeux"
+
+msgctxt "rs"
+msgid "Sync game database & artwork now?\nRecorder can look up your games online to get poster art.\n• Sent: the Steam app ids of your games (up to 50 per request). Never file paths, your user name or your computer's name.\n• From: Steam's public store service (api.steampowered.com) and its image servers (steamstatic.com).\n• Size: about 0.3 MB per game without art on this computer ({0} games: about {1}.{2} MB).\nEpic games keep their icon posters for now.\nYou can change this later on the Games page."
+msgstr "Synchroniser la base de jeux et les illustrations ?\nRecorder peut rechercher vos jeux en ligne pour obtenir les affiches.\n• Envoyé : les identifiants Steam de vos jeux (50 au plus par requête). Jamais de chemins de fichiers, ni votre nom d'utilisateur ou celui de votre ordinateur.\n• Source : le service public de la boutique Steam (api.steampowered.com) et ses serveurs d'images (steamstatic.com).\n• Taille : environ 0,3 Mo par jeu sans illustration sur cet ordinateur ({0} jeux : environ {1},{2} Mo).\nLes jeux Epic gardent pour l'instant leurs icônes.\nVous pourrez changer cela plus tard sur la page Jeux."
+
+msgctxt "rs"
+msgid "Updates: no update source configured"
+msgstr "Mises à jour : aucune source configurée"
+
+msgctxt "rs"
+msgid "Update check failed: {0}"
+msgstr "Échec de la recherche de mise à jour : {0}"
+
+msgctxt "rs"
+msgid "GitHub rate limit reached; try again later"
+msgstr "Limite de requêtes GitHub atteinte ; réessayez plus tard"
+
+msgctxt "rs"
+msgid "No releases published yet"
+msgstr "Aucune version publiée pour l'instant"
+
+msgctxt "rs"
+msgid "Release has no Windows build"
+msgstr "Cette version n'a pas de build Windows"
+
+msgctxt "rs"
+msgid "Update is too large"
+msgstr "La mise à jour est trop volumineuse"
+
+msgctxt "rs"
+msgid "Update failed verification and was deleted"
+msgstr "La mise à jour a échoué à la vérification et a été supprimée"
+
+msgctxt "rs"
+msgid "Finish recording, export and agent jobs first"
+msgstr "Terminez d'abord l'enregistrement, l'exportation et les tâches des agents"
+
+msgctxt "rs"
+msgid "Install failed: no write access to the app folder; download manually"
+msgstr "Échec de l'installation : le dossier de l'application n'est pas accessible en écriture ; téléchargez à la main"
+
+msgctxt "rs"
+msgid "Install failed; rename recorder-rs.exe.old back to recorder-rs.exe"
+msgstr "Échec de l'installation ; renommez recorder-rs.exe.old en recorder-rs.exe"
+
+msgctxt "rs"
+msgid "Install failed"
+msgstr "Échec de l'installation"
+
+msgctxt "rs"
+msgid "Update cancelled"
+msgstr "Mise à jour annulée"
+
+msgctxt "rs"
+msgid "This version is already installed or newer"
+msgstr "Cette version ou une plus récente est déjà installée"
+
+msgctxt "rs"
+msgid "Update failed unexpectedly"
+msgstr "La mise à jour a échoué de façon inattendue"
+
+msgctxt "rs"
+msgid "Version {0}"
+msgstr "Version {0}"
+
+msgctxt "rs"
+msgid "Checking for updates…"
+msgstr "Recherche de mises à jour…"
+
+msgctxt "rs"
+msgid "Up to date (v{0})"
+msgstr "À jour (v{0})"
+
+msgctxt "rs"
+msgid "Version {0} available"
+msgstr "Version {0} disponible"
+
+msgctxt "rs"
+msgid "Downloading {0}… {1}%"
+msgstr "Téléchargement de {0}… {1} %"
+
+msgctxt "rs"
+msgid "Version {0} ready"
+msgstr "Version {0} prête"
+
+msgctxt "rs"
+msgid "Installing…"
+msgstr "Installation…"
+
+msgctxt "rs"
+msgid "Restarting…"
+msgstr "Redémarrage…"
+
+msgctxt "rs"
+msgid "Recycle Bin"
+msgstr "la Corbeille"
+
+msgctxt "rs"
+msgid "Trash"
+msgstr "la corbeille"
+
+msgctxt "rs"
+msgid "This volume has no Recycle Bin; the recording was not deleted"
+msgstr "Ce volume n'a pas de Corbeille ; l'enregistrement n'a pas été supprimé"
+
+msgctxt "rs"
+msgid "This volume has no Trash; the recording was not deleted"
+msgstr "Ce volume n'a pas de corbeille ; l'enregistrement n'a pas été supprimé"
+
+msgctxt "rs"
+msgid "Move to the Recycle Bin failed unexpectedly"
+msgstr "Le déplacement vers la Corbeille a échoué de façon inattendue"
+
+msgctxt "rs"
+msgid "This game runs in exclusive fullscreen. If the recording freezes, switch the game to Borderless or Windowed."
+msgstr "Ce jeu tourne en plein écran exclusif. Si l'enregistrement se fige, passez le jeu en mode sans bordure ou fenêtré."
+
+msgctxt "rs"
+msgid "cannot move {0} to the trash: {1}"
+msgstr "impossible de mettre {0} à la corbeille : {1}"
+
+msgctxt "rs"
+msgid "Show in Videos"
+msgstr "Afficher dans Vidéos"

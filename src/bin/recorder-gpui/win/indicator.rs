@@ -1,6 +1,7 @@
 //! The "recording a meeting" strip (`ui/indicator.slint`): one hidden window prepared at startup, shown and hidden
 //! through `recorder::app::indicator`.
 
+use recorder::i18n::{tr};
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
@@ -59,7 +60,7 @@ impl Render for Strip {
             .child(div().flex_none().text_color(t.muted_foreground).child(self.elapsed.clone()))
             .child(
                 div().flex_none().debug_selector(|| "strip-stop".into()).child(
-                    Button::new("stop").danger().small().label("Stop").on_click(cx.listener(|this, _, _, cx| {
+                    Button::new("stop").danger().small().label(tr("Stop").into_owned()).on_click(cx.listener(|this, _, _, cx| {
                         // the closure reaches back into the app: run it once this click is done
                         if let Some(stop) = this.on_stop.clone() {
                             super::defer(cx.foreground_executor(), move || stop());
@@ -86,7 +87,7 @@ thread_local! {
 pub fn prepare(cx: &mut gpui::App) {
     PREPARED.with(|p| p.borrow_mut().take());
     let open = cx.open_window(super::sized_options(W, H), |window, cx| {
-        window.set_window_title("Recording");
+        window.set_window_title(&tr("Recording"));
         // Stop is the way out: the user cannot close the strip
         window.on_window_should_close(cx, |_, _| false);
         cx.new(|_| Strip::new("", ""))

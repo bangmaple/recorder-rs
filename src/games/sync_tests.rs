@@ -53,7 +53,7 @@ fn hint_text_and_status_text_pins() {
     assert_eq!(hint_text(&Hint::Stale { days: -1 }), "Game art has not been updated yet.");
     assert_eq!(hint_text(&Hint::MissingArt { n: 3 }), "3 games have no poster art.");
     let r = SyncReport::default();
-    assert_eq!(status_text(&SyncReport { offline: true, ..r }), "You're offline. Using games and art found on this PC.");
+    assert_eq!(status_text(&SyncReport { offline: true, ..r }), "You're offline. Using games and art found on this computer.");
     assert_eq!(status_text(&SyncReport { rate_limited: true, ..r }), "Steam asked us to slow down. Try again later.");
     assert_eq!(status_text(&SyncReport { fetched: 4, ..r }), "Updated art for 4 games");
     assert_eq!(status_text(&SyncReport { fetched: 4, missing: 1, ..r }), "Updated art for 4 games · 1 still without art");
@@ -66,7 +66,7 @@ fn dialog_text_pins_size() {
     assert!(dialog_text(7).contains("(7 games: about 2.1 MB)"));
     let t = dialog_text(7);
     assert!(t.starts_with("Sync game database & artwork now?\n"));
-    assert!(t.contains("Never file paths, your user name or your PC's name."));
+    assert!(t.contains("Never file paths, your user name or your computer's name."));
     assert!(t.ends_with("You can change this later on the Games page."));
 }
 

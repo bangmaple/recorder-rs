@@ -3,7 +3,7 @@
 use crate::meeting::win::Rect;
 use std::time::SystemTime;
 
-pub const FULLSCREEN_WARNING: &str = "This game runs in exclusive fullscreen. If the recording freezes, switch the game to Borderless or Windowed.";
+pub const FULLSCREEN_WARNING: &str = "This game runs in exclusive fullscreen. If the recording freezes, switch the game to Borderless or Windowed."; // tr
 /// A title is never longer than this once it reaches a file name or an agent reply.
 const MAX_TITLE: usize = 60;
 const RESERVED: &[&str] = &["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
@@ -24,7 +24,7 @@ pub fn file_title(title: &str) -> String {
     let t: String = kept.trim().chars().take(MAX_TITLE).collect();
     let t = t.trim_end_matches(['.', ' ']).to_string();
     if t.is_empty() {
-        return "Game".into();
+        return "Game".into(); // a file name, never translated
     }
     let stem = t.split('.').next().unwrap_or("").trim_end().to_uppercase();
     if RESERVED.contains(&stem.as_str()) {

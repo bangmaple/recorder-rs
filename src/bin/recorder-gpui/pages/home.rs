@@ -1,5 +1,6 @@
 //! Home (`ui/pages/home.slint`): the tab strip and the six recording-mode tiles.
 
+use recorder::i18n::{tr};
 use gpui::{
     div, prelude::FluentBuilder as _, px, svg, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled,
@@ -13,16 +14,16 @@ use crate::{
     theme::{self, Tokens},
 };
 
-const TABS: [&str; 4] = ["Get Started", "Videos", "Images", "Audios"];
+const TABS: [&str; 4] = ["Get Started", "Videos", "Images", "Audios"]; // tr
 
 /// Label, icon and the capability the mode needs, in the order of the mode numbers.
 const TILES: [(&str, Icon, Option<Capability>); 6] = [
-    ("Rectangle area", Icon::SquareDashed, Some(Capability::AreaCapture)),
-    ("Fullscreen", Icon::Monitor, None),
-    ("Specific window", Icon::AppWindow, Some(Capability::WindowCapture)),
-    ("Device recording", Icon::HdmiPort, Some(Capability::DeviceCapture)),
-    ("Game recording", Icon::Gamepad2, Some(Capability::GameLibrary)),
-    ("Audio only", Icon::AudioLines, None),
+    ("Rectangle area", Icon::SquareDashed, Some(Capability::AreaCapture)), // tr
+    ("Fullscreen", Icon::Monitor, None), // tr
+    ("Specific window", Icon::AppWindow, Some(Capability::WindowCapture)), // tr
+    ("Device recording", Icon::HdmiPort, Some(Capability::DeviceCapture)), // tr
+    ("Game recording", Icon::Gamepad2, Some(Capability::GameLibrary)), // tr
+    ("Audio only", Icon::AudioLines, None), // tr
 ];
 
 fn pick_tab(state: &Entity<AppState>, tab: usize, cx: &mut gpui::App) {
@@ -65,7 +66,7 @@ fn tabs(state: &Entity<AppState>, s: &AppState, focus: &FocusHandle, t: &Tokens)
                         pick_tab(&state, i, cx);
                     })
             })
-            .child(*label)
+            .child(tr(label).into_owned())
     });
     div().flex().child(
         div()
@@ -129,7 +130,7 @@ fn tile(state: &Entity<AppState>, s: &AppState, mode: usize, t: &Tokens) -> impl
                 .on_click(move |_, _, cx| state.update(cx, |s, cx| s.pick_mode(mode as i32, cx)))
         })
         .child(svg().path(icon.path()).size(px(28.)).flex_none().text_color(t.foreground))
-        .child(div().text_size(px(13.)).text_color(t.muted_foreground).child(label))
+        .child(div().text_size(px(13.)).text_color(t.muted_foreground).child(tr(label).into_owned()))
         .child(
             div()
                 .absolute()
@@ -182,7 +183,7 @@ pub fn home(state: &Entity<AppState>, s: &AppState, focus: &FocusHandle, t: &Tok
                     .text_center()
                     .text_size(px(13.))
                     .text_color(t.muted_foreground)
-                    .child("Select the recording mode you want to use."),
+                    .child(tr("Select the recording mode you want to use.").into_owned()),
             )
         })
 }

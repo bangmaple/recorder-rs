@@ -29,13 +29,13 @@ pub const HERO_W: u32 = 1280;
 pub const HERO_H: u32 = 412;
 pub const ICON: u32 = 64;
 /// Fixed texts: nothing from a file, an error or a path ever reaches the status line.
-pub const SAVE_FAILED: &str = "Could not save the game list.";
-pub const NO_LAUNCH: &str = "This game cannot be launched.";
-pub const NO_WINDOW: &str = "Could not find the game window. Bring the game to the front and try again.";
-pub const LAUNCHER_FAILED: &str = "The launcher could not be started.";
-pub const SETTINGS_FAILED: &str = "Could not save the settings.";
-pub const SYNC_RUNNING: &str = "Updating game art…";
-pub const SYNC_WAIT: &str = "Art update waits until the game or recording ends.";
+pub const SAVE_FAILED: &str = "Could not save the game list."; // tr
+pub const NO_LAUNCH: &str = "This game cannot be launched."; // tr
+pub const NO_WINDOW: &str = "Could not find the game window. Bring the game to the front and try again."; // tr
+pub const LAUNCHER_FAILED: &str = "The launcher could not be started."; // tr
+pub const SETTINGS_FAILED: &str = "Could not save the settings."; // tr
+pub const SYNC_RUNNING: &str = "Updating game art…"; // tr
+pub const SYNC_WAIT: &str = "Art update waits until the game or recording ends."; // tr
 /// Enter and Space and the buttons with effects stay dead this long after the first-entry dialog opens.
 pub const SYNC_ARM: Duration = Duration::from_millis(500);
 

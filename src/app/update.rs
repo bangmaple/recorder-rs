@@ -14,9 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Every start path (REC, F12, meeting, agent start, export, agent jobs) refuses with this while an update installs.
-pub const UPDATING: &str = "An update is being installed; the app restarts in a moment";
+pub const UPDATING: &str = "An update is being installed; the app restarts in a moment"; // tr
 /// Left for the next start when the updated app could not be started.
-pub const RESTART_FAILED: &str = "Updated; restart failed, start the app manually";
+pub const RESTART_FAILED: &str = "Updated; restart failed, start the app manually"; // tr
 /// `.old` from the last update is kept until this run has been up for a while: `.old`, `.new` and `.part` from earlier
 /// runs go only after this delay (and only when `Updater::may_cleanup`), so a broken new version that dies at start
 /// still leaves `.old` to rename back.
@@ -80,15 +80,15 @@ pub struct Activity {
 /// Why Install must wait, or None. Re-checked in Rust on every click; the disabled button is only a hint.
 pub fn busy_reason(a: &Activity) -> Option<&'static str> {
     if a.recording {
-        Some("Finish the recording first")
+        Some("Finish the recording first") // tr
     } else if a.exporting {
-        Some("Wait for the export to finish")
+        Some("Wait for the export to finish") // tr
     } else if a.agent_job {
-        Some("Wait for the agent job to finish")
+        Some("Wait for the agent job to finish") // tr
     } else if a.model_download {
-        Some("Wait for the model download to finish")
+        Some("Wait for the model download to finish") // tr
     } else if a.transcript {
-        Some("Wait for the transcript to finish")
+        Some("Wait for the transcript to finish") // tr
     } else {
         None
     }

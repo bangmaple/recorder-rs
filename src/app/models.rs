@@ -134,14 +134,14 @@ impl Downloads {
         self.progress = None;
         let job = Box::new(move || {
             let result = std::panic::catch_unwind(AssertUnwindSafe(|| downloader(choice, &cancel)))
-                .unwrap_or_else(|_| Err("the download stopped unexpectedly".to_string()));
+                .unwrap_or_else(|_| Err(crate::i18n::tr("the download stopped unexpectedly").into_owned()));
             working.store(false, Ordering::SeqCst);
             deliver(Finished { choice, cancelled: cancel.load(Ordering::SeqCst), result });
         });
         match spawn(job) {
             Ok(()) => Start::Started,
             Err(e) => {
-                self.finish(folder, Finished { choice, cancelled: false, result: Err(format!("cannot start the download: {e}")) });
+                self.finish(folder, Finished { choice, cancelled: false, result: Err(crate::i18n::trf("cannot start the download: {0}", &[&e])) });
                 Start::Refused
             }
         }

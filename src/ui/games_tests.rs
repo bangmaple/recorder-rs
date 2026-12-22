@@ -1443,7 +1443,7 @@ fn offline_message_shown_and_choice_kept() {
     p.open();
     p.ui.invoke_game_sync_now();
     p.settle();
-    assert_eq!(p.ui.get_games_status().as_str(), "You're offline. Using games and art found on this PC.");
+    assert_eq!(p.ui.get_games_status().as_str(), "You're offline. Using games and art found on this computer.");
     let s = saved(&rig);
     assert_eq!((s.game_db_sync_choice, s.game_db_last_synced), (GameDbChoice::Yes, None), "the date stays so the hint keeps asking");
     assert_eq!(f.calls(), 1, "no retry loop");

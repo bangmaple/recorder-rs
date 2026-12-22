@@ -1,6 +1,7 @@
 //! The Updates card of the General page over the shared `Updater`. This front end ships with the updater disabled:
 //! the release asset is the Slint app's exe.
 
+use recorder::i18n::{tr};
 use std::{
     path::Path,
     sync::Arc,
@@ -177,7 +178,7 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
     });
 }
 
-/// The "Updates" row: the state line, release notes, progress, the buttons and the automatic check.
+/// The tr("Updates").into_owned() row: the state line, release notes, progress, the buttons and the automatic check.
 pub fn update_card(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> gpui::Div {
     let why = s.reasons.get(recorder::platform::caps::Capability::SelfUpdate).to_owned();
     let model = s.update.model.as_ref();
@@ -197,7 +198,7 @@ pub fn update_card(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> gpui::
         .gap(px(6.))
         .child(div().max_w_full().text_size(px(14.)).child(text));
     let Some(m) = model.filter(|m| !m.disabled) else {
-        return setting_row("Updates", column);
+        return setting_row(tr("Updates").into_owned(), column);
     };
     let state_for_auto = state.clone();
     let url = m.notes_url.clone();
@@ -209,7 +210,7 @@ pub fn update_card(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> gpui::
         })
         .when(notes_url_openable(&url), |d| {
             let go = act(move |_, _| open(&url));
-            d.child(button("update-link", "Release notes", Look::Outline, true, None, t, go))
+            d.child(button("update-link", tr("Release notes").into_owned(), Look::Outline, true, None, t, go))
         })
         .when(m.progress >= 0., |d| {
             d.child(
@@ -226,22 +227,22 @@ pub fn update_card(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> gpui::
                 .flex()
                 .flex_wrap()
                 .gap(px(8.))
-                .when(m.cancel, |d| d.child(button("update-cancel", "Cancel", Look::Outline, true, None, t, run(AppState::update_cancel))))
+                .when(m.cancel, |d| d.child(button("update-cancel", tr("Cancel").into_owned(), Look::Outline, true, None, t, run(AppState::update_cancel))))
                 .when(!m.cancel && m.action != 0, |d| {
                     let (f, label): (fn(&mut AppState, &mut Context<AppState>), _) = match m.action {
                         1 => (AppState::update_check, m.button_text),
                         2 => (AppState::update_download, m.button_text),
                         _ => (AppState::update_install, m.button_text),
                     };
-                    d.child(button("update-main", label, Look::Primary, m.button_enabled, None, t, run(f)))
+                    d.child(button("update-main", recorder::i18n::tr_known(label).into_owned(), Look::Primary, m.button_enabled, None, t, run(f)))
                 })
-                .when(m.later, |d| d.child(button("update-later", "Later", Look::Outline, true, None, t, run(AppState::update_later)))),
+                .when(m.later, |d| d.child(button("update-later", tr("Later").into_owned(), Look::Outline, true, None, t, run(AppState::update_later)))),
         )
         .when(!m.tooltip.is_empty(), |d| d.child(note(m.tooltip.clone())))
         .child(toggle("update-auto", s.controls.auto_check_updates, s.locked(), move |on, _, cx| {
             let on = *on;
             state_for_auto.update(cx, |s, cx| s.edit(cx, |c| c.auto_check_updates = on));
         })
-        .label("Check automatically"));
+        .label(tr("Check automatically").into_owned()));
     setting_row("Updates", column)
 }

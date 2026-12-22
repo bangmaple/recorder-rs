@@ -1,0 +1,80 @@
+# Literals that read like text but are not translated: product and language names, protocol and internal errors, test code.
+Steam
+Epic Games
+Opus
+VideoToolbox
+Teams
+Zoom
+Google Meet
+English
+Tiếng Việt
+Français
+Español
+Deutsch
+Segoe UI0
+Local\recorder-rs-out-{:016x}
+boxed or Arc callback types, used once each
+export cancelled
+bad request
+the window did not answer
+No such {what}
+recording indicator: no native window
+recording indicator: cannot create the window
+no Wayland or X11 display
+handled above
+reader thread blocked
+Could not run graph
+no camera pipe
+Mic
+Cam
+the picture is too large
+the picture is empty
+the picture has an unexpanded palette
+the preview worker crashed
+Record goes to start_found
+`transcribe` plus its progress
+# ids, protocol values and test names on a `// tr` line
+auto
+software
+output
+subtitles
+finished-play
+finished-folder
+finished-edit
+finished-shrink
+finished-copy-file
+finished-copy-path
+finished-transcript
+finished-workflow
+finished-dismiss
+meeting-not-now
+meeting-record
+exposure
+highlights
+shadows
+contrast
+brightness
+black-point
+saturation
+vibrance
+warmth
+tint
+sharpness
+definition
+noise-reduction
+vignette
+a.mp4
+../a.mp4
+# file names, internal errors shown only as the detail of a translated message, control ids
+Game
+Game {t}
+not an image
+cannot store poster
+cannot read the download
+download redirect
+text asset
+cannot finish the download
+worker panicked
+meeting-audio
+meeting-detect
+{status} · {}

@@ -11,6 +11,7 @@ mod preview_pane;
 pub(crate) mod tests;
 mod timeline;
 
+use recorder::i18n::{tr};
 use gpui::{
     canvas, div, px, svg, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Pixels, Render, SharedString, Styled, Subscription, Window,
@@ -64,7 +65,7 @@ impl EditorPage {
         }
     }
 
-    /// "Replace the current edit?" opens once per question, whatever page is shown.
+    /// tr("Replace the current edit?").into_owned() opens once per question, whatever page is shown.
     fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.state.read(cx).ed.replace_open;
         if open && !self.asking {
@@ -77,7 +78,7 @@ impl EditorPage {
                     .description(
                         div()
                             .debug_selector(|| "replace-question".into())
-                            .child("Your cuts and changes will be lost."),
+                            .child(tr("Your cuts and changes will be lost.").into_owned()),
                     )
                     // Enter that no button takes reaches the dialog as "ok": that keeps the edit too
                     .on_ok(move |_, _, cx| {
@@ -91,14 +92,14 @@ impl EditorPage {
                     // the first button takes the focus
                     .footer(
                         DialogFooter::new()
-                            .child(Button::new("cancel").outline().label("Keep editing").on_click(
+                            .child(Button::new("cancel").outline().label(tr("Keep editing").into_owned()).on_click(
                                 move |_, window, cx| {
                                     button.update(cx, |s, cx| s.cancel_replace(cx));
                                     window.close_dialog(cx);
                                 },
                             ))
                             .child(div().debug_selector(|| "replace-ok".into()).child(
-                                Button::new("ok").danger().label("Replace").on_click(move |_, window, cx| {
+                                Button::new("ok").danger().label(tr("Replace").into_owned()).on_click(move |_, window, cx| {
                                     replace.update(cx, |s, cx| s.confirm_replace(cx));
                                     window.close_dialog(cx);
                                 }),
@@ -114,7 +115,7 @@ impl EditorPage {
         Button::new(id)
             .primary()
             .icon(gpui_component::Icon::empty().path(Icon::Plus.path()))
-            .label("Add files")
+            .label(tr("Add files").into_owned())
             .on_click(move |_, window, cx| state.update(cx, |s, cx| s.add_clips(Some(window), cx)))
     }
 
@@ -169,7 +170,7 @@ impl Render for EditorPage {
                     div()
                         .text_size(px(14.))
                         .text_color(t.muted_foreground)
-                        .child("Open a recording from Videos, or add files"),
+                        .child(tr("Open a recording from Videos, or add files").into_owned()),
                 )
                 .child(
                     div()
@@ -219,9 +220,9 @@ impl Render for EditorPage {
                     .flex()
                     .flex_none()
                     .gap(px(6.))
-                    .child(self.cut_button("Split", icon(Icon::Split), !exporting, |_| Some(Edit::Split)))
+                    .child(self.cut_button("Split", icon(Icon::Split), !exporting, |_| Some(Edit::Split))) // tr
                     .child(self.cut_button(
-                        if compact { "Remove" } else { "Remove part" },
+                        if compact { "Remove" } else { "Remove part" }, // tr
                         icon(Icon::Scissors),
                         can_remove && !exporting,
                         |s| {
@@ -230,7 +231,7 @@ impl Render for EditorPage {
                         },
                     ))
                     .child(self.cut_button(
-                        if compact { "Undo" } else { "Undo cuts" },
+                        if compact { "Undo" } else { "Undo cuts" }, // tr
                         icon(Icon::RotateCcw),
                         is_cut && !exporting,
                         |_| Some(Edit::UndoCuts),

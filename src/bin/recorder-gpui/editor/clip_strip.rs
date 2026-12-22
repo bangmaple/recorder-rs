@@ -1,6 +1,7 @@
 //! The clip cards (`ui/components/clip-strip.slint`): the clips that are joined, in order, with an Add files button.
 //! The editor owns the order and the selection; this only reports what was clicked.
 
+use recorder::i18n::{tr};
 use gpui::{
     div, px, svg, Context, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
@@ -144,7 +145,7 @@ impl Render for ClipStrip {
                             .outline()
                             .small()
                             .icon(gpui_component::Icon::empty().path(Icon::Plus.path()))
-                            .label("Add files")
+                            .label(tr("Add files").into_owned())
                             .disabled(locked)
                             .on_click(move |_, window, cx| add.update(cx, |s, cx| s.add_clips(Some(window), cx))),
                     ),
