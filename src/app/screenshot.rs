@@ -128,31 +128,38 @@ pub fn take(h: &dyn ShotHost, region: bool, sys: ShotSys) {
     }
 }
 
+/// The portal hands back a PNG file; the clipboard wants pixels. `None`: the shot is kept, just not copied.
+#[cfg(target_os = "linux")]
+fn png_payload(path: &std::path::Path) -> Option<Vec<u8>> {
+    let mut dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).ok()?));
+    dec.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+    let mut r = dec.read_info().ok()?;
+    let mut px = vec![0; r.output_buffer_size()?];
+    let info = r.next_frame(&mut px).ok()?;
+    if info.color_type != png::ColorType::Rgba {
+        return None;
+    }
+    px.truncate(info.buffer_size());
+    for p in px.as_chunks_mut::<4>().0 {
+        p.swap(0, 2);
+    }
+    Some(crate::platform::clipboard::image_payload(info.width, info.height, &px))
+}
+
+#[cfg(target_os = "linux")]
+fn portal_work(p: &mut dyn shot::ScreenshotPortal, dir: PathBuf, copy: bool) -> Result<Shot, String> {
+    ensure_output_dir(&dir)?;
+    let path = shot::take_via_portal(p, &dir, SystemTime::now())?;
+    let dib = copy.then(|| png_payload(&path)).flatten();
+    Ok(Shot { path, dib, black: false, fallback: false })
+}
+
 /// Linux: the desktop portal takes the whole-screen shot; it is filed in the output folder under the usual name.
 #[cfg(target_os = "linux")]
 fn take_portal(h: &dyn ShotHost) {
     let dir = effective_dir(h.out_dir());
-    let post = h.shot_post();
-    let ok = crate::videos_state::run_off_thread(
-        "screenshot",
-        move || {
-            ensure_output_dir(&dir)?;
-            shot::take_via_portal(&mut crate::platform::linux::portal::AshpdClient::new(), &dir, SystemTime::now())
-        },
-        move |res| {
-            let _ = post(Box::new(move |h| match res {
-                Err(e) => h.set_status(e),
-                Ok(p) => {
-                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    h.set_status(trf("Screenshot saved {0}", &[&name]));
-                    h.refresh_videos(None);
-                }
-            }));
-        },
-    );
-    if !ok {
-        h.set_status(tr("Screenshot failed").into_owned());
-    }
+    let copy = h.screenshot_copy();
+    finish(h, move || portal_work(&mut crate::platform::linux::portal::AshpdClient::new(), dir, copy));
 }
 
 /// A second request while the selector is open does nothing.
@@ -205,8 +212,13 @@ fn work(r: RectPx, dir: PathBuf, copy: bool, wait: bool, fallback: bool, sys: Sh
 fn start(h: &dyn ShotHost, r: RectPx, wait: bool, fallback: bool, sys: ShotSys) {
     let dir = effective_dir(h.out_dir());
     let copy = h.screenshot_copy();
+    finish(h, move || work(r, dir, copy, wait, fallback, sys));
+}
+
+/// Runs `job` on a worker, then copies and reports on the UI thread.
+fn finish(h: &dyn ShotHost, job: impl FnOnce() -> Result<Shot, String> + Send + 'static) {
     let post = h.shot_post();
-    let ok = crate::videos_state::run_off_thread("screenshot", move || work(r, dir, copy, wait, fallback, sys), move |res| {
+    let ok = crate::videos_state::run_off_thread("screenshot", job, move |res| {
         let _ = post(Box::new(move |h| match res {
             Err(e) => h.set_status(e),
             Ok(s) => {
@@ -286,6 +298,25 @@ mod tests {
 
     fn sys() -> ShotSys {
         ShotSys { grab: black, settle: |_| {}, portal: false }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_portal_shot_is_copied_when_the_switch_is_on() {
+        struct Portal(PathBuf);
+        impl shot::ScreenshotPortal for Portal {
+            fn screenshot(&mut self) -> Result<String, String> {
+                Ok(format!("file://{}", self.0.display()))
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("rr-portal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.png");
+        std::fs::write(&src, shot::encode_png(2, 1, &mut [1, 2, 3, 255, 4, 5, 6, 255])).unwrap();
+        let shot = portal_work(&mut Portal(src.clone()), dir.join("out"), true).unwrap();
+        assert_eq!(shot.dib, Some(crate::platform::clipboard::image_payload(2, 1, &[1, 2, 3, 255, 4, 5, 6, 255])));
+        assert!(portal_work(&mut Portal(src), dir.join("off"), false).unwrap().dib.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
