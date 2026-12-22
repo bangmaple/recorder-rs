@@ -37,6 +37,7 @@ use recorder::settings::Settings;
 use crate::state::AppState;
 
 fn main() {
+    recorder::platform::process::harden_startup();
     // first, so the folders (config, state, runtime) are this app's own and never the Slint app's
     recorder::platform::paths::set_app_name("recorder-gpui");
     // `recorder-gpui --toggle|--pause|--screenshot|--status`: talk to the running app and exit, no window
