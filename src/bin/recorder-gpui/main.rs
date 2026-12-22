@@ -6,6 +6,7 @@ mod shell;
 #[cfg(all(test, feature = "gpui-test", target_os = "linux"))]
 mod tests;
 mod theme;
+mod widgets;
 
 use recorder::i18n::{os_ui_languages, resolve};
 
