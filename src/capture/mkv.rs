@@ -57,7 +57,7 @@ pub fn write_frame(out: &mut impl Write, f: &Frame, ms: u64) -> std::io::Result<
 }
 
 /// The pictures of a stream written by `header` + `write_frame`: (time in ms, bytes).
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn frames(mut b: &[u8]) -> Vec<(u64, Vec<u8>)> {
     let mut out = Vec::new();
     while let Some(i) = b.windows(4).position(|w| w == [0x1F, 0x43, 0xB6, 0x75]) {
