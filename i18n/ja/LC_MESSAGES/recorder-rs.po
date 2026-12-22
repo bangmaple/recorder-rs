@@ -2364,3 +2364,6 @@ msgstr "保存したマイクが見つかりません: システムの既定の�
 msgctxt "rs"
 msgid "app audio: all system sound (app-only capture unavailable) · Saved microphone not found: using the system default"
 msgstr "アプリの音声: システム全体の音声（アプリのみのキャプチャは利用できません） · 保存したマイクが見つかりません: システムの既定のマイクを使います"
+
+msgid "The microphone preview stopped"
+msgstr "マイクのプレビューが停止しました"

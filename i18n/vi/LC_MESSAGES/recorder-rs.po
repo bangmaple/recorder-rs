@@ -2364,3 +2364,6 @@ msgstr "Không tìm thấy micrô đã lưu: dùng micrô mặc định của h�
 msgctxt "rs"
 msgid "app audio: all system sound (app-only capture unavailable) · Saved microphone not found: using the system default"
 msgstr "âm thanh ứng dụng: toàn bộ âm thanh hệ thống (không thể chỉ thu riêng ứng dụng) · Không tìm thấy micrô đã lưu: dùng micrô mặc định của hệ thống"
+
+msgid "The microphone preview stopped"
+msgstr "Bản xem trước micrô đã dừng"
