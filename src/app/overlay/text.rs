@@ -1,12 +1,12 @@
 //! Text layer: the sanitised line (and clock) drawn white with a 1 px dark outline in one corner of the recorded bounds.
 
 use super::Layer;
-use recorder::capture::pixels::{place_corner, premultiply, Canvas};
+use crate::capture::pixels::{place_corner, premultiply, Canvas};
 #[cfg(windows)]
-use recorder::capture::text::has_rtl;
-use recorder::capture::text::with_clock;
-use recorder::capture::RectPx;
-use recorder::settings::Corner;
+use crate::capture::text::has_rtl;
+use crate::capture::text::with_clock;
+use crate::capture::RectPx;
+use crate::settings::Corner;
 
 /// Glyph coverage of a line at a pixel height: (width, height, one 0..=255 byte per pixel).
 pub type Raster = Box<dyn Fn(&str, u32) -> Option<(u32, u32, Vec<u8>)> + Send>;

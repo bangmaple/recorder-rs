@@ -60,6 +60,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // after App::new: bundled translations are selected per component context
     ui::settings::apply_language(&ui);
     // After App::new so the process is already DPI aware; fixed for the session.
+    ui::install_windows();
     ui::settings::wire(&ui, recorder::platform::primary_size());
     ui::ui_caps::wire(&ui); // after the settings load: unsupported features get their reason (and the engine pick is corrected)
     ui::show_ffmpeg_version(&ui);

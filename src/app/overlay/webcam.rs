@@ -5,18 +5,16 @@
 //! stay in memory. No dshow enumeration at startup: the first switch-on lists devices on a worker.
 
 use super::{Layer, OverlayHost, WebcamCfg};
-use crate::App;
-use slint::ComponentHandle;
-use recorder::capture::dshow::{self, DevEntry, DevKind};
-use recorder::capture::pixels::{blit_mask, circle_mask, place_corner, Canvas};
-use recorder::capture::webcam::{FrameReader, CAMERA_UNAVAILABLE};
-use recorder::capture::RectPx;
-use recorder::control::activity::sanitize;
-use recorder::engine::ffmpeg::ffmpeg_program;
-use recorder::i18n::{tr, trf};
+use crate::capture::dshow::{self, DevEntry, DevKind};
+use crate::capture::pixels::{blit_mask, circle_mask, place_corner, Canvas};
+use crate::capture::webcam::{FrameReader, CAMERA_UNAVAILABLE};
+use crate::capture::RectPx;
+use crate::control::activity::sanitize;
+use crate::engine::ffmpeg::ffmpeg_program;
+use crate::i18n::{tr, trf};
+use crate::settings::Settings;
 use std::cell::{Cell, RefCell};
 use std::io::Read;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -48,13 +46,13 @@ type Spawn = fn(&str, u32) -> Result<Cam, String>;
 static SPAWN: Mutex<Spawn> = Mutex::new(real_spawn);
 
 fn real_spawn(alt: &str, px: u32) -> Result<Cam, String> {
-    let mut child = recorder::capture::webcam::spawn(ffmpeg_program(), alt, px)?;
+    let mut child = crate::capture::webcam::spawn(ffmpeg_program(), alt, px)?;
     let frames: Box<dyn Read + Send> = Box::new(child.stdout.take().ok_or("no camera pipe")?);
     let err = child.stderr.take().map(|e| Box::new(e) as Box<dyn Read + Send>);
     Ok(Cam {
         frames,
         err,
-        stop: recorder::capture::webcam::stop_path(child),
+        stop: crate::capture::webcam::stop_path(child),
     })
 }
 
@@ -195,69 +193,86 @@ impl Drop for WebcamLayer {
     }
 }
 
-/// Status-line reporter for camera failures, posted to the UI thread.
-pub fn fail_to_status(ui: &App) -> Fail {
-    let w = ui.as_weak();
-    Arc::new(move |e: String| {
-        let _ = w.upgrade_in_event_loop(move |ui| super::super::set_status(&ui, trf(CAMERA_UNAVAILABLE, &[&e])));
-    })
-}
-
 // ---- preview (UI thread) ----
 
 pub const PREVIEW_FOR: Duration = Duration::from_secs(10);
 
+/// Work posted to the UI thread; it gets that thread's host.
+pub type Job = Box<dyn FnOnce(&dyn CamHost) + Send>;
+/// Posts a `Job` from any thread; false = the UI is gone.
+pub type Post = Arc<dyn Fn(Job) -> bool + Send + Sync>;
+
+/// What the preview and the camera lookup need from the front end (UI thread).
+pub trait CamHost {
+    fn recording(&self) -> bool;
+    /// The settings as the controls show them now.
+    fn settings(&self) -> Settings;
+    /// The webcam toggle.
+    fn webcam_on(&self) -> bool;
+    fn set_status(&self, s: String);
+    /// The lookup found the camera `alt`: keep it in the settings.
+    fn found_camera(&self, alt: String);
+    /// The lookup found none: switch the toggle off; `present` = a camera may still exist (the listing failed).
+    fn no_camera(&self, present: bool);
+    /// Persists the settings after the lookup changed them.
+    fn save(&self);
+    /// Reports camera failures on the status line.
+    fn fail(&self) -> Fail;
+    fn post(&self) -> Post;
+    /// Calls `expire` every 250 ms until it returns true (a second call restarts the timer).
+    fn every_250ms(&self, expire: Box<dyn Fn() -> bool>);
+}
+
 thread_local! {
     static PREVIEW: RefCell<Option<(OverlayHost, Instant)>> = const { RefCell::new(None) };
-    static TIMER: slint::Timer = slint::Timer::default();
 }
 
 /// Shows the bubble for 10 s on the primary monitor; a second click restarts the 10 s. Never while recording.
-pub fn preview(ui: &App) {
-    if ui.get_recording() || refused(ui) {
+pub fn preview(h: &dyn CamHost) {
+    if h.recording() || refused(h) {
         return;
     }
-    if super::super::settings::stash().webcam_device.is_none() {
-        ensure_camera(ui, true);
+    if h.settings().webcam_device.is_none() {
+        ensure_camera(h, true);
         return;
     }
-    start_preview(ui, Instant::now());
+    start_preview(h, Instant::now());
 }
 
 /// Device mode already records this camera: it cannot be opened twice (status note).
-fn refused(ui: &App) -> bool {
-    let c = recorder::capture::webcam::conflicts(&super::super::settings::read_settings(ui));
+fn refused(h: &dyn CamHost) -> bool {
+    let c = crate::capture::webcam::conflicts(&h.settings());
     if c {
-        super::super::set_status(ui, tr(recorder::capture::webcam::CAMERA_IN_USE_AS_SOURCE).into_owned());
+        h.set_status(tr(crate::capture::webcam::CAMERA_IN_USE_AS_SOURCE).into_owned());
     }
     c
 }
 
-fn start_preview(ui: &App, now: Instant) {
-    if ui.get_recording() {
+#[doc(hidden)]
+pub fn start_preview(h: &dyn CamHost, now: Instant) {
+    if h.recording() {
         return; // the recording owns the camera (a lookup may finish after REC)
     }
     let restarted = PREVIEW.with(|p| p.borrow_mut().as_mut().map(|(_, t)| *t = now).is_some());
     if !restarted {
-        let s = recorder::settings::Settings {
+        let s = Settings {
             webcam: true,
             clicks: false,
             text_overlay: false,
-            source: recorder::engine::CaptureSource::Fullscreen,
-            ..super::super::settings::read_settings(ui)
+            source: crate::engine::CaptureSource::Fullscreen,
+            ..h.settings()
         };
         let bounds = super::bounds_of(&s.source).unwrap_or_default();
-        let Some(cfg) = super::cfg_for(&s, recorder::control::policy::Origin::User, bounds, super::scale(bounds)) else { return };
-        let host = super::start(cfg, fail_to_status(ui));
+        let Some(cfg) = super::cfg_for(&s, crate::control::policy::Origin::User, bounds, super::scale(bounds)) else { return };
+        let host = super::start(cfg, h.fail());
         PREVIEW.with(|p| *p.borrow_mut() = Some((host, now)));
     }
-    TIMER.with(|t| t.start(slint::TimerMode::Repeated, Duration::from_millis(250), || {
-        preview_expire(Instant::now());
-    }));
+    h.every_250ms(Box::new(|| preview_expire(Instant::now()) || PREVIEW.with(|p| p.borrow().is_none())));
 }
 
 /// Ends the preview once 10 s passed since its last start; true = it ended.
-fn preview_expire(now: Instant) -> bool {
+#[doc(hidden)]
+pub fn preview_expire(now: Instant) -> bool {
     let due = PREVIEW.with(|p| p.borrow().as_ref().is_some_and(|(_, t)| now.duration_since(*t) >= PREVIEW_FOR));
     if due {
         stop_preview();
@@ -267,7 +282,6 @@ fn preview_expire(now: Instant) -> bool {
 
 /// Ends the preview now (a recording starts, or the 10 s passed).
 pub fn stop_preview() {
-    TIMER.with(|t| t.stop());
     if let Some((h, _)) = PREVIEW.with(|p| p.borrow_mut().take()) {
         h.stop();
     }
@@ -283,67 +297,51 @@ type List = fn(&str, &AtomicBool) -> Result<Vec<DevEntry>, String>;
 thread_local! {
     static LIST: Cell<List> = const { Cell::new(dshow::list_devices) };
     static LISTING: Cell<bool> = const { Cell::new(false) };
-    static SAVED: RefCell<Option<Rc<dyn Fn(&App)>>> = RefCell::new(None);
-}
-
-/// `saved` persists the settings after the lookup changed them. Nothing is spawned here.
-pub fn wire(ui: &App, saved: impl Fn(&App) + 'static) {
-    SAVED.with(|s| *s.borrow_mut() = Some(Rc::new(saved)));
-    let w = ui.as_weak();
-    ui.on_webcam_preview(move || {
-        if let Some(ui) = w.upgrade() {
-            preview(&ui);
-        }
-    });
 }
 
 /// After a user settings change: the webcam was switched on with no camera known yet, look for one.
-pub fn on_settings(ui: &App) {
-    if ui.get_webcam() && !refused(ui) && super::super::settings::stash().webcam_device.is_none() {
-        ensure_camera(ui, false);
+pub fn on_settings(h: &dyn CamHost) {
+    if h.webcam_on() && !refused(h) && h.settings().webcam_device.is_none() {
+        ensure_camera(h, false);
     }
 }
 
-fn ensure_camera(ui: &App, then_preview: bool) {
+fn ensure_camera(h: &dyn CamHost, then_preview: bool) {
     if LISTING.with(|l| l.replace(true)) {
         return;
     }
     let list = LIST.with(Cell::get);
-    let w = ui.as_weak();
+    let post = h.post();
     let spawned = std::thread::Builder::new().name("webcam-list".into()).spawn(move || {
         let r = list(ffmpeg_program(), &EXITING);
-        let _ = w.upgrade_in_event_loop(move |ui| listed(&ui, r, then_preview));
+        post(Box::new(move |h| listed(h, r, then_preview)));
     });
     if spawned.is_err() {
         LISTING.with(|l| l.set(false));
     }
 }
 
-fn listed(ui: &App, r: Result<Vec<DevEntry>, String>, then_preview: bool) {
+fn listed(h: &dyn CamHost, r: Result<Vec<DevEntry>, String>, then_preview: bool) {
     LISTING.with(|l| l.set(false));
     // only names ffmpeg's dshow input accepts can be used
-    let cam = r.as_ref().ok().and_then(|v| v.iter().find(|e| e.kind == DevKind::Video && recorder::engine::ffmpeg_args::dshow_input(&e.alt, None).is_ok()).cloned());
+    let cam = r.as_ref().ok().and_then(|v| v.iter().find(|e| e.kind == DevKind::Video && crate::engine::ffmpeg_args::dshow_input(&e.alt, None).is_ok()).cloned());
     match cam {
         Some(c) => {
-            super::super::settings::stash_mut(|s| s.webcam_device = Some(c.alt));
-            ui.set_camera_present(true);
-            if then_preview && !ui.get_recording() {
-                start_preview(ui, Instant::now());
+            h.found_camera(c.alt);
+            if then_preview && !h.recording() {
+                start_preview(h, Instant::now());
             }
         }
         None => {
-            ui.set_webcam(false);
-            ui.set_camera_present(r.is_err());
-            super::super::set_status(ui, r.err().map_or_else(|| tr("No camera found").into_owned(), |e| trf(CAMERA_UNAVAILABLE, &[&sanitize(&e, 120)])));
+            h.no_camera(r.is_err());
+            h.set_status(r.err().map_or_else(|| tr("No camera found").into_owned(), |e| trf(CAMERA_UNAVAILABLE, &[&sanitize(&e, 120)])));
         }
     }
-    if let Some(f) = SAVED.with(|s| s.borrow().clone()) {
-        f(ui);
-    }
+    h.save();
 }
 
-#[cfg(test)]
-pub(crate) mod fake {
+#[doc(hidden)]
+pub mod fake {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
@@ -415,183 +413,8 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::record::{fake as rec, start_from, stop_from};
-    use super::super::super::settings::{read_settings, stash_mut};
-    use super::super::super::{session_hooks, test_support};
     use super::fake::*;
     use super::*;
-    use recorder::control::policy::Origin;
-    use recorder::engine::CaptureSource;
-    use recorder::settings::Settings;
-
-    fn wait(mut done: impl FnMut() -> bool) {
-        let end = Instant::now() + Duration::from_secs(10);
-        while !done() {
-            assert!(Instant::now() < end, "timed out");
-            test_support::pump();
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    }
-
-    fn cam(src: CaptureSource) -> Settings {
-        Settings { webcam: true, webcam_device: Some("@device_pnp_cam".into()), source: src, ..Settings::default() }
-    }
-
-    #[test]
-    fn camera_child_only_while_recording_or_preview() {
-        let _o = test_support::overlay_lock();
-        let _g = test_support::pump_lock();
-        use_running();
-        let (ui, _, _) = rec::app();
-        assert_eq!(LIVE.load(SeqCst), 0, "idle");
-        session_hooks::started(&ui, &cam(CaptureSource::Fullscreen), Origin::User);
-        wait(|| LIVE.load(SeqCst) == 1);
-        session_hooks::stopped(&ui);
-        assert_eq!(LIVE.load(SeqCst), 0, "after stop");
-        session_hooks::started(&ui, &cam(CaptureSource::Area { hmonitor: 0, crop: [0; 4] }), Origin::User);
-        wait(|| LIVE.load(SeqCst) == 1);
-        session_hooks::stopped(&ui);
-        assert_eq!(LIVE.load(SeqCst), 0);
-        let before = SPAWNS.load(SeqCst);
-        for (s, o) in [
-            (cam(CaptureSource::Window { hwnd: 1 }), Origin::User),
-            (cam(CaptureSource::Device { video: "@v".into(), audio: None, fmt: None }), Origin::User),
-            (cam(CaptureSource::Fullscreen), Origin::Agent),
-            (cam(CaptureSource::Fullscreen), Origin::Meeting),
-            (cam(CaptureSource::Fullscreen), Origin::Game),
-            (Settings { webcam: false, ..cam(CaptureSource::Fullscreen) }, Origin::User),
-        ] {
-            session_hooks::started(&ui, &s, o);
-            std::thread::sleep(Duration::from_millis(50));
-            assert_eq!(LIVE.load(SeqCst), 0, "{:?} {o:?}", s.source);
-            session_hooks::stopped(&ui);
-        }
-        assert_eq!(SPAWNS.load(SeqCst), before, "never spawned");
-        // preview: 10 s, ends by itself; a recording start ends it too
-        stash_mut(|s| s.webcam_device = Some("@device_pnp_cam".into()));
-        assert!(!ui.get_webcam(), "the preview does not need the toggle (spec F6: its own button)");
-        preview(&ui);
-        wait(|| LIVE.load(SeqCst) == 1);
-        session_hooks::started(&ui, &Settings::default(), Origin::User);
-        assert_eq!(LIVE.load(SeqCst), 0, "recording start ends the preview");
-        session_hooks::stopped(&ui);
-        stash_mut(|s| *s = Settings::default());
-    }
-
-    /// Privacy: no camera while paused; it comes back on resume and goes at the final stop.
-    #[test]
-    fn pause_stops_the_camera_and_resume_restarts_it() {
-        let _o = test_support::overlay_lock();
-        let _g = test_support::pump_lock();
-        use_running();
-        let (ui, _, _) = rec::app();
-        session_hooks::started(&ui, &cam(CaptureSource::Fullscreen), Origin::User);
-        wait(|| LIVE.load(SeqCst) == 1);
-        session_hooks::paused();
-        assert_eq!(LIVE.load(SeqCst), 0, "camera off while paused");
-        session_hooks::resumed(&ui);
-        wait(|| LIVE.load(SeqCst) == 1);
-        session_hooks::paused();
-        session_hooks::stopped(&ui);
-        assert_eq!(LIVE.load(SeqCst), 0);
-        session_hooks::resumed(&ui); // after the stop: nothing to restart
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(LIVE.load(SeqCst), 0, "no camera after the final stop");
-    }
-
-    #[test]
-    fn preview_child_killed_after_10_s() {
-        let _o = test_support::overlay_lock();
-        let _g = test_support::pump_lock();
-        use_running();
-        let (ui, _, _) = rec::app();
-        stash_mut(|s| s.webcam_device = Some("@device_pnp_cam".into()));
-        let t0 = Instant::now();
-        start_preview(&ui, t0);
-        wait(|| LIVE.load(SeqCst) == 1);
-        assert!(!preview_expire(t0 + Duration::from_secs(9)));
-        let spawns = SPAWNS.load(SeqCst);
-        start_preview(&ui, t0 + Duration::from_secs(9)); // second click restarts the 10 s
-        assert_eq!(SPAWNS.load(SeqCst), spawns, "the second click spawns no new child");
-        assert!(!preview_expire(t0 + Duration::from_secs(18)), "restarted");
-        assert_eq!(LIVE.load(SeqCst), 1);
-        assert!(preview_expire(t0 + Duration::from_secs(19)));
-        assert_eq!(LIVE.load(SeqCst), 0, "killed after 10 s");
-        ui.set_recording(true);
-        preview(&ui);
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(LIVE.load(SeqCst), 0, "no preview while recording");
-        stash_mut(|s| *s = Settings::default());
-    }
-
-    #[test]
-    fn camera_failure_keeps_recording() {
-        let _o = test_support::overlay_lock();
-        let _g = test_support::pump_lock();
-        use_exiting();
-        let (ui, ctx, _) = rec::app();
-        ui.set_webcam(true);
-        stash_mut(|s| s.webcam_device = Some("@device_pnp_cam".into()));
-        start_from(&ui, &ctx, Origin::User, None, None, None).unwrap();
-        wait(|| ui.get_status().starts_with("Camera unavailable:"));
-        assert!(ui.get_recording(), "the screen recording goes on");
-        assert!(ui.get_status().contains(recorder::capture::dshow::BLOCKED), "known dshow cause: {}", ui.get_status());
-        stop_from(&ui, &ctx).unwrap();
-        wait(|| !ui.get_recording() && !ui.get_busy());
-        use_running();
-        stash_mut(|s| *s = Settings::default());
-    }
-
-    #[test]
-    fn no_dshow_spawn_at_startup() {
-        let _l = test_support::lang_lock();
-        let _g = test_support::pump_lock();
-        set_list(list_cam);
-        let lists = LISTS.load(SeqCst);
-        let (ui, _, _) = rec::app();
-        let dir = std::env::temp_dir().join(format!("recorder-rs-webcam-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        Settings { webcam: true, ..Settings::default() }.save(&path).unwrap();
-        super::super::super::settings::load_from(&ui, &path);
-        super::super::super::settings::wire_at(&ui, None, path.clone());
-        assert!(ui.get_webcam());
-        std::thread::sleep(Duration::from_millis(50));
-        test_support::pump();
-        assert_eq!(LISTS.load(SeqCst), lists, "no listing at startup");
-        // the user's switch-on looks for a camera, once
-        ui.set_webcam(false);
-        ui.invoke_settings_changed();
-        ui.set_webcam(true);
-        ui.invoke_settings_changed();
-        wait(|| read_settings(&ui).webcam_device.is_some());
-        assert_eq!(LISTS.load(SeqCst), lists + 1);
-        assert_eq!(Settings::load_with_report(&path).0.webcam_device.as_deref(), Some("@device_pnp_cam"), "saved");
-        stash_mut(|s| *s = Settings::default());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn lookup_finishing_after_rec_starts_no_preview() {
-        let _o = test_support::overlay_lock();
-        let _g = test_support::pump_lock();
-        use_running();
-        set_list(list_cam);
-        let (ui, _, _) = rec::app();
-        stash_mut(|s| *s = Settings::default());
-        let spawns = SPAWNS.load(SeqCst);
-        preview(&ui); // no camera known: lookup on a worker, preview on its result
-        ui.set_recording(true); // REC pressed before the result reaches the UI thread
-        wait(|| read_settings(&ui).webcam_device.is_some());
-        std::thread::sleep(Duration::from_millis(50));
-        test_support::pump();
-        assert_eq!(SPAWNS.load(SeqCst), spawns, "no camera child while recording");
-        assert_eq!(LIVE.load(SeqCst), 0);
-        start_preview(&ui, Instant::now()); // the guard sits in start_preview too
-        assert_eq!(SPAWNS.load(SeqCst), spawns);
-        stop_preview();
-        stash_mut(|s| *s = Settings::default());
-    }
 
     #[test]
     fn reason_never_shows_raw_stderr() {
@@ -599,34 +422,12 @@ mod tests {
         assert!(!r.contains("usb#vid_046d") && !r.contains("device_pnp"), "{r}");
         assert_eq!(r, "Camera stopped");
         assert_eq!(reason(""), "Camera stopped");
-        assert_eq!(reason("Could not run graph"), tr(recorder::capture::dshow::BLOCKED));
-    }
-
-    #[test]
-    fn preview_refused_when_device_mode_uses_the_camera() {
-        let _o = test_support::overlay_lock();
-        let _g = test_support::pump_lock();
-        use_running();
-        let (ui, _, _) = rec::app();
-        stash_mut(|s| {
-            s.webcam_device = Some("@device_pnp_cam".into());
-            s.device_video = Some("@device_pnp_cam".into());
-        });
-        ui.set_record_mode(3); // Device
-        let spawns = SPAWNS.load(SeqCst);
-        preview(&ui);
-        assert_eq!(ui.get_status(), recorder::capture::webcam::CAMERA_IN_USE_AS_SOURCE);
-        assert_eq!(SPAWNS.load(SeqCst), spawns, "not opened twice");
-        ui.set_status("".into());
-        ui.set_webcam(true);
-        on_settings(&ui); // the toggle path tells too
-        assert_eq!(ui.get_status(), recorder::capture::webcam::CAMERA_IN_USE_AS_SOURCE);
-        stash_mut(|s| *s = Settings::default());
+        assert_eq!(reason("Could not run graph"), tr(crate::capture::dshow::BLOCKED));
     }
 
     #[test]
     fn reader_spawn_failure_kills_the_camera_and_reports() {
-        let _o = test_support::overlay_lock();
+        let _o = crate::app::overlay::test_lock();
         use_running();
         let before = LIVE.load(SeqCst);
         let msgs = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -639,7 +440,7 @@ mod tests {
         }
         let _u = Unblock;
         NO_READER.store(true, SeqCst);
-        let c = WebcamCfg { alt: "@device_pnp_cam".into(), corner: recorder::settings::Corner::Br, px: 2, circle: false, mirror: false };
+        let c = WebcamCfg { alt: "@device_pnp_cam".into(), corner: crate::settings::Corner::Br, px: 2, circle: false, mirror: false };
         let slot = CamSlot::default();
         let _l = WebcamLayer::open(&c, RectPx { x: 0, y: 0, w: 100, h: 100 }, 1.0, Arc::new(move |e| m.lock().unwrap().push(e)), &slot, &AtomicBool::new(false));
         assert_eq!(LIVE.load(SeqCst), before, "camera killed");
@@ -649,9 +450,9 @@ mod tests {
 
     #[test]
     fn same_frame_counter_no_repaint() {
-        let _o = test_support::overlay_lock();
+        let _o = crate::app::overlay::test_lock();
         use_running();
-        let c = WebcamCfg { alt: "@device_pnp_cam".into(), corner: recorder::settings::Corner::Br, px: 2, circle: false, mirror: false };
+        let c = WebcamCfg { alt: "@device_pnp_cam".into(), corner: crate::settings::Corner::Br, px: 2, circle: false, mirror: false };
         let slot = CamSlot::default();
         let mut l = WebcamLayer::open(&c, RectPx { x: 0, y: 0, w: 100, h: 100 }, 1.0, Arc::new(|_| {}), &slot, &AtomicBool::new(false));
         assert!(!l.redraw(0), "no frame yet");
@@ -663,33 +464,56 @@ mod tests {
         assert!(l.redraw(0), "new frame");
     }
 
-    #[test]
-    fn app_exit_cancels_the_lookup() {
-        let _g = test_support::pump_lock();
-        set_list(list_waits_for_cancel);
-        let (ui, _, _) = rec::app();
-        stash_mut(|s| *s = Settings::default());
-        ui.set_webcam(true);
-        on_settings(&ui);
-        wait(|| LIST_RUNNING.load(SeqCst));
-        session_hooks::exit();
-        wait(|| !LIST_RUNNING.load(SeqCst));
+    /// A front end with nothing behind it: a known camera, nothing recorded or shown.
+    #[derive(Default)]
+    struct Fake {
+        recording: Cell<bool>,
+    }
+    impl CamHost for Fake {
+        fn recording(&self) -> bool {
+            self.recording.get()
+        }
+        fn settings(&self) -> Settings {
+            Settings { webcam_device: Some("@device_pnp_cam".into()), ..Settings::default() }
+        }
+        fn webcam_on(&self) -> bool {
+            true
+        }
+        fn set_status(&self, _: String) {}
+        fn found_camera(&self, _: String) {}
+        fn no_camera(&self, _: bool) {}
+        fn save(&self) {}
+        fn fail(&self) -> Fail {
+            Arc::new(|_| {})
+        }
+        fn post(&self) -> Post {
+            Arc::new(|_| false)
+        }
+        fn every_250ms(&self, _: Box<dyn Fn() -> bool>) {}
     }
 
     #[test]
-    fn no_camera_found_reverts_toggle() {
-        let _g = test_support::pump_lock();
-        set_list(list_none);
-        let (ui, _, _) = rec::app();
-        let saves = Rc::new(Cell::new(0));
-        let n = saves.clone();
-        wire(&ui, move |_| n.set(n.get() + 1));
-        stash_mut(|s| *s = Settings::default());
-        ui.set_webcam(true);
-        on_settings(&ui);
-        wait(|| !ui.get_webcam());
-        assert!(!ui.get_camera_present());
-        assert_eq!(ui.get_status(), "No camera found");
-        assert_eq!(saves.get(), 1, "the reverted toggle is saved");
+    fn preview_expires_after_10_s() {
+        let _o = crate::app::overlay::test_lock();
+        use_running();
+        let h = Fake::default();
+        let t0 = Instant::now();
+        start_preview(&h, t0);
+        assert!(!preview_expire(t0 + Duration::from_secs(9)));
+        assert!(preview_expire(t0 + Duration::from_secs(10)));
+        assert!(!crate::app::overlay::running(), "the preview's worker ended");
+    }
+
+    #[test]
+    fn preview_never_starts_while_recording() {
+        let _o = crate::app::overlay::test_lock();
+        use_running();
+        let h = Fake::default();
+        h.recording.set(true);
+        let spawns = SPAWNS.load(SeqCst);
+        preview(&h);
+        start_preview(&h, Instant::now());
+        assert!(!crate::app::overlay::running());
+        assert_eq!(SPAWNS.load(SeqCst), spawns);
     }
 }

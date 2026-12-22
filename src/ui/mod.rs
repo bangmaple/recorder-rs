@@ -34,6 +34,12 @@ use recorder::app::status::StatusGen;
 use recorder::platform::clipboard;
 use slint::{ComponentHandle, SharedString};
 
+/// Startup: this front end's strip, selector and outline windows (tests install fakes instead).
+pub fn install_windows() {
+    indicator::install();
+    area_select::install();
+}
+
 /// Exit path: the Area outline must not outlive the event loop.
 pub fn hide_outline_at_exit() {
     area_select::hide_outline();
@@ -136,6 +142,7 @@ pub mod test_support {
     /// Installs the headless platform once per process (later calls are ignored).
     pub fn install_platform() {
         let _ = slint::platform::set_platform(Box::new(Headless));
+        recorder::app::overlay::fake::install(); // no test creates a real overlay window
     }
 
     /// Held by tests that `pump`: the queue is shared, and a closure for another thread's `App` is a no-op

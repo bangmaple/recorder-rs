@@ -15,6 +15,8 @@ pub mod process;
 pub mod single_instance;
 pub mod thread;
 pub mod volume;
+#[cfg(windows)]
+pub mod win_overlay;
 
 /// The size of the first PipeWire stream the app received (Wayland); `primary_size` reports it from then on.
 #[cfg(not(windows))]

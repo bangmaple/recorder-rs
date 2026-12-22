@@ -2,16 +2,16 @@
 //! recording runs with an overlay on. The windows are NOT excluded from capture: the recording must show them.
 
 mod click;
-pub mod webcam;
 mod text;
+pub mod webcam;
 
-use recorder::capture::pixels::Canvas;
-use recorder::capture::RectPx;
-use recorder::control::policy::Origin;
-use recorder::engine::CaptureSource;
-use recorder::settings::{Corner, Settings, WebcamShape};
+use crate::capture::pixels::Canvas;
+use crate::capture::RectPx;
+use crate::control::policy::Origin;
+use crate::engine::CaptureSource;
+use crate::settings::{Corner, Settings, WebcamShape};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -44,7 +44,7 @@ pub fn cfg_for(s: &Settings, origin: Origin, bounds: RectPx, scale: f32) -> Opti
     let webcam = s.webcam_device.clone().filter(|_| cam_ok).map(|alt| WebcamCfg {
         alt,
         corner: s.webcam_corner,
-        px: cap_px(recorder::capture::webcam::bubble_px(s.webcam_size, scale), bounds),
+        px: cap_px(crate::capture::webcam::bubble_px(s.webcam_size, scale), bounds),
         circle: s.webcam_shape == WebcamShape::Circle,
         mirror: s.webcam_mirror,
     });
@@ -79,7 +79,7 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 static STALL: AtomicBool = AtomicBool::new(false);
 
 /// An overlay worker is running (tests).
-#[cfg(test)]
+#[doc(hidden)]
 pub fn running() -> bool {
     LIVE.load(SeqCst) > 0
 }
@@ -100,35 +100,43 @@ pub struct OverlayHost {
     cam: webcam::CamSlot,
 }
 
-#[cfg(all(not(test), windows))]
-fn mouse() -> Box<dyn recorder::capture::clicks::MouseSource + Send> {
+type Mouse = fn() -> Box<dyn crate::capture::clicks::MouseSource + Send>;
+type NewSink = fn() -> Box<dyn Sink>;
+
+/// The mouse and the windows of the overlay worker; the lib tests start on the fakes, the front ends' tests call `fake::install`.
+static MOUSE: Mutex<Mouse> = Mutex::new(if cfg!(test) { fake::mouse } else { real_mouse });
+static SINK: Mutex<NewSink> = Mutex::new(if cfg!(test) { fake::sink } else { real_sink });
+
+fn mouse() -> Box<dyn crate::capture::clicks::MouseSource + Send> {
+    let f = *MOUSE.lock().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
+fn sink() -> Box<dyn Sink> {
+    let f = *SINK.lock().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
+#[cfg(windows)]
+fn real_mouse() -> Box<dyn crate::capture::clicks::MouseSource + Send> {
     Box::new(click::WinMouse)
 }
 
-#[cfg(all(not(test), windows))]
-fn sink() -> Box<dyn Sink> {
+#[cfg(windows)]
+fn real_sink() -> Box<dyn Sink> {
     Box::new(win::Windows::default())
 }
 
 /// Off Windows the overlay capabilities are disabled (`caps`), so the host is never started; these keep the type
 /// complete: a mouse that never reports a button and a sink that draws nothing.
-#[cfg(all(not(test), not(windows)))]
-fn mouse() -> Box<dyn recorder::capture::clicks::MouseSource + Send> {
+#[cfg(not(windows))]
+fn real_mouse() -> Box<dyn crate::capture::clicks::MouseSource + Send> {
     Box::new(click::NoMouse)
 }
 
-#[cfg(all(not(test), not(windows)))]
-fn sink() -> Box<dyn Sink> {
-    Box::new(NullSink)
-}
-
-#[cfg(all(not(test), not(windows)))]
-struct NullSink;
-
-#[cfg(all(not(test), not(windows)))]
-impl Sink for NullSink {
-    fn show(&mut self, _: usize, _: &Canvas, _: i32, _: i32) {}
-    fn hide(&mut self, _: usize) {}
+#[cfg(not(windows))]
+fn real_sink() -> Box<dyn Sink> {
+    Box::new(fake::Null)
 }
 
 /// `fail` reports a camera failure; the overlay (and the recording) go on without the bubble.
@@ -163,7 +171,7 @@ fn run(layers: &mut [Box<dyn Layer>], out: &mut dyn Sink, flag: &AtomicBool, cli
     }
 }
 
-fn start_with(cfg: OverlayCfg, mouse: Box<dyn recorder::capture::clicks::MouseSource + Send>, fail: webcam::Fail) -> OverlayHost {
+fn start_with(cfg: OverlayCfg, mouse: Box<dyn crate::capture::clicks::MouseSource + Send>, fail: webcam::Fail) -> OverlayHost {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let cam = webcam::CamSlot::default();
@@ -316,7 +324,7 @@ fn system_dpi() -> u32 {
 #[cfg_attr(test, allow(dead_code))] // tests use a null sink
 mod win {
     use super::Sink;
-    use recorder::capture::pixels::Canvas;
+    use crate::capture::pixels::Canvas;
     use windows::core::w;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
     use windows::Win32::Graphics::Gdi::*;
@@ -448,44 +456,59 @@ mod win {
     }
 }
 
-/// Tests that go through `start` get a mouse that never polls anything global; polling tests inject their own.
-#[cfg(test)]
-fn mouse() -> Box<dyn recorder::capture::clicks::MouseSource + Send> {
-    Box::new(CountingMouse(Arc::new(std::sync::atomic::AtomicU32::new(0))))
-}
+/// Fakes for tests (this crate's and the front ends'): no global mouse polling, no window.
+#[doc(hidden)]
+pub mod fake {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
 
-#[cfg(test)]
-struct CountingMouse(Arc<std::sync::atomic::AtomicU32>);
+    pub struct CountingMouse(pub Arc<AtomicU32>);
 
-#[cfg(test)]
-impl recorder::capture::clicks::MouseSource for CountingMouse {
-    fn physical(&self) -> (bool, bool) {
-        self.0.fetch_add(1, SeqCst);
-        (false, false)
+    impl crate::capture::clicks::MouseSource for CountingMouse {
+        fn physical(&self) -> (bool, bool) {
+            self.0.fetch_add(1, SeqCst);
+            (false, false)
+        }
+        fn pos(&self) -> (i32, i32) {
+            (0, 0)
+        }
+        fn swapped(&self) -> bool {
+            false
+        }
     }
-    fn pos(&self) -> (i32, i32) {
-        (0, 0)
-    }
-    fn swapped(&self) -> bool {
-        false
-    }
-}
 
-#[cfg(test)]
-fn sink() -> Box<dyn Sink> {
-    struct Null;
+    pub(super) struct Null;
+
     impl Sink for Null {
         fn show(&mut self, _: usize, _: &Canvas, _: i32, _: i32) {}
         fn hide(&mut self, _: usize) {}
     }
-    Box::new(Null)
+
+    pub(super) fn mouse() -> Box<dyn crate::capture::clicks::MouseSource + Send> {
+        Box::new(CountingMouse(Arc::new(AtomicU32::new(0))))
+    }
+
+    pub(super) fn sink() -> Box<dyn Sink> {
+        Box::new(Null)
+    }
+
+    /// Every overlay started after this polls no real mouse and creates no window.
+    pub fn install() {
+        *MOUSE.lock().unwrap_or_else(|e| e.into_inner()) = mouse;
+        *SINK.lock().unwrap_or_else(|e| e.into_inner()) = sink;
+    }
+}
+
+/// Held by lib tests that start a real overlay worker or swap the camera spawner: both are process-wide.
+#[cfg(test)]
+pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::record::{fake, start_from, stop_from};
-    use super::super::session_hooks;
-    use super::super::test_support;
+    use super::fake::CountingMouse;
     use super::*;
 
     const B: RectPx = RectPx { x: 0, y: 0, w: 1920, h: 1080 };
@@ -537,32 +560,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn no_overlay_thread_when_all_off_or_game() {
-        let _o = test_support::overlay_lock();
-        let _g = test_support::pump_lock();
-        let (ui, ctx, _) = fake::app();
-        for (clicks, origin, want) in [(false, Origin::User, false), (true, Origin::Game, false), (true, Origin::User, true)] {
-            ui.set_clicks(clicks);
-            let s = Settings { clicks, ..Settings::default() };
-            session_hooks::started(&ui, &s, origin);
-            assert_eq!(running(), want, "clicks={clicks} {origin:?}");
-            session_hooks::stopped(&ui);
-            assert!(!running(), "after stop");
-        }
-        // the real start path
-        ui.set_clicks(true);
-        start_from(&ui, &ctx, Origin::User, None, None, None).unwrap();
-        fake::pump_until(|| ui.get_recording());
-        assert!(running());
-        stop_from(&ui, &ctx).unwrap();
-        fake::pump_until(|| !ui.get_recording() && !ui.get_busy());
-        assert!(!running());
-    }
 
     #[test]
     fn dropping_the_host_stops_its_worker() {
-        let _o = test_support::overlay_lock();
+        let _o = crate::app::overlay::test_lock();
         let cfg = cfg_for(&on(CaptureSource::Fullscreen), Origin::User, B, 1.0).unwrap();
         let h = start_with(cfg, Box::new(CountingMouse(Arc::new(std::sync::atomic::AtomicU32::new(0)))), Arc::new(|_| {}));
         assert!(running());
@@ -572,7 +573,7 @@ mod tests {
 
     #[test]
     fn click_polling_only_while_recording() {
-        let _o = test_support::overlay_lock(); // LIVE is global: keep `running()` tests exact
+        let _o = crate::app::overlay::test_lock(); // LIVE is global: keep `running()` tests exact
         // own counter, no shared state with other overlays; generous caps, no short fixed windows
         let polls = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let cfg = cfg_for(&on(CaptureSource::Fullscreen), Origin::User, B, 1.0).unwrap();
@@ -590,7 +591,7 @@ mod tests {
 
     #[test]
     fn camera_killed_inside_stop_even_when_worker_is_detached() {
-        let _o = test_support::overlay_lock();
+        let _o = crate::app::overlay::test_lock();
         webcam::fake::use_running();
         let live = || webcam::fake::LIVE.load(SeqCst);
         let before = live();
@@ -625,15 +626,10 @@ mod tests {
                 panic!("unchanged layer must not be ticked")
             }
         }
-        struct Null;
-        impl Sink for Null {
-            fn show(&mut self, _: usize, _: &Canvas, _: i32, _: i32) {}
-            fn hide(&mut self, _: usize) {}
-        }
         let n = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let flag = Arc::new(AtomicBool::new(false));
         let (n2, f2) = (n.clone(), flag.clone());
-        let t = std::thread::spawn(move || run(&mut [Box::new(Still(n2))], &mut Null, &f2, false));
+        let t = std::thread::spawn(move || run(&mut [Box::new(Still(n2))], &mut super::fake::Null, &f2, false));
         std::thread::sleep(Duration::from_millis(3000));
         flag.store(true, SeqCst);
         t.join().unwrap();
@@ -644,7 +640,7 @@ mod tests {
 
     #[test]
     fn halt_with_a_stuck_camera_does_not_block_the_ui_thread() {
-        use recorder::capture::webcam::{stop_path, Reapable};
+        use crate::capture::webcam::{stop_path, Reapable};
         struct Stuck(std::sync::mpsc::Receiver<()>);
         impl Reapable for Stuck {
             fn kill(&mut self) {}
@@ -655,7 +651,7 @@ mod tests {
                 let _ = self.0.recv_timeout(Duration::from_secs(30));
             }
         }
-        let _o = test_support::overlay_lock();
+        let _o = crate::app::overlay::test_lock();
         let (_tx, rx) = std::sync::mpsc::channel();
         let cfg = OverlayCfg { clicks: true, highlight: false, text: None, webcam: None, bounds: B, scale: 1.0 };
         let h = start_with(cfg, mouse(), Arc::new(|_| {}));
@@ -667,7 +663,7 @@ mod tests {
 
     #[test]
     fn dropping_the_host_kills_the_camera() {
-        let _o = test_support::overlay_lock();
+        let _o = crate::app::overlay::test_lock();
         webcam::fake::use_running();
         let live = || webcam::fake::LIVE.load(SeqCst);
         let before = live();
@@ -686,10 +682,10 @@ mod tests {
     #[test]
     fn bubble_capped_to_a_third_of_a_small_area() {
         let small = RectPx { x: 100, y: 100, w: 400, h: 300 };
-        let s = Settings { webcam: true, webcam_device: Some("@device_pnp_x".into()), webcam_size: recorder::settings::WebcamSize::L, source: CaptureSource::Area { hmonitor: 1, crop: [0; 4] }, ..Settings::default() };
+        let s = Settings { webcam: true, webcam_device: Some("@device_pnp_x".into()), webcam_size: crate::settings::WebcamSize::L, source: CaptureSource::Area { hmonitor: 1, crop: [0; 4] }, ..Settings::default() };
         let px = cfg_for(&s, Origin::User, small, 2.0).unwrap().webcam.unwrap().px;
         assert_eq!(px, 100, "640 wanted, 300/3 allowed");
-        let (x, y) = recorder::capture::pixels::place_corner(Corner::Br, small, px, px, 48);
+        let (x, y) = crate::capture::pixels::place_corner(Corner::Br, small, px, px, 48);
         assert!(x >= small.x && y >= small.y && x + px as i32 <= small.x + small.w && y + px as i32 <= small.y + small.h, "({x},{y}) inside");
         assert_eq!(cfg_for(&s, Origin::User, B, 1.0).unwrap().webcam.unwrap().px, 320, "big screen: uncapped");
     }
@@ -718,7 +714,7 @@ mod tests {
     fn overlay_window_smoke() {
         let h = win::create().expect("window");
         let mut c = Canvas::new(64, 64);
-        recorder::capture::pixels::draw_disc(&mut c, 32.0, 32.0, 20.0, [0, 0, 255, 200]);
+        crate::capture::pixels::draw_disc(&mut c, 32.0, 32.0, 20.0, [0, 0, 255, 200]);
         assert!(win::paint(h, &c, -10_000, -10_000));
         unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(h).unwrap() };
     }
