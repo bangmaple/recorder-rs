@@ -2,7 +2,7 @@
 
 use gpui::{px, size, TestAppContext};
 use recorder::app::caps::Reasons;
-use recorder::platform::caps::Support;
+use recorder::platform::caps::{Capability, Support};
 use recorder::settings::{Codec, Settings};
 
 use super::Ui;
@@ -200,4 +200,17 @@ fn a_section_with_a_capability_reason_is_locked_and_says_why(cx: &mut TestAppCon
         assert!(ui.hover_shows(switch, "hint"), "{switch}");
     }
     assert!(ui.get(|s| s.controls == before));
+}
+
+#[gpui::test]
+fn the_overlay_text_field_says_why_it_is_locked(cx: &mut TestAppContext) {
+    let mut ui = video(cx, "overlay-hint", ALL);
+    ui.set(|s, _| {
+        s.reasons = Reasons::new(|c| match c {
+            Capability::TextOverlay => Support::No("Text overlays are only available on Windows"),
+            _ => Support::Yes,
+        })
+    });
+    ui.at("overlay-text");
+    assert!(ui.hover_shows("text-field", "hint"), "a locked text field has a hint");
 }

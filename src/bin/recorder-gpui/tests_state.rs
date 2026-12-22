@@ -174,3 +174,35 @@ fn an_unsupported_native_engine_is_not_left_selected(cx: &mut TestAppContext) {
     let state = cx.new(|cx| AppState::new(path, None, no, english_os, cx));
     assert_eq!(state.read_with(cx, |s, _| s.controls.engine_index), 0);
 }
+
+#[gpui::test]
+fn a_capability_reason_is_translated_in_the_language_on_screen(cx: &mut TestAppContext) {
+    let _lang = LANG.lock().unwrap_or_else(|e| e.into_inner());
+    fn no_camera(c: Capability) -> Support {
+        match c {
+            Capability::DeviceCapture => Support::No("Camera and HDMI capture is only available on Windows"),
+            _ => Support::Yes,
+        }
+    }
+    app_names();
+    cx.update(gpui_component::init);
+    let path = temp_settings("reason-lang");
+    Settings {
+        language: LanguagePref::Fr,
+        ..Settings::default()
+    }
+    .save_if_changed(&path, &mut Settings::default())
+    .unwrap();
+    let state = cx.new(|cx| AppState::new(path, None, no_camera, english_os, cx));
+    let shown = |cx: &mut TestAppContext| state.read_with(cx, |s, _| s.reasons.get(Capability::DeviceCapture).to_owned());
+    assert_eq!(
+        shown(cx),
+        "La capture caméra et HDMI n'est disponible que sous Windows",
+        "starts in French"
+    );
+    state.update(cx, |s, cx| s.set_language(1, cx)); // English
+    assert_eq!(shown(cx), "Camera and HDMI capture is only available on Windows");
+    state.update(cx, |s, cx| s.set_language(3, cx)); // French, live
+    assert_eq!(shown(cx), "La capture caméra et HDMI n'est disponible que sous Windows");
+    recorder::i18n::set_lang(recorder::i18n::Lang::En);
+}

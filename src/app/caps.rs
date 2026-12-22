@@ -10,7 +10,8 @@ pub fn reason(s: Support) -> String {
     }
 }
 
-/// Every capability's reason, asked once.
+/// Every capability's reason, asked once per language.
+#[derive(Default)]
 pub struct Reasons(Vec<(Capability, String)>);
 
 impl Reasons {

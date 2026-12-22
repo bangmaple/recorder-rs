@@ -94,6 +94,8 @@ pub struct AppState {
     display: Option<(u32, u32)>,
     last_pref: Option<LanguagePref>,
     os_langs: fn() -> Vec<String>,
+    /// Asked again whenever the language changes: a reason is translated when it is built.
+    support: fn(Capability) -> Support,
 }
 
 impl AppState {
@@ -121,7 +123,7 @@ impl AppState {
             ffmpeg_version: None,
             shortcuts_text: String::new(),
             portal_available: false,
-            reasons: Reasons::new(support),
+            reasons: Reasons::default(),
             meeting_notice_open: false,
             dir_commit: DirCommit::default(),
             dialog_open: false,
@@ -136,6 +138,7 @@ impl AppState {
             display,
             last_pref: None,
             os_langs,
+            support,
         };
         state.dir_commit.external(&state.controls.out_dir, false);
         state.apply_language(cx);
@@ -397,6 +400,7 @@ impl AppState {
         let pref = pick(&LANGUAGES, self.controls.language_index);
         self.last_pref = Some(pref);
         lang::apply(recorder::i18n::resolve(pref, &(self.os_langs)()), cx);
+        self.reasons = Reasons::new(self.support);
     }
 
     fn refresh_summary(&mut self) {

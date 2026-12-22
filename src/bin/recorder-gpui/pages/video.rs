@@ -138,6 +138,8 @@ pub struct VideoPage {
     text: Entity<InputState>,
     /// The overlay text last pushed into the field, so that typing is not overwritten.
     shown_text: String,
+    /// The language the field's placeholder was translated in.
+    shown_lang: recorder::i18n::Lang,
     was_locked: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -190,6 +192,7 @@ impl VideoPage {
             choices,
             text,
             shown_text: controls.overlay_text,
+            shown_lang: recorder::i18n::lang(),
             was_locked,
             _subscriptions: subscriptions,
         }
@@ -202,6 +205,12 @@ impl VideoPage {
         if text != self.shown_text {
             self.shown_text = text.clone();
             self.text.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        let language = recorder::i18n::lang();
+        if language != self.shown_lang {
+            self.shown_lang = language;
+            let placeholder = translated(tr("Text to show"));
+            self.text.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
         }
         // every page follows the state, only the shown one may move the focus
         if shown && locked && !self.was_locked && !typing {
@@ -334,11 +343,15 @@ impl VideoPage {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        div()
-                            .debug_selector(|| "overlay-text".into())
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.text).disabled(!can).h(px(36.))),
+                        hinted(
+                            "text-field",
+                            lock.clone(),
+                            div()
+                                .debug_selector(|| "overlay-text".into())
+                                .child(Input::new(&self.text).disabled(!can).h(px(36.))),
+                        )
+                        .flex_1()
+                        .min_w_0(),
                     )
                     .child(
                         div()
