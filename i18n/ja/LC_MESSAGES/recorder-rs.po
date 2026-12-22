@@ -346,3 +346,23 @@ msgstr "このファイルには圧縮できる長さの分かる映像があり
 msgctxt "rs"
 msgid "Cannot fit in {0} MB: the smallest possible size is about {1} MB"
 msgstr "{0} MB には収まりません。可能な最小サイズは約 {1} MB です"
+
+#: src/app/simple.rs
+msgctxt "rs"
+msgid "Records your screen, then asks Pass or Fail."
+msgstr "画面を録画し、その後で合格か不合格かを尋ねます。"
+
+#: src/app/simple.rs
+msgctxt "rs"
+msgid "Records your screen and sound, with a transcript after."
+msgstr "画面と音声を録画し、その後で文字起こしします。"
+
+#: src/app/simple.rs
+msgctxt "rs"
+msgid "Records sound only, with a transcript after."
+msgstr "音声のみを録音し、その後で文字起こしします。"
+
+#: src/engine/ffmpeg_args.rs
+msgctxt "rs"
+msgid "Turn on system sound or the microphone to record audio"
+msgstr "音声を録音するには、システム音声かマイクをオンにしてください"

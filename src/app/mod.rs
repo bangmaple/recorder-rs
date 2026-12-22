@@ -27,6 +27,7 @@ pub mod session_hooks;
 pub mod settings;
 pub mod shell_open;
 pub mod shutdown;
+pub mod simple;
 pub mod source;
 pub mod status;
 #[cfg(target_os = "linux")]
