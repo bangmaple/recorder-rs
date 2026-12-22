@@ -166,7 +166,7 @@ fn start_portal(s: &Settings, out: &Path, note: Option<&'static str>) -> Result<
     let s = &s;
     let cap = portal_capture::portal_source(kind)?;
     let mut r = portal_capture::start_with(ffmpeg::ffmpeg_program(), enc, s, out, cap)?;
-    r.add_note(enc_note);
+    r.add_note(enc_note.as_deref());
     r.add_note(slow);
     r.add_note(note);
     Ok(Box::new(r))

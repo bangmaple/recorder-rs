@@ -214,11 +214,15 @@ fn probe_one_with(program: &str, codec: Codec, enc: Encoder, timeout: Duration) 
     }
 }
 
+fn dri_nodes() -> Vec<PathBuf> {
+    vaapi_nodes(&|| std::fs::read_dir("/dev/dri").map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default())
+}
+
 /// The render node VA-API records `codec` on, found by trial-encoding on each `/dev/dri/renderD*` in order (the first
 /// that encodes at real time wins) and remembered for the process. A node that fails (the NVIDIA card of a two-GPU
 /// machine has none) is skipped, not an error; only a spawn failure is.
 fn vaapi_node_in(program: &str, codec: Codec, timeout: Duration) -> Result<Option<PathBuf>, String> {
-    let nodes = vaapi_nodes(&|| std::fs::read_dir("/dev/dri").map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default());
+    let nodes = dri_nodes();
     vaapi_node_with(&VAAPI, codec, &nodes, &|node| run_trial(program, hardware_trial_args(encoder_name(codec, Encoder::Vaapi), Some(node)), trial_budget(timeout)))
 }
 
@@ -423,11 +427,45 @@ pub(crate) fn tune_software(s: &mut Settings, enc: Encoder) -> Option<&'static s
 
 pub const AV1_UNAVAILABLE: &str = "No GPU AV1 encoder: recording with the default codec"; // tr
 
+pub const NVENC_FAILED: &str = "NVIDIA encoder failed to start (a driver update may fix it): using another encoder"; // tr
+pub const HARDWARE_FAILED: &str = "Hardware encoder failed to start: recording on the CPU"; // tr
+
+/// Automatic choice skips an encoder that fails its trial; say so when the machine has the hardware for it.
+pub(crate) fn fallback_note(enc: Encoder, nvidia: bool, gpu: bool) -> Option<&'static str> {
+    match enc {
+        Encoder::Nvenc => None,
+        _ if nvidia => Some(NVENC_FAILED),
+        Encoder::Software if gpu => Some(HARDWARE_FAILED),
+        _ => None,
+    }
+}
+
+/// An NVIDIA driver is installed (the files only its driver puts there).
+fn nvidia_present() -> bool {
+    if cfg!(windows) {
+        std::env::var_os("SystemRoot").is_some_and(|r| Path::new(&r).join("System32").join("nvEncodeAPI64.dll").exists())
+    } else {
+        cfg!(target_os = "linux") && Path::new("/proc/driver/nvidia/version").exists()
+    }
+}
+
+/// A GPU with a hardware encoder ffmpeg could use: an AMD driver on Windows, a render node on Linux.
+fn gpu_present() -> bool {
+    if cfg!(windows) {
+        nvidia_present() || std::env::var_os("SystemRoot").is_some_and(|r| Path::new(&r).join("System32").join("amfrt64.dll").exists())
+    } else {
+        cfg!(target_os = "linux") && !dri_nodes().is_empty()
+    }
+}
+
 type Choice = Result<(Encoder, Option<&'static str>), String>;
 
 /// The encoder for `s` before anything is started, and `s` with the codec that will really be recorded.
-pub(crate) fn choose_encoder(s: &Settings) -> Result<(Settings, Encoder, Option<&'static str>), String> {
-    resolve_with(s, &encoder_for)
+pub(crate) fn choose_encoder(s: &Settings) -> Result<(Settings, Encoder, Option<String>), String> {
+    let (s, enc, note) = resolve_with(s, &encoder_for)?;
+    let failed = (s.encoder == crate::settings::EncoderPref::Auto && s.source != CaptureSource::AudioOnly).then(|| fallback_note(enc, nvidia_present(), gpu_present())).flatten();
+    let notes: Vec<&str> = note.into_iter().chain(failed).collect();
+    Ok((s, enc, (!notes.is_empty()).then(|| notes.join(" · "))))
 }
 
 /// AV1 records on a GPU or not at all; a codec nobody chose is H.264 rather than HEVC on the CPU.
@@ -491,7 +529,7 @@ pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
     let (mut s, enc, note) = choose_encoder(s)?;
     let slow = tune_software(&mut s, enc);
     let mut r = start_with(ffmpeg_program(), enc, &s, out)?;
-    r.add_note(note);
+    r.add_note(note.as_deref());
     r.add_note(slow);
     Ok(r)
 }
@@ -1157,5 +1195,17 @@ pub(crate) mod tests {
         assert_eq!((tune_software(&mut s, Encoder::Software), s.fps), (None, 60));
         let mut s = Settings::default();
         assert_eq!((tune_software(&mut s, Encoder::Nvenc), s.fps), (None, 60));
+    }
+
+    #[test]
+    fn a_skipped_hardware_encoder_is_told() {
+        use Encoder::*;
+        // (chosen, an NVIDIA driver is installed, a GPU that could encode is there)
+        assert_eq!(fallback_note(Nvenc, true, true), None);
+        assert_eq!(fallback_note(Vaapi, true, true), Some(NVENC_FAILED));
+        assert_eq!(fallback_note(Software, true, true), Some(NVENC_FAILED));
+        assert_eq!(fallback_note(Software, false, true), Some(HARDWARE_FAILED));
+        assert_eq!(fallback_note(Software, false, false), None, "no GPU: nothing failed");
+        assert_eq!(fallback_note(Vaapi, false, true), None, "no NVIDIA card: VA-API is the normal choice");
     }
 }
