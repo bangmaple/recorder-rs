@@ -271,3 +271,68 @@ msgstr "Faites glisser pour sélectionner · Entrée pour enregistrer · Échap 
 msgctxt "GeneralPage"
 msgid "Show what's next"
 msgstr "Afficher la suite"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Recording saved"
+msgstr "Enregistrement sauvegardé"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Play"
+msgstr "Lire"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Open folder"
+msgstr "Ouvrir le dossier"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Edit"
+msgstr "Modifier"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Shrink to size"
+msgstr "Réduire à une taille"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Copy file"
+msgstr "Copier le fichier"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Copy path"
+msgstr "Copier le chemin"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Transcript"
+msgstr "Transcription"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Set up a workflow"
+msgstr "Créer un flux de travail"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Dismiss"
+msgstr "Fermer"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Open the editor instead"
+msgstr "Ouvrir plutôt l’éditeur"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "File copied"
+msgstr "Fichier copié"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Path copied"
+msgstr "Chemin copié"

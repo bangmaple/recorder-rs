@@ -210,6 +210,7 @@ impl Render for Shell {
                             })),
                     ),
             )
+            .children(crate::finished::card(&self.state, s, &t))
             .children(prompt)
             .children(videos)
             .children(notice)

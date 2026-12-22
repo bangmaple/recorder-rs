@@ -271,3 +271,68 @@ msgstr "ドラッグして選択 · Enter で録画 · Esc でキャンセル"
 msgctxt "GeneralPage"
 msgid "Show what's next"
 msgstr "次に何をするか表示"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Recording saved"
+msgstr "録画を保存しました"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Play"
+msgstr "再生"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Open folder"
+msgstr "フォルダーを開く"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Edit"
+msgstr "編集"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Shrink to size"
+msgstr "サイズを指定して圧縮"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Copy file"
+msgstr "ファイルをコピー"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Copy path"
+msgstr "パスをコピー"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Transcript"
+msgstr "文字起こし"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Set up a workflow"
+msgstr "ワークフローを設定"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Dismiss"
+msgstr "閉じる"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Open the editor instead"
+msgstr "代わりにエディターを開く"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "File copied"
+msgstr "ファイルをコピーしました"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Path copied"
+msgstr "パスをコピーしました"

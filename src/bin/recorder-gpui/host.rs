@@ -23,7 +23,7 @@ use recorder::app::{
     indicator,
     overlay::webcam::{self, CamHost, Fail},
     session_hooks,
-    record::{effective_after, start_from, tick, Ctx, Host, Job, Origin, Post},
+    record::{effective_after, start_from, tick, Ctx, FinishedRec, Host, Job, Origin, Post},
     screenshot::{ShotHost, ShotJob, ShotPost, ShotSys},
     source::{window_alive, window_start_note, SourceSys},
 };
@@ -76,6 +76,10 @@ pub struct Sys {
     pub monitors: fn() -> Vec<Monitor>,
     pub clipboard: fn(&[u8]) -> Result<(), String>,
     pub play: fn(&Path) -> Result<(), usize>,
+    /// The system notification (title, body).
+    pub notify: fn(&str, &str),
+    /// Puts the file itself on the clipboard.
+    pub copy_file: fn(&Path) -> Result<(), String>,
     /// The desktop's "which screen" dialog; blocks until the user answers.
     #[cfg_attr(windows, allow(dead_code))]
     pub authorize: fn() -> Result<(), String>,
@@ -96,6 +100,8 @@ impl Sys {
             monitors: recorder::capture::area::monitors,
             clipboard: |payload| recorder::platform::clipboard::set_image_payload(None, payload),
             play: recorder::app::shell_open::shell_open_worker,
+            notify: recorder::platform::notify::notify,
+            copy_file: |p| recorder::platform::clipboard::set_file(None, p),
             authorize: || {
                 #[cfg(target_os = "linux")]
                 return recorder::engine::portal_capture::authorize(recorder::engine::SourceKindSetting::Monitor);
@@ -406,6 +412,9 @@ impl Host for UiHost<'_> {
             s.put_status(line);
         }
     }
+    fn finished(&self, f: FinishedRec) {
+        self.0.borrow_mut().show_finished(f);
+    }
     fn after_record(&self, action: AfterRecord, path: PathBuf, saved: String) {
         match effective_after(action, &path) {
             // opening it needs the context: `with_host` does that
@@ -492,6 +501,7 @@ pub fn with_host<R>(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&UiHo
         if let Some(key) = s.games.recorded.take().filter(|_| s.games.core.is_some()) {
             s.games(cx, |g, env| g.recording_changed(env, key));
         }
+        s.probe_finished(cx);
         if let Some(select) = s.relist.take() {
             s.list_videos(select, cx);
         }

@@ -73,6 +73,8 @@ fn fake_sys() -> Sys {
         },
         clipboard: |_| Ok(()),
         play: |_| Ok(()),
+        notify: |_, _| {},
+        copy_file: |_| Ok(()),
         authorize: || Ok(()),
         camera: |_| {},
         preview: |_| {},
@@ -900,6 +902,7 @@ fn change_area_shows_in_area_mode_unless_locked(cx: &mut TestAppContext) {
 #[path = "tests/agents.rs"]
 mod agents;
 mod audio_about;
+mod finished;
 mod general;
 mod sweep;
 mod transcript_model;

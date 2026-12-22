@@ -28,6 +28,22 @@ pub type Post = Arc<dyn Fn(Job) -> bool + Send + Sync>;
 /// Saves the settings at the start of a recording (`Host::persist`; tests write nothing).
 pub type PersistFn = fn(&dyn Host) -> Result<bool, String>;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FinishedKind {
+    Screen,
+    Meeting,
+    Game,
+}
+
+/// A recording of the user's that has just been saved.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FinishedRec {
+    pub path: PathBuf,
+    pub kind: FinishedKind,
+    /// Why the file is not the whole recording: the capture ended early, or it stayed in parts.
+    pub warning: Option<String>,
+}
+
 /// What the recording workflow asks of the front end. Every method is called on the UI thread.
 pub trait Host {
     fn post(&self) -> Post;
@@ -85,6 +101,8 @@ pub trait Host {
     fn enqueue_transcript(&self, _p: PathBuf) {}
     fn poll_transcript(&self) {}
     fn after_record(&self, _action: AfterRecord, _path: PathBuf, _saved: String) {}
+    /// Once per saved recording (the last file of a game session); never for an agent's.
+    fn finished(&self, _f: FinishedRec) {}
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -749,6 +767,15 @@ fn finish_stop(post: Post, c: Ctx, res: Result<(), String>, next: Option<GameSta
         if res.is_ok() && warning.is_none() && len.is_some_and(|n| n > 0) && h.settings().auto_transcript {
             h.enqueue_transcript(path.clone());
         }
+        // also after a capture that ended badly: a file the user can use is never silent
+        if next.is_none() && origin != Some(Origin::Agent) && len.is_some_and(|n| n > 0) {
+            let kind = match origin {
+                Some(Origin::Meeting) => FinishedKind::Meeting,
+                Some(Origin::Game) => FinishedKind::Game,
+                _ => FinishedKind::Screen,
+            };
+            h.finished(FinishedRec { path: path.clone(), kind, warning: warning.clone().or_else(|| res.clone().err()) });
+        }
         // only the last file of a game session opens the editor or plays
         if opens_after_record(res.is_ok(), next.is_some()) {
             let saved = stop_status(&res, &path, len);
@@ -922,6 +949,7 @@ pub(crate) mod host_tests {
         pub(crate) strip: bool,
         /// The front end has no strip at all (Linux).
         pub(crate) no_strip_here: bool,
+        finished: Vec<FinishedRec>,
     }
 
     pub(crate) struct Mem {
@@ -1026,6 +1054,44 @@ pub(crate) mod host_tests {
         fn start_blocked(&self) -> Option<&'static str> {
             self.block
         }
+        fn finished(&self, f: FinishedRec) {
+            self.st.borrow_mut().finished.push(f);
+        }
+    }
+
+    #[test]
+    fn a_saved_recording_is_reported_once() {
+        let mut h = Mem::new();
+        let dir = TempDir::new("finished");
+        let file = |name: &str, body: &[u8]| {
+            let p = dir.0.join(name);
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+        let report = |h: &Mem, origin, path: &Path, res: Result<(), String>, next, warning: Option<&str>| {
+            let c = Ctx::with_engine(testkit::engine().0, testkit::no_persist);
+            *lock(&c.origin) = Some((origin, None));
+            *lock(&c.session) = Some((Instant::now(), path.to_path_buf()));
+            finish_stop(h.post(), c, res, next, false, false, warning.map(String::from));
+            h.rx.recv().unwrap()(h);
+            std::mem::take(&mut h.st.borrow_mut().finished)
+        };
+        let one = |path: &Path, kind, warning: Option<&str>| vec![FinishedRec { path: path.into(), kind, warning: warning.map(String::from) }];
+        let a = file("a.mp4", b"x");
+        for after in [AfterRecord::Guide, AfterRecord::Play, AfterRecord::Nothing, AfterRecord::Editor] {
+            h.settings.after_record = after;
+            assert_eq!(report(&h, Origin::User, &a, Ok(()), None, None), one(&a, FinishedKind::Screen, None), "{after:?}");
+        }
+        assert_eq!(report(&h, Origin::Meeting, &a, Ok(()), None, None), one(&a, FinishedKind::Meeting, None));
+        assert_eq!(report(&h, Origin::Game, &a, Ok(()), None, None), one(&a, FinishedKind::Game, None));
+        // never silent: a file that is usable although the capture ended badly, or stayed in parts
+        assert_eq!(report(&h, Origin::User, &a, Err("boom".into()), None, None), one(&a, FinishedKind::Screen, Some("boom")));
+        assert_eq!(report(&h, Origin::User, &a, Ok(()), None, Some("parts")), one(&a, FinishedKind::Screen, Some("parts")));
+        assert_eq!(report(&h, Origin::Agent, &a, Ok(()), None, None), []);
+        let next = GameStart { key: "k".into(), title: "t".into(), pid: 0, pids: Vec::new(), hwnd: 0, part: 2 };
+        assert_eq!(report(&h, Origin::Game, &a, Ok(()), Some(next), None), []);
+        assert_eq!(report(&h, Origin::User, &file("empty.mp4", b""), Ok(()), None, None), []);
+        assert_eq!(report(&h, Origin::User, &dir.0.join("gone.mp4"), Ok(()), None, None), []);
     }
 
     #[test]
