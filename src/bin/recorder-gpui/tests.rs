@@ -273,6 +273,20 @@ impl<'a> Ui<'a> {
     fn saved(&self) -> Settings {
         Settings::load_with_report(&self.fx.path).0
     }
+
+    /// Key down and up for each key: a focused control is activated on release.
+    fn press(&mut self, keys: &'static str) {
+        for key in keys.split_whitespace() {
+            let keystroke = gpui::Keystroke::parse(key).expect("keystroke");
+            self.cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            self.cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            self.cx.run_until_parked();
+        }
+    }
 }
 
 #[gpui::test]
@@ -884,3 +898,5 @@ mod general;
 mod sweep;
 mod transcript_model;
 mod video;
+#[path = "tests/videos.rs"]
+mod videos;

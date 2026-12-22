@@ -31,6 +31,7 @@ use crate::{
     editor::model::EditorModel,
     host::{self, Cam, Msg, Sys, UiHost},
     lang,
+    videos::VideosUi,
 };
 
 /// What the download worker reports.
@@ -110,6 +111,9 @@ pub struct AppState {
     /// A tray keeps the app running without a window.
     pub tray: bool,
     pub home_tab: usize,
+    pub videos: VideosUi,
+    /// A rescan the recording workflow asked for, with the file to select.
+    pub relist: Option<Option<PathBuf>>,
     /// Why no recording may start now (an installing update).
     pub update_blocked: Option<&'static str>,
     /// The command socket; dropped at shutdown.
@@ -179,6 +183,8 @@ impl AppState {
             opening: false,
             tray: false,
             home_tab: 0,
+            videos: VideosUi::new(cx),
+            relist: None,
             update_blocked: None,
             #[cfg(unix)]
             server: None,

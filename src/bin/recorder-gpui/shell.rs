@@ -61,6 +61,9 @@ impl Render for Shell {
         let bar = toolbar::toolbar(&self.state, s, &t);
         let status = status::status_row(&self.state, s, &family, window, &t);
         let line = || div().w_full().h(px(1.)).flex_none().bg(t.border_hairline);
+        let state = self.state.clone();
+        let overlays = crate::videos::overlay(&state, window, cx, &t);
+        let s = self.state.read(cx);
         div()
             .size_full()
             .flex()
@@ -124,6 +127,7 @@ impl Render for Shell {
                             })),
                     ),
             )
+            .children(overlays)
     }
 }
 

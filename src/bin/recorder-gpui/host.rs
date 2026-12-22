@@ -345,6 +345,13 @@ impl Host for UiHost<'_> {
     fn hook_stopped(&self) {
         session_hooks::stopped();
     }
+    fn set_active_video(&self, p: Option<PathBuf>) {
+        self.0.borrow_mut().videos.lib.active = p;
+    }
+    /// Listing needs the context: `with_host` does that.
+    fn refresh_videos(&self, select: Option<PathBuf>) {
+        self.0.borrow_mut().relist = Some(select);
+    }
     fn open_games(&self) {
         self.set_status(tr("Choose what to record first").into_owned());
     }
@@ -430,6 +437,9 @@ pub fn with_host<R>(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&UiHo
         let result = f(&UiHost::new(s), &ctx);
         if let Some(path) = s.edit_next.take() {
             s.open_editor(vec![path], cx);
+        }
+        if let Some(select) = s.relist.take() {
+            s.list_videos(select, cx);
         }
         cx.notify();
         result

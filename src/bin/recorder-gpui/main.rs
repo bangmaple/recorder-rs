@@ -7,6 +7,7 @@ mod lang;
 mod lifecycle;
 #[cfg(unix)]
 mod local_ctl;
+mod modal;
 mod nav;
 mod pages;
 mod shell;
@@ -19,6 +20,7 @@ mod theme;
 mod toolbar;
 #[cfg(target_os = "linux")]
 mod tray;
+mod videos;
 mod widgets;
 #[cfg(any(windows, all(test, feature = "gpui-test", target_os = "linux")))]
 mod win;
@@ -49,6 +51,7 @@ fn main() {
             )
         });
         lifecycle::wire(&state, cx);
+        videos::start(&state, cx);
         host::start_loops(state.clone(), cx);
         shortcuts::wire(&state, cx);
         // the tray starts before the window
