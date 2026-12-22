@@ -108,3 +108,14 @@ fn compare_held_only_while_pressed(cx: &mut TestAppContext) {
         assert!(!held(cx), "{release:?}");
     }
 }
+
+#[gpui::test]
+fn a_reopened_pane_is_not_left_comparing(cx: &mut TestAppContext) {
+    let (state, cx, _lang) = editor(cx, "preview-compare-reopen", 720., 520.);
+    state.update(cx, |s, _| s.ed.compare = true);
+    cx.update(|window, cx| {
+        let shown = state.clone();
+        cx.new(|cx| super::PreviewPane::new(shown, window, cx));
+    });
+    assert!(!state.read_with(cx, |s, _| s.ed.compare));
+}

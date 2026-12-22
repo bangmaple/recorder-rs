@@ -26,6 +26,8 @@ pub struct PreviewPane {
 
 impl PreviewPane {
     pub fn new(state: Entity<AppState>, _: &mut Window, cx: &mut Context<Self>) -> PreviewPane {
+        // a window closed while Compare was held never saw the release
+        state.update(cx, |s, cx| hold_compare(s, false, cx));
         PreviewPane {
             _observe: cx.observe(&state, |_, _, cx| cx.notify()),
             state,
@@ -117,19 +119,19 @@ impl Render for PreviewPane {
     }
 }
 
+fn hold_compare(s: &mut AppState, on: bool, cx: &mut Context<AppState>) {
+    // a release without a press has nothing to undo
+    if on || s.ed.compare {
+        s.ed.compare = on;
+        let fx = s.ed.preview.set_compare(on);
+        s.preview_fx(fx, cx);
+    }
+}
+
 /// Held to see the frame without the adjustments; it sits in the time readout row.
 pub fn compare_button(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     let enabled = state.read(cx).ed.image.is_some();
-    let hold = |state: &Entity<AppState>, on: bool, cx: &mut App| {
-        state.update(cx, |s, cx| {
-            // a release without a press has nothing to undo
-            if on || s.ed.compare {
-                s.ed.compare = on;
-                let fx = s.ed.preview.set_compare(on);
-                s.preview_fx(fx, cx);
-            }
-        })
-    };
+    let hold = |state: &Entity<AppState>, on: bool, cx: &mut App| state.update(cx, |s, cx| hold_compare(s, on, cx));
     let (down, up, out) = (state.clone(), state.clone(), state.clone());
     div()
         .debug_selector(|| "compare".into())

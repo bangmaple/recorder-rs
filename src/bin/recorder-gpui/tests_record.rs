@@ -112,7 +112,11 @@ impl Recorder for Dead {
 
 #[gpui::test]
 fn the_tick_stops_a_dead_capture_and_an_expired_one(cx: &mut TestAppContext) {
-    let (mut ui, counts, _out) = rec_ui(cx, "tick", Settings::default());
+    // the fake recorder writes no file for the editor to open
+    let (mut ui, counts, _out) = rec_ui(cx, "tick", Settings {
+        after_record: AfterRecord::Nothing,
+        ..Settings::default()
+    });
     let state = ui.fx.state.clone();
     ui.cx.update(|_, cx| {
         with_host(&state, cx, |h, c| {

@@ -112,3 +112,14 @@ fn ten_clips_scroll_and_add_stays_visible(cx: &mut TestAppContext) {
     assert!(at(cx, "clip-9").right() <= strip.right() + gpui::px(1.));
     assert_eq!(at(cx, "clip-add"), add);
 }
+
+#[gpui::test]
+fn card_buttons_sit_at_the_slint_insets(cx: &mut TestAppContext) {
+    let (state, cx, _lang) = editor(cx, "clips-insets", 1100., 720.);
+    load(&state, cx, &["a.mp4", "b.mp4"]);
+    let card = at(cx, "clip-0").right();
+    let inset = |cx: &mut VisualTestContext, selector| card - at(cx, selector).right();
+    assert_eq!(inset(cx, "clip-0-remove"), gpui::px(6.));
+    assert_eq!(inset(cx, "clip-0-left"), gpui::px(32.));
+    assert_eq!(inset(cx, "clip-0-right"), gpui::px(6.));
+}

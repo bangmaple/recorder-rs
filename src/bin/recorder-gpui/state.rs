@@ -85,6 +85,8 @@ pub struct AppState {
     /// Fetches a model from the network; tests put a fake here.
     pub downloader: Downloader,
     pub ed: EditorModel,
+    /// A recording waiting to open in the editor.
+    pub edit_next: Option<std::path::PathBuf>,
     /// The recording workflow's shared state.
     pub rec: Ctx,
     /// Workers report here; `host::start_loops` takes the other end.
@@ -158,6 +160,7 @@ impl AppState {
             no_whisper: "",
             downloader: subtitles::download_model,
             ed: EditorModel::default(),
+            edit_next: None,
             rec,
             jobs,
             inbox: Some(inbox),
