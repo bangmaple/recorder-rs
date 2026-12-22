@@ -1,0 +1,93 @@
+//! The Audio page (`ui/pages/audio.slint`).
+
+use gpui::{
+    div, px, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    Styled, Subscription, Window,
+};
+use gpui_component::{searchable_list::SearchableVec, select::SelectEvent};
+
+use crate::{
+    state::{AppState, Page},
+    theme,
+    widgets::{hinted, page_title, setting_row, Choice, Opt},
+};
+
+fn source_labels() -> Vec<SharedString> {
+    ["None", "System sound", "Microphone", "Both"]
+        .map(SharedString::from)
+        .to_vec()
+}
+
+pub struct AudioPage {
+    state: Entity<AppState>,
+    /// Takes the focus when the settings lock, which closes an open dropdown.
+    focus: FocusHandle,
+    source: Choice,
+    was_locked: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl AudioPage {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> AudioPage {
+        let s = state.read(cx);
+        let (index, was_locked) = (s.controls.audio_index, s.locked());
+        let source = Choice::new(source_labels(), index, window, cx);
+        let subscriptions = vec![
+            cx.observe_in(&state, window, |this, state, window, cx| {
+                let s = state.read(cx);
+                let (locked, shown) = (s.locked(), s.page == Page::Audio);
+                // every page follows the state, only the shown one may move the focus
+                if shown && locked && !this.was_locked {
+                    window.focus(&this.focus, cx);
+                }
+                this.was_locked = locked;
+                cx.notify();
+            }),
+            cx.subscribe_in(&source.state, window, |this, _, event, _, cx| {
+                if let SelectEvent::<SearchableVec<Opt>>::Confirm(Some(index)) = event {
+                    let index = *index as i32;
+                    this.state.update(cx, |s, cx| {
+                        if !s.locked() {
+                            s.edit(cx, |c| c.audio_index = index);
+                        }
+                    });
+                }
+            }),
+        ];
+        AudioPage {
+            state,
+            focus: cx.focus_handle(),
+            source,
+            was_locked,
+            _subscriptions: subscriptions,
+        }
+    }
+}
+
+impl Render for AudioPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme::current(cx);
+        let s = self.state.read(cx);
+        let (index, locked) = (s.controls.audio_index, s.locked());
+        let lock: Option<SharedString> = s.lock_hint().map(SharedString::from);
+        self.source.sync(source_labels(), index, window, cx);
+        div()
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .pr(px(12.))
+            .child(page_title("Audio"))
+            .child(setting_row(
+                "Source",
+                hinted("source", lock, self.source.render(locked)),
+            ))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(t.muted_foreground)
+                    .child("Also available as the speaker and microphone buttons in the toolbar."),
+            )
+            .child(div().debug_selector(|| "page-bottom".into()).h(px(1.)).flex_none())
+    }
+}

@@ -1,40 +1,123 @@
+//! The main window: title row, toolbar, status row, page column and page area (`ui/app.slint`).
+
 use gpui::{
-    div, px, size, App, AppContext, Context, IntoElement, ParentElement, QuitMode, Render, Styled, Task,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
+    div, px, size, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    QuitMode, Render, Styled, Subscription, Task, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
 };
-use gpui_component::{ActiveTheme, Root};
+use gpui_component::{scroll::ScrollableElement, ActiveTheme, Root, TitleBar};
 
-use crate::theme;
+use crate::{
+    nav,
+    pages::{about::about, audio::AudioPage, general::GeneralPage, video::VideoPage},
+    state::{AppState, Page},
+    status, theme, toolbar,
+};
 
-/// The main window's content; for now only the app name and version.
 pub struct Shell {
-    version: &'static str,
+    state: Entity<AppState>,
+    /// Built once: a page keeps its scroll position and typed text while another one is shown.
+    general: Entity<GeneralPage>,
+    video: Entity<VideoPage>,
+    audio: Entity<AudioPage>,
+    _observe: Subscription,
 }
 
 impl Shell {
-    pub fn new(version: &'static str) -> Shell {
-        Shell { version }
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Shell {
+        let general = cx.new(|cx| GeneralPage::new(state.clone(), window, cx));
+        let video = cx.new(|cx| VideoPage::new(state.clone(), window, cx));
+        let audio = cx.new(|cx| AudioPage::new(state.clone(), window, cx));
+        let observe = cx.observe(&state, |_, _, cx| cx.notify());
+        Shell {
+            state,
+            general,
+            video,
+            audio,
+            _observe: observe,
+        }
     }
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme::current(cx);
+        let family = cx.theme().font_family.clone();
+        let s = self.state.read(cx);
+        let (page, busy) = (s.page, s.busy);
+        let name = match page {
+            Page::General => "page-general",
+            Page::Video => "page-video",
+            Page::Audio => "page-audio",
+            Page::About => "page-about",
+            _ => "page-empty",
+        };
+        let bar = toolbar::toolbar(&self.state, s, &t);
+        let status = status::status_row(s, &family, window, &t);
+        let line = || div().w_full().h(px(1.)).flex_none().bg(t.border_hairline);
         div()
             .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
             .flex()
             .flex_col()
-            .items_center()
-            .justify_center()
-            .child("recorder-rs")
-            .child(div().text_color(cx.theme().muted_foreground).child(self.version))
+            .bg(t.background)
+            .text_color(t.foreground)
+            // the title row is the title bar: GNOME Wayland draws none, so it also moves and closes the window
+            .child(
+                TitleBar::new()
+                    .h(px(40.))
+                    .pl(px(20.))
+                    .bg(t.background)
+                    .border_color(t.border_hairline)
+                    .child(
+                        div()
+                            .flex()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .child("RECORDER")
+                            .child(div().text_color(t.rec).child("RS")),
+                    ),
+            )
+            .child(bar)
+            .child(status)
+            .child(line())
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(12.))
+                    .gap(px(12.))
+                    .child(
+                        div().w(px(160.)).h_full().flex_none().child(
+                            div().size_full().overflow_y_scrollbar().id("nav").child(nav::nav(
+                                &self.state,
+                                page,
+                                busy,
+                                &t,
+                            )),
+                        ),
+                    )
+                    .child(div().w(px(1.)).h_full().flex_none().bg(t.border_hairline))
+                    .child(
+                        div()
+                            .debug_selector(|| "page".into())
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(div().size_full().overflow_y_scrollbar().id(name).children(match page {
+                                Page::General => Some(self.general.clone().into_any_element()),
+                                Page::Video => Some(self.video.clone().into_any_element()),
+                                Page::Audio => Some(self.audio.clone().into_any_element()),
+                                Page::About => Some(about(s, &t).into_any_element()),
+                                _ => None,
+                            })),
+                    ),
+            )
     }
 }
 
 /// Opens the main window; the app quits when the last window closes. A task because gpui opens windows
 /// asynchronously: await it to learn whether the window could be created.
-pub fn open(cx: &mut App) -> Task<gpui::Result<WindowHandle<Root>>> {
+pub fn open(state: Entity<AppState>, cx: &mut App) -> Task<gpui::Result<WindowHandle<Root>>> {
     // With no display server gpui falls back to a headless platform that opens invisible windows, which
     // would leave the app running with nothing to close.
     if cx.compositor_name() == "headless" {
@@ -44,15 +127,15 @@ pub fn open(cx: &mut App) -> Task<gpui::Result<WindowHandle<Root>>> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(720.), px(520.)), cx)),
         window_min_size: Some(size(px(640.), px(480.))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("recorder-rs".into()),
-            ..Default::default()
-        }),
+        titlebar: Some(TitleBar::title_bar_options()),
+        window_decorations: Some(WindowDecorations::Client),
+        app_owns_titlebar_drag: true,
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
+        window.set_window_title("recorder-rs");
         theme::follow(window, cx);
-        let view = cx.new(|_| Shell::new(env!("CARGO_PKG_VERSION")));
+        let view = cx.new(|cx| Shell::new(state, window, cx));
         cx.new(|cx| Root::new(view, window, cx))
     })
 }

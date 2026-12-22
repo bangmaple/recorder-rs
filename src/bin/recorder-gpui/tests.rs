@@ -1,48 +1,55 @@
 use std::{
     cell::Cell,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
 // Items are named one by one: `use gpui::*` would shadow `#[test]`.
 use gpui::{
-    div, px, rgb, size, AnyWindowHandle, App, AppContext, AssetSource, Context, Entity, FocusHandle,
-    HeadlessAppContext, Hsla, InteractiveElement, IntoElement, Modifiers, ParentElement, Pixels, Point, Render, Styled,
-    Subscription, TestAppContext, VisualTestContext, Window,
+    div, px, rgb, size, AnyWindowHandle, App, AppContext, AssetSource, Bounds, Context, Entity, FocusHandle,
+    HeadlessAppContext, Hsla, InteractiveElement, IntoElement, Modifiers, ParentElement, Pixels, Point, Render,
+    SharedString, Styled, Subscription, TestAppContext, VisualTestContext, Window,
 };
 use gpui_component::{searchable_list::SearchableVec, select::SelectEvent, ActiveTheme, IconName, IconNamed, Root};
+use recorder::app::caps::Reasons;
 use recorder::i18n::{font_for, Lang};
+use recorder::platform::caps::{Capability, Support};
+use recorder::settings::Settings;
 
 use crate::{
     assets::{Assets, Icon},
-    lang,
+    lang, nav,
     shell::{self, Shell},
+    state::{self, AppState, Page},
     theme::{self, Tokens},
     widgets::{self, Choice, Opt},
 };
 
+#[path = "tests_state.rs"]
+mod app_state;
+
+/// Tests never touch the folders of an installed app.
+fn app_names() {
+    recorder::platform::paths::set_app_name("recorder-gpui-test");
+}
+
+/// A settings file of its own, not written yet.
+fn temp_settings(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("recorder-gpui-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("settings.json")
+}
+
 #[test]
 fn shell_renders_offscreen() {
-    let mut cx = HeadlessAppContext::with_platform(
-        gpui_platform::current_platform(true).text_system(),
-        Arc::new(()),
-        gpui_platform::current_headless_renderer,
-    );
-    cx.update(gpui_component::init);
-    let window = cx
-        .open_window(size(px(720.), px(520.)), |window, cx| {
-            let view = cx.new(|_| Shell::new("0.0.0"));
-            cx.new(|cx| Root::new(view, window, cx))
-        })
-        .expect("headless window");
-    cx.run_until_parked();
-
+    let (mut cx, window, _ui) = shell_window();
     // The screenshot is in device pixels; gpui's headless window renders at its own scale factor.
     let scale = cx
-        .update_window(window.into(), |_, window, _| window.scale_factor())
+        .update_window(window, |_, window, _| window.scale_factor())
         .expect("window");
-    let image = cx.capture_screenshot(window.into()).expect("screenshot");
+    let image = cx.capture_screenshot(window).expect("screenshot");
     assert_eq!(
         (image.width(), image.height()),
         ((720. * scale) as u32, (520. * scale) as u32)
@@ -54,14 +61,32 @@ fn shell_renders_offscreen() {
     );
 }
 
+#[test]
+fn shell_renders_light_and_dark() {
+    let (mut cx, window, _ui) = shell_window();
+    for (dark, ok) in [(false, 190.0..256.0), (true, 0.0..60.0)] {
+        act(&mut cx, window, |cx| theme::apply(cx, dark));
+        let image = cx.capture_screenshot(window).expect("screenshot");
+        let luma: f64 = image
+            .pixels()
+            .map(|p| 0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64)
+            .sum::<f64>()
+            / (image.width() * image.height()) as f64;
+        assert!(ok.contains(&luma), "dark={dark} mean luma {luma}");
+    }
+}
+
 /// Without a display server gpui falls back to a headless platform whose windows nobody can see.
 #[test]
 fn open_fails_on_a_headless_platform() {
+    let _lang = lang_lock();
     let failed = Rc::new(Cell::new(false));
     let seen = failed.clone();
     gpui_platform::headless().run(move |cx| {
         gpui_component::init(cx);
-        let window = shell::open(cx);
+        app_names();
+        let state = cx.new(|cx| AppState::new(temp_settings("headless"), None, yes, english_os, cx));
+        let window = shell::open(state, cx);
         cx.spawn(async move |cx| {
             seen.set(window.await.is_err());
             cx.update(|cx| cx.quit());
@@ -71,22 +96,167 @@ fn open_fails_on_a_headless_platform() {
     assert!(failed.get(), "open() reported success although no window can be shown");
 }
 
+/// What a shell test holds: the state behind the window, its settings file, and the process-wide language.
+struct Fixture {
+    state: Entity<AppState>,
+    path: std::path::PathBuf,
+    _lang: MutexGuard<'static, ()>,
+}
+
 /// A 720x520 headless window showing the shell.
-fn shell_window() -> (HeadlessAppContext, AnyWindowHandle) {
+fn shell_window() -> (HeadlessAppContext, AnyWindowHandle, Fixture) {
+    shell_window_sized(720., 520.)
+}
+
+fn shell_window_sized(width: f32, height: f32) -> (HeadlessAppContext, AnyWindowHandle, Fixture) {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let lang = lang_lock();
+    app_names();
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_platform(true).text_system(),
-        Arc::new(()),
+        Arc::new(Assets),
         gpui_platform::current_headless_renderer,
     );
     cx.update(gpui_component::init);
+    let path = temp_settings(&format!(
+        "shell-{}",
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, english_os, cx)));
+    let shown = state.clone();
     let window = cx
-        .open_window(size(px(720.), px(520.)), |window, cx| {
-            let view = cx.new(|_| Shell::new("0.0.0"));
+        .open_window(size(px(width), px(height)), |window, cx| {
+            let view = cx.new(|cx| Shell::new(shown, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         })
         .expect("headless window");
     cx.run_until_parked();
-    (cx, window.into())
+    (
+        cx,
+        window.into(),
+        Fixture {
+            state,
+            path,
+            _lang: lang,
+        },
+    )
+}
+
+/// The shell in a test window that takes input.
+struct Ui<'a> {
+    cx: &'a mut VisualTestContext,
+    fx: Fixture,
+}
+
+impl<'a> Ui<'a> {
+    fn new(cx: &'a mut TestAppContext, tag: &str, settings: Settings) -> Ui<'a> {
+        let lang = lang_lock();
+        app_names();
+        cx.update(gpui_component::init);
+        let path = temp_settings(tag);
+        if settings != Settings::default() {
+            settings
+                .save_if_changed(&path, &mut Settings::default())
+                .expect("settings");
+        }
+        let state = cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, english_os, cx));
+        // no test opens a real dialog, touches the network or looks at the real model folder
+        let models = path.with_file_name("models");
+        state.update(cx, |s, _| {
+            s.opener = |_| None;
+            s.downloader = |_, _, _| Err("no network in tests".into());
+            s.model_folder = models;
+            s.downloads.recheck(&s.model_folder);
+        });
+        let shown = state.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Shell::new(shown, window, cx));
+            Root::new(view, window, cx)
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_resize(size(px(720.), px(520.)));
+        cx.run_until_parked();
+        Ui {
+            cx,
+            fx: Fixture {
+                state,
+                path,
+                _lang: lang,
+            },
+        }
+    }
+
+    #[track_caller]
+    fn at(&mut self, selector: &'static str) -> Bounds<Pixels> {
+        self.cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"))
+    }
+
+    fn click(&mut self, selector: &'static str) {
+        let at = self.at(selector).center();
+        self.cx.simulate_click(at, Modifiers::default());
+        self.cx.run_until_parked();
+    }
+
+    fn set<R>(&mut self, f: impl FnOnce(&mut AppState, &mut Context<AppState>) -> R) -> R {
+        let result = self.fx.state.update(self.cx, |s, cx| {
+            cx.notify();
+            f(s, cx)
+        });
+        self.cx.run_until_parked();
+        result
+    }
+
+    fn get<R>(&mut self, f: impl FnOnce(&AppState) -> R) -> R {
+        self.fx.state.read_with(self.cx, |s, _| f(s))
+    }
+
+    /// Moves the pointer off, then over `target`, waits out the tooltip delay and looks for `tip`.
+    fn hover_shows(&mut self, target: &'static str, tip: &'static str) -> bool {
+        self.cx
+            .simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Modifiers::default());
+        self.cx.run_until_parked();
+        let at = self.at(target).center();
+        self.cx.simulate_mouse_move(at, None, Modifiers::default());
+        self.cx.executor().advance_clock(Duration::from_secs(1));
+        self.cx.run_until_parked();
+        self.cx.debug_bounds(tip).is_some()
+    }
+
+    fn saved(&self) -> Settings {
+        Settings::load_with_report(&self.fx.path).0
+    }
+}
+
+#[gpui::test]
+fn nine_nav_rows_in_order_and_a_click_opens_the_page(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "nav", Settings::default());
+    let mut last = px(0.);
+    for (name, ..) in nav::NAV {
+        let y = ui.at(Box::leak(format!("nav-{name}").into_boxed_str())).origin.y;
+        assert!(y > last, "{name} is out of order");
+        last = y;
+    }
+    ui.click("nav-General");
+    assert_eq!(ui.get(|s| s.page), Page::General);
+    ui.set(|s, _| s.busy = true);
+    ui.click("nav-Video");
+    assert_eq!(ui.get(|s| s.page), Page::General);
+    ui.set(|s, _| (s.busy, s.recording) = (false, true));
+    ui.click("nav-Video");
+    assert_eq!(ui.get(|s| s.page), Page::Video);
+}
+
+#[gpui::test]
+fn quitting_saves_an_uncommitted_folder(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "quit", Settings::default());
+    let state = ui.fx.state.clone();
+    ui.cx.update(|_, cx| state::save_on_quit(&state, cx));
+    ui.set(|s, _| s.controls.out_dir = "/tmp/typed".into());
+    assert!(!ui.fx.path.exists());
+    ui.cx.quit();
+    assert_eq!(ui.saved().output_dir, std::path::PathBuf::from("/tmp/typed"));
 }
 
 /// Runs `f` and then its effects (redraws, deferred work), which `HeadlessAppContext::update` alone leaves queued.
@@ -126,7 +296,7 @@ fn tokens_match_the_slint_palette() {
 
 #[test]
 fn apply_sets_the_component_colours() {
-    let (mut cx, window) = shell_window();
+    let (mut cx, window, _ui) = shell_window();
     for dark in [true, false] {
         act(&mut cx, window, |cx| theme::apply(cx, dark));
         let t = theme::tokens(dark);
@@ -152,7 +322,7 @@ fn apply_sets_the_component_colours() {
 
 #[test]
 fn switching_to_dark_repaints() {
-    let (mut cx, window) = shell_window();
+    let (mut cx, window, _ui) = shell_window();
     act(&mut cx, window, |cx| theme::apply(cx, false));
     assert_eq!(top_left(&mut cx, window), [0xfa; 3]);
     act(&mut cx, window, |cx| theme::apply(cx, true));
@@ -162,7 +332,7 @@ fn switching_to_dark_repaints() {
 /// The headless window reports a light appearance; gpui's test window cannot signal a later change.
 #[test]
 fn following_a_window_takes_its_appearance() {
-    let (mut cx, window) = shell_window();
+    let (mut cx, window, _ui) = shell_window();
     act(&mut cx, window, |cx| theme::apply(cx, true));
     cx.update_window(window, |_, window, cx| theme::follow(window, cx))
         .expect("window");
@@ -225,10 +395,21 @@ fn surface_and_rec_tokens() {
 /// The UI language is process-wide.
 static LANG: Mutex<()> = Mutex::new(());
 
+fn lang_lock() -> MutexGuard<'static, ()> {
+    LANG.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn yes(_: Capability) -> Support {
+    Support::Yes
+}
+
+fn english_os() -> Vec<String> {
+    vec!["en-US".into()]
+}
+
 #[test]
 fn language_switch_sets_the_cjk_font() {
-    let _lock = LANG.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut cx, window) = shell_window();
+    let (mut cx, window, _ui) = shell_window();
     let family = |cx: &mut HeadlessAppContext| cx.update(|cx| cx.theme().font_family.to_string());
     let default = family(&mut cx);
     for l in [Lang::Ja, Lang::ZhCn] {
@@ -328,13 +509,13 @@ impl Render for Harness {
     }
 }
 
-struct Page<'a> {
+struct Widgets<'a> {
     cx: &'a mut VisualTestContext,
     view: Entity<Harness>,
 }
 
-impl<'a> Page<'a> {
-    fn new(cx: &'a mut TestAppContext) -> Page<'a> {
+impl<'a> Widgets<'a> {
+    fn new(cx: &'a mut TestAppContext) -> Widgets<'a> {
         cx.update(gpui_component::init);
         let mut view = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -345,7 +526,7 @@ impl<'a> Page<'a> {
         // focus listeners (an open menu closing on blur) only fire in an active window
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
-        Page {
+        Widgets {
             cx,
             view: view.expect("view"),
         }
@@ -408,7 +589,7 @@ impl<'a> Page<'a> {
 
 #[gpui::test]
 fn programmatic_changes_call_nothing(cx: &mut TestAppContext) {
-    let mut page = Page::new(cx);
+    let mut page = Widgets::new(cx);
     page.set(|h, window, cx| {
         h.on = true;
         h.index = 2;
@@ -422,7 +603,7 @@ fn programmatic_changes_call_nothing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn picking_calls_once_and_the_current_value_calls_nothing(cx: &mut TestAppContext) {
-    let mut page = Page::new(cx);
+    let mut page = Widgets::new(cx);
     let trigger = page.bounds_center("choice").expect("trigger");
     page.click(trigger);
     page.keys("down enter");
@@ -438,7 +619,7 @@ fn picking_calls_once_and_the_current_value_calls_nothing(cx: &mut TestAppContex
 
 #[gpui::test]
 fn a_menu_open_at_lock_time_commits_nothing(cx: &mut TestAppContext) {
-    let mut page = Page::new(cx);
+    let mut page = Widgets::new(cx);
     let trigger = page.bounds_center("choice").expect("trigger");
     page.click(trigger);
     let row = page.bounds_center("row-1").expect("open menu");
@@ -458,7 +639,7 @@ fn a_menu_open_at_lock_time_commits_nothing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_disabled_switch_ignores_click_and_space(cx: &mut TestAppContext) {
-    let mut page = Page::new(cx);
+    let mut page = Widgets::new(cx);
     let switch = page.bounds_center("switch").expect("switch");
     page.click(switch);
     // from the page's root, Tab goes to the Select and then to the switch
@@ -474,14 +655,14 @@ fn a_disabled_switch_ignores_click_and_space(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn choice_trigger_is_36px_tall(cx: &mut TestAppContext) {
-    let page = Page::new(cx);
+    let page = Widgets::new(cx);
     let bounds = page.cx.debug_bounds("choice").expect("choice");
     assert_eq!(bounds.size.height, px(36.));
 }
 
 #[gpui::test]
 fn hint_box_hugs_the_control(cx: &mut TestAppContext) {
-    let mut page = Page::new(cx);
+    let mut page = Widgets::new(cx);
     page.lock();
     let choice = page.cx.debug_bounds("choice").expect("choice");
     let frame = page.cx.debug_bounds("choice-box").expect("choice-box");
@@ -492,7 +673,7 @@ fn hint_box_hugs_the_control(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_locked_control_shows_its_hint_on_hover(cx: &mut TestAppContext) {
-    let mut page = Page::new(cx);
+    let mut page = Widgets::new(cx);
     page.lock();
     let trigger = page.bounds_center("choice").expect("trigger");
     assert_eq!(page.bounds_center("hint"), None);
@@ -501,3 +682,159 @@ fn a_locked_control_shows_its_hint_on_hover(cx: &mut TestAppContext) {
     page.cx.run_until_parked();
     assert!(page.bounds_center("hint").is_some(), "no hint");
 }
+
+fn controls_of(ui: &mut Ui) -> (i32, i32) {
+    ui.get(|s| (s.controls.record_mode, s.controls.audio_index))
+}
+
+#[gpui::test]
+fn speaker_mic_toggles_map_to_audio_index(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "toggles", Settings::default());
+    ui.set(|s, _| s.controls.audio_index = 1);
+    for (button, index) in [("mic", 3), ("speaker", 2), ("mic", 0), ("speaker", 1)] {
+        ui.click(button);
+        assert_eq!(controls_of(&mut ui).1, index, "{button}");
+    }
+    assert_eq!(ui.saved().audio, recorder::settings::AudioSource::System);
+}
+
+#[gpui::test]
+fn audio_toggles_locked_in_device_mode(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "device", Settings::default());
+    ui.set(|s, _| (s.controls.audio_index, s.controls.record_mode) = (0, 3));
+    ui.click("speaker");
+    ui.click("mic");
+    assert_eq!(controls_of(&mut ui).1, 0);
+    ui.set(|s, _| s.controls.record_mode = 1);
+    ui.click("speaker");
+    assert_eq!(controls_of(&mut ui).1, 1);
+}
+
+#[gpui::test]
+fn controls_disabled_while_busy_or_recording(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "busy", Settings::default());
+    ui.set(|s, _| (s.recording, s.controls.audio_index) = (true, 1));
+    for button in ["mic", "speaker", "webcam", "clicks", "text"] {
+        let before = ui.get(|s| s.controls.clone());
+        ui.click(button);
+        assert!(ui.get(|s| s.controls == before), "{button} changed while recording");
+    }
+    ui.set(|s, _| (s.recording, s.busy) = (false, true));
+    ui.click("mic");
+    assert_eq!(controls_of(&mut ui).1, 1);
+    ui.set(|s, _| s.busy = false);
+    ui.click("mic");
+    assert_eq!(controls_of(&mut ui).1, 3);
+}
+
+#[gpui::test]
+fn screen_segment_restores_last_screen_mode(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "screen", Settings::default());
+    for (last, from) in [(0, 5), (2, 4)] {
+        ui.set(|s, _| (s.last_screen_mode, s.controls.record_mode) = (last, from));
+        ui.click("seg-screen");
+        assert_eq!(controls_of(&mut ui).0, last);
+    }
+}
+
+#[gpui::test]
+fn game_segment_opens_games_and_hdmi_saves_device_mode(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "segments", Settings::default());
+    ui.click("seg-game");
+    assert_eq!((controls_of(&mut ui).0, ui.get(|s| s.page)), (4, Page::Games));
+    ui.click("seg-hdmi");
+    assert_eq!(controls_of(&mut ui).0, 3);
+    assert_eq!(ui.saved().record_mode, recorder::settings::RecordMode::Device);
+    ui.click("seg-audio");
+    assert_eq!(controls_of(&mut ui).0, 5);
+}
+
+#[gpui::test]
+fn a_mode_with_a_reason_cannot_be_picked(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "reason", Settings::default());
+    ui.set(|s, _| s.reasons = Reasons::new(no_devices));
+    let before = controls_of(&mut ui).0;
+    ui.click("seg-hdmi");
+    ui.click("seg-game");
+    assert_eq!((controls_of(&mut ui).0, ui.get(|s| s.page)), (before, Page::Home));
+    ui.set(|s, cx| s.pick_mode(3, cx));
+    assert_eq!(controls_of(&mut ui).0, before);
+    assert!(ui.hover_shows("seg-hdmi", "hint"));
+}
+
+fn no_devices(c: Capability) -> Support {
+    match c {
+        Capability::DeviceCapture | Capability::GameLibrary => Support::No("Not on this system"),
+        _ => Support::Yes,
+    }
+}
+
+#[gpui::test]
+fn locked_toggles_have_a_tooltip(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "tips", Settings::default());
+    assert!(!ui.hover_shows("mic", "hint"), "an enabled toggle has no tooltip");
+    ui.set(|s, _| s.recording = true);
+    assert!(ui.hover_shows("mic", "hint"));
+    ui.set(|s, _| (s.recording, s.controls.record_mode) = (false, 3));
+    assert!(ui.hover_shows("speaker", "hint"));
+}
+
+#[gpui::test]
+fn long_status_has_full_text_tooltip(cx: &mut TestAppContext) {
+    let long: SharedString = "error text that keeps on going "
+        .repeat(10)
+        .chars()
+        .take(300)
+        .collect::<String>()
+        .into();
+    let mut ui = Ui::new(cx, "status", Settings::default());
+    for (w, h) in [(720., 520.), (640., 480.)] {
+        ui.cx.simulate_resize(size(px(w), px(h)));
+        ui.set(|s, _| {
+            (s.recording, s.area_link) = (false, false);
+            s.summary = "Fullscreen · 3840×2160 · 60 fps · HEVC".into();
+            s.status = "Ready — F12 to record".into();
+        });
+        assert_eq!(
+            ui.at("status-row").size.height,
+            px(40.),
+            "short status keeps the compact row"
+        );
+        assert!(!ui.hover_shows("status", "status-hint"));
+
+        ui.set(|s, _| {
+            s.summary = "summary ".repeat(25);
+            s.status = long.clone();
+            s.recording = true;
+        });
+        let (row, text) = (ui.at("status-row"), ui.at("status"));
+        assert!(
+            row.size.height > px(40.) && row.size.height <= px(72.),
+            "{w}x{h}: {row:?}"
+        );
+        assert!(text.bottom() <= row.bottom(), "{w}x{h}: {text:?} overflows {row:?}");
+        assert!(text.size.width >= px(150.), "{w}x{h}: status squeezed to {text:?}");
+        assert!(ui.hover_shows("status", "status-hint"), "{w}x{h}: no tooltip");
+        let tip = ui.at("status-hint");
+        assert!(
+            tip.right() <= px(w) && tip.bottom() <= px(h) && tip.left() >= px(0.),
+            "{w}x{h}: {tip:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn change_area_shows_in_area_mode_unless_locked(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "area", Settings::default());
+    assert!(ui.cx.debug_bounds("change-area").is_none());
+    ui.set(|s, cx| s.pick_mode(0, cx));
+    assert!(ui.cx.debug_bounds("change-area").is_some());
+    ui.set(|s, _| s.recording = true);
+    assert!(ui.cx.debug_bounds("change-area").is_none());
+}
+
+mod audio_about;
+mod general;
+mod sweep;
+mod transcript_model;
+mod video;

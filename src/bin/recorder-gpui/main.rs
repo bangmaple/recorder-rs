@@ -2,21 +2,39 @@
 
 mod assets;
 mod lang;
+mod nav;
+mod pages;
 mod shell;
+mod state;
+mod status;
 #[cfg(all(test, feature = "gpui-test", target_os = "linux"))]
 mod tests;
 mod theme;
+mod toolbar;
 mod widgets;
 
-use recorder::i18n::{os_ui_languages, resolve};
+use gpui::AppContext;
+use recorder::settings::Settings;
+
+use crate::state::AppState;
 
 fn main() {
     // first, so the folders (config, state, runtime) are this app's own and never the Slint app's
     recorder::platform::paths::set_app_name("recorder-gpui");
     gpui_platform::application().with_assets(assets::Assets).run(|cx| {
         gpui_component::init(cx);
-        lang::apply(resolve(Default::default(), &os_ui_languages()), cx);
-        let window = shell::open(cx);
+        let state = cx.new(|cx| {
+            AppState::new(
+                Settings::default_path(),
+                recorder::platform::primary_size(),
+                recorder::platform::caps::support,
+                recorder::i18n::os_ui_languages,
+                cx,
+            )
+        });
+        state::save_on_quit(&state, cx);
+        state.update(cx, |s, cx| s.check_whisper(cx));
+        let window = shell::open(state, cx);
         cx.spawn(async move |_| {
             if let Err(error) = window.await {
                 eprintln!("recorder-gpui: cannot open a window: {error}");
