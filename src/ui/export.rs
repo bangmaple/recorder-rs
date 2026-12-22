@@ -1,209 +1,101 @@
-//! Export glue of the Editor page: the Export button, the worker that runs `editor::flow::run_export_flow`, the
-//! progress / Cancel / result bar, "Show in Videos", and the bounded wait when the app closes.
+//! Export glue of the Editor page: binds `recorder::app::export` (the job, its refusals and result bar) to the
+//! properties of the window, "Show in Videos", and the bounded wait when the app closes.
 //!
-//! `exporting` is only ever changed here (`set_exporting`), and every change is followed by `editor::refresh`.
-//! The worker sees nothing but the `Snapshot` taken when Export was pressed, so the page stays consistent whatever
-//! happens to the session meanwhile. Workers and the delivery of their messages are parameters, so tests run the
-//! whole flow without threads, windows or ffmpeg.
+//! `exporting` is only ever changed here (by writing the core's view), and every change is followed by
+//! `editor::refresh`.
 
 use super::editor::{refresh, with_session};
 use super::output::{self, Spawner};
 use super::{set_status, videos};
 use crate::App;
-use recorder::editor::flow::{cancel_all, run_export_flow, wait_until_idle, FlowResult, Real, Snapshot, Steps};
-use recorder::editor::output_ui;
+use recorder::app::export::{self, Export, ExportView, Gate};
+pub use recorder::app::export::{Post, Update, CLOSE_WAIT};
+use recorder::editor::flow::{Real, Steps};
 use slint::ComponentHandle;
 use std::cell::RefCell;
-use std::panic::AssertUnwindSafe;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How long closing the app waits for the export and the model download to stop after asking them to.
-pub const CLOSE_WAIT: Duration = Duration::from_secs(5);
-
-/// The one export that runs: its cancel flag, and a flag the worker clears itself when it has stopped (what closing
-/// the app waits on; it must work with no event loop left to deliver the result).
-struct Run {
-    cancel: Arc<AtomicBool>,
-    working: Arc<AtomicBool>,
-}
-
-#[derive(Default)]
-struct State {
-    run: Option<Run>,
-    /// The file the last successful export made (what "Show in Videos" selects).
-    last_video: Option<PathBuf>,
-    /// The result line currently shows "this session cannot be exported" (so it is cleared when that stops being true).
-    blocked_shown: bool,
-}
-
 thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State::default());
+    static STATE: RefCell<Export> = RefCell::new(Export::default());
 }
-
-/// Messages from the worker to the UI thread.
-pub enum Update {
-    Progress(f64),
-    Stage(String),
-    Finished(Outcome),
-}
-
-/// How the flow ended, with what the page needs to show it (the size is read on the worker).
-pub struct Outcome {
-    result: Result<FlowResult, String>,
-    megabytes: f64,
-}
-
-/// Delivers a worker's message to the UI thread (the app: `upgrade_in_event_loop`).
-pub type Post = Arc<dyn Fn(Update) + Send + Sync>;
 
 /// Lists the Videos page again, selecting a file (`None`: keep the selection).
 pub type Lister = fn(&App, Option<PathBuf>);
 
-/// `Saved <path> (<MB> MB)`, like the recorder's stop line.
-fn saved_text(video: &Path, megabytes: f64) -> String {
-    format!("Saved {} ({megabytes:.1} MB)", video.display())
-}
-
-/// The warning line: a temporary file that could not be deleted, then the flow's notes.
-fn warning_text(r: &FlowResult) -> String {
-    let mut lines = Vec::new();
-    if let Some(p) = &r.leftover_part {
-        lines.push(format!("Could not delete the temporary file {}", p.display()));
+/// The bar as the window shows it now.
+fn shown(ui: &App) -> ExportView {
+    ExportView {
+        exporting: ui.get_exporting(),
+        cancelling: ui.get_export_cancelling(),
+        progress: ui.get_export_progress(),
+        stage: ui.get_export_stage().into(),
+        result: ui.get_export_result().into(),
+        warning: ui.get_export_warning().into(),
+        failed: ui.get_export_failed(),
+        can_reveal: ui.get_export_can_reveal(),
+        blocked: ui.get_export_blocked(),
     }
-    lines.extend(r.notes.iter().cloned());
-    lines.join("\n")
 }
 
-/// The result line for something that was not an export (an error, a refusal): nothing to reveal.
-fn show_failure(ui: &App, text: &str) {
-    ui.set_export_result(text.into());
-    ui.set_export_warning("".into());
-    ui.set_export_failed(true);
-    ui.set_export_can_reveal(false);
+/// Runs `f` on the core with the bar as the window shows it, then shows what `f` made of it.
+fn step<R>(ui: &App, f: impl FnOnce(&mut Export) -> R) -> R {
+    let (out, v) = STATE.with(|s| {
+        let mut x = s.borrow_mut();
+        x.view = shown(ui);
+        let out = f(&mut x);
+        (out, x.view.clone())
+    });
+    ui.set_exporting(v.exporting);
+    ui.set_export_cancelling(v.cancelling);
+    ui.set_export_progress(v.progress);
+    ui.set_export_stage(v.stage.into());
+    ui.set_export_result(v.result.into());
+    ui.set_export_warning(v.warning.into());
+    ui.set_export_failed(v.failed);
+    ui.set_export_can_reveal(v.can_reveal);
+    ui.set_export_blocked(v.blocked);
+    out
 }
 
-/// Export was pressed: refuses (with the reason in the result line) while recording, without a session, when the
-/// subtitle model is missing or the session cannot be exported; otherwise starts the worker. Never starts a second one.
+/// Export was pressed (see `Export::start`).
 pub fn start_with(ui: &App, steps: Arc<dyn Steps + Send + Sync>, spawn: Spawner, post: Post) {
     if ui.get_exporting() {
         return;
     }
-    if let Some(m) = super::update::start_blocked() {
-        show_failure(ui, m);
-        return;
-    }
-    if ui.get_recording() {
-        show_failure(ui, "Locked while recording");
-        return;
-    }
-    if super::mcp::agent_job_running() {
-        show_failure(ui, recorder::control::JOB_BUSY);
-        return;
-    }
     // Look at the models folder now: the page's copy of it may be old (a model deleted or added since).
     output::recheck();
-    let dir = output::model_folder();
+    let gate = Gate { update_blocked: super::update::start_blocked(), recording: ui.get_recording(), agent_busy: super::mcp::agent_job_running() };
     // where the export goes when the folder of the original refuses new files: the Videos folder
     let videos = super::settings::effective_dir(PathBuf::from(ui.get_out_dir().as_str()));
-    let prepared = with_session(|s| match output_ui::missing_model_message(s, output_ui::model_status(&dir, s.sub_model)) {
-        Some(msg) => Err(msg),
-        None => Snapshot::of(s, Some(videos.clone())),
-    });
-    let snap = match prepared {
-        None => return show_failure(ui, "Nothing to export"),
-        Some(Err(msg)) => {
-            show_failure(ui, &msg);
-            return refresh(ui); // the Subtitles card shows the same truth
-        }
-        Some(Ok(snap)) => snap,
-    };
-    let (cancel, working) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(true)));
-    STATE.with(|s| s.borrow_mut().run = Some(Run { cancel: cancel.clone(), working: working.clone() }));
-    ui.set_exporting(true);
-    ui.set_export_cancelling(false);
-    ui.set_export_progress(0.0);
-    ui.set_export_stage("Exporting 0 %".into());
-    ui.set_export_result("".into());
-    ui.set_export_warning("".into());
-    ui.set_export_failed(false);
-    ui.set_export_can_reveal(false);
-    refresh(ui);
-    let job = {
-        let (cancel, working, post) = (cancel.clone(), working.clone(), post.clone());
-        Box::new(move || {
-            let flow = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                let (p, t) = (post.clone(), post.clone());
-                run_export_flow(&snap, &dir, &*steps, &cancel, &mut |f| p(Update::Progress(f)), &mut |s| t(Update::Stage(s.to_string())))
-            }))
-            .unwrap_or_else(|_| Err("the export stopped unexpectedly".to_string()));
-            let megabytes = flow.as_ref().ok().and_then(|r| std::fs::metadata(&r.video).ok()).map_or(0.0, |m| m.len() as f64 / 1e6);
-            working.store(false, Ordering::SeqCst); // before the delivery: closing the app has no event loop to wait for
-            post(Update::Finished(Outcome { result: flow, megabytes }));
-        })
-    };
-    if let Err(e) = spawn(job) {
-        STATE.with(|s| s.borrow_mut().run = None);
-        ui.set_exporting(false);
-        show_failure(ui, &format!("Could not start the export: {e}"));
+    let session = with_session(|s| s.clone());
+    if step(ui, |x| x.start(gate, session.as_ref(), output::model_folder(), videos, steps, spawn, post)) {
         refresh(ui);
     }
 }
 
 /// A message from the worker, on the UI thread.
 pub fn apply(ui: &App, update: Update, list: Lister) {
-    let cancelling = STATE.with(|s| s.borrow().run.as_ref().is_some_and(|r| r.cancel.load(Ordering::SeqCst)));
-    match update {
-        Update::Progress(f) => ui.set_export_progress(f as f32),
-        // "Cancelling…" stays until the worker has stopped
-        Update::Stage(t) if !cancelling => ui.set_export_stage(t.into()),
-        Update::Stage(_) => {}
-        Update::Finished(out) => finished(ui, out, list),
+    let finished = matches!(update, Update::Finished(_));
+    if let Some(text) = step(ui, |x| x.apply(update)) {
+        set_status(ui, text);
+        list(ui, None); // the new file is in the list
+    }
+    if finished {
+        refresh(ui);
     }
 }
 
-fn finished(ui: &App, out: Outcome, list: Lister) {
-    STATE.with(|s| s.borrow_mut().run = None);
-    ui.set_exporting(false);
-    ui.set_export_cancelling(false);
-    ui.set_export_progress(0.0);
-    ui.set_export_stage("".into());
-    match out.result {
-        Ok(r) => {
-            let text = saved_text(&r.video, out.megabytes);
-            ui.set_export_result(text.clone().into());
-            ui.set_export_warning(warning_text(&r).into());
-            ui.set_export_failed(false);
-            ui.set_export_can_reveal(true);
-            STATE.with(|s| s.borrow_mut().last_video = Some(r.video));
-            set_status(ui, text);
-            list(ui, None); // the new file is in the list
-        }
-        Err(e) if e == "export cancelled" => {
-            ui.set_export_result("Export cancelled".into());
-            ui.set_export_warning("".into());
-            ui.set_export_failed(false);
-            ui.set_export_can_reveal(false);
-        }
-        Err(e) => show_failure(ui, &e),
-    }
-    refresh(ui);
-}
-
-/// `cancel-export`: asks the worker to stop (the engine deletes its `.part.mp4`); the stage line says so meanwhile.
+/// `cancel-export`.
 pub fn cancel(ui: &App) {
-    let asked = STATE.with(|s| s.borrow().run.as_ref().map(|r| r.cancel.store(true, Ordering::SeqCst)).is_some());
-    if asked {
-        ui.set_export_stage("Cancelling\u{2026}".into());
-        ui.set_export_cancelling(true);
-    }
+    step(ui, Export::cancel);
 }
 
 /// `reveal-export` ("Show in Videos"): the Videos page, listed again, with the exported file selected.
 pub fn reveal_with(ui: &App, list: Lister) {
-    let Some(video) = STATE.with(|s| s.borrow().last_video.clone()) else { return };
+    let Some(video) = STATE.with(|s| s.borrow().last_video().map(|v| v.to_path_buf())) else { return };
     ui.set_page(0);
     ui.set_home_tab(1);
     list(ui, Some(video.clone()));
@@ -214,38 +106,24 @@ pub fn reveal_with(ui: &App, list: Lister) {
     }
 }
 
-/// Keeps the Export button honest while idle: a session the engine would refuse (its reason is the result line) blocks
-/// it, and the reason goes away when the session is exportable again. Called by every editor refresh.
+/// Called by every editor refresh (see `Export::sync`).
 pub fn sync(ui: &App) {
-    if ui.get_exporting() {
-        return;
-    }
-    let reason = with_session(|s| s.to_project().err()).flatten();
-    ui.set_export_blocked(reason.is_some());
-    match reason {
-        Some(e) => {
-            show_failure(ui, &e);
-            STATE.with(|s| s.borrow_mut().blocked_shown = true);
+    step(ui, |x| {
+        if with_session(|s| x.sync(Some(s))).is_none() {
+            x.sync(None);
         }
-        None => {
-            if STATE.with(|s| std::mem::take(&mut s.borrow_mut().blocked_shown)) {
-                ui.set_export_result("".into());
-                ui.set_export_failed(false);
-            }
-        }
-    }
+    });
 }
 
 /// The export and the model download that were told to stop when the app began to close.
 pub struct Closing {
-    /// (cancel flag, still-working flag) of each
-    jobs: Vec<(Arc<AtomicBool>, Arc<AtomicBool>)>,
+    jobs: export::Closing,
 }
 
 impl Closing {
     /// Waits until both have stopped (or none ran), at most `limit`. True when they stopped in time.
     pub fn wait(&self, limit: Duration, poll: Duration) -> bool {
-        let jobs = wait_until_idle(&|| self.jobs.iter().any(|(_, w)| w.load(Ordering::SeqCst)), limit, poll);
+        let jobs = self.jobs.wait(limit, poll);
         let transcript = super::transcript::join_close(limit);
         jobs && transcript
     }
@@ -254,11 +132,10 @@ impl Closing {
 /// Tells the export and a running model download to stop (their cancel flags), without waiting.
 pub fn begin_close() -> Closing {
     let mut jobs: Vec<(Arc<AtomicBool>, Arc<AtomicBool>)> = Vec::new();
-    STATE.with(|s| jobs.extend(s.borrow().run.as_ref().map(|r| (r.cancel.clone(), r.working.clone()))));
+    jobs.extend(STATE.with(|s| s.borrow().job()));
     jobs.extend(output::download_job());
     jobs.extend(super::mcp::agent_job_handles());
-    let cancels: Vec<&AtomicBool> = jobs.iter().map(|(c, _)| &**c).collect();
-    cancel_all(&cancels);
+    let jobs = export::begin_close(jobs);
     super::transcript::begin_close();
     Closing { jobs }
 }
@@ -316,6 +193,10 @@ fn spawn_thread(job: Box<dyn FnOnce() + Send>) -> Result<(), String> {
 mod tests {
     use super::super::editor::tests::app_with_session;
     use super::*;
+    use recorder::app::export::{saved_text, warning_text};
+    use recorder::editor::flow::FlowResult;
+    use std::path::Path;
+    use std::sync::atomic::Ordering;
     use recorder::editor::probe::MediaInfo;
     use recorder::editor::project::EditProject;
     use recorder::editor::export::Exported;
@@ -406,7 +287,7 @@ mod tests {
 
     fn fresh() -> (App, Mailbox) {
         let ui = app_with_session();
-        STATE.with(|s| *s.borrow_mut() = State::default());
+        STATE.with(|s| *s.borrow_mut() = Export::default());
         JOBS.with(|j| j.borrow_mut().clear());
         listed();
         output::use_model_folder(std::env::temp_dir().join(format!("export_glue_no_models_{}", std::process::id())));
@@ -441,7 +322,7 @@ mod tests {
         assert_eq!(run_deferred(), 0, "no worker started while recording");
         ui.set_recording(false);
         // no session: the same refusal, with a reason
-        STATE.with(|s| *s.borrow_mut() = State::default());
+        STATE.with(|s| *s.borrow_mut() = Export::default());
         super::super::editor::tests::close_session();
         start(&ui, &mail, Arc::new(Recording::default()));
         assert_eq!((ui.get_exporting(), ui.get_export_result().as_str()), (false, "Nothing to export"));
@@ -616,7 +497,7 @@ mod tests {
         let (ui, mail) = fresh();
         start(&ui, &mail, Arc::new(Panics));
         run_deferred();
-        let working = STATE.with(|s| s.borrow().run.as_ref().map(|r| r.working.load(Ordering::SeqCst)));
+        let working = STATE.with(|s| s.borrow().job().map(|j| j.1.load(Ordering::SeqCst)));
         assert_eq!(working, Some(false), "a panic left the worker marked as running (closing would wait for nothing)");
         mail.deliver(&ui);
         assert_eq!((ui.get_exporting(), ui.get_export_result().as_str(), ui.get_export_failed()), (false, "the export stopped unexpectedly", true));
@@ -637,7 +518,7 @@ mod tests {
         start_with(&ui, Arc::new(Recording::default()), refuse, mail.post());
         assert!(!ui.get_exporting());
         assert_eq!(ui.get_export_result().as_str(), "Could not start the export: no threads left");
-        assert!(STATE.with(|s| s.borrow().run.is_none()));
+        assert!(STATE.with(|s| s.borrow().job().is_none()));
         start(&ui, &mail, Arc::new(Recording::default()));
         assert!(ui.get_exporting(), "the next try works");
     }
@@ -706,7 +587,7 @@ mod tests {
         reveal_with(&ui, list);
         assert!(ui.get_status().as_str().starts_with("Saved in D:/v, which is not the Videos folder"), "{}", ui.get_status());
         // nothing exported yet: nothing happens
-        STATE.with(|s| s.borrow_mut().last_video = None);
+        STATE.with(|s| *s.borrow_mut() = Export::default());
         ui.set_page(4);
         reveal_with(&ui, list);
         assert_eq!(ui.get_page(), 4);
@@ -758,7 +639,7 @@ mod tests {
         assert!(shutdown_with(Duration::from_millis(100), Duration::from_millis(5)));
         // a worker that is deferred (never stops in time): the flag is set, the wait is bounded and says "not stopped"
         start(&ui, &mail, Arc::new(Recording::default()));
-        let cancel_flag = STATE.with(|s| s.borrow().run.as_ref().map(|r| r.cancel.clone())).unwrap_or_default();
+        let cancel_flag = STATE.with(|s| s.borrow().job().map(|j| j.0)).unwrap_or_default();
         assert!(!cancel_flag.load(Ordering::SeqCst));
         let t = std::time::Instant::now();
         assert!(!shutdown_with(Duration::from_millis(150), Duration::from_millis(5)));
@@ -828,8 +709,8 @@ mod tests {
         let (ui, mail) = fresh();
         let release: Arc<AtomicBool> = Default::default();
         start_with(&ui, Arc::new(UntilCancelled(release.clone())), spawn_thread, mail.post());
-        let cancel_flag = STATE.with(|s| s.borrow().run.as_ref().map(|r| r.cancel.clone())).unwrap_or_default();
-        let working = STATE.with(|s| s.borrow().run.as_ref().map(|r| r.working.clone())).unwrap_or_default();
+        let cancel_flag = STATE.with(|s| s.borrow().job().map(|j| j.0)).unwrap_or_default();
+        let working = STATE.with(|s| s.borrow().job().map(|j| j.1)).unwrap_or_default();
         let mut seen = (false, false);
         let stopped = shutdown_around_with(
             || {

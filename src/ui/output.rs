@@ -65,8 +65,7 @@ fn page() -> Option<(OutputPage, bool)> {
     with_session(|s| {
         STATE.with(|st| {
             let st = st.borrow();
-            let (status, downloading, error) = st.state_of(s.sub_model);
-            (output_ui::page_of(s, status, downloading, error), st.job().is_some())
+            (st.page(s), st.job().is_some())
         })
     })
 }
