@@ -1,6 +1,8 @@
 //! The GPUI front end of recorder-rs (feature `gpui-ui`); the Slint app stays the default binary.
 
+mod agents;
 mod assets;
+mod consent;
 mod editor;
 mod host;
 mod lang;
@@ -52,6 +54,7 @@ fn main() {
         });
         lifecycle::wire(&state, cx);
         videos::start(&state, cx);
+        agents::start(&state, agents::Setup::real(), cx);
         host::start_loops(state.clone(), cx);
         shortcuts::wire(&state, cx);
         // the tray starts before the window

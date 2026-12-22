@@ -1,0 +1,311 @@
+//! Agent access and the consent dialog: the real server on a socket of the test's own, a fake engine and bin.
+
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc, Arc,
+    },
+    time::Duration,
+};
+
+use gpui::{px, size, AppContext, Modifiers, TestAppContext};
+use gpui_component::Root;
+use recorder::app::{
+    agent::{dispatch, ReplyTx},
+    consent::{ARM_AFTER, TIMEOUT},
+    update::UPDATING,
+};
+use recorder::control::{activity::ActivityLog, pipe, wire, Reply, Request, Response, DENIED, NOT_RUNNING, TIMED_OUT};
+use recorder::settings::Settings;
+
+use super::Ui;
+use crate::editor::tests::fakes as editor_fakes;
+use crate::{agents, host, lifecycle, shell::Shell};
+
+static N: AtomicUsize = AtomicUsize::new(0);
+
+/// A folder only this user reads, as the socket needs.
+fn private_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rg-ag-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
+struct Agent<'a> {
+    ui: Ui<'a>,
+    pipe: String,
+    token: PathBuf,
+    videos: PathBuf,
+}
+
+fn agent<'a>(cx: &'a mut TestAppContext, tag: &str, on: bool) -> Agent<'a> {
+    let dir = private_dir();
+    let videos = dir.join("videos");
+    std::fs::create_dir_all(&videos).unwrap();
+    std::fs::write(videos.join("a.mp4"), "a").unwrap();
+    let ui = Ui::new(cx, tag, Settings { output_dir: videos.clone(), mcp_enabled: on, ..Settings::default() });
+    let (pipe, token) = (dir.join("s").display().to_string(), dir.join("token"));
+    let setup = agents::Setup {
+        pipe: Ok(pipe.clone()),
+        token: Ok(token.clone()),
+        log: ActivityLog::new(dir.join("activity.log"), 50),
+        new_token: wire::new_token,
+        tune: |d| {
+            d.recycle = |_| true;
+            d.trash = |p| std::fs::remove_file(p).map_err(|e| e.to_string());
+        },
+    };
+    let state = ui.fx.state.clone();
+    ui.cx.update(|_, cx| {
+        host::start_loops(state.clone(), cx);
+        agents::start(&state, setup, cx);
+    });
+    ui.cx.run_until_parked();
+    Agent { ui, pipe, token, videos }
+}
+
+impl Agent<'_> {
+    /// The workers and the server are real threads: give them time while the fake clock runs the UI's timers.
+    fn pump(&mut self, mut done: impl FnMut(&mut Ui) -> bool) {
+        for _ in 0..500 {
+            if done(&mut self.ui) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(4));
+            self.ui.cx.executor().advance_clock(Duration::from_millis(20));
+            self.ui.cx.run_until_parked();
+        }
+        panic!("it never happened");
+    }
+
+    /// A request as the server's handler hands it over, without the server.
+    fn ask(&mut self, req: Request) -> mpsc::Receiver<Reply> {
+        let (tx, rx) = mpsc::channel();
+        let rt = ReplyTx { tx, gone: Default::default(), closing: Default::default() };
+        let state = self.ui.fx.state.clone();
+        self.ui.cx.update(|_, cx| host::with_host(&state, cx, |h, _| dispatch(h, req, rt)));
+        self.ui.cx.run_until_parked();
+        rx
+    }
+
+    /// A request through the socket, as `recorder-mcp` sends it.
+    fn call(&mut self, req: Request) -> mpsc::Receiver<Result<Reply, String>> {
+        let token = std::fs::read_to_string(&self.token).expect("token file");
+        let (name, (tx, rx)) = (self.pipe.clone(), mpsc::channel());
+        std::thread::spawn(move || tx.send(pipe::call(&name, token.trim(), &req, Duration::from_secs(20))));
+        rx
+    }
+
+    fn open(&mut self) -> bool {
+        self.ui.get(|s| s.agents.consent.is_open())
+    }
+
+    fn wait(&mut self, time: Duration) {
+        self.ui.cx.executor().advance_clock(time);
+        self.ui.cx.run_until_parked();
+    }
+
+    fn arm(&mut self) {
+        self.wait(ARM_AFTER);
+        self.wait(ARM_AFTER);
+        assert!(self.ui.get(|s| s.agents.consent.armed.get()));
+    }
+}
+
+fn delete() -> Request {
+    Request::DeleteRecording { name: "a.mp4".into(), confirm: true }
+}
+
+fn start() -> Request {
+    Request::StartRecording { audio: None, max_seconds: None }
+}
+
+#[gpui::test]
+fn no_key_grants(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "consent-keys", false);
+    for keys in ["enter", "space", "escape", "tab enter", "shift-tab space", "left enter", "right space", "tab tab enter"] {
+        let reply = a.ask(start());
+        a.arm();
+        a.ui.press(keys);
+        assert_eq!(reply.try_recv().ok().and_then(Result::err).as_deref(), Some(DENIED), "{keys}");
+        assert!(!a.open() && !a.ui.get(|s| s.recording || s.busy), "{keys}");
+    }
+}
+
+#[gpui::test]
+fn keys_do_not_reach_the_page_behind(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "consent-behind", false);
+    a.ui.click("tab-1");
+    let _reply = a.ask(start());
+    a.ui.press("right down delete");
+    assert_eq!(a.ui.get(|s| (s.home_tab, s.videos.confirm.is_some())), (1, false));
+}
+
+#[gpui::test]
+fn allow_is_ignored_until_armed_then_answers_once(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "consent-arm", false);
+    let reply = a.ask(delete());
+    a.pump(|ui| ui.get(|s| s.agents.consent.is_open()));
+    a.ui.click("consent-allow");
+    assert!(a.open() && reply.try_recv().is_err(), "an unarmed click does nothing");
+    a.arm();
+    a.ui.click("consent-allow");
+    a.pump(|_| matches!(reply.try_recv(), Ok(Ok(Response::Deleted))));
+    assert!(!a.videos.join("a.mp4").exists());
+    assert!(!a.open());
+}
+
+#[gpui::test]
+fn the_backdrop_and_deny_refuse(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "consent-scrim", false);
+    let reply = a.ask(start());
+    a.ui.cx.simulate_click(gpui::point(px(4.), px(200.)), Modifiers::default());
+    a.ui.cx.run_until_parked();
+    assert_eq!(reply.try_recv().ok().and_then(Result::err).as_deref(), Some(DENIED));
+    let reply = a.ask(start());
+    a.ui.click("consent-deny");
+    assert_eq!(reply.try_recv().ok().and_then(Result::err).as_deref(), Some(DENIED));
+}
+
+#[gpui::test]
+fn a_new_window_starts_unarmed(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "consent-rearm", false);
+    let _reply = a.ask(start());
+    a.arm();
+    let state = a.ui.fx.state.clone();
+    let (_, second) = a.ui.cx.cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| Shell::new(state, window, cx));
+        Root::new(view, window, cx)
+    });
+    second.simulate_resize(size(px(720.), px(520.)));
+    second.run_until_parked();
+    let ui = a.ui.get(|s| s.agents.consent.clone());
+    assert!(!ui.armed.get(), "the new window's dialog must arm again");
+}
+
+#[gpui::test]
+fn it_times_out_and_a_withdrawn_question_closes(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "consent-timeout", false);
+    let reply = a.ask(start());
+    a.wait(Duration::from_secs(10));
+    assert_eq!(a.ui.get(|s| s.agents.consent.seconds_left.get()), 50);
+    a.wait(TIMEOUT);
+    assert_eq!(reply.try_recv().ok().and_then(Result::err).as_deref(), Some(TIMED_OUT));
+    assert!(!a.open());
+
+    let gone = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel();
+    let rt = ReplyTx { tx, gone: gone.clone(), closing: Default::default() };
+    let state = a.ui.fx.state.clone();
+    a.ui.cx.update(|_, cx| host::with_host(&state, cx, |h, _| dispatch(h, start(), rt)));
+    gone.store(true, Ordering::SeqCst);
+    a.wait(Duration::from_secs(1));
+    assert!(!a.open() && rx.try_recv().is_err());
+    assert_eq!(a.ui.get(|s| s.status.clone()), recorder::app::consent::WITHDREW);
+}
+
+/// The host's own `editor()`: the trait's default ("none") would open over unsaved edits without asking.
+#[gpui::test]
+fn an_agent_asks_before_replacing_unsaved_edits(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "agent-editor", false);
+    a.ui.set(|s, cx| {
+        s.ed.deps = editor_fakes();
+        s.open_editor(vec!["/v/other.mp4".into()], cx);
+    });
+    a.ui.set(|s, _| s.ed.editor.session.as_mut().expect("session").smooth_fps = true);
+    let reply = a.ask(Request::OpenInEditor { name: "a.mp4".into() });
+    a.pump(|ui| ui.get(|s| s.agents.consent.is_open()));
+    assert!(reply.try_recv().is_err());
+    a.ui.click("consent-deny");
+    assert_eq!(reply.try_recv().ok().and_then(Result::err).as_deref(), Some(DENIED));
+}
+
+#[gpui::test]
+fn nothing_starts_while_an_update_installs(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "agent-update", false);
+    a.ui.set(|s, _| s.update_blocked = Some(UPDATING));
+    let export = serde_json::from_value(serde_json::json!({"name": "a.mp4", "cuts": [], "join": []})).expect("args");
+    for req in [start(), Request::ExportVideo(export)] {
+        let reply = a.ask(req);
+        if a.open() {
+            a.arm();
+            a.ui.click("consent-allow");
+        }
+        assert_eq!(reply.try_recv().ok().and_then(Result::err).as_deref(), Some(UPDATING));
+    }
+}
+
+#[gpui::test]
+fn off_by_default_then_on_and_off(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "agent-switch", false);
+    assert!(!a.token.exists());
+    a.ui.click("nav-Agents");
+    a.ui.click("agents-access");
+    assert!(a.token.exists());
+    assert!(a.ui.saved().mcp_enabled);
+    assert_eq!(a.ui.get(|s| s.agents.state_line.clone()), "");
+    a.ui.click("agents-access");
+    assert!(!a.token.exists() && !a.ui.saved().mcp_enabled);
+}
+
+#[gpui::test]
+fn a_start_over_the_socket_needs_allow(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "agent-start", true);
+    let reply = a.call(start());
+    a.pump(|ui| ui.get(|s| s.agents.consent.is_open()));
+    assert!(!a.ui.get(|s| s.recording));
+    a.ui.click("consent-deny");
+    a.pump(|_| matches!(reply.try_recv(), Ok(Ok(Err(ref e))) if e == DENIED));
+}
+
+#[gpui::test]
+fn a_delete_over_the_socket_needs_allow_and_uses_the_bin(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "agent-delete", true);
+    let reply = a.call(delete());
+    a.pump(|ui| ui.get(|s| s.agents.consent.is_open()));
+    assert!(a.videos.join("a.mp4").exists());
+    a.arm();
+    a.ui.click("consent-allow");
+    a.pump(|_| matches!(reply.try_recv(), Ok(Ok(Ok(Response::Deleted)))));
+    assert!(!a.videos.join("a.mp4").exists());
+}
+
+#[gpui::test]
+fn quitting_with_a_question_open_answers_not_running(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "agent-quit", true);
+    let reply = a.call(start());
+    a.pump(|ui| ui.get(|s| s.agents.consent.is_open()));
+    let state = a.ui.fx.state.clone();
+    a.ui.cx.update(|_, cx| lifecycle::on_quit(&state, cx));
+    assert!(!a.open() && !a.token.exists() && !Path::new(&a.pipe).exists());
+    let got = reply.recv_timeout(Duration::from_secs(10)).expect("the client is answered");
+    assert!(!matches!(got, Ok(Ok(_))), "{got:?}");
+    if let Ok(Err(e)) = got {
+        assert_eq!(e, NOT_RUNNING);
+    }
+}
+
+#[gpui::test]
+fn regenerating_asks_inline_and_clear_stays_cleared(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "agent-page", true);
+    let reply = a.call(Request::Status);
+    a.pump(|_| reply.try_recv().is_ok());
+    a.pump(|ui| ui.get(|s| !s.agents.activity.is_empty()));
+    a.ui.click("nav-Agents");
+    a.ui.cx.simulate_resize(size(px(720.), px(1000.)));
+    a.ui.cx.run_until_parked();
+    let before = std::fs::read_to_string(&a.token).unwrap();
+    a.ui.click("agents-regenerate");
+    a.ui.click("regenerate-no");
+    assert_eq!(std::fs::read_to_string(&a.token).unwrap(), before);
+    a.ui.click("agents-regenerate");
+    a.ui.click("regenerate-yes");
+    assert_ne!(std::fs::read_to_string(&a.token).unwrap(), before);
+    a.ui.click("agents-clear");
+    a.wait(Duration::from_secs(1));
+    assert!(a.ui.get(|s| s.agents.activity.is_empty()));
+}

@@ -28,6 +28,7 @@ use recorder::settings::{AreaSel, LanguagePref, RecordMode, Settings};
 use recorder::transcript::Transcriber;
 
 use crate::{
+    agents::Agents,
     editor::model::EditorModel,
     host::{self, Cam, Msg, Sys, UiHost},
     lang,
@@ -87,7 +88,7 @@ pub struct AppState {
     pub downloader: Downloader,
     pub ed: EditorModel,
     /// A recording waiting to open in the editor.
-    pub edit_next: Option<std::path::PathBuf>,
+    pub edit_next: Option<Vec<std::path::PathBuf>>,
     /// The recording workflow's shared state.
     pub rec: Ctx,
     /// Workers report here; `host::start_loops` takes the other end.
@@ -114,6 +115,7 @@ pub struct AppState {
     pub videos: VideosUi,
     /// A rescan the recording workflow asked for, with the file to select.
     pub relist: Option<Option<PathBuf>>,
+    pub agents: Agents,
     /// Why no recording may start now (an installing update).
     pub update_blocked: Option<&'static str>,
     /// The command socket; dropped at shutdown.
@@ -185,6 +187,7 @@ impl AppState {
             home_tab: 0,
             videos: VideosUi::new(cx),
             relist: None,
+            agents: Agents::default(),
             update_blocked: None,
             #[cfg(unix)]
             server: None,
@@ -218,6 +221,11 @@ impl AppState {
     /// Settings are locked while recording or working.
     pub fn locked(&self) -> bool {
         self.recording || self.busy
+    }
+
+    /// The title of the game being recorded.
+    pub fn status_game(&self, _ctx: &Ctx) -> Option<String> {
+        None
     }
 
     /// Whether this system records an area: the selector, the outline and the recording overlays.

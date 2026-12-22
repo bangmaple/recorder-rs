@@ -14,6 +14,7 @@ use recorder::app::{cli::Cmd, local_ctl::Reply};
 #[cfg(target_os = "linux")]
 use recorder::platform::linux::tray::TrayAction;
 use recorder::app::{
+    agent::AgentJob,
     area_select::{self, Picked, Purpose},
     hotkey::HotAction,
     indicator,
@@ -46,6 +47,8 @@ pub enum Msg {
     Camera(webcam::Job),
     /// What the shortcut portal bound, or why nothing is.
     ShortcutsText(String),
+    /// Work from agent access.
+    Agent(AgentJob),
     /// A request on the command socket.
     #[cfg(unix)]
     Command(Cmd, Reply),
@@ -214,12 +217,12 @@ pub fn busy(s: &AppState) -> Busy {
     Busy {
         recording: s.recording || s.busy,
         export: s.ed.export.view.exporting || s.update_blocked.is_some(),
-        agent_job: false,
+        agent_job: s.agent_job_running(),
     }
 }
 
 /// `AppState` seen through the shared traits for the length of one call.
-pub struct UiHost<'a>(RefCell<&'a mut AppState>);
+pub struct UiHost<'a>(pub(crate) RefCell<&'a mut AppState>);
 
 impl<'a> UiHost<'a> {
     pub fn new(state: &'a mut AppState) -> UiHost<'a> {
@@ -372,7 +375,7 @@ impl Host for UiHost<'_> {
     fn after_record(&self, action: AfterRecord, path: PathBuf, saved: String) {
         match effective_after(action, &path) {
             // opening it needs the context: `with_host` does that
-            AfterRecord::Editor => return self.0.borrow_mut().edit_next = Some(path),
+            AfterRecord::Editor => return self.0.borrow_mut().edit_next = Some(vec![path]),
             AfterRecord::Nothing => return,
             AfterRecord::Play => {}
         }
@@ -432,18 +435,27 @@ impl ShotHost for UiHost<'_> {
 
 /// Runs `f` with the state as its host, then redraws.
 pub fn with_host<R>(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&UiHost, &Ctx) -> R) -> R {
-    state.update(cx, |s, cx| {
+    let (result, ask) = state.update(cx, |s, cx| {
         let ctx = s.rec.clone();
         let result = f(&UiHost::new(s), &ctx);
-        if let Some(path) = s.edit_next.take() {
-            s.open_editor(vec![path], cx);
+        if let Some(paths) = s.edit_next.take() {
+            s.open_editor(paths, cx);
+        }
+        for (name, path, trash, done) in std::mem::take(&mut s.agents.trash) {
+            s.trash(name, path, trash, done, cx);
         }
         if let Some(select) = s.relist.take() {
             s.list_videos(select, cx);
         }
         cx.notify();
-        result
-    })
+        (result, s.agents.consent.activate.take().then_some(s.window).flatten())
+    });
+    // a question from an agent brings an open window forward; a closed one is not reopened
+    if let Some(window) = ask {
+        cx.activate(true);
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    }
+    result
 }
 
 /// How long a worker's result may wait for the UI thread.
@@ -495,6 +507,7 @@ fn deliver(state: &Entity<AppState>, msg: Msg, cx: &mut App) {
         #[cfg(target_os = "linux")]
         Msg::Tray(_) => unreachable!("handled above"),
         Msg::Record(job) => job(h),
+        Msg::Agent(job) => job(h),
         Msg::Area(picked, record) => area_picked(h, picked, record),
         Msg::Camera(job) => job(&Cam(h)),
         Msg::Shot(job) => job(h),

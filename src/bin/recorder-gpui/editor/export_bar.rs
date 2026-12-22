@@ -40,9 +40,9 @@ impl AppState {
         // the folder may have changed since it was last looked at (a model deleted or added)
         self.downloads.recheck(&self.model_folder);
         let gate = Gate {
-            update_blocked: None,
+            update_blocked: self.update_blocked,
             recording: self.recording,
-            agent_busy: false,
+            agent_busy: self.agent_job_running(),
         };
         // where the export goes when the folder of the original refuses new files: the Videos folder
         let videos = effective_dir(PathBuf::from(&self.controls.out_dir));

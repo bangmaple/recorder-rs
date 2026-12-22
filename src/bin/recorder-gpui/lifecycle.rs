@@ -66,6 +66,9 @@ pub fn show(state: &Entity<AppState>, cx: &mut App) {
     .detach();
 }
 
+/// The most the closing sequence waits for a cancelled agent job.
+const JOB_LIMIT: Duration = Duration::from_secs(5);
+
 struct Exit<'a>(&'a mut AppState);
 
 impl ShutdownSteps for Exit<'_> {
@@ -80,8 +83,19 @@ impl ShutdownSteps for Exit<'_> {
     }
     fn around_jobs(&mut self, inner: &mut dyn FnMut(&mut Self)) {
         self.0.transcriber.cancel_all();
+        let agents = self.0.agents.dispatcher.clone();
+        if let Some(d) = &agents {
+            d.jobs.cancel();
+        }
         inner(self);
+        if let Some(d) = &agents {
+            d.jobs.cancel_and_wait(JOB_LIMIT);
+        }
         self.0.transcriber.join_bounded(TRANSCRIPT_LIMIT);
+    }
+    fn refuse_agents(&mut self) {
+        let (Some(mcp), d) = (self.0.agents.mcp.clone(), self.0.agents.dispatcher.clone()) else { return };
+        mcp.borrow_mut().shutdown(d.as_deref(), Some(&UiHost::new(self.0)));
     }
     fn stop_recorder(&mut self) {
         let ctx = self.0.rec.clone();

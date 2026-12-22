@@ -22,6 +22,8 @@ pub struct Shell {
     audio: Entity<AudioPage>,
     editor: Entity<EditorPage>,
     home_focus: FocusHandle,
+    consent_deny: FocusHandle,
+    consent_dialog: FocusHandle,
     _observe: Subscription,
 }
 
@@ -39,6 +41,8 @@ impl Shell {
             audio,
             editor,
             home_focus: cx.focus_handle().tab_stop(true),
+            consent_deny: cx.focus_handle(),
+            consent_dialog: cx.focus_handle(),
             _observe: observe,
         }
     }
@@ -62,7 +66,8 @@ impl Render for Shell {
         let status = status::status_row(&self.state, s, &family, window, &t);
         let line = || div().w_full().h(px(1.)).flex_none().bg(t.border_hairline);
         let state = self.state.clone();
-        let overlays = crate::videos::overlay(&state, window, cx, &t);
+        let videos = crate::videos::overlay(&state, window, cx, &t);
+        let consent = crate::consent::overlay(&state, &self.consent_deny, &self.consent_dialog, window, cx, &t);
         let s = self.state.read(cx);
         div()
             .size_full()
@@ -122,12 +127,14 @@ impl Render for Shell {
                                     Page::Video => Some(self.video.clone().into_any_element()),
                                     Page::Audio => Some(self.audio.clone().into_any_element()),
                                     Page::About => Some(about(s, &t).into_any_element()),
+                                    Page::Agents => Some(crate::agents::page(&self.state, s, &t)),
                                     _ => None,
                                 })
                             })),
                     ),
             )
-            .children(overlays)
+            .children(videos)
+            .children(consent)
     }
 }
 
