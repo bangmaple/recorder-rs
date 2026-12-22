@@ -789,6 +789,7 @@ fn a_picture_that_failed_is_tried_again_after_a_rescan() {
 #[test]
 #[cfg(windows)]
 fn the_picture_workers_run_at_background_priority_and_stop_when_the_page_goes() {
+    use std::sync::atomic::AtomicU64;
     use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
     let (tx, rx) = channel();
     let (out_tx, out_rx) = channel();
