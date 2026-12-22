@@ -433,11 +433,9 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     }
     if pipe {
         a.push("-shortest".into());
-        // An encoder that holds frames back + `-shortest` + a stdin audio pipe deadlocks for the default 10 s buffer (see
-        // the test; NVENC, x264 and VA-API alike); Windows keeps its argv
-        if !windows {
-            a.extend(["-shortest_buf_duration", "0.3"].map(String::from));
-        }
+        // An encoder that holds frames back + `-shortest` + a stdin audio pipe stalls for the default 10 s buffer (see the
+        // tests; NVENC, x264 and VA-API alike, on every OS): the sound not yet read at stop is lost with the video it covers
+        a.extend(["-shortest_buf_duration", "0.3"].map(String::from));
     }
     a.extend(FRAG.map(String::from));
     a.push(out);
@@ -723,7 +721,7 @@ mod tests {
     #[test]
     fn windows_nvenc_recording_with_audio_is_byte_identical_to_the_base() {
         let a = ba(&Settings::default(), Encoder::Nvenc, true);
-        assert_eq!(a.join(" "), "-y -f lavfi -i ddagrab=output_idx=0:framerate=60 -f f32le -ar 48000 -ac 2 -i pipe:0 -map 0:v -map 1:a -c:v hevc_nvenc -rc vbr -cq 28 -b:v 0 -bf 0 -c:a aac -b:a 160k -shortest -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof out.mp4");
+        assert_eq!(a.join(" "), "-y -f lavfi -i ddagrab=output_idx=0:framerate=60 -f f32le -ar 48000 -ac 2 -i pipe:0 -map 0:v -map 1:a -c:v hevc_nvenc -rc vbr -cq 28 -b:v 0 -bf 0 -c:a aac -b:a 160k -shortest -shortest_buf_duration 0.3 -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof out.mp4");
     }
 
     // x11grab frames arrive in real time with the sound on a pipe: NVENC's default output delay (it holds frames back
@@ -751,7 +749,9 @@ mod tests {
         for enc in [Encoder::Software, Encoder::Vaapi] {
             assert!(in_order(&lin(enc, true), &["-shortest", "-shortest_buf_duration 0.3"]), "{enc:?}: x264 and VA-API stall the same way");
         }
-        assert!(!ba(&s, Encoder::Nvenc, true).iter().any(|x| x == "-shortest_buf_duration"), "the Windows argv is unchanged");
+        for enc in [Encoder::Software, Encoder::Nvenc, Encoder::Amf, Encoder::Qsv] {
+            assert!(in_order(&ba(&s, enc, true), &["-shortest", "-shortest_buf_duration 0.3"]), "{enc:?}: Windows loses the tail without it too");
+        }
     }
 
     // The raw pipe input (PipeWire frames on fd 3) replaces the capture input; the rest of the argv is the Linux one.

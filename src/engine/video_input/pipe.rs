@@ -170,6 +170,69 @@ mod tests {
             assert!((dur - 1.0).abs() <= 0.1, "duration {dur}");
         }
 
+        /// The recording argv with piped sound and an encoder that holds frames back (x264) must keep every second. Both
+        /// pipes are fed in real time (only then does the stall show: without the `-shortest` bound this file is 0.2 s).
+        /// Skipped without ffmpeg/ffprobe/libx264.
+        #[test]
+        fn software_recording_with_piped_sound_keeps_its_length() {
+            use crate::capture::pacer::{Frame, PixFmt};
+            use crate::engine::ffmpeg_args::{build_args_piped, Encoder};
+            use crate::settings::{Codec, Settings};
+            use std::io::{BufRead, BufReader};
+            use std::time::{Duration, Instant};
+            let lists = Command::new("ffmpeg").args(["-hide_banner", "-encoders"]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("libx264"));
+            if !lists || Command::new("ffprobe").arg("-version").output().is_err() {
+                eprintln!("skipped: ffmpeg with libx264 and ffprobe not on PATH");
+                return;
+            }
+            let out = std::env::temp_dir().join(format!("rs-shortest-{}.mp4", std::process::id()));
+            let s = Settings { codec: Codec::H264, fps: 30, ..Settings::default() };
+            let mut c = Command::new("ffmpeg");
+            c.arg("-hide_banner").args(build_args_piped(&s, Encoder::Software, true, &out, args()).unwrap()).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+            let mut pipe = attach_fd3(&mut c).unwrap();
+            let mut child = c.spawn_tied().unwrap();
+            pipe.close_read_end();
+            let err = child.stderr.take().unwrap();
+            let (started, start) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for line in BufReader::new(err).split(b'\n').map_while(Result::ok) {
+                    if line.starts_with(b"Stream mapping:") {
+                        let _ = started.send(());
+                    }
+                }
+            });
+            let f = Frame { w: 640, h: 360, stride: 2560, format: PixFmt::Bgra, data: vec![90; 640 * 360 * 4] };
+            pipe.writer.write_all(&crate::capture::mkv::header(640, 360, 30)).unwrap();
+            crate::capture::mkv::write_frame(&mut pipe.writer, &f, 0).unwrap();
+            start.recv_timeout(Duration::from_secs(10)).expect("ffmpeg started");
+            let zero = Instant::now();
+            let mut sound = child.stdin.take().unwrap();
+            // the app's stop: whatever was not yet taken is not written afterwards
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let st = stop.clone();
+            let audio = std::thread::spawn(move || {
+                for i in 1u32.. {
+                    if st.load(std::sync::atomic::Ordering::SeqCst) || sound.write_all(&[0u8; 960 * 4]).is_err() {
+                        break;
+                    }
+                    std::thread::sleep((Duration::from_millis(10) * i).saturating_sub(zero.elapsed()));
+                }
+                sound
+            });
+            for i in 1..=180u32 {
+                std::thread::sleep((Duration::from_secs(1) * i / 30).saturating_sub(zero.elapsed()));
+                crate::capture::mkv::write_frame(&mut pipe.writer, &f, zero.elapsed().as_millis() as u64).unwrap();
+            }
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(pipe);
+            drop(audio.join().unwrap());
+            assert!(child.wait().unwrap().success());
+            let probe = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "default=nw=1:nk=1"]).arg(&out).output().unwrap();
+            let secs: f64 = String::from_utf8_lossy(&probe.stdout).trim().parse().unwrap();
+            let _ = std::fs::remove_file(&out);
+            assert!(secs >= 5.0, "6 s recorded, {secs} s in the file");
+        }
+
         #[cfg(target_os = "linux")]
         #[test]
         fn write_end_is_a_megabyte_pipe() {
