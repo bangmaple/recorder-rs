@@ -2354,3 +2354,13 @@ msgstr "结果：通过"
 
 msgid "Result: Fail"
 msgstr "结果：失败"
+
+#: src/audio/capture.rs
+msgctxt "rs"
+msgid "Saved microphone not found: using the system default"
+msgstr "未找到已保存的麦克风：使用系统默认麦克风"
+
+#: src/audio/capture.rs
+msgctxt "rs"
+msgid "app audio: all system sound (app-only capture unavailable) · Saved microphone not found: using the system default"
+msgstr "应用音频：录制全部系统声音（无法仅捕获该应用） · 未找到已保存的麦克风：使用系统默认麦克风"

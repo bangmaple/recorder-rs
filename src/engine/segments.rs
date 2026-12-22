@@ -2,6 +2,7 @@
 //! with `concat -c copy`. Part 1 is the final file name, so a crash while paused still leaves a playable recording.
 
 use super::{Recorder, Warning};
+use crate::audio::capture::MIC_FALLBACK_NOTE;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -267,6 +268,8 @@ pub struct Segmented {
     dropped: Arc<AtomicBool>,
     lagged: Arc<AtomicBool>,
     warning: Warning,
+    /// A resumed part fell back to the default microphone although the first one did not.
+    mic_lost: bool,
     probe: Probe,
     /// Why the running part could not be ended for a pause: the recording is over, and `stop` says so.
     failed: Option<String>,
@@ -276,7 +279,7 @@ pub struct Segmented {
 
 impl Segmented {
     pub fn new(first: Box<dyn Recorder>, base: &Path, start: StartPart, join: Join) -> Segmented {
-        Segmented { info: first.info(), parts: vec![base.to_path_buf()], cur: Some(first), start, join, dropped: Arc::default(), lagged: Arc::default(), warning: Arc::default(), probe: Box::new(probe_facts), live: None, failed: None }
+        Segmented { info: first.info(), parts: vec![base.to_path_buf()], cur: Some(first), start, join, dropped: Arc::default(), lagged: Arc::default(), warning: Arc::default(), mic_lost: false, probe: Box::new(probe_facts), live: None, failed: None }
     }
 
     fn end_part(&mut self) -> Result<(), String> {
@@ -303,6 +306,11 @@ impl Recorder for Segmented {
         if missing > 0 {
             let m = crate::i18n::trf("Parts missing from the saved recording: {0}", &[&missing]);
             warn = Some(warn.map_or(m.clone(), |w| format!("{w}. {m}")));
+        }
+        if self.mic_lost {
+            // last, so that the finished card can tell it from a recording in parts
+            let m = crate::i18n::tr(MIC_FALLBACK_NOTE);
+            warn = Some(warn.map_or(m.to_string(), |w| format!("{w} · {m}")));
         }
         if let Some(w) = warn {
             *self.warning.lock().unwrap_or_else(|e| e.into_inner()) = Some(w);
@@ -358,6 +366,8 @@ impl Recorder for Segmented {
         let p = part_path(&self.parts[0], k);
         match (self.start)(&p) {
             Ok(r) => {
+                let note = crate::i18n::tr(MIC_FALLBACK_NOTE);
+                self.mic_lost |= !self.info.contains(&*note) && r.info().contains(&*note);
                 self.cur = Some(r);
                 self.parts.push(p);
                 Ok(())
@@ -781,6 +791,45 @@ mod tests {
         names.sort();
         assert_eq!(names, ["rec (part 2).mp4", "rec.mp4"], "no stale lock or leftovers");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    struct Noted(String);
+    impl Recorder for Noted {
+        fn stop(self: Box<Self>) -> Result<(), String> {
+            Ok(())
+        }
+        fn alive(&self) -> bool {
+            true
+        }
+        fn info(&self) -> String {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn a_mic_lost_while_paused_warns() {
+        for (join_ok, first, want) in [
+            (true, "part", Some(MIC_FALLBACK_NOTE.to_string())),
+            (false, "part", Some(format!("Saved as 3 parts (joining failed: No space left on device) · {MIC_FALLBACK_NOTE}"))),
+            // the start already said it
+            (true, MIC_FALLBACK_NOTE, None),
+        ] {
+            let d = tmp("mic");
+            let (mut seg, _, _) = rig(&d, join_ok);
+            seg.info = first.into();
+            seg.start = Box::new(|p| {
+                std::fs::write(p, b"two").unwrap();
+                Ok(Box::new(Noted(format!("part · {MIC_FALLBACK_NOTE}"))) as Box<dyn Recorder>)
+            });
+            let warn = seg.warning_slot().unwrap();
+            for _ in 0..2 {
+                seg.pause().unwrap();
+                seg.resume().unwrap();
+            }
+            Box::new(seg).stop().unwrap();
+            assert_eq!(*warn.lock().unwrap(), want);
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     #[test]

@@ -2354,3 +2354,13 @@ msgstr "結果: 合格"
 
 msgid "Result: Fail"
 msgstr "結果: 不合格"
+
+#: src/audio/capture.rs
+msgctxt "rs"
+msgid "Saved microphone not found: using the system default"
+msgstr "保存したマイクが見つかりません: システムの既定のマイクを使います"
+
+#: src/audio/capture.rs
+msgctxt "rs"
+msgid "app audio: all system sound (app-only capture unavailable) · Saved microphone not found: using the system default"
+msgstr "アプリの音声: システム全体の音声（アプリのみのキャプチャは利用できません） · 保存したマイクが見つかりません: システムの既定のマイクを使います"

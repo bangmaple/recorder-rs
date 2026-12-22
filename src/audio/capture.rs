@@ -7,6 +7,9 @@ use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(10);
 pub const FALLBACK_NOTE: &str = "app audio: all system sound (app-only capture unavailable)";
+pub const MIC_FALLBACK_NOTE: &str = "Saved microphone not found: using the system default"; // tr
+/// `FALLBACK_NOTE` and `MIC_FALLBACK_NOTE` in one.
+pub const BOTH_FALLBACK_NOTE: &str = "app audio: all system sound (app-only capture unavailable) · Saved microphone not found: using the system default"; // tr
 // wasapi waits on the activation callback with no timeout of its own.
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -24,6 +27,10 @@ pub(crate) trait Stream {
 
 pub(crate) trait Opener: Send + Sync {
     fn open(&self, d: Device) -> Result<Box<dyn Stream>, String>;
+    /// Opens the microphone `id` (an `InputDevice::id`), never another one.
+    fn open_mic(&self, _id: &str) -> Result<Box<dyn Stream>, String> {
+        Err("this system cannot choose a microphone".into())
+    }
 }
 
 pub(crate) fn plan_devices(src: AudioSource, pid: Option<u32>) -> Vec<Device> {
@@ -51,9 +58,10 @@ impl AudioPipeline {
     pub fn start(
         src: AudioSource,
         pid: Option<u32>,
+        mic: Option<&str>,
         sink: Box<dyn FnMut(&[f32]) + Send>,
     ) -> Result<AudioPipeline, String> {
-        Self::start_with(src, pid, Arc::from(super::real_opener()), ACTIVATION_TIMEOUT, sink)
+        Self::start_with(src, pid, mic, Arc::from(super::real_opener()), ACTIVATION_TIMEOUT, sink)
     }
 
     pub fn note(&self) -> Option<&'static str> {
@@ -64,6 +72,7 @@ impl AudioPipeline {
     pub(crate) fn start_with(
         src: AudioSource,
         pid: Option<u32>,
+        mic: Option<&str>,
         opener: Arc<dyn Opener>,
         activation_timeout: Duration,
         mut sink: Box<dyn FnMut(&[f32]) + Send>,
@@ -75,15 +84,27 @@ impl AudioPipeline {
         let mixer = Arc::new(Mutex::new(Mixer::new(devices.len())));
         let mut pipeline = AudioPipeline { stop: Arc::new(AtomicBool::new(false)), stopped_at: Arc::default(), threads: vec![], note: None };
 
+        let (mut app_lost, mut mic_lost) = (false, false);
         for (idx, &dev) in devices.iter().enumerate() {
-            let mut r = pipeline.spawn_capture(dev, idx, &opener, &mixer, activation_timeout);
+            let id = mic.filter(|_| dev == Device::Mic);
+            let mut r = pipeline.spawn_capture(dev, id, idx, &opener, &mixer, activation_timeout);
             if r.is_err() && matches!(dev, Device::Process(_)) {
                 // A pid that dies mid-recording just goes silent: no mid-stream fallback (Task 7/8 may surface it).
-                pipeline.note = Some(FALLBACK_NOTE);
-                r = pipeline.spawn_capture(Device::Loopback, idx, &opener, &mixer, activation_timeout);
+                app_lost = true;
+                r = pipeline.spawn_capture(Device::Loopback, None, idx, &opener, &mixer, activation_timeout);
+            }
+            if r.is_err() && id.is_some() {
+                mic_lost = true;
+                r = pipeline.spawn_capture(Device::Mic, None, idx, &opener, &mixer, activation_timeout);
             }
             r?;
         }
+        pipeline.note = match (app_lost, mic_lost) {
+            (true, true) => Some(BOTH_FALLBACK_NOTE),
+            (true, false) => Some(FALLBACK_NOTE),
+            (false, true) => Some(MIC_FALLBACK_NOTE),
+            (false, false) => None,
+        };
 
         let (stop, stopped_at) = (pipeline.stop.clone(), pipeline.stopped_at.clone());
         let handle = thread::Builder::new()
@@ -121,6 +142,7 @@ impl AudioPipeline {
     fn spawn_capture(
         &mut self,
         dev: Device,
+        mic: Option<&str>,
         idx: usize,
         opener: &Arc<dyn Opener>,
         mixer: &Arc<Mutex<Mixer>>,
@@ -128,10 +150,11 @@ impl AudioPipeline {
     ) -> Result<(), String> {
         let (ready_tx, ready_rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
+        let mic = mic.map(str::to_string);
         let (stop, mixer, opener, c) = (self.stop.clone(), mixer.clone(), opener.clone(), cancel.clone());
         let handle = thread::Builder::new()
             .name("audio-capture".into())
-            .spawn(move || capture_thread(dev, idx, opener, mixer, stop, c, ready_tx))
+            .spawn(move || capture_thread(dev, mic, idx, opener, mixer, stop, c, ready_tx))
             .map_err(|e| format!("cannot spawn audio capture thread: {e}"))?;
         // Only process activation can hang. On timeout the thread is detached (not joined, it may never
         // return) and cancelled: if the open ever completes, the stream is dropped without capturing.
@@ -177,6 +200,7 @@ impl Drop for AudioPipeline {
 
 fn capture_thread(
     dev: Device,
+    mic: Option<String>,
     idx: usize,
     opener: Arc<dyn Opener>,
     mixer: Arc<Mutex<Mixer>>,
@@ -184,7 +208,11 @@ fn capture_thread(
     cancel: Arc<AtomicBool>,
     ready: mpsc::Sender<Result<(), String>>,
 ) {
-    match opener.open(dev) {
+    let opened = match &mic {
+        Some(id) => opener.open_mic(id),
+        None => opener.open(dev),
+    };
+    match opened {
         Ok(mut stream) => {
             if cancel.load(Ordering::Relaxed) {
                 return;
@@ -248,7 +276,7 @@ mod tests {
     }
     fn run(src: AudioSource, pid: Option<u32>, fail: Vec<Device>) -> (Result<AudioPipeline, String>, Vec<Device>) {
         let f = Arc::new(Fake { fail, opened: Mutex::new(vec![]), slow_process: None });
-        let r = AudioPipeline::start_with(src, pid, f.clone(), ACTIVATION_TIMEOUT, Box::new(|_| {}));
+        let r = AudioPipeline::start_with(src, pid, None, f.clone(), ACTIVATION_TIMEOUT, Box::new(|_| {}));
         let opened = f.opened.lock().unwrap().clone();
         (r, opened)
     }
@@ -283,6 +311,7 @@ mod tests {
         let r = AudioPipeline::start_with(
             AudioSource::Both,
             None,
+            None,
             Arc::new(super::super::unsupported::UnsupportedOpener),
             ACTIVATION_TIMEOUT,
             Box::new(|_| {}),
@@ -313,7 +342,7 @@ mod tests {
             let mut g = p2.lock().unwrap();
             *g = g.max(m);
         });
-        let p = AudioPipeline::start_with(AudioSource::Both, None, Arc::new(TwoTones), ACTIVATION_TIMEOUT, sink).unwrap();
+        let p = AudioPipeline::start_with(AudioSource::Both, None, None, Arc::new(TwoTones), ACTIVATION_TIMEOUT, sink).unwrap();
         thread::sleep(Duration::from_millis(400));
         p.stop();
         let got = *peak.lock().unwrap();
@@ -352,6 +381,50 @@ mod tests {
         p.stop();
     }
 
+    /// Knows one saved microphone, "usb"; app capture fails.
+    #[derive(Default)]
+    struct Saved(Mutex<Vec<String>>);
+    impl Opener for Saved {
+        fn open(&self, d: Device) -> Result<Box<dyn Stream>, String> {
+            self.0.lock().unwrap().push(format!("{d:?}"));
+            if matches!(d, Device::Process(_)) { Err("no".into()) } else { Ok(Box::new(Silent)) }
+        }
+        fn open_mic(&self, id: &str) -> Result<Box<dyn Stream>, String> {
+            self.0.lock().unwrap().push(id.to_string());
+            if id == "usb" { Ok(Box::new(Silent)) } else { Err("gone".into()) }
+        }
+    }
+    fn run_saved(src: AudioSource, pid: Option<u32>, mic: Option<&str>) -> (Option<&'static str>, Vec<String>) {
+        let f = Arc::new(Saved::default());
+        let p = AudioPipeline::start_with(src, pid, mic, f.clone(), ACTIVATION_TIMEOUT, Box::new(|_| {})).unwrap();
+        let note = p.note();
+        p.stop();
+        let opened = f.0.lock().unwrap().clone();
+        (note, opened)
+    }
+
+    #[test]
+    fn the_saved_mic_is_opened() {
+        assert_eq!(run_saved(AudioSource::Both, None, Some("usb")), (None, vec!["Loopback".to_string(), "usb".to_string()]));
+    }
+
+    #[test]
+    fn a_missing_mic_falls_back_and_says_so() {
+        assert_eq!(run_saved(AudioSource::Mic, None, Some("old")), (Some(MIC_FALLBACK_NOTE), vec!["old".to_string(), "Mic".to_string()]));
+    }
+
+    #[test]
+    fn no_choice_opens_the_default_silently() {
+        assert_eq!(run_saved(AudioSource::Mic, None, None), (None, vec!["Mic".to_string()]));
+    }
+
+    #[test]
+    fn both_fallbacks_are_reported() {
+        let (note, _) = run_saved(AudioSource::Both, Some(7), Some("old"));
+        assert_eq!(note, Some(BOTH_FALLBACK_NOTE));
+        assert!(BOTH_FALLBACK_NOTE.contains(FALLBACK_NOTE) && BOTH_FALLBACK_NOTE.contains(MIC_FALLBACK_NOTE));
+    }
+
     #[test]
     fn mic_failure_is_still_an_error() {
         let (r, _) = run(AudioSource::Both, Some(7), vec![Device::Mic]);
@@ -376,7 +449,7 @@ mod tests {
                 let mut g = p2.lock().unwrap();
                 *g = g.max(m);
             });
-            let p = AudioPipeline::start_with(AudioSource::System, Some(7), f.clone(), Duration::from_millis(50), sink)
+            let p = AudioPipeline::start_with(AudioSource::System, Some(7), None, f.clone(), Duration::from_millis(50), sink)
                 .unwrap();
             thread::sleep(Duration::from_millis(700)); // the late open completes meanwhile
             let note = p.note();
@@ -401,7 +474,7 @@ mod tests {
             }
         });
         let f = Arc::new(Fake { fail: vec![], opened: Mutex::new(vec![]), slow_process: None });
-        let p = AudioPipeline::start_with(AudioSource::System, None, f, ACTIVATION_TIMEOUT, sink).unwrap();
+        let p = AudioPipeline::start_with(AudioSource::System, None, None, f, ACTIVATION_TIMEOUT, sink).unwrap();
         thread::sleep(Duration::from_millis(300));
         p.stop(); // while the writer is still blocked
         let got = calls.load(Ordering::SeqCst);
