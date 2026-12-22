@@ -391,8 +391,9 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     }
     if pipe {
         a.push("-shortest".into());
-        // NVENC + `-shortest` + a stdin audio pipe deadlocks for the default 10 s buffer (see the test); Windows keeps its argv
-        if !windows && enc == Encoder::Nvenc {
+        // An encoder that holds frames back + `-shortest` + a stdin audio pipe deadlocks for the default 10 s buffer (see
+        // the test; NVENC, x264 and VA-API alike); Windows keeps its argv
+        if !windows {
             a.extend(["-shortest_buf_duration", "0.3"].map(String::from));
         }
     }
@@ -705,7 +706,9 @@ mod tests {
         let lin = |enc, audio| build_args_with(false, Some(":0"), &s, enc, audio, Path::new("out.mp4"), &GFX, None).unwrap();
         assert!(in_order(&lin(Encoder::Nvenc, true), &["-delay 0", "-c:a aac", "-shortest", "-shortest_buf_duration 0.3"]), "{:?}", lin(Encoder::Nvenc, true));
         assert!(!lin(Encoder::Nvenc, false).iter().any(|x| x == "-shortest_buf_duration"), "no audio pipe, no -shortest");
-        assert!(!lin(Encoder::Software, true).iter().any(|x| x == "-shortest_buf_duration"));
+        for enc in [Encoder::Software, Encoder::Vaapi] {
+            assert!(in_order(&lin(enc, true), &["-shortest", "-shortest_buf_duration 0.3"]), "{enc:?}: x264 and VA-API stall the same way");
+        }
         assert!(!ba(&s, Encoder::Nvenc, true).iter().any(|x| x == "-shortest_buf_duration"), "the Windows argv is unchanged");
     }
 
