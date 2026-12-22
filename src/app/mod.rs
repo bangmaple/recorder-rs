@@ -12,3 +12,5 @@ pub mod shell_open;
 pub mod source;
 pub mod settings;
 pub mod status;
+#[cfg(target_os = "linux")]
+pub mod tray;

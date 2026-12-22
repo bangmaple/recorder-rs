@@ -16,11 +16,15 @@ pub use recorder::app::record::game::GameStart;
 pub use recorder::app::record::game::GameHooks;
 #[cfg(test)]
 use recorder::control::BUSY;
+use recorder::app::hotkey::KeyPoll;
+#[cfg(target_os = "linux")]
+use recorder::app::record::select_screen;
+#[cfg(target_os = "linux")]
+use recorder::app::tray::Mirror;
 use recorder::engine::{self, CaptureSource};
 use recorder::games::GameKey;
 use recorder::settings::{AfterRecord, Settings};
 use slint::{ComponentHandle, Timer, TimerMode};
-use std::cell::Cell;
 use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::atomic::Ordering::SeqCst;
@@ -193,40 +197,15 @@ pub fn run_action(ui: &App, ctx: &Ctx, a: super::hotkey::HotAction) {
     }
 }
 
-/// Status after the Select screen button: the portal's own words when it failed or was cancelled.
-#[cfg(target_os = "linux")]
-fn select_status(res: &Result<(), String>) -> String {
-    match res {
-        Ok(()) => recorder::i18n::tr(SCREEN_SELECTED).into_owned(),
-        Err(e) => e.clone(),
-    }
-}
-
-#[cfg(target_os = "linux")]
-pub const SCREEN_SELECTED: &str = "Screen chosen. Recordings reuse it and will not ask again"; // tr
-
-/// The Select screen button (Wayland): shows the portal's picker once so that later recordings reuse the answer. `authorize`
-/// blocks until the user answers, so it runs on a worker; the busy flag keeps REC from starting meanwhile.
+/// The Select screen button (Wayland): see `recorder::app::record::select_screen`.
 #[cfg(target_os = "linux")]
 pub fn wire_select_screen(ui: &App, c: &Ctx, authorize: fn() -> Result<(), String>) {
     use crate::Portal;
     let (weak, c) = (ui.as_weak(), c.clone());
     ui.global::<Portal>().on_select_screen(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        if ui.get_recording() || !c.claim() {
-            return;
+        if let Some(ui) = weak.upgrade() {
+            select_screen(&ui, &c, authorize);
         }
-        ui.set_busy(true);
-        set_status(&ui, "Choose the screen in the dialog of your desktop…");
-        let (weak, c) = (weak.clone(), c.clone());
-        std::thread::spawn(move || {
-            let res = authorize();
-            let _ = weak.upgrade_in_event_loop(move |ui| {
-                c.release();
-                ui.set_busy(false);
-                set_status(&ui, select_status(&res));
-            });
-        });
     });
 }
 
@@ -263,15 +242,11 @@ pub fn wire_tray(ui: &App, ctx: &Ctx) -> Option<Timer> {
         });
     }))?;
     let (weak, c) = (ui.as_weak(), ctx.clone());
-    let was = Cell::new(false);
+    let mut mirror = Mirror::default();
     let timer = Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
         let Some(ui) = weak.upgrade() else { return };
-        let recording = ui.get_recording();
-        let secs = c.recorded_secs();
-        handle.set_recording(recording, secs);
-        if let Some(n) = tray::transition(was.replace(recording), recording) {
-            let (title, body) = tray::note_text(n);
+        if let Some((title, body)) = mirror.tick(&handle, ui.get_recording(), c.recorded_secs()) {
             tray::notify(&title, &body);
         }
     });
@@ -316,15 +291,13 @@ pub fn wire(ui: &App, ctx: &Ctx) -> [Timer; 2] {
     {
         let weak = ui.as_weak();
         let ctx = ctx.clone();
-        let was_down = Cell::new(false);
+        let mut keys = KeyPoll::default();
         let poll = move || {
             let down = recorder::platform::hotkey::key_down(recorder::platform::hotkey::VK_F12);
-            use super::hotkey::decode;
-            let action = decode(down && !was_down.get(), super::hotkey::shift_down(), super::hotkey::ctrl_down(), super::hotkey::alt_or_win_down());
+            let action = keys.poll(down, super::hotkey::shift_down(), super::hotkey::ctrl_down(), super::hotkey::alt_or_win_down());
             if let (Some(a), Some(ui)) = (action, weak.upgrade()) {
                 run_action(&ui, &ctx, a);
             }
-            was_down.set(down);
         };
         // nothing is polled off Windows: the timer would only wake every 30 ms to read `false`
         if cfg!(windows) {
@@ -402,6 +375,8 @@ pub(in crate::ui) mod fake {
 mod tests {
     use super::super::test_support;
     use super::*;
+    #[cfg(target_os = "linux")]
+    use recorder::app::record::SCREEN_SELECTED;
     use recorder::app::record::game::{next_game_part, MIN_PART};
     use recorder::app::record::{file_name_of, WINDOW_GONE};
     use recorder::engine::Recorder;
@@ -470,14 +445,6 @@ mod tests {
         start_from(&ui, &ctx, Origin::User, None, None, None).unwrap();
         fake::pump_until(|| ui.get_recording() && !ui.get_busy());
         (ui, ctx, release, stops, dir)
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn select_screen_status_says_what_happened() {
-        assert_eq!(select_status(&Ok(())), recorder::i18n::tr(SCREEN_SELECTED));
-        let cancelled = recorder::i18n::tr(recorder::engine::portal_capture::PORTAL_CANCELLED).into_owned();
-        assert_eq!(select_status(&Err(cancelled.clone())), cancelled);
     }
 
     #[cfg(target_os = "linux")]

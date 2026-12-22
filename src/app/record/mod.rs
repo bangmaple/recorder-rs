@@ -257,15 +257,6 @@ impl Ctx {
         lock(&self.pause).0.is_some()
     }
 
-    /// Takes the busy flag for work outside the workflow (the portal screen picker); false when already taken.
-    pub fn claim(&self) -> bool {
-        !self.busy.swap(true, SeqCst)
-    }
-
-    pub fn release(&self) {
-        self.busy.store(false, SeqCst);
-    }
-
     pub fn is_busy(&self) -> bool {
         self.busy.load(SeqCst)
     }
@@ -356,6 +347,38 @@ pub fn pause_toggle(h: &dyn Host, c: &Ctx) -> Result<(), String> {
         }));
     });
     Ok(())
+}
+
+/// Status after the Select screen button: the portal's own words when it failed or was cancelled.
+#[cfg(target_os = "linux")]
+fn select_status(res: &Result<(), String>) -> String {
+    match res {
+        Ok(()) => crate::i18n::tr(SCREEN_SELECTED).into_owned(),
+        Err(e) => e.clone(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub const SCREEN_SELECTED: &str = "Screen chosen. Recordings reuse it and will not ask again"; // tr
+
+/// The Select screen button (Wayland): shows the portal's picker once so that later recordings reuse the answer. `authorize`
+/// blocks until the user answers, so it runs on a worker; the busy flag keeps REC from starting meanwhile.
+#[cfg(target_os = "linux")]
+pub fn select_screen(h: &dyn Host, c: &Ctx, authorize: fn() -> Result<(), String>) {
+    if h.recording() || c.busy.swap(true, SeqCst) {
+        return;
+    }
+    h.set_busy(true);
+    h.set_status("Choose the screen in the dialog of your desktop…".into());
+    let (post, c) = (h.post(), c.clone());
+    std::thread::spawn(move || {
+        let res = authorize();
+        let _ = post(Box::new(move |h| {
+            c.busy.store(false, SeqCst);
+            h.set_busy(false);
+            h.set_status(select_status(&res));
+        }));
+    });
 }
 
 /// Clears the flag when dropped (every exit path of a worker, panics included).
@@ -850,6 +873,14 @@ mod tests {
         assert!(opens_after_record(true, false));
         assert!(!opens_after_record(true, true), "a part that continues");
         assert!(!opens_after_record(false, false), "a failed save");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn select_screen_status_says_what_happened() {
+        assert_eq!(select_status(&Ok(())), crate::i18n::tr(SCREEN_SELECTED));
+        let cancelled = crate::i18n::tr(crate::engine::portal_capture::PORTAL_CANCELLED).into_owned();
+        assert_eq!(select_status(&Err(cancelled.clone())), cancelled);
     }
 
     #[test]
