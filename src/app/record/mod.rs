@@ -411,6 +411,28 @@ pub fn sweep_on_start(h: &dyn Host) {
     });
 }
 
+/// `path` for one recording, or `<stem> (n).<ext>`: the engines overwrite what is there (ffmpeg -y), and file names
+/// only go to the second. The name is also locked for the life of the process, because another instance (or the other
+/// app) can pick it before either has made its file.
+fn claim_output(path: PathBuf) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let ext = path.extension().unwrap_or_default().to_string_lossy().into_owned();
+    // `(2)` upwards, as screenshots are numbered
+    let numbered = |n: u32| if n == 1 { path.clone() } else { path.with_file_name(format!("{stem} ({n}).{ext}")) };
+    let free = || (1..1000).map(numbered).filter(|p| !p.exists());
+    let locked = |p: &PathBuf| {
+        let real = p.parent().and_then(|d| std::fs::canonicalize(d).ok()).zip(p.file_name()).map_or_else(|| p.clone(), |(d, n)| d.join(n));
+        let key = real.to_string_lossy();
+        // Windows names ignore case
+        let key = if cfg!(windows) { key.to_lowercase() } else { key.into_owned() };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&key, &mut h);
+        crate::platform::single_instance::lock(&format!("Local\\recorder-rs-out-{:016x}", std::hash::Hasher::finish(&h)))
+    };
+    // no lock can be taken at all (no private runtime folder): the existing files still decide
+    free().take(20).find(locked).or_else(|| free().next()).unwrap_or(path.clone())
+}
+
 #[doc(hidden)]
 pub fn file_name_of(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
@@ -577,6 +599,7 @@ fn start_with(h: &dyn Host, c: &Ctx, origin: Origin, max_seconds: Option<u32>, g
         let res = ensure_output_dir(&s.output_dir)
             .and_then(|_| {
                 let (path, note) = prepare(&mut s)?;
+                let path = claim_output(path);
                 (c.start)(&s, &path).map(|r| (r, path, note))
             })
             .map(|(r, path, note)| {
@@ -825,6 +848,28 @@ pub fn effective_after(action: AfterRecord, path: &Path) -> AfterRecord {
 /// A game session that goes on in a new file saves the finished one without opening or playing it.
 pub fn opens_after_record(saved_ok: bool, continuing: bool) -> bool {
     saved_ok && !continuing
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::claim_output;
+
+    #[test]
+    fn two_recordings_of_the_same_second_get_different_files() {
+        let d = std::env::temp_dir().join(format!("rs-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let name = d.join("audio_2026-12-23_02-48-50.m4a");
+        // the first has not made its file yet
+        assert_eq!(claim_output(name.clone()), name);
+        assert_eq!(claim_output(name.clone()), d.join("audio_2026-12-23_02-48-50 (2).m4a"));
+        // a file that is there is never written over
+        let other = d.join("rec_a.mp4");
+        std::fs::write(&other, b"keep").unwrap();
+        std::fs::write(d.join("rec_a (2).mp4"), b"keep").unwrap();
+        assert_eq!(claim_output(other), d.join("rec_a (3).mp4"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
 
 #[cfg(test)]
