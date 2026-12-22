@@ -9,6 +9,7 @@ use gpui_component::{scroll::ScrollableElement, ActiveTheme, Root, TitleBar};
 use crate::{
     editor::EditorPage,
     nav,
+    devices::DeviceViews,
     meetings::MeetingsPage,
     pages::{about::about, games::GamesPage, audio::AudioPage, general::GeneralPage, home::home, video::VideoPage},
     state::{AppState, Page},
@@ -24,6 +25,7 @@ pub struct Shell {
     editor: Entity<EditorPage>,
     home_focus: FocusHandle,
     games: Entity<GamesPage>,
+    devices: Entity<DeviceViews>,
     meetings: Entity<MeetingsPage>,
     notice_ok: FocusHandle,
     notice_dialog: FocusHandle,
@@ -54,13 +56,17 @@ impl Shell {
                     return;
                 }
                 let s = state.read(cx);
-                let blocked = s.meeting_notice_open || s.agents.consent.core.borrow().is_open();
+                let blocked = s.meeting_notice_open
+                    || s.agents.consent.core.borrow().is_open()
+                    || s.devices.picker.model.open
+                    || s.devices.windows.open;
                 if s.meetings.prompt.is_some() && !blocked && !group.contains_focused(window, cx) {
                     window.focus(&to, cx);
                     cx.stop_propagation();
                 }
             })
         };
+        let devices = cx.new(|cx| DeviceViews::new(state.clone(), window, cx));
         let games = cx.new(|cx| GamesPage::new(state.clone(), window, cx));
         let observe = cx.observe(&state, |_, _, cx| cx.notify());
         Shell {
@@ -71,6 +77,7 @@ impl Shell {
             editor,
             home_focus: cx.focus_handle().tab_stop(true),
             games,
+            devices,
             meetings,
             notice_ok: cx.focus_handle(),
             notice_dialog: cx.focus_handle(),
@@ -182,6 +189,7 @@ impl Render for Shell {
             .children(videos)
             .children(notice)
             .children(sync)
+            .child(self.devices.clone())
             .children(consent)
     }
 }

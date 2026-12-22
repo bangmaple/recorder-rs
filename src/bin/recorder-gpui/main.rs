@@ -3,6 +3,7 @@
 mod agents;
 mod assets;
 mod consent;
+mod devices;
 mod editor;
 mod games;
 mod meetings;

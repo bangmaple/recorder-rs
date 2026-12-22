@@ -29,6 +29,7 @@ use recorder::transcript::Transcriber;
 
 use crate::{
     agents::Agents,
+    devices::Devices,
     games::Games,
     meetings::Meetings,
     editor::model::EditorModel,
@@ -119,6 +120,7 @@ pub struct AppState {
     pub relist: Option<Option<PathBuf>>,
     pub agents: Agents,
     pub games: Games,
+    pub devices: Devices,
     pub meetings: Meetings,
     /// Why no recording may start now (an installing update).
     pub update_blocked: Option<&'static str>,
@@ -193,6 +195,7 @@ impl AppState {
             relist: None,
             agents: Agents::default(),
             games: Games::default(),
+            devices: Devices::default(),
             meetings: Meetings::default(),
             update_blocked: None,
             #[cfg(unix)]
@@ -395,6 +398,13 @@ impl AppState {
         if mode == 0 {
             host::pick_area(self, None);
         }
+        if mode == 2 {
+            self.open_picker();
+        }
+        if mode == 3 {
+            self.open_device();
+            cx.notify();
+        }
         if mode == 4 {
             self.page = Page::Games;
             cx.notify();
@@ -516,7 +526,7 @@ impl AppState {
     }
 
     /// Mirrors the Slint app's `settings_changed`.
-    fn changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
         // The OS language is read only when the pick changes: an unrelated edit must not follow a language change.
         if language_repick(self.last_pref, self.controls.language_index).is_some() {
             self.apply_language(cx);
@@ -554,9 +564,10 @@ impl AppState {
         recorder::app::indicator::set_font(recorder::i18n::font_for(recorder::i18n::lang()));
     }
 
-    fn refresh_summary(&mut self) {
+    pub(crate) fn refresh_summary(&mut self) {
         let s = self.store.read(&self.controls);
         self.area_link = s.record_mode == RecordMode::Area;
-        self.summary = summary_text(&s, self.display, &SummaryExtra::default());
+        let extra = SummaryExtra { device_name: self.devices.picker.name.clone(), ..SummaryExtra::default() };
+        self.summary = summary_text(&s, self.display, &extra);
     }
 }

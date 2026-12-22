@@ -15,6 +15,7 @@ use recorder::app::{cli::Cmd, local_ctl::Reply};
 use recorder::platform::linux::tray::TrayAction;
 use recorder::app::{
     agent::AgentJob,
+    devices::DeviceEvent,
     games::GamesEvent,
     meeting::MeetingJob,
     area_select::{self, Picked, Purpose},
@@ -49,6 +50,10 @@ pub enum Msg {
     Camera(webcam::Job),
     /// What the shortcut portal bound, or why nothing is.
     ShortcutsText(String),
+    /// The device dialog's workers.
+    Devices(DeviceEvent),
+    /// The windows the picker asked for.
+    Windows(Vec<recorder::capture::windows::WinRow>),
     /// Work from meeting detection.
     Meeting(MeetingJob),
     /// The Games page's workers.
@@ -100,8 +105,7 @@ impl Sys {
     }
 }
 
-/// The window picker and the device page are not built yet: nothing saved in them counts. `area`: this system has
-/// the area selector, so a saved area does.
+/// The saved choices a recording can use. `area`: this system has the area selector, so a saved area counts.
 struct Pickers {
     area: bool,
 }
@@ -111,11 +115,11 @@ impl SourceSys for Pickers {
         let saved = self.area.then(|| area_select::saved_rect(a)).flatten();
         saved.map(|(h, mon, r)| (h, recorder::capture::area::crop_for(mon, r)))
     }
-    fn window(&self, _: Option<&str>) -> Option<u64> {
-        None
+    fn window(&self, exe: Option<&str>) -> Option<u64> {
+        crate::devices::chosen_window(exe?)
     }
-    fn device_ok(&self, _: &str) -> bool {
-        false
+    fn device_ok(&self, alt: &str) -> bool {
+        recorder::engine::ffmpeg_args::dshow_input(alt, None).is_ok()
     }
 }
 
@@ -327,6 +331,12 @@ impl Host for UiHost<'_> {
     fn start_blocked(&self) -> Option<&'static str> {
         self.0.borrow().update_blocked
     }
+    fn open_device(&self) {
+        self.0.borrow_mut().open_device();
+    }
+    fn open_picker(&self) {
+        self.0.borrow_mut().open_picker();
+    }
     fn open_area_selector(&self, ctx: &Ctx) {
         pick_area(&self.0.borrow(), Some(ctx.clone()));
     }
@@ -411,6 +421,9 @@ impl Host for UiHost<'_> {
 }
 
 impl ShotHost for UiHost<'_> {
+    fn chosen_window(&self, exe: &str) -> Option<u64> {
+        crate::devices::chosen_window(exe)
+    }
     fn out_dir(&self) -> PathBuf {
         PathBuf::from(&self.0.borrow().controls.out_dir)
     }
@@ -461,6 +474,14 @@ pub fn with_host<R>(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&UiHo
         }
         for (name, path, trash, done) in std::mem::take(&mut s.agents.trash) {
             s.trash(name, path, trash, done, cx);
+        }
+        if std::mem::take(&mut s.devices.activate) {
+            if let Some(window) = s.window {
+                cx.defer(move |cx| {
+                    cx.activate(true);
+                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                });
+            }
         }
         if let Some(key) = s.games.recorded.take().filter(|_| s.games.core.is_some()) {
             s.games(cx, |g, env| g.recording_changed(env, key));
@@ -520,6 +541,8 @@ fn deliver(state: &Entity<AppState>, msg: Msg, cx: &mut App) {
     };
     let msg = match msg {
         Msg::Games(ev) => return crate::games::deliver(state, ev, cx),
+        Msg::Devices(ev) => return state.update(cx, |s, cx| s.device_event(ev, cx)),
+        Msg::Windows(rows) => return state.update(cx, |s, cx| s.windows_listed(rows, cx)),
         other => other,
     };
     with_host(state, cx, |h, c| match msg {
@@ -534,7 +557,7 @@ fn deliver(state: &Entity<AppState>, msg: Msg, cx: &mut App) {
         Msg::Record(job) => job(h),
         Msg::Agent(job) => job(h),
         Msg::Meeting(job) => job(h),
-        Msg::Games(_) => unreachable!("handled above"),
+        Msg::Games(_) | Msg::Devices(_) | Msg::Windows(_) => unreachable!("handled above"),
         Msg::Area(picked, record) => area_picked(h, picked, record),
         Msg::Camera(job) => job(&Cam(h)),
         Msg::Shot(job) => job(h),

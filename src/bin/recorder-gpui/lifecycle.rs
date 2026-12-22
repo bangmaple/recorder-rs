@@ -77,6 +77,7 @@ impl ShutdownSteps for Exit<'_> {
     }
     fn stop_overlays(&mut self) {
         recorder::app::session_hooks::exit();
+        self.0.devices.picker.cancel();
     }
     fn save_settings(&mut self) {
         self.0.save_at_exit();

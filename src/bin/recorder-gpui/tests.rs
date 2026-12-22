@@ -213,6 +213,7 @@ impl<'a> Ui<'a> {
             s.downloader = |_, _, _| Err("no network in tests".into());
             s.model_folder = models;
             s.downloads.recheck(&s.model_folder);
+            device_pages::inert(s);
             s.games.deps = Some(games_page::inert(&path.with_file_name("games")));
         });
         let shown = state.clone();
@@ -905,5 +906,7 @@ mod video;
 mod games_page;
 #[path = "tests/meetings.rs"]
 mod meetings_page;
+#[path = "tests/devices.rs"]
+mod device_pages;
 #[path = "tests/videos.rs"]
 mod videos;
