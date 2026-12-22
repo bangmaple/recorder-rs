@@ -248,13 +248,13 @@ fn after_record_play_reports_a_player_that_did_not_start(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn game_mode_has_nothing_to_record_yet(cx: &mut TestAppContext) {
+fn rec_in_game_mode_with_no_game_running_shows_the_games_page(cx: &mut TestAppContext) {
     let (mut ui, counts, _out) = rec_ui(cx, "game", Settings {
         record_mode: RecordMode::Game,
         ..Settings::default()
     });
     ui.click("rec");
-    assert_eq!(ui.get(|s| s.status.to_string()), "Choose what to record first");
+    pump(&mut ui, "games page", |s| s.page == Page::Games);
     assert_eq!(counts.starts(), 0);
 }
 

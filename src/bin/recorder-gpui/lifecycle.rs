@@ -40,6 +40,7 @@ pub fn wire(state: &Entity<AppState>, cx: &mut App) {
 }
 
 /// Activates the open window, else opens one. Never two.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn show(state: &Entity<AppState>, cx: &mut App) {
     if let Some(window) = state.read(cx).window {
         if window.update(cx, |_, window, _| window.activate_window()).is_ok() {
@@ -66,6 +67,9 @@ pub fn show(state: &Entity<AppState>, cx: &mut App) {
     .detach();
 }
 
+/// The most the closing sequence waits for a cancelled agent job.
+const JOB_LIMIT: Duration = Duration::from_secs(5);
+
 struct Exit<'a>(&'a mut AppState);
 
 impl ShutdownSteps for Exit<'_> {
@@ -74,18 +78,33 @@ impl ShutdownSteps for Exit<'_> {
     }
     fn stop_overlays(&mut self) {
         recorder::app::session_hooks::exit();
+        self.0.devices.picker.cancel();
     }
     fn save_settings(&mut self) {
         self.0.save_at_exit();
     }
     fn around_jobs(&mut self, inner: &mut dyn FnMut(&mut Self)) {
         self.0.transcriber.cancel_all();
+        let agents = self.0.agents.dispatcher.clone();
+        if let Some(d) = &agents {
+            d.jobs.cancel();
+        }
         inner(self);
+        if let Some(d) = &agents {
+            d.jobs.cancel_and_wait(JOB_LIMIT);
+        }
         self.0.transcriber.join_bounded(TRANSCRIPT_LIMIT);
+    }
+    fn refuse_agents(&mut self) {
+        let (Some(mcp), d) = (self.0.agents.mcp.clone(), self.0.agents.dispatcher.clone()) else { return };
+        mcp.borrow_mut().shutdown(d.as_deref(), Some(&UiHost::new(self.0)));
     }
     fn stop_recorder(&mut self) {
         let ctx = self.0.rec.clone();
         ctx.shutdown(&UiHost::new(self.0));
+    }
+    fn stop_updater(&mut self) {
+        self.0.update_shutdown();
     }
     fn release(&mut self) {
         #[cfg(unix)]
@@ -96,5 +115,9 @@ impl ShutdownSteps for Exit<'_> {
 /// Finalises a running recording before the process goes.
 pub fn on_quit(state: &Entity<AppState>, cx: &mut App) {
     // editor jobs and downloads are cancelled first and waited for after the recorder and settings
-    state.update(cx, |s, _| s.shutdown_around(|s| shutdown(&mut Exit(s))));
+    state.update(cx, |s, _| {
+        s.shutdown_around(|s| shutdown(&mut Exit(s)));
+        // last: the new process is detached and never in our kill-on-close job
+        s.update_relaunch();
+    });
 }

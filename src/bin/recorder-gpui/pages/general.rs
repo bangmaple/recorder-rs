@@ -1,4 +1,4 @@
-//! The General page (`ui/pages/general.slint`). The Updates card is not part of this UI.
+//! The General page (`ui/pages/general.slint`); its Updates row is `update_card`.
 
 use std::borrow::Cow;
 
@@ -401,6 +401,7 @@ impl Render for GeneralPage {
                 )
             }))
             .children(shortcuts.is_empty().then(|| hotkey_rows(&t)).into_iter().flatten())
+            .child(crate::update_card::update_card(&self.state, self.state.read(cx), &t))
             .child(setting_row(
                 translated(tr("Screenshots")),
                 div()

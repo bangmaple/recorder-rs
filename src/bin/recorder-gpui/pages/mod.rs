@@ -2,6 +2,7 @@
 
 pub mod about;
 pub mod audio;
+pub mod games;
 pub mod general;
 pub mod home;
 pub mod transcript_model;

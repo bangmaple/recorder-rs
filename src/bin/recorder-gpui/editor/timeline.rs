@@ -95,7 +95,7 @@ pub struct TimelineView {
 impl TimelineView {
     pub fn new(state: Entity<AppState>, _: &mut Window, cx: &mut Context<Self>) -> TimelineView {
         // a window closed in the middle of a drag never saw the release
-        state.update(cx, |s, cx| end_scrub(s, cx));
+        state.update(cx, end_scrub);
         TimelineView {
             _observe: cx.observe(&state, |_, _, cx| cx.notify()),
             state,
@@ -143,7 +143,7 @@ impl TimelineView {
 
     fn release(&mut self, cx: &mut Context<Self>) {
         if self.press.take().is_some() {
-            self.state.update(cx, |s, cx| end_scrub(s, cx));
+            self.state.update(cx, end_scrub);
             cx.notify();
         }
     }

@@ -14,6 +14,10 @@ use recorder::app::{cli::Cmd, local_ctl::Reply};
 #[cfg(target_os = "linux")]
 use recorder::platform::linux::tray::TrayAction;
 use recorder::app::{
+    agent::AgentJob,
+    devices::DeviceEvent,
+    games::GamesEvent,
+    meeting::MeetingJob,
     area_select::{self, Picked, Purpose},
     hotkey::HotAction,
     indicator,
@@ -39,13 +43,25 @@ pub enum Msg {
     /// The player did not start; dropped when a newer status replaced the one of the request.
     PlayFailed(u64, String),
     /// A global shortcut or a tray menu entry.
+    #[cfg_attr(windows, allow(dead_code))]
     Hot(HotAction),
     /// The area selector closed; with a context the recording it was opened for starts.
     Area(Picked, Option<Ctx>),
     /// A camera lookup or failure.
     Camera(webcam::Job),
     /// What the shortcut portal bound, or why nothing is.
+    #[cfg_attr(windows, allow(dead_code))]
     ShortcutsText(String),
+    /// The device dialog's workers.
+    Devices(DeviceEvent),
+    /// The windows the picker asked for.
+    Windows(Vec<recorder::capture::windows::WinRow>),
+    /// Work from meeting detection.
+    Meeting(MeetingJob),
+    /// The Games page's workers.
+    Games(GamesEvent),
+    /// Work from agent access.
+    Agent(AgentJob),
     /// A request on the command socket.
     #[cfg(unix)]
     Command(Cmd, Reply),
@@ -61,6 +77,7 @@ pub struct Sys {
     pub clipboard: fn(&[u8]) -> Result<(), String>,
     pub play: fn(&Path) -> Result<(), usize>,
     /// The desktop's "which screen" dialog; blocks until the user answers.
+    #[cfg_attr(windows, allow(dead_code))]
     pub authorize: fn() -> Result<(), String>,
     /// Looks for a camera after a settings change that switched the webcam on.
     pub camera: fn(&dyn CamHost),
@@ -91,8 +108,7 @@ impl Sys {
     }
 }
 
-/// The window picker and the device page are not built yet: nothing saved in them counts. `area`: this system has
-/// the area selector, so a saved area does.
+/// The saved choices a recording can use. `area`: this system has the area selector, so a saved area counts.
 struct Pickers {
     area: bool,
 }
@@ -102,11 +118,11 @@ impl SourceSys for Pickers {
         let saved = self.area.then(|| area_select::saved_rect(a)).flatten();
         saved.map(|(h, mon, r)| (h, recorder::capture::area::crop_for(mon, r)))
     }
-    fn window(&self, _: Option<&str>) -> Option<u64> {
-        None
+    fn window(&self, exe: Option<&str>) -> Option<u64> {
+        crate::devices::chosen_window(exe?)
     }
-    fn device_ok(&self, _: &str) -> bool {
-        false
+    fn device_ok(&self, alt: &str) -> bool {
+        recorder::engine::ffmpeg_args::dshow_input(alt, None).is_ok()
     }
 }
 
@@ -214,12 +230,12 @@ pub fn busy(s: &AppState) -> Busy {
     Busy {
         recording: s.recording || s.busy,
         export: s.ed.export.view.exporting || s.update_blocked.is_some(),
-        agent_job: false,
+        agent_job: s.agent_job_running(),
     }
 }
 
 /// `AppState` seen through the shared traits for the length of one call.
-pub struct UiHost<'a>(RefCell<&'a mut AppState>);
+pub struct UiHost<'a>(pub(crate) RefCell<&'a mut AppState>);
 
 impl<'a> UiHost<'a> {
     pub fn new(state: &'a mut AppState) -> UiHost<'a> {
@@ -314,9 +330,15 @@ impl Host for UiHost<'_> {
     fn target_alive(&self, src: &CaptureSource) -> bool {
         window_alive(src)
     }
-    /// There is no updater in this app yet; whatever installs one sets `update_blocked`.
+    /// The updater keeps `update_blocked` while it installs.
     fn start_blocked(&self) -> Option<&'static str> {
         self.0.borrow().update_blocked
+    }
+    fn open_device(&self) {
+        self.0.borrow_mut().open_device();
+    }
+    fn open_picker(&self) {
+        self.0.borrow_mut().open_picker();
     }
     fn open_area_selector(&self, ctx: &Ctx) {
         pick_area(&self.0.borrow(), Some(ctx.clone()));
@@ -326,6 +348,9 @@ impl Host for UiHost<'_> {
     }
     fn hide_indicator(&self) {
         indicator::hide();
+    }
+    fn close_capture_warning(&self) {
+        self.0.borrow_mut().meetings.warning = None;
     }
     fn tick_indicator(&self, secs: u64, paused: bool) {
         indicator::tick(secs, paused);
@@ -345,8 +370,24 @@ impl Host for UiHost<'_> {
     fn hook_stopped(&self) {
         session_hooks::stopped();
     }
+    fn set_active_video(&self, p: Option<PathBuf>) {
+        self.0.borrow_mut().videos.lib.active = p;
+    }
+    /// Listing needs the context: `with_host` does that.
+    fn refresh_videos(&self, select: Option<PathBuf>) {
+        self.0.borrow_mut().relist = Some(select);
+    }
     fn open_games(&self) {
-        self.set_status(tr("Choose what to record first").into_owned());
+        if !self.0.borrow_mut().games_core().record_running() {
+            self.set_status(tr(recorder::app::games::REC_FAILED).into_owned());
+        }
+    }
+    fn cancel_art_sync(&self) {
+        recorder::app::games::cancel_sync();
+    }
+    /// The controller needs the context: `with_host` does that.
+    fn games_changed(&self, key: Option<recorder::games::GameKey>) {
+        self.0.borrow_mut().games.recorded = Some(key);
     }
     fn refresh_display(&self) {
         #[cfg(target_os = "linux")]
@@ -365,7 +406,7 @@ impl Host for UiHost<'_> {
     fn after_record(&self, action: AfterRecord, path: PathBuf, saved: String) {
         match effective_after(action, &path) {
             // opening it needs the context: `with_host` does that
-            AfterRecord::Editor => return self.0.borrow_mut().edit_next = Some(path),
+            AfterRecord::Editor => return self.0.borrow_mut().edit_next = Some(vec![path]),
             AfterRecord::Nothing => return,
             AfterRecord::Play => {}
         }
@@ -383,6 +424,9 @@ impl Host for UiHost<'_> {
 }
 
 impl ShotHost for UiHost<'_> {
+    fn chosen_window(&self, exe: &str) -> Option<u64> {
+        crate::devices::chosen_window(exe)
+    }
     fn out_dir(&self) -> PathBuf {
         PathBuf::from(&self.0.borrow().controls.out_dir)
     }
@@ -425,15 +469,38 @@ impl ShotHost for UiHost<'_> {
 
 /// Runs `f` with the state as its host, then redraws.
 pub fn with_host<R>(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&UiHost, &Ctx) -> R) -> R {
-    state.update(cx, |s, cx| {
+    let (result, ask) = state.update(cx, |s, cx| {
         let ctx = s.rec.clone();
         let result = f(&UiHost::new(s), &ctx);
-        if let Some(path) = s.edit_next.take() {
-            s.open_editor(vec![path], cx);
+        if let Some(paths) = s.edit_next.take() {
+            s.open_editor(paths, cx);
+        }
+        for (name, path, trash, done) in std::mem::take(&mut s.agents.trash) {
+            s.trash(name, path, trash, done, cx);
+        }
+        if std::mem::take(&mut s.devices.activate) {
+            if let Some(window) = s.window {
+                cx.defer(move |cx| {
+                    cx.activate(true);
+                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                });
+            }
+        }
+        if let Some(key) = s.games.recorded.take().filter(|_| s.games.core.is_some()) {
+            s.games(cx, |g, env| g.recording_changed(env, key));
+        }
+        if let Some(select) = s.relist.take() {
+            s.list_videos(select, cx);
         }
         cx.notify();
-        result
-    })
+        (result, s.agents.consent.activate.take().then_some(s.window).flatten())
+    });
+    // a question from an agent brings an open window forward; a closed one is not reopened
+    if let Some(window) = ask {
+        cx.activate(true);
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    }
+    result
 }
 
 /// How long a worker's result may wait for the UI thread.
@@ -450,7 +517,7 @@ pub fn start_loops(state: Entity<AppState>, cx: &mut App) {
     cx.spawn(async move |cx| loop {
         cx.background_executor().timer(DRAIN).await;
         turns = turns.wrapping_add(1);
-        if turns % EXPIRE_EVERY == 0 {
+        if turns.is_multiple_of(EXPIRE_EVERY) {
             expire_preview();
         }
         let Some(state) = weak.upgrade() else { break };
@@ -475,6 +542,12 @@ fn deliver(state: &Entity<AppState>, msg: Msg, cx: &mut App) {
         Msg::Tray(action) => return crate::tray::apply(state, action, cx),
         other => other,
     };
+    let msg = match msg {
+        Msg::Games(ev) => return crate::games::deliver(state, ev, cx),
+        Msg::Devices(ev) => return state.update(cx, |s, cx| s.device_event(ev, cx)),
+        Msg::Windows(rows) => return state.update(cx, |s, cx| s.windows_listed(rows, cx)),
+        other => other,
+    };
     with_host(state, cx, |h, c| match msg {
         Msg::Hot(action) => crate::shortcuts::run(h, c, action),
         Msg::ShortcutsText(text) => h.0.borrow_mut().shortcuts_text = text,
@@ -485,6 +558,9 @@ fn deliver(state: &Entity<AppState>, msg: Msg, cx: &mut App) {
         #[cfg(target_os = "linux")]
         Msg::Tray(_) => unreachable!("handled above"),
         Msg::Record(job) => job(h),
+        Msg::Agent(job) => job(h),
+        Msg::Meeting(job) => job(h),
+        Msg::Games(_) | Msg::Devices(_) | Msg::Windows(_) => unreachable!("handled above"),
         Msg::Area(picked, record) => area_picked(h, picked, record),
         Msg::Camera(job) => job(&Cam(h)),
         Msg::Shot(job) => job(h),

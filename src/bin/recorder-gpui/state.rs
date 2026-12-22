@@ -28,9 +28,15 @@ use recorder::settings::{AreaSel, LanguagePref, RecordMode, Settings};
 use recorder::transcript::Transcriber;
 
 use crate::{
+    agents::Agents,
+    devices::Devices,
+    games::Games,
+    update_card::UpdateUi,
+    meetings::Meetings,
     editor::model::EditorModel,
     host::{self, Cam, Msg, Sys, UiHost},
     lang,
+    videos::VideosUi,
 };
 
 /// What the download worker reports.
@@ -86,7 +92,7 @@ pub struct AppState {
     pub downloader: Downloader,
     pub ed: EditorModel,
     /// A recording waiting to open in the editor.
-    pub edit_next: Option<std::path::PathBuf>,
+    pub edit_next: Option<Vec<std::path::PathBuf>>,
     /// The recording workflow's shared state.
     pub rec: Ctx,
     /// Workers report here; `host::start_loops` takes the other end.
@@ -110,12 +116,20 @@ pub struct AppState {
     /// A tray keeps the app running without a window.
     pub tray: bool,
     pub home_tab: usize,
+    pub videos: VideosUi,
+    /// A rescan the recording workflow asked for, with the file to select.
+    pub relist: Option<Option<PathBuf>>,
+    pub agents: Agents,
+    pub games: Games,
+    pub update: UpdateUi,
+    pub devices: Devices,
+    pub meetings: Meetings,
     /// Why no recording may start now (an installing update).
     pub update_blocked: Option<&'static str>,
     /// The command socket; dropped at shutdown.
     #[cfg(unix)]
     pub server: Option<recorder::control::pipe::Server>,
-    store: Store,
+    pub(crate) store: Store,
     path: PathBuf,
     display: Option<(u32, u32)>,
     last_pref: Option<LanguagePref>,
@@ -179,6 +193,13 @@ impl AppState {
             opening: false,
             tray: false,
             home_tab: 0,
+            videos: VideosUi::new(cx),
+            relist: None,
+            agents: Agents::default(),
+            games: Games::default(),
+            update: UpdateUi::default(),
+            devices: Devices::default(),
+            meetings: Meetings::default(),
             update_blocked: None,
             #[cfg(unix)]
             server: None,
@@ -351,6 +372,16 @@ impl AppState {
         }
     }
 
+    /// The first-time meeting notice was read.
+    pub fn notice_ok(&mut self, cx: &mut Context<Self>) {
+        self.store.notice_seen = true;
+        self.meeting_notice_open = false;
+        if let Err(e) = self.persist() {
+            self.put_status(e);
+        }
+        cx.notify();
+    }
+
     /// A mode segment: a mode this system cannot record is ignored. Game opens the game library.
     pub fn pick_mode(&mut self, mode: i32, cx: &mut Context<Self>) {
         let needs = match mode {
@@ -369,6 +400,13 @@ impl AppState {
         self.edit(cx, |c| c.record_mode = mode);
         if mode == 0 {
             host::pick_area(self, None);
+        }
+        if mode == 2 {
+            self.open_picker();
+        }
+        if mode == 3 {
+            self.open_device();
+            cx.notify();
         }
         if mode == 4 {
             self.page = Page::Games;
@@ -476,6 +514,7 @@ impl AppState {
     }
 
     /// The primary display changed or became known.
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn set_display(&mut self, display: Option<(u32, u32)>) {
         self.display = display;
         self.refresh_summary();
@@ -491,7 +530,7 @@ impl AppState {
     }
 
     /// Mirrors the Slint app's `settings_changed`.
-    fn changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
         // The OS language is read only when the pick changes: an unrelated edit must not follow a language change.
         if language_repick(self.last_pref, self.controls.language_index).is_some() {
             self.apply_language(cx);
@@ -529,9 +568,10 @@ impl AppState {
         recorder::app::indicator::set_font(recorder::i18n::font_for(recorder::i18n::lang()));
     }
 
-    fn refresh_summary(&mut self) {
+    pub(crate) fn refresh_summary(&mut self) {
         let s = self.store.read(&self.controls);
         self.area_link = s.record_mode == RecordMode::Area;
-        self.summary = summary_text(&s, self.display, &SummaryExtra::default());
+        let extra = SummaryExtra { device_name: self.devices.picker.name.clone(), ..SummaryExtra::default() };
+        self.summary = summary_text(&s, self.display, &extra);
     }
 }

@@ -40,9 +40,9 @@ impl AppState {
         // the folder may have changed since it was last looked at (a model deleted or added)
         self.downloads.recheck(&self.model_folder);
         let gate = Gate {
-            update_blocked: None,
+            update_blocked: self.update_blocked,
             recording: self.recording,
-            agent_busy: false,
+            agent_busy: self.agent_job_running(),
         };
         // where the export goes when the folder of the original refuses new files: the Videos folder
         let videos = effective_dir(PathBuf::from(&self.controls.out_dir));
@@ -84,7 +84,7 @@ impl AppState {
         let finished = matches!(update, Update::Finished(_));
         if let Some(text) = self.ed.export.apply(update) {
             self.set_status(text, cx);
-            self.list_videos(None); // the new file is in the list
+            self.list_videos(None, cx); // the new file is in the list
         }
         if finished {
             self.editor_changed(false, cx);
@@ -104,7 +104,7 @@ impl AppState {
         };
         self.page = Page::Home;
         self.home_tab = 1;
-        self.list_videos(Some(video.clone()));
+        self.list_videos(Some(video.clone()), cx);
         // the file lands next to its source: that may be outside the folder the Videos page lists
         let folder = effective_dir(PathBuf::from(&self.controls.out_dir));
         if let Some(dir) = video.parent().filter(|d| *d != folder) {
@@ -115,9 +115,6 @@ impl AppState {
         }
         cx.notify();
     }
-
-    /// Lists the Videos page again, selecting a file (`None`: keep the selection). Empty until that page exists.
-    pub fn list_videos(&mut self, _select: Option<PathBuf>) {}
 
     /// What closing the app has to stop.
     pub fn editor_jobs(&self) -> Jobs {
@@ -303,7 +300,7 @@ mod tests {
             Ok(Exported {
                 path: "/v/a_edited.mp4".into(),
                 leftover_part: None,
-                note: Some("a note".into()),
+                note: Some("a note"),
             })
         }
         fn transcribe(&self, _: &Path, _: &Path, _: &str, _: bool, _: &Path, _: &AtomicBool) -> Result<(), String> {

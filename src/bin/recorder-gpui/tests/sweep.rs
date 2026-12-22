@@ -1,7 +1,8 @@
 //! Every settings page, light and dark, at both window sizes, plus the language switch.
 
-use gpui::{px, size, SharedString, TestAppContext};
+use gpui::{px, size, Rgba, SharedString, TestAppContext};
 use recorder::app::{editor::Edit, preview::Pixels};
+use recorder::meeting::MeetingApp;
 use recorder::i18n::tr;
 use recorder::settings::Settings;
 
@@ -12,13 +13,17 @@ use crate::{
     theme,
 };
 
-const PAGES: [(&str, Page); 4] = [
+const PAGES: [(&str, Page); 8] = [
+    ("home", Page::Home),
+    ("games", Page::Games),
+    ("agents", Page::Agents),
+    ("meetings", Page::Meetings),
     ("general", Page::General),
     ("video", Page::Video),
     ("audio", Page::Audio),
     ("about", Page::About),
 ];
-const SIZES: [(f32, f32); 2] = [(720., 520.), (640., 480.)];
+const SIZES: [(f32, f32); 3] = [(1280., 720.), (720., 520.), (640., 480.)];
 
 fn long_status() -> SharedString {
     "error text that keeps on going "
@@ -181,5 +186,73 @@ fn editor_renders_light_and_dark() {
         // the dialog fades in
         cx.advance_clock(std::time::Duration::from_secs(1));
         shot(&mut cx, "replace");
+    }
+}
+
+/// Every part of `ids` is painted wholly inside a `w` by `h` window.
+pub(super) fn inside(ui: &mut Ui, w: f32, h: f32, ids: &[&'static str]) {
+    for id in ids {
+        let b = ui.at(id);
+        assert!(
+            b.left() >= px(0.) && b.top() >= px(0.) && b.right() <= px(w) && b.bottom() <= px(h),
+            "{id} {b:?} at {w}x{h}"
+        );
+    }
+}
+
+#[gpui::test]
+fn dialog_buttons_stay_inside_small_and_large_windows(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "dialogs-sweep", Settings::default());
+    for (w, h) in [(640., 480.), (1280., 720.)] {
+        ui.cx.simulate_resize(size(px(w), px(h)));
+        ui.set(|s, cx| {
+            s.videos.confirm = Some((0, "a-rather-long-recording-name ".repeat(6)));
+            cx.notify();
+        });
+        inside(&mut ui, w, h, &["delete-dialog", "delete-cancel", "delete-ok"]);
+        ui.set(|s, cx| {
+            (s.videos.confirm, s.meeting_notice_open) = (None, true);
+            cx.notify();
+        });
+        inside(&mut ui, w, h, &["meeting-notice", "notice-ok"]);
+        ui.set(|s, cx| {
+            (s.meeting_notice_open, s.meetings.prompt) = (false, Some(MeetingApp::Teams));
+            cx.notify();
+        });
+        inside(&mut ui, w, h, &["meeting-never", "meeting-not-now", "meeting-record"]);
+        ui.set(|s, cx| {
+            s.meetings.prompt = None;
+            cx.notify();
+        });
+    }
+}
+
+/// WCAG contrast of `text` on `fill`, both laid over `under`.
+fn contrast(text: Rgba, fill: Rgba, under: Rgba) -> f32 {
+    let luminance = |c: Rgba| {
+        let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+    };
+    let back = under.blend(fill);
+    let (a, b) = (luminance(back.blend(text)), luminance(back));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[gpui::test]
+fn dialog_button_text_reads_in_both_themes(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx, "contrast", Settings::default());
+    for dark in [false, true] {
+        ui.cx.update(|_, cx| {
+            theme::apply(cx, dark);
+            let t = theme::current(cx);
+            for (look, text, fill) in [
+                ("outline", t.foreground, t.card),
+                ("primary", t.primary_foreground, t.primary),
+                ("danger", t.on_accent, t.rec),
+            ] {
+                let ratio = contrast(text, fill, t.card);
+                assert!(ratio >= 4.5, "{look} dark={dark}: {ratio}");
+            }
+        });
     }
 }

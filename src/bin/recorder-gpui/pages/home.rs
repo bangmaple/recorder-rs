@@ -163,7 +163,7 @@ pub fn home(state: &Entity<AppState>, s: &AppState, focus: &FocusHandle, t: &Tok
         .flex_col()
         .gap(px(14.))
         .child(tabs(state, s, focus, t))
-        // the other tabs' lists are not built yet
+        .when(s.home_tab > 0, |d| d.child(crate::videos::page(state, s, t)))
         .when(s.home_tab == 0, |d| {
             d.child(
                 div()

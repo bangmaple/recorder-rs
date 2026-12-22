@@ -89,7 +89,7 @@ impl Default for EditorModel {
 /// gpui wants BGRA.
 pub fn render_image(p: &Pixels) -> Arc<RenderImage> {
     let mut bgra = p.rgba.clone();
-    bgra.chunks_exact_mut(4).for_each(|px| px.swap(0, 2));
+    bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
     // `Pixels` always holds width * height * 4 bytes
     let buffer = image::RgbaImage::from_raw(p.width, p.height, bgra).unwrap_or_else(|| image::RgbaImage::new(1, 1));
     Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))

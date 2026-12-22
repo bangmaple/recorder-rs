@@ -213,6 +213,8 @@ impl<'a> Ui<'a> {
             s.downloader = |_, _, _| Err("no network in tests".into());
             s.model_folder = models;
             s.downloads.recheck(&s.model_folder);
+            device_pages::inert(s);
+            s.games.deps = Some(games_page::inert(&path.with_file_name("games")));
         });
         let shown = state.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -272,6 +274,20 @@ impl<'a> Ui<'a> {
 
     fn saved(&self) -> Settings {
         Settings::load_with_report(&self.fx.path).0
+    }
+
+    /// Key down and up for each key: a focused control is activated on release.
+    fn press(&mut self, keys: &'static str) {
+        for key in keys.split_whitespace() {
+            let keystroke = gpui::Keystroke::parse(key).expect("keystroke");
+            self.cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            self.cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            self.cx.run_until_parked();
+        }
     }
 }
 
@@ -791,6 +807,8 @@ fn game_segment_opens_games_and_hdmi_saves_device_mode(cx: &mut TestAppContext) 
     ui.click("seg-hdmi");
     assert_eq!(controls_of(&mut ui).0, 3);
     assert_eq!(ui.saved().record_mode, recorder::settings::RecordMode::Device);
+    // the device dialog opened
+    ui.press("escape");
     ui.click("seg-audio");
     assert_eq!(controls_of(&mut ui).0, 5);
 }
@@ -879,8 +897,20 @@ fn change_area_shows_in_area_mode_unless_locked(cx: &mut TestAppContext) {
     assert!(ui.cx.debug_bounds("change-area").is_none());
 }
 
+#[path = "tests/agents.rs"]
+mod agents;
 mod audio_about;
 mod general;
 mod sweep;
 mod transcript_model;
 mod video;
+#[path = "tests/games.rs"]
+mod games_page;
+#[path = "tests/meetings.rs"]
+mod meetings_page;
+#[path = "tests/devices.rs"]
+mod device_pages;
+#[path = "tests/update.rs"]
+mod update_page;
+#[path = "tests/videos.rs"]
+mod videos;
