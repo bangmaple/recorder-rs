@@ -12,11 +12,20 @@ path = "src/lib.rs"
 mcp = ["dep:rmcp", "dep:tokio", "dep:schemars"]
 # MockSource and MockDownloader outside unit tests (integration tests, UI tests of the updater).
 update-mock = []
+# The GPUI UI, built next to the Slint app; neither is part of the default build.
+gpui-ui = ["dep:gpui", "dep:gpui_platform", "dep:gpui-component"]
+# Headless GPUI harness for its tests (kept out of [dev-dependencies] so Slint test builds never compile gpui).
+gpui-test = ["gpui-ui", "gpui/test-support", "gpui_platform/test-support"]
 
 [[bin]]
 name = "recorder-mcp"
 path = "src/bin/recorder-mcp.rs"
 required-features = ["mcp"]
+
+[[bin]]
+name = "recorder-gpui"
+path = "src/bin/recorder-gpui/main.rs"
+required-features = ["gpui-ui"]
 
 [dependencies]
 slint = { version = "1", features = ["raw-window-handle-06", "unstable-winit-030"] }
@@ -40,6 +49,11 @@ minisign-verify = "0.3.0"
 rmcp = { version = "~3.6", optional = true, default-features = false, features = ["server", "macros", "transport-io"] }
 tokio = { version = "1", optional = true, features = ["rt", "macros", "io-std", "sync", "time"] }
 schemars = { version = "1", optional = true }
+
+# GPUI UI (feature gpui-ui)
+gpui = { version = "=0.3.0", optional = true }
+gpui_platform = { version = "=0.3.0", optional = true, features = ["wayland", "x11", "font-kit"] }
+gpui-component = { version = "=1.1.0", optional = true }
 
 # Windows-only: audio capture, Win32 and WinRT bindings (other targets use the platform seams)
 [target.'cfg(windows)'.dependencies]

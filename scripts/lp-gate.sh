@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Portability gates for the Linux port. Usage: scripts/lp-gate.sh {win|winlink|linux|linuxtest|mac|tree|all}
+# Portability gates for the Linux port. Usage: scripts/lp-gate.sh {win|winlink|linux|linuxtest|mac|tree|gpui|all}
 #   win    Gate W: check --all-targets for x86_64-pc-windows-gnu, default features then --features mcp.
 #   winlink  test --lib --no-run for x86_64-pc-windows-gnu: the Windows test binary links (not a runtime check).
 #   linux  Gate L: until L0.9 only `cargo check --lib`; LP_LINUX_MODE=all runs `cargo check --all-targets`
@@ -8,6 +8,7 @@
 #   mac    Gate M: check --all-targets for both Apple targets (compile only; no Mac here). Strict since M0.1;
 #          LP_MAC_STRICT=0 makes it advisory.
 #   tree   Gate T: no tokio|rmcp|schemars in the default-feature normal dependency tree.
+#   gpui   The GPUI UI: its headless tests on Linux, then check for x86_64-pc-windows-gnu (compile only).
 # Every cargo run is logged to $LP_DIR/gate-<name>-<timestamp>.log and fails the gate
 # (LP_DIR defaults to /home/claude-tmp/recorder-rs-linux and is created if missing; the cargo target is $LP_DIR/target).
 # on a non-zero exit, a `warning:` line or an `error` line.
@@ -89,6 +90,11 @@ gate_tree() {
     [ "$n" -eq 0 ] || FAILED=1
 }
 
+gate_gpui() {
+    run_cargo gpui-linux test --features gpui-test --bin recorder-gpui --locked || true
+    run_cargo gpui-win check --features gpui-ui --bin recorder-gpui --target x86_64-pc-windows-gnu --locked || true
+}
+
 START=$(date +%s)
 case "${1:-}" in
     win) gate_win ;;
@@ -97,8 +103,9 @@ case "${1:-}" in
     linuxtest) gate_linuxtest ;;
     mac) gate_mac ;;
     tree) gate_tree ;;
-    all) gate_win; gate_linux; gate_mac; gate_tree ;;
-    *) echo "usage: $0 {win|winlink|linux|linuxtest|mac|tree|all}" >&2; exit 2 ;;
+    gpui) gate_gpui ;;
+    all) gate_win; gate_linux; gate_mac; gate_tree; gate_gpui ;;
+    *) echo "usage: $0 {win|winlink|linux|linuxtest|mac|tree|gpui|all}" >&2; exit 2 ;;
 esac
 echo "total wall: $(( $(date +%s) - START )) s, result: $([ "$FAILED" -eq 0 ] && echo PASS || echo FAIL)"
 exit "$FAILED"
