@@ -140,6 +140,9 @@ pub fn vaapi_filter(bgr: bool, size: Option<(u32, u32)>) -> &'static str {
     }
 }
 
+/// D3D11 capture frames mapped to Quick Sync and converted there, without a trip through system memory.
+pub const QSV_FILTER: &str = "hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12";
+
 /// The `-vf` of a video recording, if it needs one. `device`: camera frames (RGB/YUYV); else the capture or the frame
 /// pipe. `size`: the captured size when known; `to`: the output size when it is smaller.
 pub fn video_filter(windows: bool, vaapi: bool, device: bool, enc: Encoder, size: Option<(u32, u32)>, to: Option<(u32, u32)>) -> Option<String> {
@@ -401,10 +404,18 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     if s.game.is_some_and(|g| g.window) {
         a.extend(["-fps_mode", "cfr"].map(String::from));
     }
-    if let Some(f) = video_filter(windows, vaapi, device, enc, s.capture_size, s.scale_to) {
+    let zero_copy = windows && !device && enc == Encoder::Qsv && s.qsv_zero_copy && s.scale_to.is_none();
+    if zero_copy {
+        a.extend(["-vf", QSV_FILTER].map(String::from));
+    } else if let Some(f) = video_filter(windows, vaapi, device, enc, s.capture_size, s.scale_to) {
         a.extend(["-vf".to_string(), f]);
     }
-    a.extend(video_codec_args_sized(s.codec, s.quality, enc, (1920, 1080, s.fps)));
+    let mut codec = video_codec_args_sized(s.codec, s.quality, enc, (1920, 1080, s.fps));
+    // QSV surfaces already are NV12; naming a system pixel format would pull them back
+    if let Some(i) = codec.iter().position(|x| x == "-pix_fmt").filter(|_| zero_copy) {
+        codec.drain(i..i + 2);
+    }
+    a.extend(codec);
     // libopenh264 has no `-preset` (ffmpeg would refuse the option)
     if s.game.is_some() && !(enc == Encoder::Software && encoder_name(s.codec, enc) == OPENH264) {
         a.extend(game_codec_tail(enc).iter().map(|x| x.to_string()));
@@ -992,5 +1003,17 @@ mod tests {
         assert_eq!(f(true, false, Encoder::Software).as_deref(), Some("hwdownload,format=bgra,scale=1920:1080"));
         let small = video_filter(false, true, false, Encoder::Vaapi, Some((2560, 1440)), Some((1920, 1080)));
         assert_eq!(small.as_deref(), Some("hwupload,scale_vaapi=w=1920:h=1080:format=nv12"));
+    }
+
+    #[test]
+    fn qsv_keeps_windows_frames_on_the_gpu_when_the_trial_said_it_can() {
+        let zero = Settings { qsv_zero_copy: true, codec: Codec::H264, ..Settings::default() };
+        let a = ba(&zero, Encoder::Qsv, false);
+        assert!(in_order(&a, &["-vf hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12", "-c:v h264_qsv"]), "{a:?}");
+        assert!(!a.iter().any(|x| x == "-pix_fmt"), "{a:?}");
+        let plain = ba(&Settings { qsv_zero_copy: false, ..zero.clone() }, Encoder::Qsv, false);
+        assert!(in_order(&plain, &["-vf hwdownload,format=bgra", "-pix_fmt nv12"]), "{plain:?}");
+        let scaled = ba(&Settings { scale_to: Some((1920, 1080)), ..zero }, Encoder::Qsv, false);
+        assert!(in_order(&scaled, &["-vf hwdownload,format=bgra,scale=1920:1080"]), "{scaled:?}");
     }
 }

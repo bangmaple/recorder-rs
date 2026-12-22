@@ -403,6 +403,7 @@ pub struct FfmpegRecorder {
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     stderr_thread: Option<JoinHandle<()>>,
     /// When ffmpeg started pulling frames ("Stream mapping:"): time zero of sound and of timed video.
+    #[cfg_attr(not(unix), allow(dead_code))] // read by the frame pipe only
     gate: Arc<OnceLock<Instant>>,
     dropped: Arc<AtomicBool>,
     lagged: Arc<AtomicBool>,
@@ -495,6 +496,16 @@ fn rate_trial_args(s: &Settings, enc: Encoder, (w, h): (u32, u32), to: (u32, u32
         a.extend(["-delay", "0"].map(String::from));
     }
     a.extend(["-progress", "pipe:1", "-stats_period", "0.1", "-f", "null", "-"].map(String::from));
+    a
+}
+
+/// The zero-copy QSV chain on an uploaded D3D11 frame: whether this driver can map it (the recording would otherwise
+/// fail to start).
+fn qsv_zero_copy_args(codec: Codec) -> Vec<String> {
+    let mut a: Vec<String> = ["-hide_banner", "-v", "error", "-init_hw_device", "d3d11va=d", "-filter_hw_device", "d", "-f", "lavfi", "-i"].map(String::from).to_vec();
+    a.extend(["testsrc2=size=1920x1080:rate=30,format=bgra", "-frames:v", "8", "-vf"].map(String::from));
+    a.push(format!("hwupload=extra_hw_frames=16,{}", super::ffmpeg_args::QSV_FILTER));
+    a.extend(["-c:v", encoder_name(codec, Encoder::Qsv), "-f", "null", "-"].map(String::from));
     a
 }
 
@@ -679,6 +690,7 @@ pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
     let slow = tune_software(&mut s, enc);
     let size = known_size(&s);
     let rate = fit_rate(ffmpeg_program(), &mut s, enc, size);
+    s.qsv_zero_copy = cfg!(windows) && enc == Encoder::Qsv && run_trial(ffmpeg_program(), qsv_zero_copy_args(s.codec), PROBE_TIMEOUT).unwrap_or(false);
     let mut r = start_with(ffmpeg_program(), enc, &s, out)?;
     r.add_note(note.as_deref());
     r.add_note(slow);

@@ -164,6 +164,9 @@ pub struct Settings {
     /// A smaller output size for an encoder that cannot keep up with the captured one. Per recording, never saved.
     #[serde(skip)]
     pub scale_to: Option<(u32, u32)>,
+    /// QSV may take the Windows capture's GPU frames as they are (a trial passed). Per recording, never saved.
+    #[serde(skip)]
+    pub qsv_zero_copy: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -448,6 +451,7 @@ impl Default for Settings {
             source: crate::engine::CaptureSource::Fullscreen,
             capture_size: None,
             scale_to: None,
+            qsv_zero_copy: false,
         }
     }
 }
@@ -901,6 +905,7 @@ mod tests {
             source: crate::engine::CaptureSource::Fullscreen,
             capture_size: None,
             scale_to: None,
+            qsv_zero_copy: false,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

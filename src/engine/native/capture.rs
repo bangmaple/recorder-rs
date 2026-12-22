@@ -81,6 +81,10 @@ fn texture(device: &ID3D11Device, w: u32, h: u32, format: DXGI_FORMAT) -> Result
     t.ok_or_else(|| "create texture returned nothing".to_string())
 }
 
+/// Wait between looks at an unchanged desktop. Only the newest picture at a frame deadline counts, so a quarter of a
+/// 60 fps frame is often enough (1 ms woke the CPU about 1000 times a second).
+const IDLE_POLL: Duration = Duration::from_millis(4);
+
 impl Capture {
     pub fn new() -> Result<Capture, String> {
         let (adapter, output) = find_primary()?;
@@ -194,7 +198,7 @@ impl Capture {
                     unsafe { _ = dupl.ReleaseFrame() };
                 }
                 Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {
-                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(1)));
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(IDLE_POLL));
                 }
                 Err(err) if err.code() == DXGI_ERROR_ACCESS_LOST => self.dupl = None,
                 Err(err) => return Err(format!("desktop duplication: {err}")),
