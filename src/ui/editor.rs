@@ -1,34 +1,27 @@
-//! Editor page glue: the edit `Session` (UI thread), the page callbacks that change it, and the refresh of the Slint
-//! properties from `view(&session)` after every operation. Probing a clip (ffprobe) runs on a worker; a result that
-//! arrives for a replaced session is dropped (see `recorder::editor::open::Loader`).
+//! Editor page glue: the page callbacks, each an `Edit` for `recorder::app::editor::Editor` (UI thread), and the
+//! refresh of the Slint properties from its view after every operation. Probing a clip (ffprobe) runs on a worker.
 
 use super::{export, output};
-use super::preview::{self, Target};
+use super::preview;
 use super::settings::effective_dir;
 use super::{dialogs, set_status, status_generation};
 use crate::{Adj, App, ClipRow, TimelineSeg};
+use recorder::app::editor::{Edit, Editor, Mode, OpenStep};
 use recorder::editor::adjust::Adjustments;
 use recorder::editor::adjust_ui;
-use recorder::editor::preview_state::frame_key;
-use recorder::editor::open::{opening, read_clip, replace_needs_question, unreadable, Landing, Loader, Open, PendingReplace, Ticket};
+use recorder::editor::open::{read_clip, Ticket};
 use recorder::editor::probe::MediaInfo;
 use recorder::editor::session::Session;
-use recorder::editor::view::{seek_fraction, step_playhead, trim_to_fraction, view};
 use recorder::videos_state::run_off_thread;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// UI-thread state of the editor page. The two models are handed to the page once and updated in place.
 #[derive(Default)]
 struct EditorState {
-    session: Option<Session>,
-    loader: Loader,
-    /// Files waiting for the "Replace the current edit?" answer.
-    pending: PendingReplace,
-    /// Status generation right after "Opening <name>…" was shown.
-    opening_gen: Option<u64>,
+    core: Editor,
     segments: Rc<VecModel<TimelineSeg>>,
     clips: Rc<VecModel<ClipRow>>,
 }
@@ -59,8 +52,7 @@ fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, new: Vec<T>) 
 fn refresh_with(ui: &App, drag: bool) {
     let (v, target, adjust, segments, clips) = EDITOR.with(|e| {
         let e = e.borrow();
-        let target = e.session.as_ref().map(|s| Target { key: frame_key(s), adjust: s.adjust.clone() });
-        (e.session.as_ref().map(view), target, e.session.as_ref().map(|s| adj_of(&s.adjust)), e.segments.clone(), e.clips.clone())
+        (e.core.view(), e.core.target(), e.core.session.as_ref().map(|s| adj_of(&s.adjust)), e.segments.clone(), e.clips.clone())
     });
     preview::update(ui, target, drag);
     export::sync(ui); // whether Export is possible follows the session too
@@ -88,7 +80,7 @@ pub(super) fn refresh(ui: &App) {
 
 /// Runs `f` on the session (UI thread); `None` without one. For the Output and Subtitles glue.
 pub(super) fn with_session<R>(f: impl FnOnce(&mut Session) -> R) -> Option<R> {
-    EDITOR.with(|e| e.borrow_mut().session.as_mut().map(f))
+    EDITOR.with(|e| e.borrow_mut().core.session.as_mut().map(f))
 }
 
 /// The adjustments in the session changed: the preview is rendered again once the sliders rest (150 ms). The
@@ -137,6 +129,12 @@ fn adj_of(a: &Adjustments) -> Adj {
     }
 }
 
+/// Hands `edit` to the controller; `Ok(true)` when the session may have changed.
+fn submit(ui: &App, edit: Edit) -> Result<bool, String> {
+    let exporting = ui.get_exporting();
+    EDITOR.with(|e| e.borrow_mut().core.apply(exporting, edit))
+}
+
 /// A slider moved (`adjust-changed`, once per user change): the page's values go into the session (clamped; being
 /// different from the defaults is what makes the session dirty) and `schedule` brings the preview along. While an
 /// export runs the sliders are locked: nothing is stored and the page gets the session's values back. Nothing
@@ -147,8 +145,7 @@ fn adjust_changed_with(ui: &App, schedule: impl FnOnce(&App)) {
         return;
     }
     let adjust = adjustments_of(&ui.get_adjust());
-    let stored = EDITOR.with(|e| e.borrow_mut().session.as_mut().map(|s| s.adjust = adjust.clone()).is_some());
-    if stored {
+    if submit(ui, Edit::Adjust(adjust.clone())) == Ok(true) {
         ui.set_adjust(adj_of(&adjust));
         schedule(ui);
     }
@@ -162,196 +159,64 @@ fn reset_adjust_with(ui: &App, target: &str, schedule: impl FnOnce(&App)) {
         refresh(ui);
         return;
     }
-    let done = EDITOR.with(|e| e.borrow_mut().session.as_mut().map(|s| adjust_ui::reset(&mut s.adjust, target)));
-    if done == Some(true) {
+    if submit(ui, Edit::ResetAdjust(target.to_string())) == Ok(true) {
         schedule(ui);
     }
 }
 
-/// Applies `op` to the session (nothing without one); a refusal goes to the status line. The page is refreshed either
-/// way, `drag` as for `refresh_with`.
-fn edit_with(ui: &App, drag: bool, op: impl FnOnce(&mut Session) -> Result<(), String>) {
-    let res = EDITOR.with(|e| e.borrow_mut().session.as_mut().map(op));
-    if let Some(Err(e)) = res {
+/// A timeline or clip change: a refusal goes to the status line and the page is refreshed either way, `drag` as for
+/// `refresh_with`. A change the export locks only gets the page the session as it is back.
+fn edit_with(ui: &App, drag: bool, edit: Edit) {
+    let locked = ui.get_exporting() && edit.locked_by_export();
+    if let Err(e) = submit(ui, edit) {
         set_status(ui, e);
     }
-    refresh_with(ui, drag);
+    refresh_with(ui, drag && !locked);
 }
 
-fn edit(ui: &App, op: impl FnOnce(&mut Session) -> Result<(), String>) {
-    edit_with(ui, false, op);
+fn edit(ui: &App, edit: Edit) {
+    edit_with(ui, false, edit);
 }
 
-/// `edit_with` for operations that cannot be refused.
-fn apply_with(ui: &App, drag: bool, op: impl FnOnce(&mut Session)) {
-    edit_with(ui, drag, |s| {
-        op(s);
-        Ok(())
-    });
-}
-
-fn apply(ui: &App, op: impl FnOnce(&mut Session)) {
-    apply_with(ui, false, op);
-}
-
-/// Editing is locked while an export runs: false (and the page shows the session as it is) when `ui` is exporting.
-/// Looking around (seek, select a clip) stays possible, it changes the view only.
-fn editing_allowed(ui: &App) -> bool {
-    if ui.get_exporting() {
-        refresh(ui);
-        return false;
-    }
-    true
-}
-
-fn index(i: i32, what: &str) -> Result<usize, String> {
-    usize::try_from(i).map_err(|_| format!("No such {what}"))
-}
-
-/// Where one probed clip goes: `None` when its request was replaced meanwhile (ignore it), else the outcome.
-fn land_clip(
-    session: &mut Option<Session>,
-    loader: &mut Loader,
-    ticket: Ticket,
-    path: &Path,
-    info: Result<MediaInfo, String>,
-) -> Option<Result<(), String>> {
-    let landing = loader.land(ticket, session.is_some());
-    if landing == Landing::Drop {
-        return None;
-    }
-    Some(info.and_then(|info| match (landing, session.as_mut()) {
-        (Landing::Add, Some(s)) => s.add_clip(path.to_path_buf(), info).map_err(|e| unreadable(path, &e)),
-        _ => Session::open(path.to_path_buf(), info).map_err(|e| unreadable(path, &e)).map(|mut s| {
-            (s.sub_model, s.sub_language) = recorder::transcript::choice();
-            *session = Some(s);
-            loader.opened(ticket);
-        }),
-    }))
-}
-
-/// A replace request whose probe returns after the session became dirty must not wipe it: the files go through the
-/// "Replace the current edit?" question like a fresh Edit would (a lone file the session already holds is only
-/// selected). True when that happened (nothing else may land). Only files that probed fine count: a failure has
-/// nothing to replace the session with.
-fn ask_before_replacing(ui: &App, ticket: Ticket, results: &[(PathBuf, Result<MediaInfo, String>)]) -> bool {
-    let readable: Vec<PathBuf> = results.iter().filter(|(_, info)| info.is_ok()).map(|(p, _)| p.clone()).collect();
-    if readable.is_empty() {
-        return false; // nothing would replace the session: the failures show as usual
-    }
-    let decision = EDITOR.with(|e| {
-        let mut e = e.borrow_mut();
-        let e = &mut *e;
-        let ask = ticket.is_replace() && replace_needs_question(e.loader.land(ticket, e.session.is_some()), ticket, e.session.as_ref());
-        ask.then(|| {
-            let decision = e.pending.request(e.session.as_ref(), readable);
-            if let (Open::Select(i), Some(s)) = (&decision, e.session.as_mut()) {
-                s.select(*i);
-            }
-            (decision, e.opening_gen.take())
-        })
-    });
-    let Some((decision, opening)) = decision else { return false };
-    match decision {
-        Open::Replace(_) => false,
-        Open::Select(_) => {
-            refresh(ui);
-            ui.set_page(4);
-            clear_opening_status(ui, opening);
-            true
-        }
-        Open::Ask => {
-            clear_opening_status(ui, opening);
-            ui.set_replace_edit_open(true);
-            true
-        }
-    }
-}
-
-/// "Opening <name>…" is done, unless something else has been said since it was shown (`opening` = its generation).
-fn clear_opening_status(ui: &App, opening: Option<u64>) {
-    if opening == Some(status_generation()) {
+/// "Opening <name>…" is done.
+fn clear_status_if(ui: &App, clear: bool) {
+    if clear {
         set_status(ui, "");
     }
 }
 
-/// Probe results arrived on the UI thread. Unreadable clips are skipped and named in the status line. The first clip
-/// of an Edit (replace) request that lands switches the page to the editor.
+/// Probe results arrived on the UI thread.
 fn landed(ui: &App, ticket: Ticket, results: Vec<(PathBuf, Result<MediaInfo, String>)>) {
-    EDITOR.with(|e| {
-        let mut e = e.borrow_mut();
-        for (path, _) in &results {
-            e.loader.probe_finished(path, ticket);
-        }
-    });
-    if ask_before_replacing(ui, ticket, &results) {
+    let landed = EDITOR.with(|e| e.borrow_mut().core.landed(ticket, results, status_generation()));
+    if landed.stale {
         return;
     }
-    let mut failures = Vec::new();
-    let mut opened = false;
-    for (path, info) in results {
-        let outcome = EDITOR.with(|e| {
-            let mut e = e.borrow_mut();
-            let e = &mut *e;
-            land_clip(&mut e.session, &mut e.loader, ticket, &path, info)
-        });
-        match outcome {
-            None => return, // the request was replaced: nothing of it may show
-            Some(Err(msg)) => failures.push(msg),
-            Some(Ok(())) => opened = true,
-        }
+    for line in landed.status {
+        set_status(ui, line);
     }
-    if !failures.is_empty() {
-        set_status(ui, failures.join("; "));
+    if landed.ask {
+        clear_status_if(ui, landed.clear_opening);
+        ui.set_replace_edit_open(true);
+        return;
     }
-    if opened {
+    if landed.opened {
         output::recheck(); // a model may have been added or removed since the last session
     }
     refresh(ui);
-    if opened && ticket.is_replace() {
+    if landed.show_page {
         ui.set_page(4);
-        let opening = EDITOR.with(|e| e.borrow_mut().opening_gen.take());
-        clear_opening_status(ui, opening);
     }
-}
-
-/// What a probe request does with its files.
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    /// Start a new session (asks first if it holds work by the time the probe returns).
-    Replace,
-    /// The user already answered "Replace": start a new session.
-    Confirmed,
-    /// Join the current session.
-    Add,
+    clear_status_if(ui, landed.clear_opening);
 }
 
 /// Probes `paths` on a worker and lands them as `mode` says.
-/// A file that is already being probed for a current request is not probed again.
 fn load(ui: &App, paths: Vec<PathBuf>, mode: Mode) {
-    let replace = mode != Mode::Add;
-    let started = EDITOR.with(|e| {
-        let mut e = e.borrow_mut();
-        let paths = e.loader.not_in_flight(paths);
-        if paths.is_empty() {
-            return None;
-        }
-        let ticket = match mode {
-            Mode::Replace => e.loader.begin_replace(),
-            Mode::Confirmed => e.loader.begin_confirmed_replace(),
-            Mode::Add => e.loader.begin_add(),
-        };
-        for p in &paths {
-            e.loader.probe_started(p, ticket);
-        }
-        Some((ticket, paths))
-    });
-    let Some((ticket, paths)) = started else { return };
-    if replace {
-        set_status(ui, opening(&paths));
-        EDITOR.with(|e| e.borrow_mut().opening_gen = Some(status_generation()));
+    let Some(probe) = EDITOR.with(|e| e.borrow_mut().core.begin_probe(paths, mode)) else { return };
+    if let Some(text) = &probe.opening {
+        set_status(ui, text.as_str());
+        EDITOR.with(|e| e.borrow_mut().core.set_opening_gen(status_generation()));
     }
-    let failed_paths = paths.clone();
+    let (ticket, paths) = (probe.ticket, probe.paths.clone());
     let weak = ui.as_weak();
     let spawned = run_off_thread(
         "editor-probe",
@@ -369,32 +234,21 @@ fn load(ui: &App, paths: Vec<PathBuf>, mode: Mode) {
         },
     );
     if !spawned {
-        EDITOR.with(|e| failed_paths.iter().for_each(|p| e.borrow_mut().loader.probe_finished(p, ticket)));
+        EDITOR.with(|e| e.borrow_mut().core.probe_failed(&probe));
         set_status(ui, "cannot start the probe worker");
     }
 }
 
-/// Opens `paths` in the editor (Edit in Videos). A lone file that is already in the session is just selected. If the
-/// session holds work the user is asked first ("Replace the current edit?") and nothing changes until they answer;
-/// otherwise a new session replaces it. The page switches to the editor when the first clip has landed.
+/// Opens `paths` in the editor (Edit in Videos), as `Editor::open` decides. The page switches to the editor when the
+/// first clip has landed.
 pub fn open_editor_with(ui: &App, paths: Vec<PathBuf>) {
-    let decision = EDITOR.with(|e| {
-        let mut e = e.borrow_mut();
-        let e = &mut *e;
-        e.pending.request(e.session.as_ref(), paths)
-    });
-    match decision {
-        Open::Select(i) => {
-            EDITOR.with(|e| {
-                if let Some(s) = e.borrow_mut().session.as_mut() {
-                    s.select(i);
-                }
-            });
+    match EDITOR.with(|e| e.borrow_mut().core.open(paths)) {
+        OpenStep::Selected => {
             refresh(ui);
             ui.set_page(4);
         }
-        Open::Replace(paths) => load(ui, paths, Mode::Replace),
-        Open::Ask => ui.set_replace_edit_open(true),
+        OpenStep::Load(paths) => load(ui, paths, Mode::Replace),
+        OpenStep::Ask => ui.set_replace_edit_open(true),
     }
 }
 
@@ -404,7 +258,11 @@ pub fn wire_add_files(ui: &App, opener: dialogs::FilesOpener, spawn: dialogs::Sp
     let weak = ui.as_weak();
     ui.on_add_clips(move || {
         let Some(ui) = weak.upgrade() else { return };
-        if FILES_DIALOG_OPEN.with(Cell::get) || !editing_allowed(&ui) {
+        if FILES_DIALOG_OPEN.with(Cell::get) {
+            return;
+        }
+        if ui.get_exporting() {
+            refresh(&ui); // editing is locked while an export runs
             return;
         }
         let start = effective_dir(PathBuf::from(ui.get_out_dir().as_str()));
@@ -443,11 +301,11 @@ pub fn wire(ui: &App) {
         let weak = ui.as_weak();
         ui.on_replace_edit_confirmed(move || {
             let Some(ui) = weak.upgrade() else { return };
-            if let Some(paths) = EDITOR.with(|e| e.borrow_mut().pending.confirm()) {
+            if let Some(paths) = EDITOR.with(|e| e.borrow_mut().core.confirm_replace()) {
                 load(&ui, paths, Mode::Confirmed);
             }
         });
-        ui.on_replace_edit_cancelled(|| EDITOR.with(|e| e.borrow_mut().pending.cancel()));
+        ui.on_replace_edit_cancelled(|| EDITOR.with(|e| e.borrow_mut().core.cancel_replace()));
     }
     macro_rules! on {
         ($on:ident, |$app:ident $(, $a:ident)*| $body:expr) => {{
@@ -461,30 +319,17 @@ pub fn wire(ui: &App) {
     }
     preview::wire(ui);
     // a press on the timeline seeks once (a click: its frame shows at once); moving on seeks in a stream (a drag)
-    on!(on_seek, |ui, f| apply_with(&ui, ui.get_scrubbing(), |s| seek_fraction(s, f)));
-    on!(on_step_playhead, |ui, d| apply_with(&ui, true, |s| step_playhead(s, f64::from(d)))); // auto-repeat is a stream
-    on!(on_split, |ui| if editing_allowed(&ui) { edit(&ui, |s| s.split_at_playhead()) });
-    on!(on_remove_segment, |ui, i| if editing_allowed(&ui) { edit(&ui, |s| s.remove_segment(index(i, "part")?)) });
-    on!(on_trim_segment, |ui, i, start, f| if editing_allowed(&ui) {
-        edit_with(&ui, true, |s| {
-            trim_to_fraction(s, index(i, "part")?, start, f);
-            Ok(())
-        })
-    });
-    on!(on_undo_cuts, |ui| if editing_allowed(&ui) { apply(&ui, Session::undo_cuts) });
+    on!(on_seek, |ui, f| edit_with(&ui, ui.get_scrubbing(), Edit::Seek(f)));
+    on!(on_step_playhead, |ui, d| edit_with(&ui, true, Edit::Step(f64::from(d)))); // auto-repeat is a stream
+    on!(on_split, |ui| edit(&ui, Edit::Split));
+    on!(on_remove_segment, |ui, i| edit(&ui, Edit::RemoveSegment(i)));
+    on!(on_trim_segment, |ui, i, start, f| edit_with(&ui, true, Edit::Trim(i, start, f)));
+    on!(on_undo_cuts, |ui| edit(&ui, Edit::UndoCuts));
     on!(on_adjust_changed, |ui| adjust_changed_with(&ui, schedule_render));
     on!(on_reset_adjust, |ui, name| reset_adjust_with(&ui, name.as_str(), schedule_render));
-    on!(on_select_clip, |ui, i| edit(&ui, |s| {
-        s.select(index(i, "clip")?);
-        Ok(())
-    }));
-    on!(on_remove_clip, |ui, i| if editing_allowed(&ui) { edit(&ui, |s| s.remove_clip(index(i, "clip")?)) });
-    on!(on_move_clip, |ui, a, b| if editing_allowed(&ui) {
-        edit(&ui, |s| {
-            s.move_clip(index(a, "clip")?, index(b, "clip")?);
-            Ok(())
-        })
-    });
+    on!(on_select_clip, |ui, i| edit(&ui, Edit::SelectClip(i)));
+    on!(on_remove_clip, |ui, i| edit(&ui, Edit::RemoveClip(i)));
+    on!(on_move_clip, |ui, a, b| edit(&ui, Edit::MoveClip(a, b)));
 }
 
 #[cfg(test)]
@@ -514,14 +359,14 @@ pub(super) mod tests {
         let ui = App::new().expect("app");
         wire(&ui);
         preview::fakes::use_recorder();
-        let ticket = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        let ticket = EDITOR.with(|e| e.borrow_mut().core.loader.begin_replace());
         landed(&ui, ticket, vec![(PathBuf::from("D:/v/a.mp4"), Ok(info(10.0)))]);
         ui
     }
 
     /// The session is gone (what closing it would do).
     pub(in crate::ui) fn close_session() {
-        EDITOR.with(|e| e.borrow_mut().session = None);
+        EDITOR.with(|e| e.borrow_mut().core.session = None);
     }
 
     fn texts(model: &VecModel<ClipRow>) -> Vec<String> {
@@ -581,7 +426,7 @@ pub(super) mod tests {
     #[test]
     fn clips_are_added_selected_moved_and_removed() {
         let ui = app_with_session();
-        let ticket = EDITOR.with(|e| e.borrow().loader.begin_add());
+        let ticket = EDITOR.with(|e| e.borrow().core.loader.begin_add());
         landed(&ui, ticket, vec![(PathBuf::from("D:/v/b.mkv"), Ok(info(20.0))), (PathBuf::from("D:/v/c.mp4"), Ok(info(30.0)))]);
         let clips = EDITOR.with(|e| e.borrow().clips.clone());
         assert_eq!(texts(&clips), ["a.mp4 0:10.0", "b.mkv 0:20.0", "c.mp4 0:30.0"]);
@@ -598,15 +443,15 @@ pub(super) mod tests {
     #[test]
     fn unreadable_clips_are_skipped_and_named_and_late_results_ignored() {
         let ui = app_with_session();
-        let add = EDITOR.with(|e| e.borrow().loader.begin_add());
+        let add = EDITOR.with(|e| e.borrow().core.loader.begin_add());
         landed(&ui, add, vec![(PathBuf::from("D:/v/bad.mp4"), Err("Could not read bad.mp4: no video stream".into())), (PathBuf::from("D:/v/tiny.mp4"), Ok(info(0.05))), (PathBuf::from("D:/v/ok.mp4"), Ok(info(2.0)))]);
         assert_eq!(ui.get_status().as_str(), "Could not read bad.mp4: no video stream; Could not read tiny.mp4: Clip is too short to edit");
         assert_eq!(texts(&EDITOR.with(|e| e.borrow().clips.clone())), ["a.mp4 0:10.0", "ok.mp4 0:02.0"]);
         ui.invoke_remove_clip(1); // back to a clean session, so a replace lands without a question
         // Edit on another recording replaced the session while a pick was still probing
-        let stale = EDITOR.with(|e| e.borrow().loader.begin_add());
-        let first = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
-        let second = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        let stale = EDITOR.with(|e| e.borrow().core.loader.begin_add());
+        let first = EDITOR.with(|e| e.borrow_mut().core.loader.begin_replace());
+        let second = EDITOR.with(|e| e.borrow_mut().core.loader.begin_replace());
         landed(&ui, second, vec![(PathBuf::from("D:/v/new.mp4"), Ok(info(5.0)))]);
         assert_eq!(texts(&EDITOR.with(|e| e.borrow().clips.clone())), ["new.mp4 0:05.0"]);
         super::set_status(&ui, "untouched");
@@ -621,7 +466,7 @@ pub(super) mod tests {
         let ui = app_with_session();
         ui.set_page(0);
         open_editor_with(&ui, vec![PathBuf::from("D:/v/new.mp4")]); // clean: starts a probe
-        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_replace()); // (the ticket of that probe)
+        let t = EDITOR.with(|e| e.borrow_mut().core.loader.begin_replace()); // (the ticket of that probe)
         ui.invoke_seek(0.4);
         ui.invoke_split(); // the user cut meanwhile
         landed(&ui, t, vec![(PathBuf::from("D:/v/new.mp4"), Ok(info(5.0)))]);
@@ -630,18 +475,18 @@ pub(super) mod tests {
         assert_eq!(ui.get_status().as_str(), "");
         // Keep editing forgets the file; Replace would open it (confirm starts a probe, nothing lands in this test)
         ui.invoke_replace_edit_cancelled();
-        assert_eq!(EDITOR.with(|e| e.borrow_mut().pending.confirm()), None);
+        assert_eq!(EDITOR.with(|e| e.borrow_mut().core.pending.confirm()), None);
         // a clean session still lands without a question
         ui.invoke_undo_cuts();
         ui.set_replace_edit_open(false);
-        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        let t = EDITOR.with(|e| e.borrow_mut().core.loader.begin_replace());
         landed(&ui, t, vec![(PathBuf::from("D:/v/new.mp4"), Ok(info(5.0)))]);
         assert!(!ui.get_replace_edit_open());
         assert_eq!((ui.get_page(), clip_names()), (4, vec!["new.mp4 0:05.0".to_string()]));
         // an unreadable result on a dirty session shows its error, no question
         ui.invoke_seek(0.4);
         ui.invoke_split();
-        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        let t = EDITOR.with(|e| e.borrow_mut().core.loader.begin_replace());
         landed(&ui, t, vec![(PathBuf::from("D:/v/bad.mp4"), Err("Could not read bad.mp4: x".into()))]);
         assert!(!ui.get_replace_edit_open());
         assert_eq!(ui.get_status().as_str(), "Could not read bad.mp4: x");
@@ -688,7 +533,7 @@ pub(super) mod tests {
         assert_eq!(preview::fakes::shown_pixel(&ui), RED);
         assert_eq!(preview::fakes::take_counts(), (0, 0), "neutral adjustments: nothing to render");
         // the Adjustments panel changes the session, then asks for a render
-        EDITOR.with(|e| e.borrow_mut().session.as_mut().map(|s| s.adjust.brightness = 40));
+        EDITOR.with(|e| e.borrow_mut().core.session.as_mut().map(|s| s.adjust.brightness = 40));
         schedule_render(&ui);
         schedule_render(&ui);
         preview::fakes::tick_after(&ui, 10);
@@ -697,11 +542,11 @@ pub(super) mod tests {
         assert_eq!(preview::fakes::take_counts(), (0, 1), "one render of the frame already loaded, no new load");
         assert!(ui.get_preview_busy());
         // the noise note follows the session's adjustments at once
-        EDITOR.with(|e| e.borrow_mut().session.as_mut().map(|s| s.adjust.noise_reduction = 20));
+        EDITOR.with(|e| e.borrow_mut().core.session.as_mut().map(|s| s.adjust.noise_reduction = 20));
         schedule_render(&ui);
         assert!(ui.get_preview_note().as_str().starts_with("Noise reduction is not shown accurately"));
         // closing the session empties the preview
-        EDITOR.with(|e| e.borrow_mut().session = None);
+        EDITOR.with(|e| e.borrow_mut().core.session = None);
         refresh(&ui);
         assert_eq!((ui.get_preview_image().size().width, ui.get_preview_note().as_str()), (0, ""));
     }
@@ -711,7 +556,7 @@ pub(super) mod tests {
     }
 
     fn session_adjust() -> Adjustments {
-        EDITOR.with(|e| e.borrow().session.as_ref().map(|s| s.adjust.clone())).expect("a session")
+        EDITOR.with(|e| e.borrow().core.session.as_ref().map(|s| s.adjust.clone())).expect("a session")
     }
 
     #[test]
@@ -758,9 +603,9 @@ pub(super) mod tests {
         let shown = ui.get_adjust();
         assert_eq!((shown.exposure, shown.sharpness, shown.vignette), (40, 0, 100), "the page shows what the session kept");
         // the change makes the session dirty (it has work worth asking about)
-        assert!(EDITOR.with(|e| e.borrow().session.as_ref().is_some_and(|s| s.is_dirty())));
+        assert!(EDITOR.with(|e| e.borrow().core.session.as_ref().is_some_and(|s| s.is_dirty())));
         // no session: nothing to store, nothing to schedule
-        EDITOR.with(|e| e.borrow_mut().session = None);
+        EDITOR.with(|e| e.borrow_mut().core.session = None);
         adjust_changed_with(&ui, |_| calls.set(calls.get() + 1));
         assert_eq!(calls.get(), 1);
     }
@@ -805,7 +650,7 @@ pub(super) mod tests {
         reset_adjust_with(&ui, "all", count);
         assert_eq!((calls.get(), session_adjust()), (4, Adjustments::default()));
         // no session: nothing
-        EDITOR.with(|e| e.borrow_mut().session = None);
+        EDITOR.with(|e| e.borrow_mut().core.session = None);
         reset_adjust_with(&ui, "all", count);
         assert_eq!(calls.get(), 4);
     }
@@ -836,13 +681,13 @@ pub(super) mod tests {
     fn opening_or_switching_clips_shows_the_sessions_sliders() {
         let ui = app_with_session();
         assert_eq!(ui.get_adjust().exposure, 0);
-        EDITOR.with(|e| e.borrow_mut().session.as_mut().map(|s| s.adjust.exposure = 25));
+        EDITOR.with(|e| e.borrow_mut().core.session.as_mut().map(|s| s.adjust.exposure = 25));
         ui.set_adjust(Adj { exposure: -90, ..Default::default() }); // a stale page
         ui.invoke_select_clip(0);
         assert_eq!(ui.get_adjust().exposure, 25);
         // a replaced session starts from neutral sliders
-        EDITOR.with(|e| e.borrow_mut().session = None);
-        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        EDITOR.with(|e| e.borrow_mut().core.session = None);
+        let t = EDITOR.with(|e| e.borrow_mut().core.loader.begin_replace());
         landed(&ui, t, vec![(PathBuf::from("D:/v/new.mp4"), Ok(info(5.0)))]);
         assert_eq!(ui.get_adjust().exposure, 0);
     }
@@ -855,17 +700,17 @@ pub(super) mod tests {
         ui.invoke_seek(0.4);
         ui.invoke_split();
         super::set_status(&ui, "something newer");
-        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        let t = EDITOR.with(|e| e.borrow_mut().core.loader.begin_replace());
         landed(&ui, t, vec![(PathBuf::from("D:/v/bad.mp4"), Err("Could not read bad.mp4: x".into())), (PathBuf::from("D:/v/new.mp4"), Ok(info(5.0)))]);
         assert!(ui.get_replace_edit_open());
         assert_eq!(ui.get_status().as_str(), "something newer", "the question must not wipe a newer status");
-        assert_eq!(EDITOR.with(|e| e.borrow_mut().pending.confirm()), Some(vec![PathBuf::from("D:/v/new.mp4")]), "the unreadable file is not offered");
+        assert_eq!(EDITOR.with(|e| e.borrow_mut().core.pending.confirm()), Some(vec![PathBuf::from("D:/v/new.mp4")]), "the unreadable file is not offered");
         // the Opening status, when still the latest, ends with the question
         ui.set_replace_edit_open(false);
         ui.invoke_replace_edit_cancelled();
         super::set_status(&ui, "Opening new.mp4…");
-        EDITOR.with(|e| e.borrow_mut().opening_gen = Some(status_generation()));
-        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        EDITOR.with(|e| e.borrow_mut().core.opening_gen = Some(status_generation()));
+        let t = EDITOR.with(|e| e.borrow_mut().core.loader.begin_replace());
         landed(&ui, t, vec![(PathBuf::from("D:/v/new.mp4"), Ok(info(5.0)))]);
         assert_eq!(ui.get_status().as_str(), "", "the Opening status ends with the question");
     }
@@ -873,10 +718,10 @@ pub(super) mod tests {
     #[test]
     fn a_late_landing_of_a_file_the_dirty_session_already_holds_selects_it_without_asking() {
         let ui = app_with_session();
-        let add = EDITOR.with(|e| e.borrow().loader.begin_add());
+        let add = EDITOR.with(|e| e.borrow().core.loader.begin_add());
         landed(&ui, add, vec![(PathBuf::from("D:/v/b.mp4"), Ok(info(20.0)))]);
         ui.set_page(0);
-        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        let t = EDITOR.with(|e| e.borrow_mut().core.loader.begin_replace());
         landed(&ui, t, vec![(PathBuf::from("D:/v/b.mp4"), Ok(info(20.0)))]);
         assert!(!ui.get_replace_edit_open(), "no question for a file that is already open");
         assert_eq!((ui.get_page(), ui.get_selected_clip(), EDITOR.with(|e| e.borrow().clips.row_count())), (4, 1, 2));
@@ -885,7 +730,7 @@ pub(super) mod tests {
     #[test]
     fn a_failed_open_keeps_the_old_session() {
         let ui = app_with_session();
-        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        let t = EDITOR.with(|e| e.borrow_mut().core.loader.begin_replace());
         landed(&ui, t, vec![(PathBuf::from("D:/v/bad.mp4"), Err("Could not read bad.mp4: x".into()))]);
         assert_eq!(texts(&EDITOR.with(|e| e.borrow().clips.clone())), ["a.mp4 0:10.0"]);
         assert!(ui.get_editor_open());
@@ -894,7 +739,7 @@ pub(super) mod tests {
     #[test]
     fn edit_of_a_file_already_open_selects_it_instead_of_replacing() {
         let ui = app_with_session();
-        let ticket = EDITOR.with(|e| e.borrow().loader.begin_add());
+        let ticket = EDITOR.with(|e| e.borrow().core.loader.begin_add());
         landed(&ui, ticket, vec![(PathBuf::from("D:/v/b.mp4"), Ok(info(20.0)))]);
         ui.invoke_seek(0.5);
         ui.invoke_split(); // a cut in clip 0 that must survive
@@ -934,7 +779,7 @@ pub(super) mod tests {
         ui.invoke_replace_edit_confirmed();
         assert_eq!(ui.get_status().as_str(), "Opening newer.mp4…");
         assert_eq!(ui.get_page(), 0, "the page switches only once a clip landed");
-        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_confirmed_replace());
+        let t = EDITOR.with(|e| e.borrow_mut().core.loader.begin_confirmed_replace());
         landed(&ui, t, vec![(PathBuf::from("D:/v/newer.mp4"), Ok(info(5.0)))]);
         assert_eq!((ui.get_page(), clip_names()), (4, vec!["newer.mp4 0:05.0".to_string()]));
         assert_eq!(ui.get_status().as_str(), "", "the Opening status is cleared");
@@ -948,7 +793,7 @@ pub(super) mod tests {
         assert!(!ui.get_replace_edit_open());
         assert_eq!((ui.get_status().as_str(), ui.get_page()), ("Opening new.mp4…", 0));
         // the probe fails: the user stays where they were and sees why
-        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        let t = EDITOR.with(|e| e.borrow_mut().core.loader.begin_replace());
         landed(&ui, t, vec![(PathBuf::from("D:/v/new.mp4"), Err("Could not read new.mp4: no video stream".into()))]);
         assert_eq!((ui.get_page(), ui.get_status().as_str()), (0, "Could not read new.mp4: no video stream"));
         assert_eq!(clip_names(), ["a.mp4 0:10.0"], "the old session is kept");
@@ -965,7 +810,7 @@ pub(super) mod tests {
         open_editor_with(&ui, vec![PathBuf::from("D:/v/other.mp4")]);
         assert_eq!(ui.get_status().as_str(), "Opening other.mp4…");
         // once the probe returned the file can be asked for again
-        let t = EDITOR.with(|e| e.borrow_mut().loader.begin_replace());
+        let t = EDITOR.with(|e| e.borrow_mut().core.loader.begin_replace());
         landed(&ui, t, vec![(PathBuf::from("D:/v/new.mp4"), Err("x".into())), (PathBuf::from("D:/v/other.mp4"), Err("x".into()))]);
         open_editor_with(&ui, vec![PathBuf::from("D:/v/new.mp4")]);
         assert_eq!(ui.get_status().as_str(), "Opening new.mp4…");

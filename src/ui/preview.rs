@@ -1,121 +1,33 @@
 //! The editor preview: the frame under the playhead, with the adjustments applied, shown in `preview-image`.
 //!
-//! Decoding a frame (`load_frame`) and filtering it (`render`) run ffmpeg, so both happen on workers; their results
-//! come back through `upgrade_in_event_loop` and are dropped unless they are the newest of their kind
-//! (`PreviewGen`). A drag on the timeline moves the playhead on every step, so while one is going on the frame is
-//! only asked for once the playhead has rested 100 ms (and at the release); slider changes wait 150 ms. The decisions
-//! are made on the UI thread under one `RefCell` borrow that is never held while a Slint property is set or a worker
-//! is started: each step returns the `Effects` to apply afterwards.
+//! The state machine (debounce, at most one load and one render at a time, stale results dropped) is
+//! `recorder::app::preview`; this is its Slint side. The workers' results come back through `upgrade_in_event_loop`,
+//! and the state's `RefCell` borrow is never held while a Slint property is set or a worker is started.
 
 use crate::App;
-use recorder::editor::adjust::Adjustments;
+#[cfg(test)]
+use recorder::app::preview::{decode_png, guarded, LoadDone, RenderDone, PREVIEW_WIDTH};
+use recorder::app::preview::{failed, run, Done, Effects, Pixels, Preview, Work, TICK};
+pub use recorder::app::preview::Target;
+#[cfg(test)]
 use recorder::editor::preview::{load_frame, render, FrameCache};
-use recorder::editor::preview_state::{need_reload, note_for, shown, Debouncer, FrameCacheSet, FrameKey, PreviewGen, Shown};
 use recorder::videos_state::run_off_thread;
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
-use std::cell::RefCell;
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::cell::{Cell, RefCell};
+use std::time::Instant;
+#[cfg(test)]
+use std::{sync::Arc, time::Duration};
 
-/// Width the frames are decoded at (`load_frame` never upscales a narrower source).
-const PREVIEW_WIDTH: u32 = 960;
-/// How long the playhead must rest during a drag before its frame is loaded.
-const SEEK_DELAY: Duration = Duration::from_millis(100);
-/// How long the sliders must rest before the frame is filtered again.
-const ADJUST_DELAY: Duration = Duration::from_millis(150);
-/// How often the debounce timers are looked at while one is pending.
-const TICK: Duration = Duration::from_millis(20);
-
-/// Largest picture `decode_png` accepts (a preview is 960 px wide; this only stops a corrupt header from asking for gigabytes).
-const MAX_PIXELS: u64 = 64_000_000;
-
-type Pixels = SharedPixelBuffer<Rgba8Pixel>;
-
-/// Decodes a PNG into RGBA8 pixels (palette, gray, alpha-less and 16-bit images are expanded).
-fn decode_png(data: &[u8]) -> Result<Pixels, String> {
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = decoder.read_info().map_err(|e| format!("not a PNG: {e}"))?;
-    let (w, h) = reader.info().size();
-    if u64::from(w) * u64::from(h) > MAX_PIXELS {
-        return Err("the picture is too large".to_string()); // before anything is allocated for it
-    }
-    let mut raw = vec![0u8; reader.output_buffer_size().ok_or("the picture is too large")?];
-    let frame = reader.next_frame(&mut raw).map_err(|e| format!("bad PNG: {e}"))?;
-    if frame.width == 0 || frame.height == 0 {
-        return Err("the picture is empty".to_string());
-    }
-    let raw = &raw[..frame.buffer_size()];
-    let mut pixels = Pixels::new(frame.width, frame.height);
-    let out = pixels.make_mut_slice().iter_mut();
-    match frame.color_type {
-        png::ColorType::Rgba => out.zip(raw.chunks_exact(4)).for_each(|(o, p)| *o = Rgba8Pixel::new(p[0], p[1], p[2], p[3])),
-        png::ColorType::Rgb => out.zip(raw.chunks_exact(3)).for_each(|(o, p)| *o = Rgba8Pixel::new(p[0], p[1], p[2], 255)),
-        png::ColorType::Grayscale => out.zip(raw.iter()).for_each(|(o, &g)| *o = Rgba8Pixel::new(g, g, g, 255)),
-        png::ColorType::GrayscaleAlpha => out.zip(raw.chunks_exact(2)).for_each(|(o, p)| *o = Rgba8Pixel::new(p[0], p[0], p[0], p[1])),
-        png::ColorType::Indexed => return Err("the picture has an unexpanded palette".to_string()),
-    }
-    Ok(pixels)
+/// Decoded pixels as a Slint image.
+fn image_of(p: &Pixels) -> Image {
+    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&p.rgba, p.width, p.height))
 }
 
 /// A PNG (what ffmpeg writes) as a Slint image. The workers decode to pixel buffers instead (an `Image` cannot leave
 /// the UI thread), so this one-call form is only used by tests.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn png_to_image(png: &[u8]) -> Result<Image, String> {
-    decode_png(png).map(Image::from_rgba8)
-}
-
-/// What the preview should show: the frame at `key`, filtered with `adjust`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Target {
-    pub key: FrameKey,
-    pub adjust: Adjustments,
-}
-
-/// Work for a worker thread.
-#[derive(Clone, Debug)]
-enum Work {
-    /// Decode the frame at `key` (or just unpack `have`, a frame already decoded earlier).
-    Load { gen: u64, key: FrameKey, have: Option<Arc<FrameCache>> },
-    Render { gen: u64, cache: Arc<FrameCache>, adj: Adjustments },
-}
-
-struct LoadDone {
-    gen: u64,
-    key: FrameKey,
-    /// The frame was decoded now (not taken from the cache set).
-    fresh: bool,
-    result: Result<(Arc<FrameCache>, Pixels), String>,
-}
-
-struct RenderDone {
-    gen: u64,
-    adj: Adjustments,
-    result: Result<Pixels, String>,
-}
-
-/// Runs a worker job; a panic becomes an error, so the in-flight count always comes back down.
-fn guarded<T>(job: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    catch_unwind(AssertUnwindSafe(job)).unwrap_or_else(|_| Err("the preview worker crashed".to_string()))
-}
-
-fn run_load(gen: u64, key: FrameKey, have: Option<Arc<FrameCache>>) -> LoadDone {
-    let fresh = have.is_none();
-    let result = guarded(|| {
-        let cache = match have {
-            Some(c) => c,
-            None => Arc::new(load_frame(&key.path, key.time_ms as f64 / 1000.0, PREVIEW_WIDTH)?),
-        };
-        let pixels = decode_png(&cache.png)?;
-        Ok((cache, pixels))
-    });
-    LoadDone { gen, key, fresh, result }
-}
-
-fn run_render(gen: u64, cache: &FrameCache, adj: Adjustments) -> RenderDone {
-    let result = guarded(|| decode_png(&render(cache, &adj)?));
-    RenderDone { gen, adj, result }
+    recorder::app::preview::decode_png(png).map(|p| image_of(&p))
 }
 
 /// Starts `work` on a thread; false when none could be started.
@@ -123,22 +35,17 @@ type Spawner = fn(&App, Work) -> bool;
 
 fn spawn_worker(ui: &App, work: Work) -> bool {
     let weak = ui.as_weak();
-    match work {
-        Work::Load { gen, key, have } => run_off_thread(
-            "preview-load",
-            move || run_load(gen, key, have),
-            move |done| {
-                let _ = weak.upgrade_in_event_loop(move |ui| load_landed(&ui, done));
-            },
-        ),
-        Work::Render { gen, cache, adj } => run_off_thread(
-            "preview-render",
-            move || run_render(gen, &cache, adj),
-            move |done| {
-                let _ = weak.upgrade_in_event_loop(move |ui| render_landed(&ui, done));
-            },
-        ),
-    }
+    let name = match work {
+        Work::Load { .. } => "preview-load",
+        Work::Render { .. } => "preview-render",
+    };
+    run_off_thread(
+        name,
+        move || run(work),
+        move |done| {
+            let _ = weak.upgrade_in_event_loop(move |ui| landed(&ui, done));
+        },
+    )
 }
 
 /// Tests never start ffmpeg: the default spawner starts nothing (they install `fakes::record` to see the work).
@@ -150,212 +57,70 @@ fn default_spawner() -> Spawner {
     }
 }
 
-struct Ctl {
-    gen: PreviewGen,
-    frames: FrameCacheSet,
-    /// The frame last asked for (decoded, or being decoded).
-    requested: Option<FrameKey>,
-    /// The newest playhead key of a drag that has not rested long enough yet.
-    pending: Option<FrameKey>,
-    seek_wait: Debouncer,
-    render_wait: Debouncer,
-    adj: Adjustments,
-    compare: bool,
-    /// The decoded frame behind the picture, its key and its unmodified pixels.
-    frame: Option<(FrameKey, Arc<FrameCache>, Image)>,
-    /// The frame run through the adjustments it was rendered with.
-    rendered: Option<(Adjustments, Image)>,
-    /// The render asked for last (running or waiting), with the adjustments it is for.
-    rendering: Option<(u64, Adjustments)>,
-    /// At most one load and one render run at a time (ffmpeg on a 4K source is heavy and a recording may be going on):
-    /// the generation of the one running, and the newest request that arrived meanwhile (it starts when the running one
-    /// returns, whether or not that one is still wanted).
-    load_running: Option<u64>,
-    render_running: Option<u64>,
-    want_load: Option<(u64, FrameKey)>,
-    want_render: Option<(u64, Arc<FrameCache>, Adjustments)>,
-    error: Option<String>,
-    timer: Timer,
-    spawner: Spawner,
-}
-
-impl Ctl {
-    fn new() -> Ctl {
-        Ctl {
-            gen: PreviewGen::default(),
-            frames: FrameCacheSet::default(),
-            requested: None,
-            pending: None,
-            seek_wait: Debouncer::default(),
-            render_wait: Debouncer::default(),
-            adj: Adjustments::default(),
-            compare: false,
-            frame: None,
-            rendered: None,
-            rendering: None,
-            load_running: None,
-            render_running: None,
-            want_load: None,
-            want_render: None,
-            error: None,
-            timer: Timer::default(),
-            spawner: default_spawner(),
-        }
-    }
-
-    /// Asks for the frame at `key` now.
-    fn begin_frame(&mut self, fx: &mut Effects, key: FrameKey) {
-        self.pending = None;
-        self.seek_wait.reset();
-        self.requested = Some(key.clone());
-        let gen = self.gen.begin_load(); // the load that is running (if any) is stale from now on
-        if self.load_running.is_some() {
-            self.want_load = Some((gen, key));
-        } else {
-            self.start_load(fx, gen, key);
-        }
-    }
-
-    fn start_load(&mut self, fx: &mut Effects, gen: u64, key: FrameKey) {
-        self.load_running = Some(gen);
-        let have = self.frames.get(&key);
-        fx.spawn.push(Work::Load { gen, key, have });
-    }
-
-    fn start_render(&mut self, fx: &mut Effects, gen: u64, cache: Arc<FrameCache>, adj: Adjustments) {
-        self.render_running = Some(gen);
-        fx.spawn.push(Work::Render { gen, cache, adj });
-    }
-
-    /// Something is running or waiting whose result would still be shown.
-    fn busy(&self) -> bool {
-        self.load_running.is_some_and(|g| self.gen.accept_load(g))
-            || self.render_running.is_some_and(|g| self.gen.accept_render(g))
-            || self.want_load.is_some()
-            || self.want_render.is_some()
-    }
-
-    /// Shows what the current frame, adjustments and compare state call for; starts a render when one is missing.
-    fn show(&mut self, fx: &mut Effects) {
-        let Some((_, cache, original)) = self.frame.clone() else { return };
-        let needs_render = shown(&self.adj, false) == Shown::Adjusted;
-        if !needs_render {
-            self.gen.begin_render(); // whatever is rendering is for adjustments that no longer apply
-            self.rendering = None;
-            fx.image = Some(original);
-        } else if self.compare {
-            fx.image = Some(original);
-        } else if let Some((_, image)) = self.rendered.as_ref().filter(|(a, _)| *a == self.adj) {
-            fx.image = Some(image.clone());
-        } else if !self.rendering.as_ref().is_some_and(|(g, a)| self.gen.accept_render(*g) && *a == self.adj) {
-            let gen = self.gen.begin_render();
-            self.rendering = Some((gen, self.adj.clone()));
-            if self.render_running.is_some() {
-                self.want_render = Some((gen, cache, self.adj.clone()));
-            } else {
-                self.start_render(fx, gen, cache, self.adj.clone());
-            }
-        }
-    }
-
-    /// The frame asked for last is the one behind the picture (nothing is loading).
-    fn settled(&self) -> bool {
-        match (&self.requested, &self.frame) {
-            (Some(r), Some((k, _, _))) => r == k,
-            (None, _) => true,
-            (Some(_), None) => false,
-        }
-    }
-
-    fn note(&self) -> String {
-        match &self.error {
-            Some(e) => format!("Preview failed: {e}"),
-            None => note_for(&self.adj).unwrap_or_default().to_string(),
-        }
-    }
-
-    /// The editor has no session any more: forget everything; results still in flight are stale.
-    fn reset(&mut self, fx: &mut Effects) {
-        self.gen.begin_load();
-        self.frames = FrameCacheSet::default();
-        self.requested = None;
-        self.pending = None;
-        self.seek_wait.reset();
-        self.render_wait.reset();
-        self.adj = Adjustments::default();
-        self.compare = false;
-        self.frame = None;
-        self.rendered = None;
-        self.rendering = None;
-        self.want_load = None;
-        self.want_render = None;
-        self.error = None;
-        self.timer.stop();
-        fx.image = Some(Image::default());
-        fx.close_compare = true;
-    }
-}
-
-/// What a step decided; applied to the page after the state borrow ended.
-#[derive(Default)]
-struct Effects {
-    image: Option<Image>,
-    spawn: Vec<Work>,
-    close_compare: bool,
+fn new_preview() -> Preview<Image> {
+    Preview::new(image_of)
 }
 
 thread_local! {
-    static CTL: RefCell<Ctl> = RefCell::new(Ctl::new());
+    static CTL: RefCell<Preview<Image>> = RefCell::new(new_preview());
+    static TIMER: Timer = Timer::default();
+    static SPAWNER: Cell<Spawner> = Cell::new(default_spawner());
 }
 
-fn with<R>(f: impl FnOnce(&mut Ctl, &mut Effects) -> R) -> (R, Effects) {
-    let mut fx = Effects::default();
-    let r = CTL.with(|c| f(&mut c.borrow_mut(), &mut fx));
-    (r, fx)
+/// Runs one step of the state machine, then applies what it decided with the state borrow ended.
+fn step(ui: &App, f: impl FnOnce(&mut Preview<Image>) -> Effects<Image>) {
+    let fx = CTL.with(|c| f(&mut c.borrow_mut()));
+    apply(ui, fx);
 }
 
 /// Puts `fx` on the page, starts its workers and keeps the debounce timer running while something waits.
-fn apply(ui: &App, fx: Effects) {
-    let (busy, note, spawner, ticking) = CTL.with(|c| {
+fn apply(ui: &App, fx: Effects<Image>) {
+    let (busy, note, ticking) = CTL.with(|c| {
         let c = c.borrow();
-        (c.busy(), c.note(), c.spawner, c.seek_wait.pending() || c.render_wait.pending())
+        (c.busy(), c.note(), c.ticking())
     });
     if let Some(image) = fx.image {
-        ui.set_preview_image(image);
+        ui.set_preview_image(image.unwrap_or_default());
     }
     if fx.close_compare {
         ui.set_compare_original(false);
     }
     ui.set_preview_busy(busy);
     ui.set_preview_note(note.into());
-    if ticking {
-        let weak = ui.as_weak();
-        CTL.with(|c| {
-            let c = c.borrow();
-            if !c.timer.running() {
-                c.timer.start(TimerMode::Repeated, TICK, move || {
-                    if let Some(ui) = weak.upgrade() {
-                        tick(&ui, Instant::now());
-                    }
-                });
-            }
-        });
-    }
+    TIMER.with(|timer| {
+        if !ticking {
+            timer.stop();
+        } else if !timer.running() {
+            let weak = ui.as_weak();
+            timer.start(TimerMode::Repeated, TICK, move || {
+                if let Some(ui) = weak.upgrade() {
+                    tick(&ui, Instant::now());
+                }
+            });
+        }
+    });
+    let spawner = SPAWNER.with(Cell::get);
     for work in fx.spawn {
-        let failed = !spawner(ui, work.clone());
-        if failed {
-            work_failed(ui, work);
+        let refused = !spawner(ui, work.clone());
+        if refused {
+            landed(ui, failed(work, "cannot start the preview worker"));
         }
     }
 }
 
-/// A worker could not be started: the request fails like a failed run.
-fn work_failed(ui: &App, work: Work) {
-    let err = "cannot start the preview worker".to_string();
-    match work {
-        Work::Load { gen, key, .. } => load_landed(ui, LoadDone { gen, key, fresh: false, result: Err(err) }),
-        Work::Render { gen, adj, .. } => render_landed(ui, RenderDone { gen, adj, result: Err(err) }),
-    }
+/// A worker's result, on the UI thread.
+fn landed(ui: &App, done: Done) {
+    step(ui, |c| c.land(done));
+}
+
+#[cfg(test)]
+fn load_landed(ui: &App, done: LoadDone) {
+    landed(ui, Done::Load(done));
+}
+
+#[cfg(test)]
+fn render_landed(ui: &App, done: RenderDone) {
+    landed(ui, Done::Render(done));
 }
 
 /// The session changed: show `target` (nothing: the editor has no session). `drag` marks a change that is part of a
@@ -365,132 +130,22 @@ pub fn update(ui: &App, target: Option<Target>, drag: bool) {
 }
 
 fn update_at(ui: &App, target: Option<Target>, drag: bool, now: Instant) {
-    let ((), fx) = with(|c, fx| {
-        let Some(t) = target else {
-            c.reset(fx);
-            return;
-        };
-        if t.adjust != c.adj {
-            c.adj = t.adjust;
-            c.render_wait.touch(now);
-        }
-        if need_reload(c.requested.as_ref(), &t.key) {
-            if drag {
-                c.pending = Some(t.key);
-                c.seek_wait.touch(now);
-            } else {
-                c.begin_frame(fx, t.key);
-            }
-        } else {
-            // back on the frame that is already there: nothing to load
-            c.pending = None;
-            c.seek_wait.reset();
-        }
-    });
-    apply(ui, fx);
+    step(ui, |c| c.update(target, drag, now));
 }
 
 /// The debounce timers, looked at with the clock `now`.
 fn tick(ui: &App, now: Instant) {
-    let ((), fx) = with(|c, fx| {
-        if c.seek_wait.due(now, SEEK_DELAY) {
-            c.seek_wait.reset();
-            if let Some(key) = c.pending.take().filter(|k| need_reload(c.requested.as_ref(), k)) {
-                c.begin_frame(fx, key);
-            }
-        }
-        if c.render_wait.due(now, ADJUST_DELAY) {
-            c.render_wait.reset();
-            if c.settled() {
-                c.show(fx);
-            } // else the frame being loaded renders with the newest adjustments when it lands
-        }
-        if !c.seek_wait.pending() && !c.render_wait.pending() {
-            c.timer.stop();
-        }
-    });
-    apply(ui, fx);
+    step(ui, |c| c.tick(now));
 }
 
 /// A drag on the timeline ended: its last position is loaded without waiting.
 pub fn flush(ui: &App) {
-    let ((), fx) = with(|c, fx| {
-        c.seek_wait.reset();
-        if let Some(key) = c.pending.take().filter(|k| need_reload(c.requested.as_ref(), k)) {
-            c.begin_frame(fx, key);
-        }
-    });
-    apply(ui, fx);
+    step(ui, Preview::flush);
 }
 
 /// The Compare button went down (true: show the frame as it is) or up.
 pub fn set_compare(ui: &App, on: bool) {
-    let ((), fx) = with(|c, fx| {
-        c.compare = on;
-        c.show(fx);
-    });
-    apply(ui, fx);
-}
-
-fn load_landed(ui: &App, done: LoadDone) {
-    let ((), fx) = with(|c, fx| {
-        c.load_running = None;
-        if let (true, Ok((cache, _))) = (done.fresh, &done.result) {
-            c.frames.insert(done.key.clone(), cache.clone()); // a frame the user has moved on from is still worth keeping
-        }
-        if c.gen.accept_load(done.gen) {
-            match done.result {
-                Ok((cache, pixels)) => {
-                    c.frame = Some((done.key, cache, Image::from_rgba8(pixels)));
-                    c.rendered = None;
-                    c.rendering = None;
-                    c.error = None;
-                    c.show(fx);
-                }
-                Err(e) => {
-                    c.error = Some(e);
-                    c.requested = None; // asking for this frame again must try again
-                    // a frame of another clip must not stay behind the next slider change
-                    if c.frame.as_ref().is_some_and(|(k, _, _)| k.path != done.key.path) {
-                        c.frame = None;
-                        c.rendered = None;
-                        c.rendering = None;
-                        c.gen.begin_render();
-                        fx.image = Some(Image::default());
-                    }
-                }
-            }
-        }
-        if let Some((gen, key)) = c.want_load.take() {
-            c.start_load(fx, gen, key); // the newest request, made while that one ran
-        }
-    });
-    apply(ui, fx);
-}
-
-fn render_landed(ui: &App, done: RenderDone) {
-    let ((), fx) = with(|c, fx| {
-        c.render_running = None;
-        if c.gen.accept_render(done.gen) {
-            c.rendering = None;
-            match done.result {
-                Ok(pixels) => {
-                    let image = Image::from_rgba8(pixels);
-                    c.error = None;
-                    // adjustments that moved on meanwhile render again when their debounce is over
-                    c.rendered = Some((done.adj, image.clone()));
-                    if !c.compare {
-                        fx.image = Some(image);
-                    }
-                }
-                Err(e) => c.error = Some(e),
-            }
-        }
-        if let Some((gen, cache, adj)) = c.want_render.take().filter(|(g, _, _)| c.gen.accept_render(*g)) {
-            c.start_render(fx, gen, cache, adj);
-        }
-    });
-    apply(ui, fx);
+    step(ui, |c| c.set_compare(on));
 }
 
 /// Hands the page its callbacks.
@@ -525,7 +180,7 @@ pub(in crate::ui) mod fakes {
 
     /// From now on this thread's preview records its work instead of starting workers.
     pub fn use_recorder() {
-        CTL.with(|c| c.borrow_mut().spawner = record);
+        SPAWNER.with(|s| s.set(record));
         SPAWNED.with(|s| s.borrow_mut().clear());
     }
 
@@ -545,9 +200,7 @@ pub(in crate::ui) mod fakes {
     }
 
     pub(super) fn solid(rgba: [u8; 4]) -> Pixels {
-        let mut p = Pixels::new(4, 2);
-        p.make_mut_slice().iter_mut().for_each(|o| *o = Rgba8Pixel::new(rgba[0], rgba[1], rgba[2], rgba[3]));
-        p
+        Pixels { width: 4, height: 2, rgba: rgba.repeat(8) }
     }
 
     /// The frame the worker would have loaded for `work`, in the colour `rgba`.
@@ -585,6 +238,7 @@ mod tests {
     use super::fakes::{self, land_load, land_render, shown_pixel, spawned};
     use super::*;
     use crate::ui::test_support::install_platform;
+    use recorder::editor::adjust::Adjustments;
     use recorder::editor::preview_state::key;
     use std::path::PathBuf;
 
@@ -852,11 +506,11 @@ mod tests {
         load_landed(&ui, LoadDone { gen: *gen, key: key.clone(), fresh: true, result: Err("boom".into()) });
         assert_eq!(loads(&spawned()), 1, "the waiting load started although the running one failed");
         // a worker that could not even start: its failure lands at once and frees the slot
-        CTL.with(|c| *c.borrow_mut() = Ctl::new());
-        CTL.with(|c| c.borrow_mut().spawner = |_, _| false);
+        CTL.with(|c| *c.borrow_mut() = new_preview());
+        SPAWNER.with(|s| s.set(|_, _| false));
         update(&ui, Some(tgt("a.mp4", 3.0, Adjustments::default())), false);
         assert!(!ui.get_preview_busy(), "busy must not stick");
-        CTL.with(|c| assert!(c.borrow().load_running.is_none()));
+        CTL.with(|c| assert!(!c.borrow().load_in_flight()));
         // a panicking worker body is an error result, not a lost one
         let r: Result<(), String> = guarded(|| panic!("worker bug"));
         assert_eq!(r, Err("the preview worker crashed".to_string()));
@@ -976,7 +630,7 @@ mod tests {
     #[test]
     fn a_worker_that_cannot_start_fails_the_request_instead_of_hanging() {
         let ui = app();
-        CTL.with(|c| c.borrow_mut().spawner = |_, _| false);
+        SPAWNER.with(|s| s.set(|_, _| false));
         update(&ui, Some(tgt("a.mp4", 1.0, Adjustments::default())), false);
         assert!(!ui.get_preview_busy());
         assert_eq!(ui.get_preview_note().as_str(), "Preview failed: cannot start the preview worker");
@@ -1044,10 +698,10 @@ mod tests {
         assert!(lifted > base + 5.0, "brightness +40: {lifted} vs neutral {base}");
         println!("preview latency: load_frame {load_ms} ms, neutral render {neutral_ms} ms, brightness render {render_ms} ms, png_to_image {decode_ms} ms (luma {base:.1} -> {lifted:.1})");
         // the same through the pipeline's own worker functions
-        let done = run_load(1, recorder::editor::preview_state::key(&clip, 1.0), None);
+        let Done::Load(done) = run(Work::Load { gen: 1, key: recorder::editor::preview_state::key(&clip, 1.0), have: None }) else { panic!("not a load") };
         let (frame, _) = done.result.unwrap_or_else(|e| panic!("run_load: {e}"));
-        let rendered = run_render(2, &frame, Adjustments { brightness: 40, ..Adjustments::default() });
-        assert!(rendered.result.is_ok_and(|p| p.width() == 960));
+        let Done::Render(rendered) = run(Work::Render { gen: 2, cache: frame, adj: Adjustments { brightness: 40, ..Adjustments::default() } }) else { panic!("not a render") };
+        assert!(rendered.result.is_ok_and(|p| p.width == 960));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
