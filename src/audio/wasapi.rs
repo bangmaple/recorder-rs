@@ -1,7 +1,7 @@
 use super::capture::{Device, Opener, Stream};
 use std::collections::VecDeque;
 use wasapi::{
-    initialize_mta, AudioClient, Direction, SampleType, StreamMode, WaveFormat,
+    initialize_mta, AudioClient, DeviceState, Direction, SampleType, StreamMode, WaveFormat,
 };
 
 const EVENT_TIMEOUT_MS: u32 = 100;
@@ -12,7 +12,11 @@ pub(crate) struct WasapiOpener;
 
 impl Opener for WasapiOpener {
     fn open(&self, d: Device) -> Result<Box<dyn Stream>, String> {
-        open(d).map(|s| Box::new(s) as Box<dyn Stream>)
+        open(d, None).map(|s| Box::new(s) as Box<dyn Stream>)
+    }
+
+    fn open_mic(&self, id: &str) -> Result<Box<dyn Stream>, String> {
+        open(Device::Mic, Some(id)).map(|s| Box::new(s) as Box<dyn Stream>)
     }
 }
 
@@ -42,7 +46,8 @@ impl Drop for WasapiStream {
     }
 }
 
-fn open(dev: Device) -> Result<WasapiStream, String> {
+/// `mic` picks the capture device by id instead of the default one.
+fn open(dev: Device, mic: Option<&str>) -> Result<WasapiStream, String> {
     initialize_mta().ok().map_err(|e| format!("COM initialization failed: {e}"))?;
     let format = WaveFormat::new(32, 32, &SampleType::Float, 48_000, 2, None);
     let (client, what) = match dev {
@@ -62,10 +67,20 @@ fn open(dev: Device) -> Result<WasapiStream, String> {
             } else {
                 (Direction::Render, "system audio device")
             };
-            let device = enumerator.get_default_device(&direction).map_err(|e| match dev {
-                Device::Mic => "no microphone found".to_string(),
-                _ => format!("no {what} found: {e}"),
-            })?;
+            let device = match mic {
+                Some(id) => {
+                    let d = enumerator.get_device(id).map_err(|e| format!("microphone not found: {e}"))?;
+                    // an unplugged device is still found by its id
+                    if !matches!(d.get_state(), Ok(DeviceState::Active)) {
+                        return Err("microphone is not active".into());
+                    }
+                    d
+                }
+                None => enumerator.get_default_device(&direction).map_err(|e| match dev {
+                    Device::Mic => "no microphone found".to_string(),
+                    _ => format!("no {what} found: {e}"),
+                })?,
+            };
             let mut c = device
                 .get_iaudioclient()
                 .map_err(|e| format!("{what} audio client failed: {e}"))?;
@@ -118,7 +133,7 @@ mod tests {
         for pid in [0u32, u32::MAX - 3] {
             let (tx, rx) = mpsc::channel();
             thread::spawn(move || {
-                let _ = tx.send(open(Device::Process(pid)).map(|_| ()));
+                let _ = tx.send(open(Device::Process(pid), None).map(|_| ()));
             });
             // Err or Ok are both fine; a hang or panic (dropped sender) is not.
             let _ = rx.recv_timeout(Duration::from_secs(20)).expect("activation hung or panicked");

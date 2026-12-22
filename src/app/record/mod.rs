@@ -5,6 +5,7 @@ pub mod game;
 #[doc(hidden)]
 pub mod testkit;
 
+use crate::audio::capture::MIC_FALLBACK_NOTE;
 use self::game::{drop_empty, next_game_part, GameHooks, GameStart};
 use crate::app::settings::effective_dir;
 use crate::app::source::{apply_origin_rules, audio_note, end_note, resolve, with_dropped, Need, SourceSys};
@@ -150,6 +151,8 @@ pub struct Ctx {
     pause: Arc<Mutex<(Option<Instant>, Duration)>>,
     /// The source of the running recording, for `source::end_note`.
     source: Arc<Mutex<Option<CaptureSource>>>,
+    /// The running recording started on the default microphone because the saved one was missing.
+    mic_lost: Arc<AtomicBool>,
     start: StartFn,
     persist: PersistFn,
 }
@@ -178,6 +181,7 @@ impl Ctx {
             gate: Arc::new(Mutex::new(|| None)),
             pause: Default::default(),
             source: Default::default(),
+            mic_lost: Default::default(),
             start,
             persist,
         }
@@ -696,6 +700,7 @@ fn finish_start(post: Post, c: Ctx, res: Result<(PathBuf, String), String>, orig
                 let name = file_name_of(&path);
                 *lock(&c.session) = Some((Instant::now(), path.clone()));
                 *lock(&c.pause) = Default::default();
+                c.mic_lost.store(info.contains(&*crate::i18n::tr(MIC_FALLBACK_NOTE)), SeqCst);
                 h.set_paused(false);
                 h.set_active_video(Some(path.clone()));
                 h.set_recording_name(name.clone());
@@ -775,12 +780,23 @@ fn finish_stop(post: Post, c: Ctx, res: Result<(), String>, next: Option<GameSta
         let shown = note.map_or_else(|| status.clone(), String::from);
         let shown = with_dropped(shown, src.as_ref(), dropped);
         let shown = if lagged { format!("{shown} · {}", crate::i18n::tr(crate::engine::ffmpeg::FELL_BEHIND)) } else { shown };
+        // the engine adds the note to its warning when the mic was lost during a pause; that alone is not "in parts"
+        let mic_note = crate::i18n::tr(MIC_FALLBACK_NOTE);
+        let (warning, lost_later) = match warning {
+            Some(w) => match w.strip_suffix(&*mic_note) {
+                Some(rest) => (Some(rest.trim_end_matches(" · ").to_string()).filter(|r| !r.is_empty()), true),
+                None => (Some(w), false),
+            },
+            None => (None, false),
+        };
+        let mic_lost = c.mic_lost.swap(false, SeqCst) || lost_later;
         // a failed join: every part is saved; the editor/player get part 1, a transcript of part 1 alone would mislead
         let shown = match &warning {
             Some(w) if h.settings().auto_transcript => format!("{shown} · {w} · {}", crate::i18n::tr("Transcript skipped: the recording is in parts")),
             Some(w) => format!("{shown} · {w}"),
             None => shown,
         };
+        let shown = if lost_later { format!("{shown} · {mic_note}") } else { shown };
         h.set_status(shown);
         let usable = res.is_ok() || len.is_some_and(|n| n > 0);
         c.answer(if usable { Ok(Response::Stopped { name: file_name_of(&path) }) } else { Err(status) });
@@ -797,7 +813,13 @@ fn finish_stop(post: Post, c: Ctx, res: Result<(), String>, next: Option<GameSta
                 Some(Origin::Game) => FinishedKind::Game,
                 _ => FinishedKind::Screen,
             };
-            h.finished(FinishedRec { path: path.clone(), kind, warning: warning.clone().or_else(|| res.clone().err()) });
+            let problem = warning.clone().or_else(|| res.clone().err());
+            let warning = match (problem, mic_lost) {
+                (Some(p), true) => Some(format!("{p} · {mic_note}")),
+                (None, true) => Some(mic_note.to_string()),
+                (problem, false) => problem,
+            };
+            h.finished(FinishedRec { path: path.clone(), kind, warning });
         }
         // only the last file of a game session opens the editor or plays
         if opens_after_record(res.is_ok(), next.is_some()) {
@@ -1102,6 +1124,30 @@ pub(crate) mod host_tests {
         fn finished(&self, f: FinishedRec) {
             self.st.borrow_mut().finished.push(f);
         }
+    }
+
+    #[test]
+    fn a_mic_fallback_is_on_the_finished_card() {
+        const NOTE: &str = MIC_FALLBACK_NOTE;
+        let h = Mem::new();
+        let dir = TempDir::new("mic-card");
+        let path = dir.0.join("a.mp4");
+        std::fs::write(&path, b"x").unwrap();
+        let c = Ctx::with_engine(testkit::engine().0, testkit::no_persist);
+        let card = |info: String, warning: Option<String>| {
+            finish_start(h.post(), c.clone(), Ok((path.clone(), info)), Origin::User, None, Settings::default().source);
+            h.rx.recv().unwrap()(&h);
+            finish_stop(h.post(), c.clone(), Ok(()), None, false, false, warning);
+            h.rx.recv().unwrap()(&h);
+            h.st.borrow_mut().finished.pop().expect("a card").warning
+        };
+        let noted = format!("fake · {NOTE}");
+        assert_eq!(card(noted.clone(), None).as_deref(), Some(NOTE));
+        assert_eq!(card(noted, Some("parts".into())), Some(format!("parts · {NOTE}")));
+        assert_eq!(card("fake".into(), None), None, "the next recording starts clean");
+        // lost during a pause: the engine's warning slot says it, and it is not a recording in parts
+        assert_eq!(card("fake".into(), Some(NOTE.into())).as_deref(), Some(NOTE));
+        assert!(h.st.borrow().status.ends_with(NOTE), "{}", h.st.borrow().status);
     }
 
     #[test]

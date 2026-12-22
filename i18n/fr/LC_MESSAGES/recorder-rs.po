@@ -370,3 +370,13 @@ msgstr "Enregistre uniquement le son, avec une transcription ensuite."
 msgctxt "rs"
 msgid "Turn on system sound or the microphone to record audio"
 msgstr "Activez le son du système ou le micro pour enregistrer l’audio"
+
+#: src/audio/capture.rs
+msgctxt "rs"
+msgid "Saved microphone not found: using the system default"
+msgstr "Micro enregistré introuvable : utilisation du micro par défaut"
+
+#: src/audio/capture.rs
+msgctxt "rs"
+msgid "app audio: all system sound (app-only capture unavailable) · Saved microphone not found: using the system default"
+msgstr "audio de l’application : tout le son du système (capture de la seule application indisponible) · Micro enregistré introuvable : utilisation du micro par défaut"

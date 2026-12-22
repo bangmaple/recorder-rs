@@ -135,7 +135,7 @@ fn run(s: &Settings, out: &Path, stop: &AtomicBool, paused: &Arc<AtomicBool>, re
                 w.write_audio(samples);
             }
         });
-        Some(AudioPipeline::start(s.audio, s.loopback_pid, sink)?)
+        Some(AudioPipeline::start(s.audio, s.loopback_pid, s.mic.as_ref().map(|m| m.id.as_str()), sink)?)
     } else {
         None
     };

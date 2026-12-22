@@ -382,7 +382,7 @@ fn info_text(codec: Codec, enc: Encoder, fps: u32) -> String {
 pub(crate) fn with_note(mut info: String, note: Option<&str>) -> String {
     if let Some(n) = note {
         info.push_str(" · ");
-        info.push_str(n);
+        info.push_str(&crate::i18n::tr_known(n));
     }
     info
 }
@@ -975,7 +975,7 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
             }
             write_samples(&pipe, &cuts, samples);
         });
-        match AudioPipeline::start(s.audio, s.loopback_pid, sink) {
+        match AudioPipeline::start(s.audio, s.loopback_pid, s.mic.as_ref().map(|m| m.id.as_str()), sink) {
             Ok(p) => Some(p),
             Err(e) => {
                 let _ = child.kill();

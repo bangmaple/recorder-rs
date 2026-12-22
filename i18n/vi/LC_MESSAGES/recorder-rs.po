@@ -370,3 +370,13 @@ msgstr "Chỉ ghi âm thanh, sau đó có bản chép lời."
 msgctxt "rs"
 msgid "Turn on system sound or the microphone to record audio"
 msgstr "Hãy bật âm thanh hệ thống hoặc micrô để ghi âm"
+
+#: src/audio/capture.rs
+msgctxt "rs"
+msgid "Saved microphone not found: using the system default"
+msgstr "Không tìm thấy micrô đã lưu: dùng micrô mặc định của hệ thống"
+
+#: src/audio/capture.rs
+msgctxt "rs"
+msgid "app audio: all system sound (app-only capture unavailable) · Saved microphone not found: using the system default"
+msgstr "âm thanh ứng dụng: toàn bộ âm thanh hệ thống (không thể chỉ thu riêng ứng dụng) · Không tìm thấy micrô đã lưu: dùng micrô mặc định của hệ thống"

@@ -370,3 +370,13 @@ msgstr "音声のみを録音し、その後で文字起こしします。"
 msgctxt "rs"
 msgid "Turn on system sound or the microphone to record audio"
 msgstr "音声を録音するには、システム音声かマイクをオンにしてください"
+
+#: src/audio/capture.rs
+msgctxt "rs"
+msgid "Saved microphone not found: using the system default"
+msgstr "保存したマイクが見つかりません: システムの既定のマイクを使います"
+
+#: src/audio/capture.rs
+msgctxt "rs"
+msgid "app audio: all system sound (app-only capture unavailable) · Saved microphone not found: using the system default"
+msgstr "アプリの音声: システム全体の音声（アプリのみのキャプチャは利用できません） · 保存したマイクが見つかりません: システムの既定のマイクを使います"

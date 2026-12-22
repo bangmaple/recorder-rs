@@ -58,6 +58,11 @@ pub(crate) fn plan(default_sink: &str, default_source: &str, sources: &[SourceIn
     }
 }
 
+/// The chosen microphone, only if it is listed now: `parec` would silently record another one.
+pub(crate) fn pick_mic(sources: &[SourceInfo], id: &str) -> Result<String, String> {
+    sources.iter().find(|s| !s.is_monitor && s.name == id).map(|s| s.name.clone()).ok_or_else(|| format!("no microphone {id}"))
+}
+
 /// One `parec` child streaming f32le 48 kHz stereo. A reader thread drains the pipe so `read` can time out.
 pub struct ParecStream {
     child: Child,
@@ -183,6 +188,11 @@ impl Opener for PulseOpener {
         let name = plan(sink.trim(), source.trim(), &sources, d)?;
         Ok(Box::new(ParecStream::spawn("parec", &name)?))
     }
+
+    fn open_mic(&self, id: &str) -> Result<Box<dyn Stream>, String> {
+        let sources = parse_sources(&pactl(&["--format=json", "list", "sources"])?)?;
+        Ok(Box::new(ParecStream::spawn("parec", &pick_mic(&sources, id)?)?))
+    }
 }
 
 #[cfg(test)]
@@ -191,6 +201,15 @@ mod tests {
 
     const SOURCES: &str = include_str!("../../tests/fixtures/pactl/sources.json");
     const SINK: &str = include_str!("../../tests/fixtures/pactl/default_sink.txt");
+
+    #[test]
+    fn pulse_refuses_an_unknown_or_monitor_source() {
+        let s = parse_sources(SOURCES).expect("fixture parses");
+        let real = &s.iter().find(|x| !x.is_monitor).expect("a microphone").name;
+        assert_eq!(pick_mic(&s, real).as_ref(), Ok(real));
+        assert!(pick_mic(&s, "easyeffects_sink.monitor").is_err());
+        assert!(pick_mic(&s, "unplugged").is_err());
+    }
 
     #[test]
     fn parse_sources_fixture_has_two_monitors() {
