@@ -6,7 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{App, Context, Entity, SharedString, Window};
+use gpui::{Context, SharedString, Window, WindowHandle};
+use gpui_component::Root;
 use recorder::app::{
     caps::{correct_engine, Reasons},
     dialogs::{apply_picked_dir, pick_folder_with, prepare_folder, spawn_thread, usable_owner, FolderOpener, Spawner},
@@ -50,19 +51,6 @@ pub enum Page {
     Meetings = 6,
     Agents = 7,
     Games = 8,
-}
-
-/// Saves what was never committed when the app quits (closing the last window quits it).
-pub fn save_on_quit(state: &Entity<AppState>, cx: &mut App) {
-    let state = state.clone();
-    cx.on_app_quit(move |cx| {
-        state.update(cx, |s, _| {
-            s.save_at_exit();
-            s.shutdown_downloads();
-        });
-        async {}
-    })
-    .detach();
 }
 
 #[allow(dead_code)] // some facts have no reader before the recording step
@@ -111,6 +99,10 @@ pub struct AppState {
     /// Overlay text typed but not committed yet.
     pub overlay_draft: Option<String>,
     pub transcriber: Transcriber,
+    /// The main window while one is open.
+    pub window: Option<WindowHandle<Root>>,
+    /// A window was asked for and has not appeared yet.
+    pub opening: bool,
     pub home_tab: usize,
     /// Why no recording may start now (an installing update).
     pub update_blocked: Option<&'static str>,
@@ -173,6 +165,8 @@ impl AppState {
             status_gen: StatusGen::default(),
             overlay_draft: None,
             transcriber: Transcriber::new(Arc::new(recorder::transcript::Real)),
+            window: None,
+            opening: false,
             home_tab: 0,
             update_blocked: None,
             #[cfg(unix)]

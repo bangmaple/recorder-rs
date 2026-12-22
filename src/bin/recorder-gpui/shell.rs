@@ -2,7 +2,7 @@
 
 use gpui::{
     div, px, size, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    QuitMode, Render, Styled, Subscription, Task, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
+    Render, Styled, Subscription, Task, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
 };
 use gpui_component::{scroll::ScrollableElement, ActiveTheme, Root, TitleBar};
 
@@ -119,7 +119,7 @@ impl Render for Shell {
     }
 }
 
-/// Opens the main window; the app quits when the last window closes. A task because gpui opens windows
+/// Opens the main window; `main` decides whether closing it quits. A task because gpui opens windows
 /// asynchronously: await it to learn whether the window could be created.
 pub fn open(state: Entity<AppState>, cx: &mut App) -> Task<gpui::Result<WindowHandle<Root>>> {
     // With no display server gpui falls back to a headless platform that opens invisible windows, which
@@ -127,13 +127,13 @@ pub fn open(state: Entity<AppState>, cx: &mut App) -> Task<gpui::Result<WindowHa
     if cx.compositor_name() == "headless" {
         return Task::ready(Err(gpui::private::anyhow::anyhow!("no Wayland or X11 display")));
     }
-    cx.set_quit_mode(QuitMode::LastWindowClosed);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(720.), px(520.)), cx)),
         window_min_size: Some(size(px(640.), px(480.))),
         titlebar: Some(TitleBar::title_bar_options()),
         window_decorations: Some(WindowDecorations::Client),
         app_owns_titlebar_drag: true,
+        app_id: Some(recorder::platform::paths::app_name().into()),
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {

@@ -11,6 +11,8 @@ use std::{
 use gpui::{App, Entity};
 #[cfg(unix)]
 use recorder::app::{cli::Cmd, local_ctl::Reply};
+#[cfg(target_os = "linux")]
+use recorder::platform::linux::tray::TrayAction;
 use recorder::app::{
     hotkey::HotAction,
     record::{effective_after, tick, Ctx, Host, Job, Post},
@@ -39,6 +41,8 @@ pub enum Msg {
     /// A request on the command socket.
     #[cfg(unix)]
     Command(Cmd, Reply),
+    #[cfg(target_os = "linux")]
+    Tray(TrayAction),
 }
 
 /// The machine facts recording and screenshots ask for; tests put fakes here.
@@ -282,6 +286,12 @@ pub fn start_loops(state: Entity<AppState>, cx: &mut App) {
 }
 
 fn deliver(state: &Entity<AppState>, msg: Msg, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    let msg = match msg {
+        // showing the window and quitting need the app itself, not the borrowed state
+        Msg::Tray(action) => return crate::tray::apply(state, action, cx),
+        other => other,
+    };
     with_host(state, cx, |h, c| match msg {
         Msg::Hot(action) => crate::shortcuts::run(h, c, action),
         Msg::ShortcutsText(text) => h.0.borrow_mut().shortcuts_text = text,
@@ -289,6 +299,8 @@ fn deliver(state: &Entity<AppState>, msg: Msg, cx: &mut App) {
         Msg::Command(cmd, reply) => {
             let _ = reply.send(crate::local_ctl::on_ui_thread(h, c, cmd));
         }
+        #[cfg(target_os = "linux")]
+        Msg::Tray(_) => unreachable!("handled above"),
         Msg::Record(job) => job(h),
         Msg::Shot(job) => job(h),
         Msg::PlayFailed(at, line) => {

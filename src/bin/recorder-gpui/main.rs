@@ -3,6 +3,7 @@
 mod assets;
 mod host;
 mod lang;
+mod lifecycle;
 #[cfg(unix)]
 mod local_ctl;
 mod nav;
@@ -15,6 +16,8 @@ mod status;
 mod tests;
 mod theme;
 mod toolbar;
+#[cfg(target_os = "linux")]
+mod tray;
 mod widgets;
 
 use gpui::AppContext;
@@ -42,17 +45,28 @@ fn main() {
                 cx,
             )
         });
-        state::save_on_quit(&state, cx);
+        lifecycle::wire(&state, cx);
         host::start_loops(state.clone(), cx);
         shortcuts::wire(&state, cx);
+        // the tray starts before the window
+        #[cfg(target_os = "linux")]
+        let tray = tray::wire(&state, cx);
+        #[cfg(not(target_os = "linux"))]
+        let tray = false;
+        cx.set_quit_mode(lifecycle::quit_mode(tray));
         state.update(cx, |s, cx| s.check_whisper(cx));
         // parts of a recording interrupted while paused become visible files
         host::with_host(&state, cx, |h, _| recorder::app::record::sweep_on_start(h));
         #[cfg(unix)]
         local_ctl::wire(&state, cx);
-        let window = shell::open(state, cx);
-        cx.spawn(async move |_| {
-            if let Err(error) = window.await {
+        let window = shell::open(state.clone(), cx);
+        state.update(cx, |s, _| s.opening = true);
+        cx.spawn(async move |cx| match window.await {
+            Ok(window) => state.update(cx, |s, _| {
+                s.window = Some(window);
+                s.opening = false;
+            }),
+            Err(error) => {
                 eprintln!("recorder-gpui: cannot open a window: {error}");
                 std::process::exit(1);
             }

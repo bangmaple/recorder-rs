@@ -26,9 +26,9 @@ use recorder::settings::Settings;
 use crate::{
     assets::{Assets, Icon},
     host::Sys,
-    lang, nav,
+    lang, lifecycle, nav,
     shell::{self, Shell},
-    state::{self, AppState, Page},
+    state::{AppState, Page},
     theme::{self, Tokens},
     widgets::{self, Choice, Opt},
 };
@@ -292,7 +292,7 @@ fn nine_nav_rows_in_order_and_a_click_opens_the_page(cx: &mut TestAppContext) {
 fn quitting_saves_an_uncommitted_folder(cx: &mut TestAppContext) {
     let mut ui = Ui::new(cx, "quit", Settings::default());
     let state = ui.fx.state.clone();
-    ui.cx.update(|_, cx| state::save_on_quit(&state, cx));
+    ui.cx.update(|_, cx| lifecycle::wire(&state, cx));
     ui.set(|s, _| s.controls.out_dir = "/tmp/typed".into());
     assert!(!ui.fx.path.exists());
     ui.cx.quit();

@@ -22,7 +22,7 @@ use recorder::settings::{AfterRecord, AudioSource, RecordMode, Settings};
 use super::Ui;
 use crate::{
     host::{self, with_host},
-    shortcuts,
+    lifecycle, shortcuts,
     state::{AppState, Page},
 };
 
@@ -368,4 +368,61 @@ fn the_command_socket_is_this_apps_own() {
         let name = recorder::control::pipe::ui_socket_name().expect("name");
         assert!(name.ends_with("recorder-gpui-test/ui.sock"), "{name}");
     }
+}
+
+#[gpui::test]
+fn closing_keeps_recording_and_show_reopens_one_window(cx: &mut TestAppContext) {
+    let (mut ui, counts, _out) = rec_ui(cx, "reopen", Settings::default());
+    let state = ui.fx.state.clone();
+    ui.cx.update(|_, cx| lifecycle::wire(&state, cx));
+    ui.set(|s, _| s.page = Page::Audio);
+    let windows_before = ui.cx.update(|_, cx| cx.windows().len());
+    // closed while the start is in flight
+    ui.cx.update(|_, cx| with_host(&state, cx, |h, c| toggle(h, c)));
+    ui.cx.update(|window, _| window.remove_window());
+    let mut app = ui.cx.cx.clone();
+    pump_app(app.clone(), &state, |s| !s.busy && s.recording);
+    state.update(&mut app, |s, _| s.elapsed = "preset".into());
+    pump_app(app.clone(), &state, |s| s.elapsed.as_ref() != "preset");
+    app.update(|cx| {
+        lifecycle::show(&state, cx);
+        lifecycle::show(&state, cx);
+    });
+    app.run_until_parked();
+    app.update(|cx| lifecycle::show(&state, cx));
+    app.run_until_parked();
+    assert_eq!(app.update(|cx| cx.windows().len()), windows_before);
+    state.read_with(&app, |s, _| {
+        assert!(s.window.is_some() && !s.opening);
+        assert_eq!((s.recording, s.page), (true, Page::Audio));
+    });
+    let window = state.read_with(&app, |s, _| s.window).expect("window");
+    app.update(|cx| window.update(cx, |_, window, _| window.remove_window()))
+        .expect("close");
+    app.run_until_parked();
+    assert!(state.read_with(&app, |s, _| s.window.is_none()));
+    assert_eq!(counts.stops(), 0);
+}
+
+#[gpui::test]
+fn quitting_finalises_a_recording_and_saves(cx: &mut TestAppContext) {
+    for (tag, pause) in [("quit", false), ("quit-paused", true)] {
+        let (mut ui, counts, _out) = rec_ui(&mut *cx, tag, Settings::default());
+        press_rec(&mut ui, true);
+        if pause {
+            ui.click("pause");
+            pump(&mut ui, "pause", |s| settled(s) && s.paused);
+        }
+        ui.set(|s, _| s.controls.out_dir = "/typed/never/committed".into());
+        let state = ui.fx.state.clone();
+        ui.cx.update(|_, cx| lifecycle::on_quit(&state, cx));
+        assert_eq!(counts.stops(), 1, "{tag}");
+        assert_eq!(ui.saved().output_dir, PathBuf::from("/typed/never/committed"));
+    }
+}
+
+#[test]
+fn without_a_tray_closing_the_window_quits() {
+    assert!(matches!(lifecycle::quit_mode(false), gpui::QuitMode::LastWindowClosed));
+    assert!(matches!(lifecycle::quit_mode(true), gpui::QuitMode::Explicit));
 }
