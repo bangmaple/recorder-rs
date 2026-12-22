@@ -142,6 +142,7 @@ pub mod test_support {
     /// Installs the headless platform once per process (later calls are ignored).
     pub fn install_platform() {
         let _ = slint::platform::set_platform(Box::new(Headless));
+        recorder::app::overlay::fake::install(); // no test creates a real overlay window
     }
 
     /// Held by tests that `pump`: the queue is shared, and a closure for another thread's `App` is a no-op

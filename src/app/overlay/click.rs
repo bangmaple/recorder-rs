@@ -1,9 +1,9 @@
 //! Cursor halo and click ripples, drawn around the cursor in a small canvas (overlay thread only).
 
 use super::Layer;
-use recorder::capture::clicks::{ripple_at, Click, EdgeDetector, MouseSource, HALO_ALPHA, HALO_PX, RIPPLE_PX};
-use recorder::capture::pixels::{draw_disc, draw_ring, Canvas};
-use recorder::capture::RectPx;
+use crate::capture::clicks::{ripple_at, Click, EdgeDetector, MouseSource, HALO_ALPHA, HALO_PX, RIPPLE_PX};
+use crate::capture::pixels::{draw_disc, draw_ring, Canvas};
+use crate::capture::RectPx;
 
 const LEFT: [u8; 3] = [235, 140, 40]; // BGR blue
 const RIGHT: [u8; 3] = [40, 140, 245]; // BGR orange

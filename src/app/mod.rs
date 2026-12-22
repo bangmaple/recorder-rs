@@ -15,9 +15,11 @@ pub mod indicator;
 #[cfg(unix)]
 pub mod local_ctl;
 pub mod models;
+pub mod overlay;
 pub mod preview;
 pub mod record;
 pub mod screenshot;
+pub mod session_hooks;
 pub mod settings;
 pub mod shell_open;
 pub mod shutdown;
