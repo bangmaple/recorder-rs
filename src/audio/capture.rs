@@ -40,6 +40,8 @@ pub(crate) fn plan_devices(src: AudioSource, pid: Option<u32>) -> Vec<Device> {
 
 pub struct AudioPipeline {
     stop: Arc<AtomicBool>,
+    /// When `stop` was asked: the sound up to then is still written.
+    stopped_at: Arc<std::sync::OnceLock<Instant>>,
     threads: Vec<JoinHandle<()>>,
     note: Option<&'static str>,
 }
@@ -71,7 +73,7 @@ impl AudioPipeline {
             return Err("no audio source".into());
         }
         let mixer = Arc::new(Mutex::new(Mixer::new(devices.len())));
-        let mut pipeline = AudioPipeline { stop: Arc::new(AtomicBool::new(false)), threads: vec![], note: None };
+        let mut pipeline = AudioPipeline { stop: Arc::new(AtomicBool::new(false)), stopped_at: Arc::default(), threads: vec![], note: None };
 
         for (idx, &dev) in devices.iter().enumerate() {
             let mut r = pipeline.spawn_capture(dev, idx, &opener, &mixer, activation_timeout);
@@ -83,20 +85,23 @@ impl AudioPipeline {
             r?;
         }
 
-        let stop = pipeline.stop.clone();
+        let (stop, stopped_at) = (pipeline.stop.clone(), pipeline.stopped_at.clone());
         let handle = thread::Builder::new()
             .name("audio-mixer".into())
             .spawn(move || {
                 let start = Instant::now();
                 let mut n: u32 = 1;
-                while !stop.load(Ordering::Relaxed) {
+                loop {
                     let deadline = start + TICK * n;
+                    // A reader slower than real time leaves ticks unwritten. Dropping them at stop would make
+                    // `-shortest` cut the same length off the video, so those due before the stop are still written.
+                    if stop.load(Ordering::Acquire) && stopped_at.get().is_none_or(|at| deadline > *at) {
+                        break;
+                    }
                     let now = Instant::now();
                     if deadline > now {
                         thread::sleep(deadline - now);
-                        if stop.load(Ordering::Relaxed) {
-                            break;
-                        }
+                        continue;
                     }
                     let tick = match mixer.lock() {
                         Ok(mut m) => m.tick(),
@@ -156,7 +161,8 @@ impl AudioPipeline {
     }
 
     fn shutdown(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.stopped_at.set(Instant::now());
+        self.stop.store(true, Ordering::Release);
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
@@ -382,5 +388,23 @@ mod tests {
         assert_eq!(note, Some(FALLBACK_NOTE));
         assert_eq!(opened, [Device::Process(7), Device::Loopback]);
         assert_eq!(peak, 0.0, "late app stream leaked samples");
+    }
+
+    #[test]
+    fn sound_owed_to_a_slow_reader_is_written_at_stop() {
+        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let n = calls.clone();
+        // the reader (ffmpeg behind real time) holds the first write for half a second
+        let sink = Box::new(move |_: &[f32]| {
+            if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                thread::sleep(Duration::from_millis(500));
+            }
+        });
+        let f = Arc::new(Fake { fail: vec![], opened: Mutex::new(vec![]), slow_process: None });
+        let p = AudioPipeline::start_with(AudioSource::System, None, f, ACTIVATION_TIMEOUT, sink).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        p.stop(); // while the writer is still blocked
+        let got = calls.load(Ordering::SeqCst);
+        assert!((27..=40).contains(&got), "300 ms of sound are 30 ticks, {got} written");
     }
 }
