@@ -1,7 +1,15 @@
 //! The colours of the Slint app's palette, laid over gpui-component's theme.
 
-use gpui::{rgb, App, Rgba, Window};
+use gpui::{px, rgb, App, Pixels, Rgba, Window};
 use gpui_component::{Theme, ThemeMode};
+
+/// `ui/theme/tokens.slint`'s corner radii.
+#[allow(dead_code)] // read by the pages, not built yet
+pub const RADIUS_SM: Pixels = px(6.);
+#[allow(dead_code)]
+pub const RADIUS_MD: Pixels = px(8.);
+#[allow(dead_code)]
+pub const RADIUS_LG: Pixels = px(10.);
 
 pub struct Tokens {
     pub background: Rgba,
@@ -11,27 +19,59 @@ pub struct Tokens {
     pub primary_foreground: Rgba,
     pub muted_foreground: Rgba,
     pub destructive: Rgba,
-    /// The record button; gpui-component's theme has no colour for it.
-    #[allow(dead_code)] // read by the record button, not built yet
+    // gpui-component's theme has no colour for the ones below, or another one.
+    /// The record button.
+    #[allow(dead_code)] // read by the pages, not built yet
     pub rec: Rgba,
+    #[allow(dead_code)]
+    pub muted: Rgba,
+    /// Text and icons on red or blue fills.
+    #[allow(dead_code)]
+    pub on_accent: Rgba,
+    #[allow(dead_code)]
+    pub info: Rgba,
+    #[allow(dead_code)]
+    pub ring: Rgba,
+    #[allow(dead_code)]
+    pub destructive_text: Rgba,
+    #[allow(dead_code)]
+    pub border_hairline: Rgba,
+    #[allow(dead_code)]
+    pub border_hairline_strong: Rgba,
+    #[allow(dead_code)]
+    pub surface_1: Rgba,
+    #[allow(dead_code)]
+    pub surface_2: Rgba,
+    #[allow(dead_code)]
+    pub surface_3: Rgba,
 }
 
 pub fn tokens(dark: bool) -> Tokens {
-    let [background, foreground, card, primary, primary_foreground, muted_foreground, destructive] = if dark {
-        [0x0a0a0a, 0xfafafa, 0x171717, 0xe5e5e5, 0x171717, 0xa1a1a1, 0xff6467]
-    } else {
-        [0xfafafa, 0x171717, 0xf5f5f5, 0x171717, 0xfafafa, 0x737373, 0xdc2626]
-    }
-    .map(rgb);
+    let pick = |light: u32, dark_: u32| rgb(if dark { dark_ } else { light });
+    // white over dark, black over light
+    let overlay = |a: f32| {
+        let v = if dark { 1. } else { 0. };
+        Rgba { r: v, g: v, b: v, a }
+    };
     Tokens {
-        background,
-        foreground,
-        card,
-        primary,
-        primary_foreground,
-        muted_foreground,
-        destructive,
+        background: pick(0xfafafa, 0x0a0a0a),
+        foreground: pick(0x171717, 0xfafafa),
+        card: pick(0xf5f5f5, 0x171717),
+        primary: pick(0x171717, 0xe5e5e5),
+        primary_foreground: pick(0xfafafa, 0x171717),
+        muted_foreground: pick(0x737373, 0xa1a1a1),
+        destructive: pick(0xdc2626, 0xff6467),
         rec: rgb(0xdc2626),
+        muted: pick(0xf5f5f5, 0x262626),
+        on_accent: rgb(0xffffff),
+        info: rgb(0x2563eb),
+        ring: pick(0x404040, 0x737373),
+        destructive_text: pick(0x991b1b, 0xffa2a2),
+        border_hairline: overlay(0.10),
+        border_hairline_strong: overlay(0.20),
+        surface_1: overlay(0.04),
+        surface_2: overlay(0.08),
+        surface_3: overlay(0.12),
     }
 }
 

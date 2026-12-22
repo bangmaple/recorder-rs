@@ -5,11 +5,12 @@ use std::{
 };
 
 // Items are named one by one: `use gpui::*` would shadow `#[test]`.
-use gpui::{px, rgb, size, AnyWindowHandle, App, AppContext, HeadlessAppContext, Hsla};
-use gpui_component::{ActiveTheme, Root};
+use gpui::{px, rgb, size, AnyWindowHandle, App, AppContext, AssetSource, HeadlessAppContext, Hsla};
+use gpui_component::{ActiveTheme, IconName, IconNamed, Root};
 use recorder::i18n::{font_for, Lang};
 
 use crate::{
+    assets::{Assets, Icon},
     lang,
     shell::{self, Shell},
     theme::{self, Tokens},
@@ -151,6 +152,39 @@ fn following_a_window_takes_its_appearance() {
     cx.update_window(window, |_, window, cx| theme::follow(window, cx)).expect("window");
     cx.run_until_parked();
     assert_eq!(top_left(&mut cx, window), [0xfa; 3]);
+}
+
+#[test]
+fn every_icon_and_component_icon_loads() {
+    // the names gpui-component's widgets ask for; the crate is built without its own icons
+    let component = [
+        IconName::ChevronDown,
+        IconName::ChevronRight,
+        IconName::Check,
+        IconName::Eye,
+        IconName::EyeOff,
+        IconName::Inbox,
+        IconName::Close,
+        IconName::WindowClose,
+        IconName::WindowMaximize,
+        IconName::WindowMinimize,
+        IconName::WindowRestore,
+    ]
+    .map(IconNamed::path);
+    let paths = Icon::ALL.iter().map(|icon| icon.path().into()).chain(component);
+    for path in paths {
+        let bytes = Assets.load(&path).expect("load").unwrap_or_else(|| panic!("no asset {path}"));
+        assert!(!bytes.is_empty(), "{path} is empty");
+    }
+    assert!(Assets.load("icons/no-such.svg").expect("load").is_none());
+    assert_eq!(Assets.list("icons/").expect("list").iter().filter(|p| *p == "icons/mic.svg").count(), 1);
+}
+
+#[test]
+fn surface_and_rec_tokens() {
+    assert_eq!(theme::tokens(false).surface_2.a, 0.08);
+    assert_eq!(theme::tokens(true).surface_2, gpui::Rgba { r: 1., g: 1., b: 1., a: 0.08 });
+    assert_eq!(theme::tokens(true).rec, rgb(0xdc2626));
 }
 
 /// The UI language is process-wide.
