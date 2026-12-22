@@ -1,13 +1,14 @@
-//! Videos page glue: the listed entries, rescans, selection + details probe, delete, play / open folder.
+//! Videos page glue over `recorder::app::videos`: the row model, the workers, delete, play / open folder.
 
 use super::settings::{effective_dir, pick};
 pub use recorder::app::shell_open::shell_open_worker;
+use recorder::app::videos::{copy_payload, edit_refusal, Library, Selection, COPY_MAX_BYTES, SORTS};
 use recorder::i18n::tr;
 use super::{apply_if_status_unchanged_since, set_status, status_generation};
 use crate::{App, VideoRow};
 use recorder::settings::ensure_output_dir;
 use recorder::videos::{self, MediaKind, SortBy, VideoEntry};
-use recorder::videos_state::{auto_select_wanted, diff_scan, guard_delete, keep_result, probe_key, remap_dialog, resolve_delete, resolve_edit, run_off_thread, DeleteError, ProbeKey, ProbeSlot, ScanDiff};
+use recorder::videos_state::{guard_delete, run_off_thread, DeleteError, ProbeKey, ScanDiff};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -31,43 +32,24 @@ pub fn shell_off_ui(ui: &App, work: impl FnOnce() -> Result<(), String> + Send +
     }
 }
 
-/// Status text for an Edit click that could not open the file (`None`: nothing to say, e.g. it is being deleted).
-fn edit_refusal(err: &DeleteError, name: &str) -> Option<String> {
-    match err {
-        DeleteError::Recording => Some(format!("{name} is being recorded")),
-        DeleteError::Changed => Some("That file changed — nothing opened".to_string()),
-        DeleteError::Busy | DeleteError::InFlight => None,
+/// The shared model plus the one row model the page shows; it is updated in place so scroll, hover and the delete
+/// dialog survive rescans.
+#[derive(Default)]
+struct VideosState {
+    rows: Rc<VecModel<VideoRow>>,
+    lib: Library,
+}
+
+impl std::ops::Deref for VideosState {
+    type Target = Library;
+    fn deref(&self) -> &Library {
+        &self.lib
     }
 }
 
-const SORTS: [SortBy; 3] = [SortBy::Date, SortBy::Name, SortBy::Size];
-
-/// UI-thread state of the Videos page: the listed entries (in display order) and the selected file.
-struct VideosState {
-    /// The one model the page shows; it is updated in place so scroll, hover and the delete dialog survive rescans.
-    rows: Rc<VecModel<VideoRow>>,
-    entries: Vec<VideoEntry>,
-    selected: Option<PathBuf>,
-    /// Identity of the file whose details are shown or being probed.
-    shown: Option<ProbeKey>,
-    /// File to select (and re-probe) when the next scan lands, e.g. the recording that just stopped.
-    /// With the selection at the time of the request: if the user picks another file meanwhile, it is left alone.
-    pending_select: Option<(PathBuf, Option<PathBuf>)>,
-    /// The recording in progress (cannot be deleted; not re-probed while it grows).
-    active: Option<PathBuf>,
-    /// Files being moved to the Recycle Bin (several deletes can be in flight; each clears only its own mark).
-    deleting: HashSet<PathBuf>,
-    /// Details probes: one at a time, newest wins.
-    probe: ProbeSlot<(PathBuf, ProbeKey)>,
-    /// Bumped per scan; a result from an older scan is dropped.
-    generation: u64,
-    /// Which Home tab's files are listed.
-    kind: MediaKind,
-}
-
-impl Default for VideosState {
-    fn default() -> Self {
-        VideosState { rows: Default::default(), entries: Vec::new(), selected: None, shown: None, pending_select: None, active: None, deleting: HashSet::new(), probe: Default::default(), generation: 0, kind: MediaKind::Video }
+impl std::ops::DerefMut for VideosState {
+    fn deref_mut(&mut self) -> &mut Library {
+        &mut self.lib
     }
 }
 
@@ -114,7 +96,7 @@ pub(super) fn trash_in_background(
     trash: impl FnOnce(&std::path::Path) -> Result<(), String> + Send + 'static,
     done: impl FnOnce(Result<(), String>) + Send + 'static,
 ) {
-    VIDEOS.with(|v| v.borrow_mut().deleting.insert(path.clone()));
+    VIDEOS.with(|v| v.borrow_mut().begin_delete(path.clone()));
     sync_deleting();
     let weak = ui.as_weak();
     let worker_path = path.clone();
@@ -123,7 +105,7 @@ pub(super) fn trash_in_background(
         let res = guard_delete(|| trash(&worker_path));
         done(res.clone());
         let _ = weak.upgrade_in_event_loop(move |ui| {
-            VIDEOS.with(|v| v.borrow_mut().deleting.remove(&worker_path));
+            VIDEOS.with(|v| v.borrow_mut().end_delete(&worker_path));
             sync_deleting();
             match res {
                 Ok(()) => set_status(&ui, format!("Moved {name} to the Recycle Bin")),
@@ -133,7 +115,7 @@ pub(super) fn trash_in_background(
         });
     });
     if spawned.is_err() {
-        VIDEOS.with(|v| v.borrow_mut().deleting.remove(&path));
+        VIDEOS.with(|v| v.borrow_mut().end_delete(&path));
         sync_deleting();
         set_status(ui, "cannot start the delete worker");
     }
@@ -141,10 +123,7 @@ pub(super) fn trash_in_background(
 
 /// The Delete action for any kind: re-resolves the row, then moves the file to the Recycle Bin through `trash`.
 fn delete_selected(ui: &App, i: i32, name: &str, trash: impl FnOnce(&std::path::Path) -> Result<(), String> + Send + 'static) {
-    let resolved = VIDEOS.with(|v| {
-        let v = v.borrow();
-        resolve_delete(&v.entries, i, name, v.active.as_deref(), &v.deleting, ui.get_busy())
-    });
+    let resolved = VIDEOS.with(|v| v.borrow().resolve_delete(i, name, ui.get_busy()));
     let e = match resolved {
         Ok(e) => e,
         Err(DeleteError::Busy | DeleteError::InFlight) => return,
@@ -159,19 +138,6 @@ fn delete_selected(ui: &App, i: i32, name: &str, trash: impl FnOnce(&std::path::
         }
     };
     trash_in_background(ui, e.name, e.path, trash, |_| {});
-}
-
-/// Largest decoded image (32-bit) put on the clipboard.
-const COPY_MAX_BYTES: u64 = 32 << 20;
-
-/// Clipboard image payload of a PNG (decode, BGRA swap, `platform::clipboard::image_payload`), all on the calling worker; declines above `max_bytes`.
-fn copy_payload(path: &std::path::Path, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let (w, h, mut px) = videos::decode_preview(path, 4096)?;
-    if w as u64 * h as u64 * 4 > max_bytes {
-        return Err(tr("Image too large to copy").into_owned()); // tr
-    }
-    px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
-    Ok(recorder::platform::clipboard::image_payload(w, h, &px))
 }
 
 #[cfg(not(test))]
@@ -208,14 +174,7 @@ pub fn set_active(path: Option<PathBuf>) {
 pub fn refresh_videos(ui: &App, select: Option<PathBuf>) {
     let dir = videos_dir(ui);
     ui.set_videos_dir(dir.to_string_lossy().as_ref().into());
-    let (generation, kind) = VIDEOS.with(|v| {
-        let mut v = v.borrow_mut();
-        if let Some(p) = select {
-            v.pending_select = Some((p, v.selected.clone()));
-        }
-        v.generation += 1;
-        (v.generation, v.kind)
-    });
+    let (generation, kind) = VIDEOS.with(|v| v.borrow_mut().begin_scan(select));
     let weak = ui.as_weak();
     let _ = std::thread::Builder::new().name("scan".into()).spawn(move || {
         let list = videos::scan_kind(&dir, kind);
@@ -223,90 +182,60 @@ pub fn refresh_videos(ui: &App, select: Option<PathBuf>) {
     });
 }
 
-enum Apply {
-    Nothing,
-    Rows(Vec<(usize, VideoRow)>),
-    All(Vec<VideoRow>),
-}
-
 /// Applies a scan: rows are rewritten in place when only their data changed, rebuilt only when files came or went.
-fn apply_scan(ui: &App, generation: u64, mut list: Vec<VideoEntry>) {
-    videos::sort(&mut list, sort_by(ui));
+fn apply_scan(ui: &App, generation: u64, list: Vec<VideoEntry>) {
+    let dialog_name = ui.get_confirm_open().then(|| ui.get_confirm_name());
+    let by = sort_by(ui);
     let update = VIDEOS.with(|v| {
         let mut v = v.borrow_mut();
-        if generation != v.generation {
-            return None;
-        }
-        let selected_now = v.selected.clone();
-        let forced = v.pending_select.take().filter(|(_, at)| auto_select_wanted(at.as_deref(), selected_now.as_deref())).map(|(p, _)| p);
-        if forced.is_some() {
-            v.shown = None; // re-select and re-probe even if it is the same file
-        }
-        let want = forced.or_else(|| v.selected.clone());
-        let apply = match diff_scan(&v.entries, &list) {
-            ScanDiff::None => Apply::Nothing,
-            ScanDiff::Rows(ix) => Apply::Rows(ix.into_iter().map(|i| (i, row_of(&list[i], &v.deleting))).collect()),
-            ScanDiff::Replace => Apply::All(list.iter().map(|e| row_of(e, &v.deleting)).collect()),
+        let applied = v.apply_scan(generation, list, by, dialog_name.as_deref())?;
+        let row = |i: usize| row_of(&v.entries[i], &v.deleting);
+        let (changed, all) = match &applied.diff {
+            ScanDiff::None => (Vec::new(), None),
+            ScanDiff::Rows(ix) => (ix.iter().map(|&i| (i, row(i))).collect(), None),
+            ScanDiff::Replace => (Vec::new(), Some((0..v.entries.len()).map(row).collect::<Vec<_>>())),
         };
-        // the open delete dialog follows its file (by name, size and date) through the change
-        let dialog = (!matches!(apply, Apply::Nothing) && ui.get_confirm_open())
-            .then(|| remap_dialog(&v.entries, &list, ui.get_confirm_name().as_str()));
-        if !matches!(apply, Apply::Nothing) {
-            v.entries = list;
-        }
-        Some((apply, want, v.rows.clone(), dialog))
+        Some((applied, changed, all, v.rows.clone()))
     });
-    let Some((apply, want, rows, dialog)) = update else { return };
-    match apply {
-        Apply::Nothing => {}
-        Apply::Rows(r) => r.into_iter().for_each(|(i, row)| rows.set_row_data(i, row)),
-        Apply::All(all) => rows.set_vec(all),
+    let Some((applied, changed, all, rows)) = update else { return };
+    changed.into_iter().for_each(|(i, row)| rows.set_row_data(i, row));
+    if let Some(all) = all {
+        rows.set_vec(all);
     }
-    if let Some(idx) = dialog {
+    if let Some(idx) = applied.dialog {
         // if the file is gone or was replaced the page closes the dialog
         ui.set_confirm_index(idx.map_or(-1, |i| i as i32));
     }
-    select_path(ui, want);
+    mark(ui, applied.selected);
 }
 
 /// Points the list selection at `want` (-1 when it is gone) and starts the details probe if the file changed.
 fn select_path(ui: &App, want: Option<PathBuf>) {
-    let found = VIDEOS.with(|v| {
-        let v = v.borrow();
-        want.and_then(|p| v.entries.iter().position(|e| e.path == p))
-    });
-    ui.set_selected_video(found.map_or(-1, |i| i as i32));
-    set_selected(ui, found.and_then(|i| entry_at(i as i32)));
+    let found = VIDEOS.with(|v| v.borrow().position(want.as_deref()));
+    mark(ui, found);
 }
 
-fn set_selected(ui: &App, entry: Option<VideoEntry>) {
-    let key = VIDEOS.with(|v| {
-        let mut v = v.borrow_mut();
-        let key = entry.as_ref().map(|e| probe_key(e, v.active.as_deref()));
-        v.selected = entry.as_ref().map(|e| e.path.clone());
-        if v.shown == key {
-            return None;
-        }
-        v.shown = key.clone();
-        Some(key)
-    });
-    let Some(key) = key else { return };
+fn mark(ui: &App, found: Option<usize>) {
+    ui.set_selected_video(found.map_or(-1, |i| i as i32));
+    set_selected(ui, found);
+}
+
+fn set_selected(ui: &App, index: Option<usize>) {
+    let Some(selection) = VIDEOS.with(|v| v.borrow_mut().select(index)) else { return };
     ui.set_selected_details(strings_model(Vec::new()));
     ui.set_media_preview(slint::Image::default());
-    let (Some(entry), Some(key)) = (entry, key) else { return };
-    match VIDEOS.with(|v| v.borrow().kind) {
-        MediaKind::Video => {}
-        MediaKind::Audio => {
-            if entry.path.with_extension("srt").is_file() {
+    match selection {
+        Selection::Clear => {}
+        Selection::Audio { transcript } => {
+            if transcript {
                 ui.set_selected_details(strings_model(vec![tr("Transcript").into_owned()]));
             }
-            return;
         }
-        MediaKind::Image => {
-            let (weak, path) = (ui.as_weak(), entry.path);
+        Selection::Image(path, key) => {
+            let weak = ui.as_weak();
             run_off_thread("preview", move || videos::decode_preview(&path, 480), move |res| {
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    if !VIDEOS.with(|v| keep_result(v.borrow().shown.as_ref(), &key)) {
+                    if !VIDEOS.with(|v| v.borrow().keeps(&key)) {
                         return;
                     }
                     if let Ok((w, h, px)) = res {
@@ -315,16 +244,14 @@ fn set_selected(ui: &App, entry: Option<VideoEntry>) {
                     }
                 });
             });
-            return;
         }
+        Selection::Video(path, key) => request_probe(ui.as_weak(), (path, key)),
     }
-    request_probe(ui.as_weak(), (entry.path, key));
 }
 
-/// One ffprobe at a time (holding Down must not spawn one per row, least of all while recording): a request
-/// made while one runs replaces the waiting one, and the newest starts when the running one ends.
+/// One ffprobe at a time (`Library::probe_request`).
 fn request_probe(weak: Weak<App>, job: (PathBuf, ProbeKey)) {
-    if let Some(job) = VIDEOS.with(|v| v.borrow_mut().probe.request(job)) {
+    if let Some(job) = VIDEOS.with(|v| v.borrow_mut().probe_request(job)) {
         run_probe(weak, job);
     }
 }
@@ -333,9 +260,9 @@ fn run_probe(weak: Weak<App>, (path, key): (PathBuf, ProbeKey)) {
     let w = weak.clone();
     let spawned = videos::probe_badges_async(path, move |_, badges| {
         let _ = w.upgrade_in_event_loop(move |ui| {
-            let next = VIDEOS.with(|v| v.borrow_mut().probe.finish());
+            let next = VIDEOS.with(|v| v.borrow_mut().probe_finish());
             if let Some(badges) = badges {
-                if VIDEOS.with(|v| keep_result(v.borrow().shown.as_ref(), &key)) {
+                if VIDEOS.with(|v| v.borrow().keeps(&key)) {
                     ui.set_selected_details(strings_model(badges));
                 }
             }
@@ -346,14 +273,14 @@ fn run_probe(weak: Weak<App>, (path, key): (PathBuf, ProbeKey)) {
     });
     if !spawned {
         // no thread: free the slot and move on to the waiting request, if any
-        if let Some(job) = VIDEOS.with(|v| v.borrow_mut().probe.finish()) {
+        if let Some(job) = VIDEOS.with(|v| v.borrow_mut().probe_finish()) {
             run_probe(weak, job);
         }
     }
 }
 
 fn entry_at(i: i32) -> Option<VideoEntry> {
-    VIDEOS.with(|v| usize::try_from(i).ok().and_then(|i| v.borrow().entries.get(i).cloned()))
+    VIDEOS.with(|v| v.borrow().entry(i))
 }
 
 /// Installs the model, wires the page callbacks and scans once. The 2 s rescan timer is `set_running`'s (only while shown).
@@ -366,7 +293,7 @@ pub fn wire(ui: &App) {
             let by = sort_by(&ui);
             let (rows, all, selected) = VIDEOS.with(|v| {
                 let mut v = v.borrow_mut();
-                videos::sort(&mut v.entries, by);
+                v.sort(by);
                 (v.rows.clone(), v.entries.iter().map(|e| row_of(e, &v.deleting)).collect::<Vec<_>>(), v.selected.clone())
             });
             rows.set_vec(all);
@@ -377,7 +304,7 @@ pub fn wire(ui: &App) {
         let weak = ui.as_weak();
         ui.on_selection_changed(move |i| {
             if let Some(ui) = weak.upgrade() {
-                set_selected(&ui, entry_at(i));
+                set_selected(&ui, usize::try_from(i).ok());
             }
         });
     }
@@ -412,10 +339,7 @@ pub fn wire(ui: &App) {
             if ui.get_busy() || VIDEOS.with(|v| v.borrow().kind) != MediaKind::Video {
                 return;
             }
-            let resolved = VIDEOS.with(|v| {
-                let v = v.borrow();
-                resolve_edit(&v.entries, i, name.as_str(), v.active.as_deref(), &v.deleting)
-            });
+            let resolved = VIDEOS.with(|v| v.borrow().resolve_edit(i, name.as_str()));
             match resolved {
                 Ok(e) => {
                     // the page switches to the editor when the first clip has landed (or at once if it is open)
@@ -448,10 +372,7 @@ pub fn wire(ui: &App) {
                 return;
             }
             // same re-resolution as Edit: the row must still be this file, and not be on its way to the Recycle Bin
-            let resolved = VIDEOS.with(|v| {
-                let v = v.borrow();
-                resolve_edit(&v.entries, i, name.as_str(), None, &v.deleting)
-            });
+            let resolved = VIDEOS.with(|v| v.borrow().resolve_copy(i, name.as_str()));
             let Ok(e) = resolved else { return };
             let weak = ui.as_weak();
             let started = run_off_thread("copy-image", move || copy_payload(&e.path, COPY_MAX_BYTES), move |res| {
@@ -471,18 +392,7 @@ pub fn wire(ui: &App) {
 
 /// Switches the listed kind (Home tab 1 / 2 / 3): the old rows and selection go, the new folder listing starts.
 pub fn set_kind(ui: &App, k: MediaKind) {
-    let changed = VIDEOS.with(|v| {
-        let mut v = v.borrow_mut();
-        let c = v.kind != k;
-        if c {
-            v.kind = k;
-            v.entries.clear();
-            v.selected = None;
-            v.shown = None;
-            v.pending_select = None;
-        }
-        c
-    });
+    let changed = VIDEOS.with(|v| v.borrow_mut().set_kind(k));
     if changed {
         VIDEOS.with(|v| v.borrow().rows.set_vec(Vec::new()));
         ui.set_selected_video(-1);
@@ -524,32 +434,11 @@ pub fn timer_running() -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn edit_refusals_are_named() {
-        assert_eq!(edit_refusal(&DeleteError::Recording, "a.mp4").as_deref(), Some("a.mp4 is being recorded"));
-        assert_eq!(edit_refusal(&DeleteError::Changed, "a.mp4").as_deref(), Some("That file changed — nothing opened"));
-        assert_eq!(edit_refusal(&DeleteError::InFlight, "a.mp4"), None);
-        assert_eq!(edit_refusal(&DeleteError::Busy, "a.mp4"), None);
-    }
-
     use super::super::test_support::{install_platform, pump, pump_lock};
     use super::super::visible;
 
     /// The clipboard payload header: a 40-byte BITMAPINFOHEADER on Windows, width and height as two `u32` elsewhere.
     const PAYLOAD_HEADER: usize = if cfg!(windows) { 40 } else { 8 };
-
-    #[test]
-    fn copy_declines_above_the_cap_and_builds_the_dib_off_the_ui_thread() {
-        let d = std::env::temp_dir().join(format!("recorder-test-{}-copycap", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        let p = d.join("a.png");
-        let mut enc = png::Encoder::new(std::fs::File::create(&p).unwrap(), 4, 2);
-        enc.set_color(png::ColorType::Rgba);
-        enc.write_header().unwrap().write_image_data(&[255u8; 32]).unwrap();
-        assert_eq!(copy_payload(&p, 31), Err("Image too large to copy".to_string()));
-        assert_eq!(copy_payload(&p, 32).unwrap().len(), PAYLOAD_HEADER + 32);
-        let _ = std::fs::remove_dir_all(&d);
-    }
 
     fn generation() -> u64 {
         VIDEOS.with(|v| v.borrow().generation)
