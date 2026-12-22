@@ -338,7 +338,9 @@ pub fn input_args(src: &CaptureSource, fps: u32, caps: &InputCaps) -> Result<Vec
     super::video_input::for_source(src, fps, caps)
 }
 
-const FRAG: [&str; 4] = ["-frag_duration", "1000000", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"];
+/// One-second fragments, each written out as it closes: a killed ffmpeg or app leaves a playable file. Without
+/// `-flush_packets` up to 256 KiB (all of a quiet recording) waits in ffmpeg's write buffer.
+const FRAG: [&str; 6] = ["-frag_duration", "1000000", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-flush_packets", "1"];
 
 pub fn build_args(s: &Settings, enc: Encoder, with_audio: bool, out: &Path, caps: &InputCaps) -> Result<Vec<String>, String> {
     build_args_with(cfg!(windows), super::video_input::x11_display().as_deref(), s, enc, with_audio, out, caps, None)
@@ -451,6 +453,30 @@ mod tests {
     use crate::settings::{DevFmt, GameCapture};
 
     const GFX: InputCaps = InputCaps { gfxcapture: true, window_on_primary: None };
+
+    /// Real ffmpeg on silence fed in real time, killed like a crashed app: what had been recorded is on disk and plays.
+    #[cfg(unix)]
+    #[test]
+    fn a_killed_ffmpeg_leaves_all_but_the_last_seconds_playable() {
+        use std::io::Write;
+        let d = std::env::temp_dir().join(format!("rrs-killed-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let out = d.join("quiet.m4a");
+        let s = Settings { source: CaptureSource::AudioOnly, ..Settings::default() };
+        let args = build_args(&s, Encoder::Software, true, &out, &InputCaps::default()).unwrap();
+        let mut child = std::process::Command::new("ffmpeg").args(["-hide_banner", "-v", "error"]).args(args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let mut sound = child.stdin.take().unwrap();
+        let t = std::time::Instant::now();
+        for block in 1..=500u64 {
+            sound.write_all(&[0u8; 3840]).unwrap(); // 10 ms of 48 kHz stereo f32
+            std::thread::sleep(std::time::Duration::from_millis(block * 10).saturating_sub(t.elapsed()));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let secs = crate::editor::probe::probe_lenient(&out).map(|m| m.duration_s);
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(secs.as_ref().is_ok_and(|s| *s >= 3.0), "5 s recorded, kept {secs:?}");
+    }
 
     fn ba(s: &Settings, enc: Encoder, audio: bool) -> Vec<String> {
         build_args_on(true, s, enc, audio, Path::new("out.mp4"), &GFX).unwrap()
@@ -676,7 +702,7 @@ mod tests {
     fn audio_only_args() {
         let s = Settings { source: CaptureSource::AudioOnly, ..Settings::default() };
         let a = build_args_on(true, &s, Encoder::Nvenc, true, Path::new("out.m4a"), &GFX).unwrap();
-        assert_eq!(a.join(" "), "-y -f f32le -ar 48000 -ac 2 -i pipe:0 -c:a aac -b:a 192k -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof -f mp4 out.m4a");
+        assert_eq!(a.join(" "), "-y -f f32le -ar 48000 -ac 2 -i pipe:0 -c:a aac -b:a 192k -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof -flush_packets 1 -f mp4 out.m4a");
         assert!(!a.iter().any(|x| x == "0:v" || x == "-c:v"), "{a:?}");
     }
 
@@ -717,13 +743,13 @@ mod tests {
     fn auto_recording_args_are_byte_identical_to_the_base() {
         // golden taken from 510130b; `-tag:v hvc1` was added since
         let a = ba(&Settings::default(), Encoder::Nvenc, false);
-        assert_eq!(a.join(" "), "-y -f lavfi -i ddagrab=output_idx=0:framerate=60 -map 0:v -c:v hevc_nvenc -rc vbr -cq 28 -b:v 0 -tag:v hvc1 -bf 0 -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof out.mp4");
+        assert_eq!(a.join(" "), "-y -f lavfi -i ddagrab=output_idx=0:framerate=60 -map 0:v -c:v hevc_nvenc -rc vbr -cq 28 -b:v 0 -tag:v hvc1 -bf 0 -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof -flush_packets 1 out.mp4");
     }
 
     #[test]
     fn windows_nvenc_recording_with_audio_is_byte_identical_to_the_base() {
         let a = ba(&Settings::default(), Encoder::Nvenc, true);
-        assert_eq!(a.join(" "), "-y -f lavfi -i ddagrab=output_idx=0:framerate=60 -f f32le -ar 48000 -ac 2 -i pipe:0 -map 0:v -map 1:a -c:v hevc_nvenc -rc vbr -cq 28 -b:v 0 -tag:v hvc1 -bf 0 -c:a aac -b:a 160k -shortest -shortest_buf_duration 0.3 -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof out.mp4");
+        assert_eq!(a.join(" "), "-y -f lavfi -i ddagrab=output_idx=0:framerate=60 -f f32le -ar 48000 -ac 2 -i pipe:0 -map 0:v -map 1:a -c:v hevc_nvenc -rc vbr -cq 28 -b:v 0 -tag:v hvc1 -bf 0 -c:a aac -b:a 160k -shortest -shortest_buf_duration 0.3 -frag_duration 1000000 -movflags +frag_keyframe+empty_moov+default_base_moof -flush_packets 1 out.mp4");
     }
 
     // x11grab frames arrive in real time with the sound on a pipe: NVENC's default output delay (it holds frames back
