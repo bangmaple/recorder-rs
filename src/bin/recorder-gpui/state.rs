@@ -8,6 +8,7 @@ use std::{
 
 use gpui::{Context, SharedString, Window, WindowHandle};
 use gpui_component::Root;
+use recorder::engine::ffmpeg::{self, CodecCaps};
 use recorder::app::{
     caps::{correct_engine, Reasons},
     dialogs::{apply_picked_dir, pick_folder_with, prepare_folder, spawn_thread, usable_owner, FolderOpener, Spawner},
@@ -88,6 +89,8 @@ pub struct AppState {
     pub model_folder: PathBuf,
     /// Why every transcript control is greyed; empty when whisper is there or not checked yet.
     pub no_whisper: &'static str,
+    /// What the trial encodes found (`check_codecs`); AV1 is offered only after it.
+    pub codec_caps: CodecCaps,
     /// Fetches a model from the network; tests put a fake here.
     pub downloader: Downloader,
     pub ed: EditorModel,
@@ -176,6 +179,7 @@ impl AppState {
             downloads: Downloads::default(),
             model_folder: subtitles::model_dir(),
             no_whisper: "",
+            codec_caps: CodecCaps::default(),
             downloader: subtitles::download_model,
             ed: EditorModel::default(),
             edit_next: None,
@@ -279,6 +283,24 @@ impl AppState {
                     cx.notify();
                 });
             }
+        })
+        .detach();
+    }
+
+    /// Whether the codec is still the automatic default.
+    pub fn codec_auto(&self) -> bool {
+        self.store.read(&self.controls).codec_auto
+    }
+
+    /// Trial-encodes off the UI thread to see which codecs to offer.
+    pub fn check_codecs(&mut self, cx: &mut Context<Self>) {
+        let caps = cx.background_executor().spawn(async { ffmpeg::codec_caps() });
+        cx.spawn(async move |this, cx| {
+            let caps = caps.await;
+            let _ = this.update(cx, |this, cx| {
+                this.codec_caps = caps;
+                cx.notify();
+            });
         })
         .detach();
     }

@@ -331,11 +331,33 @@ fn probe_cached(
 }
 
 pub fn probe_encoder(codec: Codec) -> Result<Encoder, String> {
+    static AV1: OnceLock<Encoder> = OnceLock::new();
     static HEVC: OnceLock<Encoder> = OnceLock::new();
     static H264: OnceLock<Encoder> = OnceLock::new();
     match codec {
         Codec::Hevc => probe_cached(&HEVC, "hevc", |e| probe_one(codec, e)),
         Codec::H264 => probe_cached(&H264, "h264", |e| probe_one(codec, e)),
+        Codec::Av1 => probe_cached(&AV1, "av1", |e| probe_one(codec, e)),
+    }
+}
+
+/// What trial encodes say about this machine; all false until asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CodecCaps {
+    /// HEVC would be encoded on the CPU.
+    pub software_only: bool,
+    /// A GPU AV1 encoder works.
+    pub av1_record: bool,
+    /// libsvtav1 works (editor export).
+    pub av1_export: bool,
+}
+
+/// Runs the trial encodes: call off the UI thread.
+pub fn codec_caps() -> CodecCaps {
+    CodecCaps {
+        software_only: matches!(probe_encoder(Codec::Hevc), Ok(Encoder::Software)),
+        av1_record: matches!(probe_encoder(Codec::Av1), Ok(e) if e != Encoder::Software),
+        av1_export: software_encoder(Codec::Av1).is_ok(),
     }
 }
 
@@ -387,8 +409,42 @@ pub fn ffmpeg_program() -> &'static str {
     "ffmpeg"
 }
 
-/// The encoder for `s` (probed, or the forced one with a fallback notice) before anything is started.
-pub(crate) fn choose_encoder(s: &Settings) -> Result<(Encoder, Option<&'static str>), String> {
+pub const SOFTWARE_H264: &str = "No GPU HEVC encoder: recording H.264"; // tr
+pub const AV1_UNAVAILABLE: &str = "No GPU AV1 encoder: recording with the default codec"; // tr
+
+type Choice = Result<(Encoder, Option<&'static str>), String>;
+
+/// The encoder for `s` before anything is started, and `s` with the codec that will really be recorded.
+pub(crate) fn choose_encoder(s: &Settings) -> Result<(Settings, Encoder, Option<&'static str>), String> {
+    resolve_with(s, &encoder_for)
+}
+
+/// AV1 records on a GPU or not at all; a codec nobody chose is H.264 rather than HEVC on the CPU.
+fn resolve_with(s: &Settings, choose: &dyn Fn(&Settings) -> Choice) -> Result<(Settings, Encoder, Option<&'static str>), String> {
+    let mut s = s.clone();
+    let mut codec_note = None;
+    if s.codec == Codec::Av1 {
+        match choose(&s) {
+            Ok((e, note)) if e != Encoder::Software => return Ok((s, e, note)),
+            _ => {
+                s.codec = Codec::Hevc;
+                s.codec_auto = true;
+                codec_note = Some(AV1_UNAVAILABLE);
+            }
+        }
+    }
+    let mut picked = choose(&s);
+    if s.codec_auto && s.codec == Codec::Hevc && !matches!(picked, Ok((e, _)) if e != Encoder::Software) {
+        s.codec = Codec::H264;
+        picked = choose(&s);
+        codec_note = codec_note.or(Some(SOFTWARE_H264));
+    }
+    let (enc, note) = picked?;
+    Ok((s, enc, codec_note.or(note)))
+}
+
+/// The probed encoder for `s.codec`, or the forced one with a fallback notice.
+fn encoder_for(s: &Settings) -> Choice {
     if s.encoder == crate::settings::EncoderPref::Auto {
         return Ok((probe_encoder(s.codec)?, None));
     }
@@ -396,8 +452,8 @@ pub(crate) fn choose_encoder(s: &Settings) -> Result<(Encoder, Option<&'static s
 }
 
 pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
-    let (enc, note) = choose_encoder(s)?;
-    let mut r = start_with(ffmpeg_program(), enc, s, out)?;
+    let (s, enc, note) = choose_encoder(s)?;
+    let mut r = start_with(ffmpeg_program(), enc, &s, out)?;
     r.add_note(note);
     Ok(r)
 }
@@ -1024,5 +1080,32 @@ pub(crate) mod tests {
         });
         assert_eq!(r.err().as_deref(), Some("ffmpeg did not exit; killed"));
         assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn default_codec_becomes_h264_only_when_hevc_has_no_gpu_and_was_never_chosen() {
+        let sw = |_: &Settings| Ok((Encoder::Software, None));
+        let auto = Settings { encoder: crate::settings::EncoderPref::Auto, ..Settings::default() };
+        let (s, _, note) = resolve_with(&auto, &sw).unwrap();
+        assert_eq!((s.codec, note), (Codec::H264, Some(SOFTWARE_H264)));
+        let chosen = Settings { codec_auto: false, ..auto.clone() };
+        assert_eq!(resolve_with(&chosen, &sw).unwrap().0.codec, Codec::Hevc);
+        let gpu = |_: &Settings| Ok((Encoder::Nvenc, None));
+        assert_eq!(resolve_with(&auto, &gpu).unwrap().0.codec, Codec::Hevc);
+        // no libx265 at all
+        let no_hevc = |s: &Settings| if s.codec == Codec::Hevc { Err(NO_SOFTWARE_ENCODER.to_string()) } else { Ok((Encoder::Software, None)) };
+        assert_eq!(resolve_with(&auto, &no_hevc).unwrap().0.codec, Codec::H264);
+    }
+
+    #[test]
+    fn av1_recording_is_gpu_only() {
+        let av1 = Settings { codec: Codec::Av1, codec_auto: false, ..Settings::default() };
+        let gpu = |_: &Settings| Ok((Encoder::Qsv, None));
+        assert_eq!(resolve_with(&av1, &gpu).unwrap().0.codec, Codec::Av1);
+        let none = |s: &Settings| Ok((if s.codec == Codec::Hevc { Encoder::Nvenc } else { Encoder::Software }, None));
+        let (s, e, note) = resolve_with(&av1, &none).unwrap();
+        assert_eq!((s.codec, e, note), (Codec::Hevc, Encoder::Nvenc, Some(AV1_UNAVAILABLE)));
+        let sw = |_: &Settings| Ok((Encoder::Software, None));
+        assert_eq!(resolve_with(&av1, &sw).unwrap().0.codec, Codec::H264);
     }
 }

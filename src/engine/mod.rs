@@ -7,7 +7,7 @@ pub mod portal_capture;
 pub mod segments;
 pub mod video_input;
 
-use crate::settings::{DevFmt, Engine, EncoderPref, Settings};
+use crate::settings::{Codec, DevFmt, Engine, EncoderPref, Settings};
 use ffmpeg_args::Encoder;
 use std::path::Path;
 
@@ -55,7 +55,8 @@ fn route_on(windows: bool, s: &Settings) -> (Engine, Option<&'static str>) {
     }
     match s.engine {
         // native drives the Media Foundation hardware MFT itself, so a forced encoder can only be honoured by ffmpeg
-        Engine::Native if s.encoder != EncoderPref::Auto && s.game.is_none() && s.source == CaptureSource::Fullscreen => (Engine::Ffmpeg, Some(NATIVE_OWN_ENCODER)),
+        // Media Foundation's writer has no AV1 here
+        Engine::Native if (s.encoder != EncoderPref::Auto || s.codec == Codec::Av1) && s.game.is_none() && s.source == CaptureSource::Fullscreen => (Engine::Ffmpeg, Some(NATIVE_OWN_ENCODER)),
         Engine::Native if s.game.is_some() || s.source != CaptureSource::Fullscreen => (Engine::Ffmpeg, Some(NATIVE_FULLSCREEN_ONLY)),
         e => (e, None),
     }
@@ -72,7 +73,7 @@ pub const ENCODER_FALLBACK: &str = "Chosen encoder unavailable; using automatic 
 pub fn encoder_order(p: EncoderPref) -> &'static [Encoder] {
     match p {
         #[cfg(windows)]
-        EncoderPref::Auto => &[Encoder::Nvenc, Encoder::Amf, Encoder::Software],
+        EncoderPref::Auto => &[Encoder::Nvenc, Encoder::Amf, Encoder::Qsv, Encoder::Software],
         // NVIDIA first (this is also what the proprietary driver users want), then Intel/AMD through VA-API
         #[cfg(target_os = "linux")]
         EncoderPref::Auto => &[Encoder::Nvenc, Encoder::Vaapi, Encoder::Software],
@@ -160,7 +161,8 @@ pub fn start(s: &Settings, out: &Path) -> Result<Box<dyn Recorder>, String> {
 #[cfg(target_os = "linux")]
 fn start_portal(s: &Settings, out: &Path, note: Option<&'static str>) -> Result<Box<dyn Recorder>, String> {
     let CaptureSource::Portal { kind } = s.source else { return Err(video_input::NO_CAPTURE_BACKEND.into()) };
-    let (enc, enc_note) = ffmpeg::choose_encoder(s)?;
+    let (s, enc, enc_note) = ffmpeg::choose_encoder(s)?;
+    let s = &s;
     let cap = portal_capture::portal_source(kind)?;
     let mut r = portal_capture::start_with(ffmpeg::ffmpeg_program(), enc, s, out, cap)?;
     r.add_note(enc_note);

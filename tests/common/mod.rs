@@ -176,7 +176,7 @@ pub fn default_codec() -> Codec {
 }
 
 pub fn out_defaults() -> Output {
-    Output { fps: None, smooth_fps: false, scale: None, codec: default_codec(), quality: Quality::Balanced, subtitles: SubtitleMode::None }
+    Output { fps: None, smooth_fps: false, scale: None, codec: default_codec(), codec_auto: false, opus: false, quality: Quality::Balanced, subtitles: SubtitleMode::None }
 }
 
 pub fn project(paths: &[&Path], adjust: Adjustments) -> EditProject {

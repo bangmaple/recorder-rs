@@ -8,7 +8,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use super::cmd::{command, export_command};
-use super::project::{build_export_args, export_kind, total_duration_s, validate, EditProject, ExportKind};
+use super::project::{build_export_args, export_kind, settle_codec, total_duration_s, validate, EditProject, ExportKind};
 use crate::engine::ffmpeg::assign_to_kill_on_close_job;
 use crate::engine::ffmpeg_args::{encoder_name, Encoder};
 use crate::settings::Codec;
@@ -311,7 +311,12 @@ fn encoder_works_with(program: &str, codec: Codec, enc: Encoder) -> bool {
 fn pick_encoder(codec: Codec) -> Encoder {
     static HEVC: OnceLock<Encoder> = OnceLock::new();
     static H264: OnceLock<Encoder> = OnceLock::new();
-    let cell = if codec == Codec::Hevc { &HEVC } else { &H264 };
+    let cell = match codec {
+        Codec::Hevc => &HEVC,
+        Codec::H264 => &H264,
+        // editor AV1 is libsvtav1, with its own quality table
+        Codec::Av1 => return Encoder::Software,
+    };
     pick_encoder_with(cell, |enc| encoder_works(codec, enc))
 }
 
@@ -329,7 +334,7 @@ fn pick_encoder_with(cell: &OnceLock<Encoder>, works: impl Fn(Encoder) -> bool) 
     if let Some(e) = cell.get() {
         return *e;
     }
-    for enc in [Encoder::Nvenc, Encoder::Amf] {
+    for enc in [Encoder::Nvenc, Encoder::Amf, Encoder::Qsv] {
         if works(enc) {
             let _ = cell.set(enc);
             return enc;
@@ -341,6 +346,9 @@ fn pick_encoder_with(cell: &OnceLock<Encoder>, works: impl Fn(Encoder) -> bool) 
 /// `pick_encoder` honouring the user's choice, plus the fallback notice; Auto is the shared cached probe, a forced
 /// choice is probed fresh (an export is rare and the probe has a deadline).
 pub fn pick_encoder_pref(codec: Codec, pref: crate::settings::EncoderPref) -> (Encoder, Option<&'static str>) {
+    if codec == Codec::Av1 {
+        return (Encoder::Software, None);
+    }
     pick_encoder_pref_with(pref, || pick_encoder(codec), |enc| encoder_works(codec, enc))
 }
 
@@ -433,22 +441,23 @@ pub fn export_report_in(
 ) -> Result<Exported, String> {
     validate(p)?;
     check_sources(p)?;
-    let enc = match export_kind(p) {
+    let mut p = p.clone();
+    let enc = match export_kind(&p) {
         ExportKind::Reencode => {
-            let enc = choose(p.output.codec);
+            let enc = settle_codec(&mut p, choose);
             resolve_software(p.output.codec, enc);
             enc
         }
         ExportKind::Copy => Encoder::Software, // ignored by the stream-copy args
     };
     let (out, part) = reserve_output_or_fallback(&p.clips[0].path, fallback, create)?;
-    let mut args = build_export_args(p, enc, &part);
+    let mut args = build_export_args(&p, enc, &part);
     // The part file exists (our reservation) and is ours, so ffmpeg may write into it.
     if let Some(a) = args.first_mut().filter(|a| *a == "-n") {
         *a = "-y".into();
     }
     let leftover_part =
-        run_and_publish(&out, &part, || run_export_owned("ffmpeg", args, total_duration_s(p), &part, on_progress, cancel))?;
+        run_and_publish(&out, &part, || run_export_owned("ffmpeg", args, total_duration_s(&p), &part, on_progress, cancel))?;
     Ok(Exported { path: out, leftover_part, note: None })
 }
 
@@ -745,7 +754,7 @@ mod tests {
         EditProject {
             clips: vec![Clip { path: path.to_path_buf(), info, segments: Vec::new() }],
             adjust: Adjustments { brightness: adjust_brightness, ..Adjustments::default() },
-            output: Output { fps: None, smooth_fps: false, scale: None, codec: Codec::H264, quality: Quality::Balanced, subtitles: SubtitleMode::None },
+            output: Output { fps: None, smooth_fps: false, scale: None, codec: Codec::H264, codec_auto: false, opus: false, quality: Quality::Balanced, subtitles: SubtitleMode::None },
         }
     }
 
@@ -896,7 +905,7 @@ mod tests {
         assert_eq!(pick_encoder_with(&cell, none_work), Encoder::Software);
         assert!(cell.get().is_none());
         assert_eq!(pick_encoder_with(&cell, none_work), Encoder::Software);
-        assert_eq!(probes.get(), 4, "second call must probe NVENC and AMF again");
+        assert_eq!(probes.get(), 6, "second call must probe NVENC, AMF and QSV again");
         // The hardware came back: it is picked and cached.
         assert_eq!(pick_encoder_with(&cell, |e| e == Encoder::Nvenc), Encoder::Nvenc);
     }

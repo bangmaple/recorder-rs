@@ -24,6 +24,8 @@ pub enum AudioSource {
 pub enum Codec {
     Hevc,
     H264,
+    /// Offered only where a trial encode succeeds (recording: GPU only).
+    Av1,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -64,6 +66,9 @@ pub struct Settings {
     pub engine: Engine,
     pub audio: AudioSource,
     pub codec: Codec,
+    /// The codec was never chosen: without a GPU HEVC encoder the recording uses H.264. A file that already has a
+    /// `codec` but not this key reads false (`migrate`), so a saved choice is kept.
+    pub codec_auto: bool,
     /// Unknown values read as Auto.
     #[serde(deserialize_with = "lenient_default")]
     pub encoder: EncoderPref,
@@ -384,6 +389,7 @@ impl Default for Settings {
             engine: Engine::Ffmpeg,
             audio: AudioSource::System,
             codec: Codec::Hevc,
+            codec_auto: true,
             encoder: EncoderPref::Auto,
             quality: Quality::Balanced,
             fps: 60,
@@ -501,6 +507,9 @@ impl Settings {
 /// Older files have `auto_play: bool` instead of `after_record`: true -> editor (the new default), false -> nothing.
 fn migrate(mut v: serde_json::Value) -> serde_json::Value {
     if let Some(o) = v.as_object_mut() {
+        if o.contains_key("codec") {
+            o.entry("codec_auto").or_insert(false.into());
+        }
         let old = o.remove("auto_play");
         if !o.contains_key("after_record") {
             if let Some(b) = old.and_then(|b| b.as_bool()) {
@@ -827,6 +836,7 @@ mod tests {
             engine: Engine::Native,
             audio: AudioSource::Both,
             codec: Codec::H264,
+            codec_auto: false,
             encoder: EncoderPref::Amf,
             quality: Quality::High,
             fps: 30,
@@ -1265,5 +1275,16 @@ mod tests {
         let err = ensure_output_dir(&dir).unwrap_err();
         assert!(err.contains(&dir.display().to_string()), "{err}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_saved_codec_is_kept_and_only_new_settings_are_automatic() {
+        assert!(Settings::default().codec_auto);
+        let load = |v: serde_json::Value| serde_json::from_value::<Settings>(migrate(v)).unwrap();
+        let old = load(serde_json::json!({"codec": "hevc"}));
+        assert_eq!((old.codec, old.codec_auto), (Codec::Hevc, false));
+        assert!(load(serde_json::json!({"fps": 30})).codec_auto);
+        assert!(load(serde_json::json!({"codec": "hevc", "codec_auto": true})).codec_auto);
+        assert_eq!(load(serde_json::json!({"codec": "av1"})).codec, Codec::Av1);
     }
 }

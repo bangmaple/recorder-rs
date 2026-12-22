@@ -214,3 +214,26 @@ fn the_overlay_text_field_says_why_it_is_locked(cx: &mut TestAppContext) {
     ui.at("overlay-text");
     assert!(ui.hover_shows("text-field", "hint"), "a locked text field has a hint");
 }
+
+#[gpui::test]
+fn av1_is_offered_only_after_a_working_trial_encode(cx: &mut TestAppContext) {
+    let mut ui = video(cx, "av1", ALL);
+    ui.set(|s, cx| {
+        s.codec_caps.av1_record = true;
+        s.edit(cx, |c| c.codec_index = 1);
+    });
+    ui.pick_next("codec");
+    assert_eq!(ui.saved().codec, Codec::Av1);
+}
+
+#[test]
+fn codec_labels_follow_the_probe() {
+    use crate::pages::video::codec_labels;
+    use recorder::engine::ffmpeg::CodecCaps;
+    let none = CodecCaps::default();
+    assert_eq!(codec_labels(none, true, 0).len(), 2);
+    assert_eq!(codec_labels(none, false, 2).len(), 3, "a saved AV1 stays selectable");
+    let cpu = CodecCaps { software_only: true, ..none };
+    assert_eq!(codec_labels(cpu, true, 0)[0], "Automatic (H.264 on CPU)");
+    assert_eq!(codec_labels(cpu, false, 0)[0], "HEVC (smaller)");
+}

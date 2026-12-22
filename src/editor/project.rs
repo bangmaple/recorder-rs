@@ -34,6 +34,10 @@ pub struct Output {
     pub smooth_fps: bool,
     pub scale: Option<(u32, u32)>,
     pub codec: Codec,
+    /// The codec was never chosen: H.264 instead of HEVC when only software can encode (`settle_codec`).
+    pub codec_auto: bool,
+    /// Opus instead of AAC; used with AV1 only.
+    pub opus: bool,
     pub quality: Quality,
     pub subtitles: SubtitleMode,
 }
@@ -276,7 +280,8 @@ pub fn build_export_args(p: &EditProject, enc: Encoder, out: &Path) -> Vec<Strin
         let fps = p.output.fps.unwrap_or(first.info.fps.round() as u32).max(1);
         a.extend(video_codec_args_sized(p.output.codec, p.output.quality, enc, (w, h, fps)));
         if audio {
-            a.extend(["-c:a", "aac", "-b:a", "160k"].map(String::from));
+            let (name, rate) = if p.output.opus && p.output.codec == Codec::Av1 { ("libopus", "128k") } else { ("aac", "160k") };
+            a.extend(["-c:a", name, "-b:a", rate].map(String::from));
         }
     }
     if let Some(n) = sub_input {
@@ -288,6 +293,16 @@ pub fn build_export_args(p: &EditProject, enc: Encoder, out: &Path) -> Vec<Strin
     a.extend(["-movflags", "+faststart", "-f", "mp4"].map(String::from));
     a.push(out.to_string_lossy().into_owned());
     a
+}
+
+/// The encoder for the export, turning an unchosen HEVC into H.264 when only software can encode it.
+pub fn settle_codec(p: &mut EditProject, choose: &dyn Fn(Codec) -> Encoder) -> Encoder {
+    let enc = choose(p.output.codec);
+    if p.output.codec_auto && p.output.codec == Codec::Hevc && enc == Encoder::Software {
+        p.output.codec = Codec::H264;
+        return choose(p.output.codec);
+    }
+    enc
 }
 
 #[cfg(test)]
@@ -321,6 +336,8 @@ mod tests {
             smooth_fps: false,
             scale: None,
             codec: Codec::Hevc,
+            codec_auto: false,
+            opus: false,
             quality: Quality::Balanced,
             subtitles: SubtitleMode::None,
         }
@@ -867,5 +884,35 @@ mod tests {
         assert_eq!((info.width, info.height), (640, 360));
         assert!(info.acodec.is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn av1_export_uses_svtav1_and_opus_when_asked() {
+        let mut p = project(vec![clip("a.mp4", 1280, 720, 30.0, 5.0, true, &[])]);
+        p.output.codec = Codec::Av1;
+        p.output.scale = Some((640, 360));
+        let j = build_export_args(&p, Encoder::Software, Path::new("o.mp4")).join(" ");
+        assert!(j.contains("-c:v libsvtav1 -crf 34 -preset 8") && j.contains("-c:a aac -b:a 160k"), "{j}");
+        p.output.opus = true;
+        let j = build_export_args(&p, Encoder::Software, Path::new("o.mp4")).join(" ");
+        assert!(j.contains("-c:a libopus -b:a 128k"), "{j}");
+        // Opus is an AV1 option only
+        p.output.codec = Codec::H264;
+        assert!(build_export_args(&p, Encoder::Software, Path::new("o.mp4")).join(" ").contains("-c:a aac"));
+    }
+
+    #[test]
+    fn automatic_export_codec_becomes_h264_without_a_gpu() {
+        let mut p = project(vec![clip("a.mp4", 1280, 720, 30.0, 5.0, true, &[])]);
+        p.output.codec_auto = true;
+        let mut q = p.clone();
+        assert_eq!(settle_codec(&mut q, &|_| Encoder::Software), Encoder::Software);
+        assert_eq!(q.output.codec, Codec::H264);
+        let mut q = p.clone();
+        settle_codec(&mut q, &|_| Encoder::Nvenc);
+        assert_eq!(q.output.codec, Codec::Hevc);
+        p.output.codec_auto = false;
+        settle_codec(&mut p, &|_| Encoder::Software);
+        assert_eq!(p.output.codec, Codec::Hevc);
     }
 }

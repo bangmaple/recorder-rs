@@ -31,6 +31,8 @@ fn info_text(codec: Codec, fps: u32) -> String {
         // MF's FMPEG4 sink rejects HEVC, so a killed native-HEVC file has no moov.
         Codec::Hevc => format!("native · HEVC (hardware) · {fps} fps · native HEVC is not crash-safe"),
         Codec::H264 => format!("native · H.264 (hardware) · {fps} fps"),
+        // `route` sends AV1 to ffmpeg
+        Codec::Av1 => format!("native · AV1 · {fps} fps"),
     }
 }
 
