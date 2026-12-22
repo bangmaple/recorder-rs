@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn startup_status_joins_the_load_report_and_the_exit_failure() {
-        assert_eq!(startup_status(None, None), "Ready — F12 to record");
+        assert_eq!(startup_status(None, None), ready_line(!cfg!(target_os = "macos")));
         assert_eq!(startup_status(Some("bad file".into()), None), "bad file");
         assert_eq!(startup_status(None, Some("Could not save settings at exit: x".into())), "Could not save settings at exit: x");
         assert_eq!(startup_status(Some("a".into()), Some("b".into())), "a; b");

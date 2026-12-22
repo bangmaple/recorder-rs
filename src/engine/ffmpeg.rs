@@ -1438,9 +1438,10 @@ pub(crate) mod tests {
         let r = probe_cached(&cell, "hevc", |_| Err("boom".to_string()));
         assert_eq!(r, Err("boom".to_string()));
         assert!(cell.get().is_none());
-        // Hardware works now -> cached; later probes never run.
-        assert_eq!(probe_cached(&cell, "hevc", |e| Ok(e == Encoder::Nvenc)), Ok(Encoder::Nvenc));
-        assert_eq!(probe_cached(&cell, "hevc", |_| panic!("must use cache")), Ok(Encoder::Nvenc));
+        // Hardware works now -> cached; later probes never run. "Hardware" is the first Auto encoder of this OS.
+        let hw = crate::engine::encoder_order(crate::settings::EncoderPref::Auto)[0];
+        assert_eq!(probe_cached(&cell, "hevc", |e| Ok(e == hw)), Ok(hw));
+        assert_eq!(probe_cached(&cell, "hevc", |_| panic!("must use cache")), Ok(hw));
     }
 
     #[test]
