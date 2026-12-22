@@ -3,9 +3,10 @@
 //! the other OSes get a real implementation or an honest "unsupported" answer (see `caps`).
 pub mod caps;
 pub mod clipboard;
-// the Windows single exe's ffmpeg; also built in unit tests so the extraction is tested on every host
-#[cfg(any(test, all(windows, feature = "embed-ffmpeg")))]
+// the Windows single exe's ffmpeg (its payload only with feature `embed-ffmpeg`); the private-folder checks also
+// guard the downloaded builds
 pub mod embed;
+pub mod ffmpeg_builds;
 pub mod hotkey;
 #[cfg(target_os = "linux")]
 pub mod linux;

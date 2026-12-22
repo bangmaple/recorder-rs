@@ -1,6 +1,6 @@
 //! The About page (`ui/pages/about.slint`).
 
-use gpui::{div, px, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled};
+use gpui::{div, px, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled};
 
 use crate::{
     state::AppState,
@@ -8,7 +8,7 @@ use crate::{
     widgets::{page_title, setting_row},
 };
 
-pub fn about(s: &AppState, t: &Tokens) -> impl IntoElement {
+pub fn about(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> impl IntoElement {
     let ffmpeg: SharedString = s.ffmpeg_version.clone().unwrap_or_else(|| "Checking…".into()).into();
     let value = |id: &'static str, text: SharedString| {
         div()
@@ -40,6 +40,7 @@ pub fn about(s: &AppState, t: &Tokens) -> impl IntoElement {
                 .text_size(px(13.))
                 .text_color(t.muted_foreground),
         ))
+        .children(crate::ffmpeg_card::ffmpeg_card(state, s, t))
         .child(
             div()
                 .text_size(px(13.))

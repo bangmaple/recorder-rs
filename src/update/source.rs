@@ -346,13 +346,17 @@ fn hdr_path(dest: &Path) -> PathBuf {
 
 pub struct CurlDownloader {
     pub program: PathBuf,
+    /// every hop must be on one of these hosts
+    pub hosts: &'static [&'static str],
+    /// no file may be larger, whatever the caller asks
+    pub cap: u64,
     /// curl exit code and stderr tail of the last failure; for logs, never shown in the UI
     pub detail: Mutex<String>,
 }
 
 impl CurlDownloader {
     pub fn with_program(program: PathBuf) -> Self {
-        Self { program, detail: Mutex::default() }
+        Self { program, hosts: DOWNLOAD_HOSTS, cap: MAX_EXE, detail: Mutex::default() }
     }
 }
 
@@ -364,8 +368,8 @@ impl Default for CurlDownloader {
 
 impl Downloader for CurlDownloader {
     fn fetch(&self, url: &str, max: u64, dest: &Path, cancel: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Result<String, UpdateError> {
-        let max = max.min(MAX_EXE);
-        if !host_allowed(url, DOWNLOAD_HOSTS) {
+        let max = max.min(self.cap);
+        if !host_allowed(url, self.hosts) {
             return Err(UpdateError::BadHost("download url".into()));
         }
         if dest.symlink_metadata().is_ok() {
@@ -388,7 +392,7 @@ impl Downloader for CurlDownloader {
                 Ok(())
             };
             let mut detail = String::new();
-            let r = follow(&self.program, url, DOWNLOAD_HOSTS, &|u| download_curl_args(u, max, &part, &hdr), &hdr, &part, cancel, &mut tick, &mut detail);
+            let r = follow(&self.program, url, self.hosts, &|u| download_curl_args(u, max, &part, &hdr), &hdr, &part, cancel, &mut tick, &mut detail);
             store(&self.detail, detail);
             let (head, final_url) = r?;
             if head.status != 200 {
