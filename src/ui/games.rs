@@ -70,7 +70,7 @@ pub struct GamesDeps {
 impl GamesDeps {
     pub fn real() -> GamesDeps {
         // without LOCALAPPDATA there is no art folder (an empty path is no root; a relative one would be the cwd's)
-        let art_dir = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("recorder-rs").join("art")).unwrap_or_default();
+        let art_dir = sync::default_art_dir().unwrap_or_default();
         GamesDeps {
             library_path: Library::default_path(),
             art_dir,

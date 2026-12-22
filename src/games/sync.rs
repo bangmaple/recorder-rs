@@ -127,9 +127,14 @@ pub fn dialog_text(n: usize) -> String {
     )
 }
 
-/// `%LOCALAPPDATA%\recorder-rs\art`.
+/// `%LOCALAPPDATA%\<app name>\art`.
 pub fn default_art_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|v| PathBuf::from(v).join("recorder-rs").join("art"))
+    let root = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
+    Some(art_dir_in(PathBuf::from(root), crate::platform::paths::app_name()))
+}
+
+pub(crate) fn art_dir_in(root: PathBuf, app: &str) -> PathBuf {
+    root.join(app).join("art")
 }
 
 /// The stored poster of `appid` when there is one (`.jpg` or `.png`), else the `.jpg` name.

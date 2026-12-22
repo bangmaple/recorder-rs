@@ -33,6 +33,8 @@ pub trait Host {
     fn post(&self) -> Post;
     fn recording(&self) -> bool;
     fn set_recording(&self, v: bool);
+    /// A start, stop or part switch is in flight (`set_busy`).
+    fn busy(&self) -> bool;
     fn set_busy(&self, v: bool);
     fn set_paused(&self, v: bool);
     fn record_mode(&self) -> i32;
@@ -960,6 +962,9 @@ pub(crate) mod host_tests {
         }
         fn set_recording(&self, v: bool) {
             self.st.borrow_mut().recording = v;
+        }
+        fn busy(&self) -> bool {
+            self.st.borrow().busy
         }
         fn set_busy(&self, v: bool) {
             self.st.borrow_mut().busy = v;

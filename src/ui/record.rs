@@ -47,6 +47,9 @@ impl Host for App {
     fn set_recording(&self, v: bool) {
         self.set_recording(v);
     }
+    fn busy(&self) -> bool {
+        self.get_busy()
+    }
     fn set_busy(&self, v: bool) {
         self.set_busy(v);
     }
