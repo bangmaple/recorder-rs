@@ -61,6 +61,46 @@ pub enum AfterRecord {
     Guide,
 }
 
+/// Which view opens: Simple is the one-button view, Advanced the full settings. An unknown value reads as Simple.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiMode {
+    #[default]
+    Simple,
+    Advanced,
+}
+
+/// The Simple view's mode. The discriminant is the index into `Settings::simple_toggles`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SimpleMode {
+    #[default]
+    Test,
+    Meeting,
+    Audio,
+}
+
+/// What a Simple mode records. Default: microphone and system sound on, webcam off.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Toggles {
+    pub mic: bool,
+    pub sound: bool,
+    pub webcam: bool,
+}
+
+impl Default for Toggles {
+    fn default() -> Self {
+        Toggles { mic: true, sound: true, webcam: false }
+    }
+}
+
+/// The microphone the user picked; `None` in `Settings::mic` means the system default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MicChoice {
+    pub id: String,
+    pub name: String,
+}
+
 // `default`: a settings file from an older version (missing keys) keeps every key it has; unknown keys are ignored.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -118,6 +158,22 @@ pub struct Settings {
     /// UI language; `system` follows the Windows display language. Unknown values read as `system`.
     #[serde(deserialize_with = "lenient_language")]
     pub language: LanguagePref,
+    /// Which view opens. Unknown values read as Simple.
+    #[serde(deserialize_with = "lenient_default")]
+    pub ui_mode: UiMode,
+    #[serde(deserialize_with = "lenient_default")]
+    pub simple_mode: SimpleMode,
+    /// One entry per Simple mode, indexed by `SimpleMode`.
+    #[serde(deserialize_with = "lenient_default")]
+    pub simple_toggles: [Toggles; 3],
+    /// What Simple records when it is not a meeting or audio-only: Fullscreen, Window or Area (see `sanitize_loaded`).
+    #[serde(deserialize_with = "lenient_default")]
+    pub simple_target: RecordMode,
+    /// The Advanced view's first-run hint was shown.
+    pub advanced_hint_seen: bool,
+    /// The microphone to record from; `None` is the system default.
+    #[serde(deserialize_with = "lenient_default")]
+    pub mic: Option<MicChoice>,
     /// Set on the per-recording clone only, never saved.
     #[serde(skip)]
     pub loopback_pid: Option<u32>,
@@ -319,6 +375,9 @@ impl Settings {
         if !REACHABLE_MODES.contains(&self.record_mode) {
             self.record_mode = RecordMode::Fullscreen;
         }
+        if !matches!(self.simple_target, RecordMode::Fullscreen | RecordMode::Window | RecordMode::Area) {
+            self.simple_target = RecordMode::Fullscreen;
+        }
         if self.area.as_ref().is_some_and(bad_area) {
             self.area = None;
         }
@@ -437,6 +496,12 @@ impl Default for Settings {
             update_backoff_until: 0,
             update_dismissed_version: String::new(),
             language: LanguagePref::System,
+            ui_mode: UiMode::Simple,
+            simple_mode: SimpleMode::Test,
+            simple_toggles: [Toggles::default(), Toggles::default(), Toggles::default()],
+            simple_target: RecordMode::Fullscreen,
+            advanced_hint_seen: false,
+            mic: None,
             loopback_pid: None,
             game: None,
             record_mode: RecordMode::Fullscreen,
@@ -633,6 +698,37 @@ pub fn ensure_output_dir(dir: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn old_file_gets_simple_defaults() {
+        let s = json(serde_json::json!({}));
+        assert_eq!(s.ui_mode, UiMode::Simple);
+        assert_eq!(s.simple_mode, SimpleMode::Test);
+        assert_eq!(s.simple_toggles, [Toggles::default(), Toggles::default(), Toggles::default()]);
+        assert_eq!(s.simple_target, RecordMode::Fullscreen);
+        assert!(!s.advanced_hint_seen);
+        assert_eq!(s.mic, None);
+    }
+
+    #[test]
+    fn bad_simple_values_fall_back() {
+        let dir = temp_dir("simple-bad");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let load = |v: serde_json::Value| {
+            std::fs::write(&path, v.to_string()).unwrap();
+            Settings::load(&path)
+        };
+        let s = load(serde_json::json!({
+            "ui_mode": "x", "simple_mode": 9, "simple_toggles": 3, "mic": {}, "simple_target": "game", "audio": "mic",
+        }));
+        assert_eq!((s.ui_mode, s.simple_mode, s.mic, s.simple_target), (UiMode::Simple, SimpleMode::Test, None, RecordMode::Fullscreen));
+        assert_eq!(s.simple_toggles, [Toggles::default(), Toggles::default(), Toggles::default()]);
+        assert_eq!(s.audio, AudioSource::Mic, "other keys stay");
+        let s = load(serde_json::json!({ "simple_target": "device" }));
+        assert_eq!(s.simple_target, RecordMode::Fullscreen, "a mode Simple cannot record falls back");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn settings_transcript_keys_round_trip() {
@@ -930,6 +1026,12 @@ mod tests {
             capture_size: None,
             scale_to: None,
             qsv_zero_copy: false,
+            ui_mode: UiMode::Advanced,
+            simple_mode: SimpleMode::Audio,
+            simple_toggles: [Toggles { mic: false, sound: true, webcam: true }, Toggles::default(), Toggles::default()],
+            simple_target: RecordMode::Window,
+            advanced_hint_seen: true,
+            mic: Some(MicChoice { id: "{abc}".into(), name: "Desk mic".into() }),
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

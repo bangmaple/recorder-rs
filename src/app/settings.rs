@@ -465,6 +465,26 @@ mod tests {
     }
 
     #[test]
+    fn store_carries_the_simple_mode_keys_with_no_control() {
+        use crate::settings::{MicChoice, SimpleMode, Toggles, UiMode};
+        let path = temp_file("simple-keys");
+        let (mut st, c, _) = Store::load(&path);
+        let want = Settings {
+            ui_mode: UiMode::Advanced,
+            simple_mode: SimpleMode::Meeting,
+            simple_toggles: [Toggles { mic: false, sound: true, webcam: true }, Toggles::default(), Toggles::default()],
+            simple_target: RecordMode::Window,
+            advanced_hint_seen: true,
+            mic: Some(MicChoice { id: "{abc}".into(), name: "Desk mic".into() }),
+            ..Settings::default()
+        };
+        st.stash = want.clone();
+        assert_eq!(st.persist(&c, &path), Ok(true));
+        assert_eq!(Settings::load_with_report(&path).0, want);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     fn per_recording_keys_never_come_from_the_stash() {
         use crate::settings::AreaSel;
         let mut st = Store::default();
