@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{Context, SharedString};
+use gpui::{App, Context, Entity, SharedString};
 use recorder::app::{
     caps::{correct_engine, Reasons},
     errlog,
@@ -26,6 +26,16 @@ pub enum Page {
     Meetings = 6,
     Agents = 7,
     Games = 8,
+}
+
+/// Saves what was never committed when the app quits (closing the last window quits it).
+pub fn save_on_quit(state: &Entity<AppState>, cx: &mut App) {
+    let state = state.clone();
+    cx.on_app_quit(move |cx| {
+        state.update(cx, |s, _| s.save_at_exit());
+        async {}
+    })
+    .detach();
 }
 
 #[allow(dead_code)] // some facts have no reader before the recording step

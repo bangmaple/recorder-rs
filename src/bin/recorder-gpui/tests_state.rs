@@ -10,7 +10,7 @@ use recorder::meeting::MeetingApp;
 use recorder::platform::caps::{Capability, Support};
 use recorder::settings::{AudioSource, Codec, Engine, LanguagePref, Settings};
 
-use super::{app_names, temp_settings, LANG};
+use super::{app_names, english_os, temp_settings, yes, LANG};
 use crate::state::AppState;
 
 static RESOLVES: AtomicUsize = AtomicUsize::new(0);
@@ -18,14 +18,6 @@ static RESOLVES: AtomicUsize = AtomicUsize::new(0);
 fn japanese_os() -> Vec<String> {
     RESOLVES.fetch_add(1, Ordering::SeqCst);
     vec!["ja-JP".into()]
-}
-
-fn english_os() -> Vec<String> {
-    vec!["en-US".into()]
-}
-
-fn yes(_: Capability) -> Support {
-    Support::Yes
 }
 
 fn state(cx: &mut TestAppContext, path: PathBuf, os: fn() -> Vec<String>) -> Entity<AppState> {

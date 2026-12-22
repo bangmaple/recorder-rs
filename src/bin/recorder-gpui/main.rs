@@ -2,6 +2,8 @@
 
 mod assets;
 mod lang;
+mod nav;
+mod pages;
 mod shell;
 mod state;
 #[cfg(all(test, feature = "gpui-test", target_os = "linux"))]
@@ -28,13 +30,8 @@ fn main() {
                 cx,
             )
         });
-        let exit = state.clone();
-        cx.on_app_quit(move |cx| {
-            exit.update(cx, |s, _| s.save_at_exit());
-            async {}
-        })
-        .detach();
-        let window = shell::open(cx);
+        state::save_on_quit(&state, cx);
+        let window = shell::open(state, cx);
         cx.spawn(async move |_| {
             if let Err(error) = window.await {
                 eprintln!("recorder-gpui: cannot open a window: {error}");

@@ -75,6 +75,11 @@ pub fn tokens(dark: bool) -> Tokens {
     }
 }
 
+/// The tokens of the theme in use.
+pub fn current(cx: &App) -> Tokens {
+    tokens(gpui_component::ActiveTheme::theme(cx).mode.is_dark())
+}
+
 /// Sets gpui-component's theme mode and colours, and redraws every window.
 pub fn apply(cx: &mut App, dark: bool) {
     Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
@@ -90,6 +95,13 @@ pub fn apply(cx: &mut App, dark: bool) {
         theme.button_primary_foreground = t.primary_foreground.into();
         theme.muted_foreground = t.muted_foreground.into();
         theme.danger = t.destructive.into();
+        theme.ring = t.ring.into();
+        theme.border = t.border_hairline.into();
+        theme.input = t.border_hairline.into();
+        // the Slint switch draws an outlined track; this one has no outline, so its off colour is the outline's
+        theme.switch = t.border_hairline_strong.into();
+        theme.radius = RADIUS_MD;
+        theme.radius_lg = RADIUS_LG;
     });
 }
 
