@@ -776,7 +776,10 @@ fn finish_stop(post: Post, c: Ctx, res: Result<(), String>, next: Option<GameSta
         let shown = with_dropped(shown, src.as_ref(), dropped);
         let shown = if lagged { format!("{shown} · {}", crate::i18n::tr(crate::engine::ffmpeg::FELL_BEHIND)) } else { shown };
         // a failed join: every part is saved; the editor/player get part 1, a transcript of part 1 alone would mislead
+        // a share the system stopped is one whole file: its note is the stop reason, not a part split
+        let stream_ended = crate::i18n::tr(crate::engine::portal_capture::PORTAL_STREAM_ENDED);
         let shown = match &warning {
+            Some(w) if h.settings().auto_transcript && w.as_str() == &*stream_ended => format!("{shown} · {w} · {}", crate::i18n::tr("Transcript skipped: the capture ended early")),
             Some(w) if h.settings().auto_transcript => format!("{shown} · {w} · {}", crate::i18n::tr("Transcript skipped: the recording is in parts")),
             Some(w) => format!("{shown} · {w}"),
             None => shown,
@@ -1137,6 +1140,26 @@ pub(crate) mod host_tests {
         assert_eq!(report(&h, Origin::Game, &a, Ok(()), Some(next), None), []);
         assert_eq!(report(&h, Origin::User, &file("empty.mp4", b""), Ok(()), None, None), []);
         assert_eq!(report(&h, Origin::User, &dir.0.join("gone.mp4"), Ok(()), None, None), []);
+    }
+
+    /// A share stopped from the desktop saves one file: the stop note must not say the recording is in parts.
+    #[test]
+    fn a_stopped_share_with_auto_transcript_is_one_file() {
+        let mut h = Mem::new();
+        h.settings.auto_transcript = true;
+        let dir = TempDir::new("stopshare");
+        let path = dir.0.join("a.mp4");
+        std::fs::write(&path, b"x").unwrap();
+        let c = Ctx::with_engine(testkit::engine().0, testkit::no_persist);
+        *lock(&c.origin) = Some((Origin::User, None));
+        *lock(&c.session) = Some((Instant::now(), path));
+        let stopped = crate::i18n::tr(crate::engine::portal_capture::PORTAL_STREAM_ENDED).into_owned();
+        finish_stop(h.post(), c, Ok(()), None, false, false, Some(stopped.clone()));
+        h.rx.recv().unwrap()(&h);
+        let st = h.st.borrow().status.clone();
+        assert!(st.contains(&stopped), "{st}");
+        assert!(!st.contains("in parts"), "one file is not in parts: {st}");
+        assert!(st.contains("Transcript skipped: the capture ended early"), "{st}");
     }
 
     #[test]
