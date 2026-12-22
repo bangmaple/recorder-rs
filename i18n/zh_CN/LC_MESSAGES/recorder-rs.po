@@ -336,3 +336,13 @@ msgstr "文件已复制"
 msgctxt "rs"
 msgid "Path copied"
 msgstr "路径已复制"
+
+#: src/workflow/shrink.rs
+msgctxt "rs"
+msgid "This file has no video with a known length to shrink"
+msgstr "此文件没有可压缩的已知时长的视频"
+
+#: src/workflow/shrink.rs
+msgctxt "rs"
+msgid "Cannot fit in {0} MB: the smallest possible size is about {1} MB"
+msgstr "无法压缩到 {0} MB：可能的最小大小约为 {1} MB"
