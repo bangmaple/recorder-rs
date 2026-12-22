@@ -92,6 +92,15 @@ impl SourceSys for NoPickers {
     }
 }
 
+/// What holds a transcript back.
+pub fn busy(s: &AppState) -> Busy {
+    Busy {
+        recording: s.recording || s.busy,
+        export: s.ed.export.view.exporting || s.update_blocked.is_some(),
+        agent_job: false,
+    }
+}
+
 /// `AppState` seen through the shared traits for the length of one call.
 pub struct UiHost<'a>(RefCell<&'a mut AppState>);
 
@@ -200,19 +209,17 @@ impl Host for UiHost<'_> {
     }
     fn poll_transcript(&self) {
         let mut s = self.0.borrow_mut();
-        let busy = Busy {
-            recording: s.recording || s.busy,
-            export: s.update_blocked.is_some(),
-            agent_job: false,
-        };
+        let busy = busy(&s);
         for line in s.transcriber.poll(busy) {
             s.put_status(line);
         }
     }
-    /// The editor is not built yet: the status line stays "Saved ...".
     fn after_record(&self, action: AfterRecord, path: PathBuf, saved: String) {
-        if effective_after(action, &path) != AfterRecord::Play {
-            return;
+        match effective_after(action, &path) {
+            // opening it needs the context: `with_host` does that
+            AfterRecord::Editor => return self.0.borrow_mut().edit_next = Some(path),
+            AfterRecord::Nothing => return,
+            AfterRecord::Play => {}
         }
         let (jobs, play, at) = {
             let s = self.0.borrow();
@@ -256,6 +263,9 @@ pub fn with_host<R>(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&UiHo
     state.update(cx, |s, cx| {
         let ctx = s.rec.clone();
         let result = f(&UiHost::new(s), &ctx);
+        if let Some(path) = s.edit_next.take() {
+            s.open_editor(vec![path], cx);
+        }
         cx.notify();
         result
     })

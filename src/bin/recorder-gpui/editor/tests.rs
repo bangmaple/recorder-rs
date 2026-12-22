@@ -14,10 +14,13 @@ use recorder::app::{
     editor::Edit,
     preview::{self, Pixels as Frame},
 };
+use recorder::app::record::Host as _;
 use recorder::editor::probe::MediaInfo;
+use recorder::settings::AfterRecord;
 
 use super::model::{render_image, EditorDeps};
 use crate::{
+    host::{busy, with_host},
     shell::Shell,
     state::{AppState, Page},
     tests::{app_names, lang_lock, temp_settings, yes},
@@ -42,7 +45,7 @@ fn ten_seconds(_: &Path) -> Result<MediaInfo, String> {
 }
 
 /// No ffmpeg, no rfd, no thread: a job runs where it is started.
-pub(super) fn fakes() -> EditorDeps {
+pub(crate) fn fakes() -> EditorDeps {
     EditorDeps {
         spawn: |job| {
             job();
@@ -139,14 +142,16 @@ fn a_second_open_asks_before_replacing(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(parts(&state, cx), 2);
-    for (key, left) in [("escape", 2), ("confirm", 1)] {
+    for (key, left) in [("escape", 2), ("replace", 1)] {
         open(&state, cx, "/v/c.mp4");
         assert!(state.read_with(cx, |s, _| s.ed.replace_open));
         at(cx, "replace-question");
         match key {
             "escape" => cx.simulate_keystrokes(key),
-            // what the "Replace" button dispatches
-            _ => cx.dispatch_action(Confirm { secondary: false }),
+            _ => {
+                let replace = at(cx, "replace-ok");
+                cx.simulate_click(replace.center(), Default::default());
+            }
         }
         cx.run_until_parked();
         // the closed dialog animates out before the next question
@@ -193,4 +198,99 @@ fn a_narrow_page_shortens_the_cut_buttons(cx: &mut TestAppContext) {
     cx.run_until_parked();
     at(cx, "btn-Remove part");
     at(cx, "btn-Undo cuts");
+}
+
+/// A whole key press: a focused button clicks on key up, which `simulate_keystrokes` does not send.
+fn press_enter(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").expect("keystroke"),
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn enter_on_the_replace_question_keeps_the_edit(cx: &mut TestAppContext) {
+    let (state, cx, _lang) = editor(cx, "editor-enter", 720., 520.);
+    open(&state, cx, "/v/a.mp4");
+    state.update(cx, |s, cx| {
+        s.edit_session(Edit::Seek(0.5), cx);
+        s.edit_session(Edit::Split, cx);
+    });
+    // Enter on the default focus, after a click on the text, on "Replace" after Tab, and with no button to take it
+    for (before, left) in [("", 2), ("click", 2), ("confirm", 2), ("tab", 1)] {
+        open(&state, cx, "/v/c.mp4");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        match before {
+            "click" => {
+                let text = at(cx, "replace-question");
+                cx.simulate_click(text.center(), Default::default());
+            }
+            "tab" => cx.simulate_keystrokes(before),
+            _ => {}
+        }
+        cx.run_until_parked();
+        match before {
+            // what the dialog gets from an Enter that no button takes
+            "confirm" => cx.dispatch_action(Confirm { secondary: false }),
+            _ => press_enter(cx),
+        }
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(parts(&state, cx), left, "{before}");
+        assert!(!state.read_with(cx, |s, _| s.ed.replace_open), "{before}");
+    }
+}
+
+#[gpui::test]
+fn after_record_editor_opens_the_editor(cx: &mut TestAppContext) {
+    let (state, cx, _lang) = editor(cx, "editor-after-record", 720., 520.);
+    state.update(cx, |s, cx| {
+        s.page = Page::Home;
+        cx.notify();
+    });
+    cx.update(|_, cx| {
+        with_host(&state, cx, |h, _| {
+            h.after_record(AfterRecord::Editor, PathBuf::from("/v/a.mp4"), "Saved".into())
+        })
+    });
+    cx.run_until_parked();
+    state.read_with(cx, |s, _| {
+        assert_eq!(s.page, Page::Editor);
+        assert_eq!(s.ed.editor.view().map(|v| v.clips.len()), Some(1));
+    });
+}
+
+#[gpui::test]
+fn transcript_waits_while_exporting(cx: &mut TestAppContext) {
+    let (state, cx, _lang) = editor(cx, "editor-busy", 720., 520.);
+    state.update(cx, |s, _| {
+        for exporting in [false, true] {
+            s.ed.export.view.exporting = exporting;
+            assert_eq!(busy(s).export, exporting);
+        }
+    });
+}
+
+#[gpui::test]
+fn the_page_keeps_its_rows_inside_the_window(cx: &mut TestAppContext) {
+    let (state, cx, _lang) = editor(cx, "editor-fit", 720., 520.);
+    open(&state, cx, "/v/a.mp4");
+    for (w, h) in [(640., 480.), (720., 520.), (1100., 720.)] {
+        cx.simulate_resize(size(px(w), px(h)));
+        cx.run_until_parked();
+        for (exporting, result) in [(false, ""), (true, ""), (false, "Export failed: ffmpeg exited with code 1")] {
+            state.update(cx, |s, cx| {
+                (s.ed.export.view.exporting, s.ed.export.view.result) = (exporting, result.into());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let (bar, left) = (at(cx, "export-bar"), at(cx, "editor-left"));
+            let undo = if cx.debug_bounds("btn-Undo").is_some() { "btn-Undo" } else { "btn-Undo cuts" };
+            assert!(bar.bottom() <= px(h) && bar.right() <= px(w), "{w}x{h}: {bar:?}");
+            assert!(at(cx, undo).right() <= left.right(), "{w}x{h}: {left:?}");
+            assert!(left.bottom() <= bar.top(), "{w}x{h}: {left:?} {bar:?}");
+        }
+    }
 }

@@ -8,7 +8,7 @@ pub mod model;
 mod output;
 mod preview_pane;
 #[cfg(all(test, feature = "gpui-test", target_os = "linux"))]
-mod tests;
+pub(crate) mod tests;
 mod timeline;
 
 use gpui::{
@@ -17,6 +17,7 @@ use gpui::{
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
+    dialog::DialogFooter,
     scroll::ScrollableElement,
     Disableable, Sizable, WindowExt,
 };
@@ -70,6 +71,7 @@ impl EditorPage {
             let state = self.state.clone();
             window.open_alert_dialog(cx, move |dialog, _, _| {
                 let (replace, keep) = (state.clone(), state.clone());
+                let (confirm, button) = (state.clone(), state.clone());
                 dialog
                     .title("Replace the current edit?")
                     .description(
@@ -77,17 +79,31 @@ impl EditorPage {
                             .debug_selector(|| "replace-question".into())
                             .child("Your cuts and changes will be lost."),
                     )
-                    .ok_text("Replace")
-                    .cancel_text("Keep editing")
-                    .show_cancel(true)
+                    // Enter that no button takes reaches the dialog as "ok": that keeps the edit too
                     .on_ok(move |_, _, cx| {
-                        replace.update(cx, |s, cx| s.confirm_replace(cx));
+                        confirm.update(cx, |s, cx| s.cancel_replace(cx));
                         true
                     })
                     .on_cancel(move |_, _, cx| {
                         keep.update(cx, |s, cx| s.cancel_replace(cx));
                         true
                     })
+                    // the first button takes the focus
+                    .footer(
+                        DialogFooter::new()
+                            .child(Button::new("cancel").outline().label("Keep editing").on_click(
+                                move |_, window, cx| {
+                                    button.update(cx, |s, cx| s.cancel_replace(cx));
+                                    window.close_dialog(cx);
+                                },
+                            ))
+                            .child(div().debug_selector(|| "replace-ok".into()).child(
+                                Button::new("ok").danger().label("Replace").on_click(move |_, window, cx| {
+                                    replace.update(cx, |s, cx| s.confirm_replace(cx));
+                                    window.close_dialog(cx);
+                                }),
+                            )),
+                    )
             });
         }
         self.asking = open;

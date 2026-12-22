@@ -69,6 +69,9 @@ impl Render for ClipStrip {
             let remove = (count > 1 && !locked).then_some(Edit::RemoveClip(n));
             let left = (i > 0 && !locked).then(|| Edit::MoveClip(n, n - 1));
             let right = (i + 1 < count && !locked).then(|| Edit::MoveClip(n, n + 1));
+            let border = if chosen { 2. } else { 1. };
+            // Slint places the buttons from the card's outer edge, gpui from inside the border
+            let (edge, inner) = (px(6. - border), px(32. - border));
             let card = if chosen { div().border_2() } else { div().border_1() };
             card
                 .id(ElementId::NamedInteger("clip".into(), i as u64))
@@ -104,9 +107,9 @@ impl Render for ClipStrip {
                         .text_color(t.muted_foreground)
                         .child(SharedString::from(duration)),
                 )
-                .child(div().absolute().right(px(28.)).top(px(4.)).child(self.mini(i, "remove", Icon::X, remove, cx)))
-                .child(div().absolute().right(px(54.)).top(px(26.)).child(self.mini(i, "left", Icon::ChevronLeft, left, cx)))
-                .child(div().absolute().right(px(28.)).top(px(26.)).child(self.mini(i, "right", Icon::ChevronRight, right, cx)))
+                .child(div().absolute().right(edge).top(px(4.)).child(self.mini(i, "remove", Icon::X, remove, cx)))
+                .child(div().absolute().right(inner).top(px(26.)).child(self.mini(i, "left", Icon::ChevronLeft, left, cx)))
+                .child(div().absolute().right(edge).top(px(26.)).child(self.mini(i, "right", Icon::ChevronRight, right, cx)))
         });
         let cards: Vec<_> = cards.collect();
         let add = self.state.clone();
