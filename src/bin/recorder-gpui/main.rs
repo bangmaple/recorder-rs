@@ -12,6 +12,8 @@ mod tests;
 mod theme;
 mod toolbar;
 mod widgets;
+#[cfg(any(windows, all(test, feature = "gpui-test", target_os = "linux")))]
+mod win;
 
 use gpui::AppContext;
 use recorder::settings::Settings;

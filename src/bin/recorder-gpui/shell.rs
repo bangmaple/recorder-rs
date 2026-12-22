@@ -134,6 +134,8 @@ pub fn open(state: Entity<AppState>, cx: &mut App) -> Task<gpui::Result<WindowHa
     };
     cx.open_window(options, |window, cx| {
         window.set_window_title("recorder-rs");
+        #[cfg(windows)]
+        crate::win::quit_with_main_window(window.window_handle().window_id(), App::quit, cx);
         theme::follow(window, cx);
         let view = cx.new(|cx| Shell::new(state, window, cx));
         cx.new(|cx| Root::new(view, window, cx))
