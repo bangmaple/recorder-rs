@@ -85,6 +85,10 @@ impl AudioPipeline {
             r?;
         }
 
+        // The sink (ffmpeg's pipe) blocks while ffmpeg reads in bursts: an encoder holding frames back on a slow capture
+        // stalls it for seconds. The mixer keeps its pace and queues, so the capture buffers never overflow; the writer
+        // empties the queue, at stop too. A wedged ffmpeg is killed by the stop watchdog, which fails the pending write.
+        let (tx, rx) = mpsc::channel::<[f32; super::mixer::TICK_SAMPLES]>();
         let (stop, stopped_at) = (pipeline.stop.clone(), pipeline.stopped_at.clone());
         let handle = thread::Builder::new()
             .name("audio-mixer".into())
@@ -93,8 +97,7 @@ impl AudioPipeline {
                 let mut n: u32 = 1;
                 loop {
                     let deadline = start + TICK * n;
-                    // A reader slower than real time leaves ticks unwritten. Dropping them at stop would make
-                    // `-shortest` cut the same length off the video, so those due before the stop are still written.
+                    // Every tick due before the stop is written: `-shortest` cuts missing sound off the video too.
                     if stop.load(Ordering::Acquire) && stopped_at.get().is_none_or(|at| deadline > *at) {
                         break;
                     }
@@ -109,12 +112,20 @@ impl AudioPipeline {
                     };
                     let (l, r) = super::meter::peaks(&tick);
                     super::meter::METER.update(l, r);
-                    sink(&tick);
+                    if tx.send(tick).is_err() {
+                        break;
+                    }
                     n += 1;
                 }
             })
             .map_err(|e| format!("cannot spawn audio mixer thread: {e}"))?;
         pipeline.threads.push(handle);
+        // joined after the mixer: its exit closes the channel, which ends this loop once the queue is written
+        let writer = thread::Builder::new()
+            .name("audio-writer".into())
+            .spawn(move || rx.iter().for_each(|tick| sink(&tick)))
+            .map_err(|e| format!("cannot spawn audio writer thread: {e}"))?;
+        pipeline.threads.push(writer);
         Ok(pipeline)
     }
 
@@ -318,6 +329,46 @@ mod tests {
         p.stop();
         let got = *peak.lock().unwrap();
         assert!((got - 0.75).abs() < 1e-4, "both sources must sum to 0.75, got {got}");
+    }
+
+    /// Delivers sound at the real 48 kHz stereo rate, as a device does.
+    struct Live(Instant, usize);
+    impl Stream for Live {
+        fn read(&mut self) -> Result<Vec<f32>, ()> {
+            thread::sleep(Duration::from_millis(10));
+            let due = (self.0.elapsed().as_secs_f64() * 48_000.0) as usize * 2;
+            let n = due - self.1;
+            self.1 = due;
+            Ok(vec![0.5; n])
+        }
+    }
+    struct LiveOpener;
+    impl Opener for LiveOpener {
+        fn open(&self, _: Device) -> Result<Box<dyn Stream>, String> {
+            Ok(Box::new(Live(Instant::now(), 0)))
+        }
+    }
+
+    /// ffmpeg reads its sound pipe in bursts (an encoder holding frames back on slow capture): a reader stalled for
+    /// longer than the mixer's buffer must not lose sound.
+    #[test]
+    fn a_stalled_reader_loses_no_sound() {
+        let heard = Arc::new(Mutex::new(0usize));
+        let h2 = heard.clone();
+        let mut stall = Some(Duration::from_millis(3000));
+        let sink = Box::new(move |s: &[f32]| {
+            if let Some(t) = stall.take() {
+                thread::sleep(t);
+            }
+            *h2.lock().unwrap() += s.iter().filter(|x| **x != 0.0).count();
+        });
+        let t = Instant::now();
+        let p = AudioPipeline::start_with(AudioSource::System, None, Arc::new(LiveOpener), ACTIVATION_TIMEOUT, sink).unwrap();
+        thread::sleep(Duration::from_millis(3200));
+        let ran = t.elapsed().as_secs_f64();
+        p.stop();
+        let secs = *heard.lock().unwrap() as f64 / 96_000.0;
+        assert!(secs > ran - 0.2, "ran {ran:.2} s, kept {secs:.2} s");
     }
 
     #[test]
