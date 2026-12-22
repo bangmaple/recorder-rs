@@ -1,9 +1,9 @@
 //! `Settings` <-> control values, and the summary line. No toolkit: both front ends use this.
 
 use crate::i18n::{tr, trf};
-use crate::meeting::MeetingApp;
-use crate::settings::{AfterRecord, AudioSource, Codec, Corner, Engine, EncoderPref, LanguagePref, Quality, RecordMode, Settings};
-use std::path::PathBuf;
+use crate::meeting::{should_show_notice, MeetingApp};
+use crate::settings::{AfterRecord, AudioSource, Codec, Corner, Engine, EncoderPref, GameDbChoice, LanguagePref, Quality, RecordMode, Settings};
+use std::path::{Path, PathBuf};
 
 pub const CORNERS: [Corner; 4] = [Corner::Tl, Corner::Tr, Corner::Bl, Corner::Br];
 pub const ENGINES: [Engine; 2] = [Engine::Ffmpeg, Engine::Native];
@@ -219,6 +219,145 @@ pub fn effective_dir(dir: PathBuf) -> PathBuf {
     if dir.to_string_lossy().trim().is_empty() { Settings::default().output_dir } else { dir }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GameDb {
+    pub choice: GameDbChoice,
+    pub last_synced: Option<i64>,
+    pub dismissed_until: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpdateKeys {
+    pub last_update_check: i64,
+    pub update_backoff_until: i64,
+    pub update_dismissed_version: String,
+}
+
+impl Default for UpdateKeys {
+    fn default() -> Self {
+        let d = Settings::default();
+        UpdateKeys {
+            last_update_check: d.last_update_check,
+            update_backoff_until: d.update_backoff_until,
+            update_dismissed_version: d.update_dismissed_version,
+        }
+    }
+}
+
+/// What the process keeps about settings.json beside the controls.
+pub struct Store {
+    /// What settings.json holds, as far as this process knows.
+    pub saved: Settings,
+    /// The keys `read` takes from here instead of a control (C23).
+    pub stash: Settings,
+    /// The first-run notice was acknowledged; it has no control, so it lives here instead of in the UI.
+    pub notice_seen: bool,
+    /// game database sync keys; no control, set by the Games page.
+    pub game_db: GameDb,
+    /// The update keys other than `auto_check_updates` (that one is the General page switch) have no control, so the live
+    /// values live here and `read` carries them: an autosave never writes a stale copy over them.
+    pub update_keys: UpdateKeys,
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Store {
+            saved: Settings::default(),
+            stash: Settings::default(),
+            notice_seen: false,
+            game_db: GameDb { choice: GameDbChoice::Ask, last_synced: None, dismissed_until: None },
+            update_keys: UpdateKeys::default(),
+        }
+    }
+}
+
+impl Store {
+    /// Loads settings.json; also returns the control values to show and the load report (a file that could not be read).
+    pub fn load(path: &Path) -> (Store, Controls, Option<String>) {
+        let (loaded, load_report) = Settings::load_with_report(path);
+        let controls = controls_from(&loaded);
+        let store = Store {
+            notice_seen: loaded.meeting_notice_seen,
+            update_keys: UpdateKeys {
+                last_update_check: loaded.last_update_check,
+                update_backoff_until: loaded.update_backoff_until,
+                update_dismissed_version: loaded.update_dismissed_version.clone(),
+            },
+            game_db: GameDb { choice: loaded.game_db_sync_choice, last_synced: loaded.game_db_last_synced, dismissed_until: loaded.game_db_hint_dismissed_until },
+            stash: loaded.clone(),
+            saved: loaded,
+        };
+        (store, controls, load_report)
+    }
+
+    /// The live settings: the controls, plus everything that has no control.
+    pub fn read(&self, c: &Controls) -> Settings {
+        let (meeting_auto, meeting_never) = lists_from([c.meeting_teams_index, c.meeting_zoom_index, c.meeting_meet_index]);
+        Settings {
+            record_mode: pick(&RECORD_MODES, c.record_mode),
+            engine: pick(&ENGINES, c.engine_index),
+            audio: pick(&AUDIOS, c.audio_index),
+            codec: pick(&CODECS, c.codec_index),
+            encoder: pick(&ENCODERS, c.encoder_index),
+            quality: pick(&QUALITIES, c.quality_index),
+            fps: if c.fps_index == 0 { 30 } else { 60 },
+            output_dir: PathBuf::from(&c.out_dir),
+            after_record: pick(&AFTER_RECORDS, c.after_record_index),
+            language: pick(&LANGUAGES, c.language_index),
+            after_record_agent: pick(&AFTER_AGENT, c.after_record_agent_index),
+            auto_transcript: c.auto_transcript,
+            transcript_model: pick(&crate::editor::subtitles::ALL, c.transcript_model_index),
+            transcript_language: crate::editor::output_ui::lang_from_index(c.transcript_language_index).to_string(),
+            clicks: c.clicks,
+            screenshot_copy: c.screenshot_copy,
+            click_highlight: c.click_highlight,
+            webcam: c.webcam,
+            webcam_mirror: c.webcam_mirror,
+            webcam_corner: pick(&CORNERS, c.webcam_corner_index),
+            webcam_size: pick(&CAM_SIZES, c.webcam_size_index),
+            webcam_shape: pick(&CAM_SHAPES, c.webcam_shape_index),
+            text_overlay: c.text_overlay,
+            overlay_clock: c.overlay_clock,
+            overlay_corner: pick(&CORNERS, c.overlay_corner_index),
+            meeting_detect: c.meeting_detect,
+            meeting_auto,
+            meeting_app_audio_only: c.meeting_audio_only,
+            meeting_never,
+            meeting_notice_seen: self.notice_seen,
+            game_db_sync_choice: self.game_db.choice,
+            game_db_last_synced: self.game_db.last_synced,
+            game_db_hint_dismissed_until: self.game_db.dismissed_until,
+            mcp_enabled: c.mcp_enabled,
+            mcp_can_stop_user_recordings: c.mcp_can_stop_user,
+            auto_check_updates: c.auto_check_updates,
+            last_update_check: self.update_keys.last_update_check,
+            update_backoff_until: self.update_keys.update_backoff_until,
+            update_dismissed_version: self.update_keys.update_dismissed_version.clone(),
+            ..self.stash.clone()
+        }
+    }
+
+    /// Writes the live settings if they differ from what is saved.
+    pub fn persist(&mut self, c: &Controls, path: &Path) -> Result<bool, String> {
+        self.read(c).save_if_changed(path, &mut self.saved)
+    }
+
+    /// The overlay text field was committed: the sanitised text, and whether the stashed one changed.
+    pub fn commit_overlay_text(&mut self, raw: &str) -> (String, bool) {
+        let clean = crate::capture::text::sanitize_overlay(raw);
+        let changed = self.stash.overlay_text != clean;
+        if changed {
+            self.stash.overlay_text = clean.clone();
+        }
+        (clean, changed)
+    }
+
+    /// Turning detection on for the first time opens the notice (once: OK marks it seen).
+    pub fn notice_due(&self, c: &Controls) -> bool {
+        should_show_notice(c.meeting_detect, self.notice_seen)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,5 +415,45 @@ mod tests {
         assert_eq!(language_repick(Some(LanguagePref::System), 0), None);
         assert_eq!(language_repick(Some(LanguagePref::System), 3), Some(LanguagePref::Fr));
         assert_eq!(language_repick(None, 0), Some(LanguagePref::System));
+    }
+
+    fn temp_file(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("recorder-rs-app-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("settings.json")
+    }
+
+    #[test]
+    fn autosave_keeps_keys_that_have_no_control() {
+        let path = temp_file("keep");
+        let want = Settings { mcp_enabled: true, meeting_auto: vec![MeetingApp::Zoom], last_update_check: 7, update_dismissed_version: "1.2.3".into(),
+            game_db_sync_choice: GameDbChoice::Yes, device_video: Some("@v".into()), overlay_text: "hi".into(), ..Settings::default() };
+        want.save_if_changed(&path, &mut Settings::default()).unwrap();
+        let (mut st, mut c, _) = Store::load(&path);
+        c.audio_index = 2;
+        assert_eq!(st.persist(&c, &path), Ok(true));
+        let back = Settings::load_with_report(&path).0;
+        assert_eq!(back, Settings { audio: AudioSource::Mic, ..want });
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn per_recording_keys_never_come_from_the_stash() {
+        use crate::settings::AreaSel;
+        let mut st = Store::default();
+        let area = Some(AreaSel { monitor: r"\.\DISPLAY1".into(), x: 2, y: 4, w: 640, h: 360, mon_w: 0, mon_h: 0 });
+        st.stash.area = area.clone();
+        st.stash.overlay_text = "hi".into();
+        let s = st.read(&Controls::default());
+        assert_eq!((s.area, s.overlay_text.as_str()), (area, "hi"));
+        assert_eq!((s.loopback_pid, s.game, s.source), (None, None, Default::default()), "per-recording keys never come from the stash");
+    }
+
+    #[test]
+    fn overlay_text_commit_sanitises() {
+        let mut st = Store::default();
+        assert_eq!(st.commit_overlay_text("Li\u{202E}ve"), ("Live".to_string(), true));
+        assert_eq!(st.commit_overlay_text("Live"), ("Live".to_string(), false));
     }
 }

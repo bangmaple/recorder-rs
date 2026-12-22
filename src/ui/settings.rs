@@ -4,12 +4,10 @@ use super::{dialogs, set_status};
 use crate::App;
 use slint::ComponentHandle;
 use recorder::app::settings::{
-    controls_from, encoder_items, language_repick, lists_from, AFTER_AGENT, AFTER_RECORDS, AUDIOS, CAM_SHAPES, CAM_SIZES,
-    CODECS, CORNERS, ENCODERS, ENGINES, LANGUAGES, QUALITIES, RECORD_MODES,
+    controls_from, encoder_items, language_repick, Controls, Store, LANGUAGES,
 };
-pub use recorder::app::settings::{effective_dir, pick, summary_text, SummaryExtra};
-use recorder::meeting::should_show_notice;
-use recorder::settings::{GameDbChoice, LanguagePref, RecordMode, Settings};
+pub use recorder::app::settings::{effective_dir, pick, summary_text, GameDb, SummaryExtra, UpdateKeys};
+use recorder::settings::{LanguagePref, RecordMode, Settings};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
@@ -54,77 +52,68 @@ fn apply_settings(ui: &App, s: &Settings) {
     ui.set_auto_check_updates(c.auto_check_updates);
 }
 
-pub fn read_settings(ui: &App) -> Settings {
-    let (meeting_auto, meeting_never) = lists_from([ui.get_meeting_teams_index(), ui.get_meeting_zoom_index(), ui.get_meeting_meet_index()]);
-    let update_keys = UPDATE_KEYS.with(|k| k.borrow().clone());
-    Settings {
-        record_mode: pick(&RECORD_MODES, ui.get_record_mode()),
-        engine: pick(&ENGINES, ui.get_engine_index()),
-        audio: pick(&AUDIOS, ui.get_audio_index()),
-        codec: pick(&CODECS, ui.get_codec_index()),
-        encoder: pick(&ENCODERS, ui.get_encoder_index()),
-        quality: pick(&QUALITIES, ui.get_quality_index()),
-        fps: if ui.get_fps_index() == 0 { 30 } else { 60 },
-        output_dir: PathBuf::from(ui.get_out_dir().as_str()),
-        after_record: pick(&AFTER_RECORDS, ui.get_after_record_index()),
-        language: pick(&LANGUAGES, ui.get_language_index()),
-        after_record_agent: pick(&AFTER_AGENT, ui.get_after_record_agent_index()),
+/// The values the App's controls hold.
+fn controls_of(ui: &App) -> Controls {
+    Controls {
+        record_mode: ui.get_record_mode(),
+        engine_index: ui.get_engine_index(),
+        audio_index: ui.get_audio_index(),
+        codec_index: ui.get_codec_index(),
+        encoder_index: ui.get_encoder_index(),
+        quality_index: ui.get_quality_index(),
+        fps_index: ui.get_fps_index(),
+        out_dir: ui.get_out_dir().into(),
+        after_record_index: ui.get_after_record_index(),
+        language_index: ui.get_language_index(),
+        after_record_agent_index: ui.get_after_record_agent_index(),
         auto_transcript: ui.get_auto_transcript(),
-        transcript_model: pick(&recorder::editor::subtitles::ALL, ui.get_transcript_model_index()),
-        transcript_language: recorder::editor::output_ui::lang_from_index(ui.get_transcript_language_index()).to_string(),
+        transcript_model_index: ui.get_transcript_model_index(),
+        transcript_language_index: ui.get_transcript_language_index(),
         clicks: ui.get_clicks(),
         screenshot_copy: ui.get_screenshot_copy(),
         click_highlight: ui.get_click_highlight(),
         webcam: ui.get_webcam(),
         webcam_mirror: ui.get_webcam_mirror(),
-        webcam_corner: pick(&CORNERS, ui.get_webcam_corner_index()),
-        webcam_size: pick(&CAM_SIZES, ui.get_webcam_size_index()),
-        webcam_shape: pick(&CAM_SHAPES, ui.get_webcam_shape_index()),
+        webcam_corner_index: ui.get_webcam_corner_index(),
+        webcam_size_index: ui.get_webcam_size_index(),
+        webcam_shape_index: ui.get_webcam_shape_index(),
         text_overlay: ui.get_text_overlay(),
         overlay_clock: ui.get_overlay_clock(),
-        overlay_corner: pick(&CORNERS, ui.get_overlay_corner_index()),
+        overlay_text: ui.get_overlay_text().into(),
+        overlay_corner_index: ui.get_overlay_corner_index(),
         meeting_detect: ui.get_meeting_detect(),
-        meeting_auto,
-        meeting_app_audio_only: ui.get_meeting_audio_only(),
-        meeting_never,
-        meeting_notice_seen: NOTICE_SEEN.with(Cell::get),
-        game_db_sync_choice: GAME_DB.with(Cell::get).choice,
-        game_db_last_synced: GAME_DB.with(Cell::get).last_synced,
-        game_db_hint_dismissed_until: GAME_DB.with(Cell::get).dismissed_until,
+        meeting_teams_index: ui.get_meeting_teams_index(),
+        meeting_zoom_index: ui.get_meeting_zoom_index(),
+        meeting_meet_index: ui.get_meeting_meet_index(),
+        meeting_audio_only: ui.get_meeting_audio_only(),
         mcp_enabled: ui.get_mcp_enabled(),
-        mcp_can_stop_user_recordings: ui.get_mcp_can_stop_user(),
+        mcp_can_stop_user: ui.get_mcp_can_stop_user(),
         auto_check_updates: ui.get_auto_check_updates(),
-        last_update_check: update_keys.last_update_check,
-        update_backoff_until: update_keys.update_backoff_until,
-        update_dismissed_version: update_keys.update_dismissed_version,
-        ..stash()
     }
+}
+
+pub fn read_settings(ui: &App) -> Settings {
+    let c = controls_of(ui);
+    STORE.with(|s| s.borrow().read(&c))
 }
 
 /// Every key without a control of its own (area, window_exe, device_*, webcam_*, overlay_*, ...), UI thread.
 pub fn stash() -> Settings {
-    STASH.with(|s| s.borrow().clone())
+    STORE.with(|s| s.borrow().stash.clone())
 }
 
 /// Changes the stashed keys; the next `persist_settings` writes them.
 #[allow(dead_code)] // used by the mode and overlay tasks
 pub fn stash_mut(f: impl FnOnce(&mut Settings)) {
-    STASH.with(|s| f(&mut s.borrow_mut()));
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GameDb {
-    pub choice: GameDbChoice,
-    pub last_synced: Option<i64>,
-    pub dismissed_until: Option<i64>,
+    STORE.with(|s| f(&mut s.borrow_mut().stash));
 }
 
 pub fn game_db() -> GameDb {
-    GAME_DB.with(Cell::get)
+    STORE.with(|s| s.borrow().game_db)
 }
 
 pub fn set_game_db(g: GameDb) {
-    GAME_DB.with(|c| c.set(g));
+    STORE.with(|s| s.borrow_mut().game_db = g);
 }
 
 /// Changes the game database keys and writes them to `path` (the Games page: dialog answers, hint, sync end).
@@ -137,51 +126,24 @@ pub fn update_game_db(ui: &App, path: &Path, f: impl FnOnce(&mut GameDb)) -> Res
 
 thread_local! {
     static DISPLAY: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
-    /// The first-run notice was acknowledged (UI thread); it has no control, so it lives here instead of in the UI.
-    static NOTICE_SEEN: Cell<bool> = const { Cell::new(false) };
-    /// game database sync keys (UI thread); no control, set by the Games page.
-    static GAME_DB: Cell<GameDb> = const { Cell::new(GameDb { choice: GameDbChoice::Ask, last_synced: None, dismissed_until: None }) };
-    /// What settings.json holds, as far as this process knows (UI thread).
-    static SAVED: RefCell<Settings> = RefCell::new(Settings::default());
-    /// The keys `read_settings` takes from here instead of a control (C23).
-    static STASH: RefCell<Settings> = RefCell::new(Settings::default());
-    /// The update keys other than `auto_check_updates` (that one is the General page switch) have no control, so the live
-    /// values live here and `read_settings` carries them: an autosave never writes a stale copy over them.
-    static UPDATE_KEYS: RefCell<UpdateKeys> = RefCell::new(UpdateKeys::default());
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct UpdateKeys {
-    pub last_update_check: i64,
-    pub update_backoff_until: i64,
-    pub update_dismissed_version: String,
-}
-
-impl Default for UpdateKeys {
-    fn default() -> Self {
-        let d = Settings::default();
-        UpdateKeys {
-            last_update_check: d.last_update_check,
-            update_backoff_until: d.update_backoff_until,
-            update_dismissed_version: d.update_dismissed_version,
-        }
-    }
+    /// The settings state (UI thread). Never held across a `ui.set_*` call that can run callbacks.
+    static STORE: RefCell<Store> = RefCell::new(Store::default());
 }
 
 #[allow(dead_code)] // used by the update wiring (Task 10)
 pub fn update_keys() -> UpdateKeys {
-    UPDATE_KEYS.with(|k| k.borrow().clone())
+    STORE.with(|s| s.borrow().update_keys.clone())
 }
 
 /// Changes the live update keys (UI thread); the next `persist_settings` writes them.
 #[allow(dead_code)] // used by the update wiring (Task 10)
 pub fn set_update_keys(f: impl FnOnce(&mut UpdateKeys)) {
-    UPDATE_KEYS.with(|k| f(&mut k.borrow_mut()));
+    STORE.with(|s| f(&mut s.borrow_mut().update_keys));
 }
 
 #[cfg(test)]
 pub fn set_notice_seen(seen: bool) {
-    NOTICE_SEEN.with(|n| n.set(seen));
+    STORE.with(|s| s.borrow_mut().notice_seen = seen);
 }
 
 /// Writes the live settings if they differ from what is saved. The output folder text is used by REC the moment
@@ -191,18 +153,20 @@ pub fn persist_settings(ui: &App) -> Result<bool, String> {
 }
 
 fn persist_to(ui: &App, path: &Path) -> Result<bool, String> {
-    SAVED.with(|s| read_settings(ui).save_if_changed(path, &mut s.borrow_mut()))
+    let c = controls_of(ui);
+    STORE.with(|s| s.borrow_mut().persist(&c, path))
 }
 
-/// Turning detection on for the first time opens the notice (once: OK marks it seen).
+/// Opens the first-run notice when it is due.
 fn maybe_show_notice(ui: &App) {
-    if should_show_notice(ui.get_meeting_detect(), NOTICE_SEEN.with(Cell::get)) {
+    let c = controls_of(ui);
+    if STORE.with(|s| s.borrow().notice_due(&c)) {
         ui.set_meeting_notice_open(true);
     }
 }
 
 fn notice_ok(ui: &App, path: &Path) {
-    NOTICE_SEEN.with(|n| n.set(true));
+    STORE.with(|s| s.borrow_mut().notice_seen = true);
     ui.set_meeting_notice_open(false);
     if let Err(e) = persist_to(ui, path) {
         set_status(ui, e);
@@ -264,18 +228,9 @@ pub fn load(ui: &App) -> Option<String> {
 }
 
 pub(super) fn load_from(ui: &App, path: &Path) -> Option<String> {
-    let (loaded, load_report) = Settings::load_with_report(path);
-    SAVED.with(|s| *s.borrow_mut() = loaded.clone());
-    STASH.with(|s| *s.borrow_mut() = loaded.clone());
-    NOTICE_SEEN.with(|n| n.set(loaded.meeting_notice_seen));
-    UPDATE_KEYS.with(|k| {
-        *k.borrow_mut() = UpdateKeys {
-            last_update_check: loaded.last_update_check,
-            update_backoff_until: loaded.update_backoff_until,
-            update_dismissed_version: loaded.update_dismissed_version.clone(),
-        }
-    });
-    set_game_db(GameDb { choice: loaded.game_db_sync_choice, last_synced: loaded.game_db_last_synced, dismissed_until: loaded.game_db_hint_dismissed_until });
+    let (store, _, load_report) = Store::load(path);
+    let loaded = store.saved.clone();
+    STORE.with(|s| *s.borrow_mut() = store);
     apply_settings(ui, &loaded);
     maybe_show_notice(ui);
     load_report
@@ -305,10 +260,10 @@ pub(super) fn wire_at(ui: &App, display: Option<(u32, u32)>, path: PathBuf) {
             if ui.get_recording() || ui.get_busy() {
                 return; // locked: the field is disabled, a late focus loss must not touch the saved file
             }
-            let clean = recorder::capture::text::sanitize_overlay(ui.get_overlay_text().as_str());
+            let raw = ui.get_overlay_text();
+            let (clean, changed) = STORE.with(|s| s.borrow_mut().commit_overlay_text(raw.as_str()));
             ui.set_overlay_text(clean.as_str().into());
-            if stash().overlay_text != clean {
-                stash_mut(|s| s.overlay_text = clean);
+            if changed {
                 settings_changed(&ui, display, &p);
             }
         }
@@ -410,7 +365,7 @@ mod tests {
     use super::*;
     use recorder::app::settings::index_of;
     use recorder::meeting::MeetingApp;
-    use recorder::settings::{AfterRecord, AudioSource, Engine};
+    use recorder::settings::{AfterRecord, AudioSource, Engine, GameDbChoice};
 
     #[test]
     fn stash_keys_survive_read_settings() {
@@ -504,9 +459,9 @@ mod tests {
         ui.set_meeting_teams_index(2);
         ui.set_meeting_zoom_index(1);
         ui.set_meeting_meet_index(1);
-        NOTICE_SEEN.with(|n| n.set(true));
+        STORE.with(|s| s.borrow_mut().notice_seen = true);
         // a stale saved copy with other values must not win over the controls
-        SAVED.with(|s| *s.borrow_mut() = Settings { meeting_auto: vec![MeetingApp::Teams], loopback_pid: Some(9), ..Settings::default() });
+        STORE.with(|s| s.borrow_mut().saved = Settings { meeting_auto: vec![MeetingApp::Teams], loopback_pid: Some(9), ..Settings::default() });
         let read = read_settings(&ui);
         assert_eq!(
             (read.meeting_detect, read.meeting_auto, read.meeting_never, read.meeting_app_audio_only, read.meeting_notice_seen, read.loopback_pid),
@@ -520,7 +475,7 @@ mod tests {
         let ui = App::new().expect("app");
         set_game_db(GameDb { choice: GameDbChoice::Yes, last_synced: Some(5), dismissed_until: Some(9) });
         // a stale saved copy must not win over the live state
-        SAVED.with(|s| *s.borrow_mut() = Settings { game_db_sync_choice: GameDbChoice::Never, ..Settings::default() });
+        STORE.with(|s| s.borrow_mut().saved = Settings { game_db_sync_choice: GameDbChoice::Never, ..Settings::default() });
         let read = read_settings(&ui);
         assert_eq!((read.game_db_sync_choice, read.game_db_last_synced, read.game_db_hint_dismissed_until), (GameDbChoice::Yes, Some(5), Some(9)));
         set_game_db(GameDb { choice: GameDbChoice::Ask, last_synced: None, dismissed_until: None });
@@ -570,7 +525,7 @@ mod tests {
         let ui = App::new().expect("app");
         let path = temp_file("autosave");
         apply_settings(&ui, &Settings::default());
-        SAVED.with(|s| *s.borrow_mut() = Settings::default());
+        STORE.with(|s| s.borrow_mut().saved = Settings::default());
         ui.set_meeting_detect(true);
         ui.set_meeting_zoom_index(1);
         settings_changed(&ui, None, &path);
@@ -603,7 +558,7 @@ mod tests {
             (false, 1_700_000_000, 1_700_003_600, "1.2.3")
         );
         // a stale saved copy must not win over the live keys, and a change elsewhere keeps all four on disk
-        SAVED.with(|s| s.borrow_mut().last_update_check = 5);
+        STORE.with(|s| s.borrow_mut().saved.last_update_check = 5);
         ui.set_audio_index(2);
         settings_changed(&ui, None, &path);
         let back = Settings::load_with_report(&path).0;
@@ -637,8 +592,8 @@ mod tests {
         let ui = App::new().expect("app");
         let path = temp_file("notice");
         apply_settings(&ui, &Settings::default());
-        SAVED.with(|s| *s.borrow_mut() = Settings::default());
-        NOTICE_SEEN.with(|n| n.set(false));
+        STORE.with(|s| s.borrow_mut().saved = Settings::default());
+        STORE.with(|s| s.borrow_mut().notice_seen = false);
         settings_changed(&ui, None, &path);
         assert!(!ui.get_meeting_notice_open(), "notice opened with detection off");
         ui.set_meeting_detect(true);
@@ -799,7 +754,7 @@ mod tests {
         let ui = App::new().expect("app");
         let path = temp_file("overlay-text");
         stash_mut(|s| *s = Settings::default());
-        SAVED.with(|s| *s.borrow_mut() = Settings::default());
+        STORE.with(|s| s.borrow_mut().saved = Settings::default());
         wire_at(&ui, None, path.clone());
         ui.set_overlay_text("Li\u{202E}ve".into()); // typing alone: nothing saved
         assert!(!path.exists());
