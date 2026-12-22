@@ -1,3 +1,5 @@
 # The slint! macro in tests bundles the same translations as build.rs.
 [env]
 SLINT_BUNDLE_TRANSLATIONS = { value = "i18n", relative = true }
+# whisper.cpp: never tune for the CPU that happens to build (ggml then targets AVX2/FMA on x86-64).
+GGML_NATIVE = "OFF"

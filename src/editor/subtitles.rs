@@ -6,7 +6,9 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use super::cmd::{command, export_command};
+use super::cmd::command;
+#[cfg(not(all(feature = "whisper", not(windows))))]
+use super::cmd::export_command;
 use serde::{Deserialize, Serialize};
 use super::project::escape_filter_path;
 use crate::engine::ffmpeg::assign_to_kill_on_close_job;
@@ -111,8 +113,12 @@ fn whisper_probe(c: Command, timeout: Duration) -> Result<(), &'static str> {
     }
 }
 
+/// Whether this build can transcribe. With whisper.cpp inside it always can; otherwise it is
 /// `whisper_available("ffmpeg")`, asked once per run (call it on a worker: it starts ffmpeg).
 pub fn whisper_ready() -> Result<(), &'static str> {
+    if cfg!(all(feature = "whisper", not(windows))) {
+        return Ok(());
+    }
     static ONCE: std::sync::OnceLock<Result<(), &'static str>> = std::sync::OnceLock::new();
     *ONCE.get_or_init(|| whisper_available("ffmpeg"))
 }
@@ -182,13 +188,13 @@ pub fn whisper_args(src: &Path, model: &Path, language: &str, use_gpu: bool, out
         .collect()
 }
 
-enum Outcome {
+pub(super) enum Outcome {
     Cancelled,
     Finished(ExitStatus, String),
 }
 
 /// Spawns `cmd`, drains stderr on a thread and polls `cancel` every 100 ms; cancel kills the child.
-fn run_polled(mut cmd: Command, name: &str, cancel: &AtomicBool) -> Result<Outcome, String> {
+pub(super) fn run_polled(mut cmd: Command, name: &str, cancel: &AtomicBool) -> Result<Outcome, String> {
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn_tied().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             format!("{name} not found on PATH")
@@ -226,7 +232,7 @@ fn run_polled(mut cmd: Command, name: &str, cancel: &AtomicBool) -> Result<Outco
 }
 
 /// Last ~300 characters of `s`, flattened to one line.
-fn tail(s: &str) -> String {
+pub(super) fn tail(s: &str) -> String {
     let flat = s.trim().replace(['\r', '\n'], " | ");
     let skip = flat.chars().count().saturating_sub(300);
     flat.chars().skip(skip).collect()
@@ -246,7 +252,7 @@ pub fn valid_language(l: &str) -> bool {
 }
 
 /// Deletes a leftover `out_srt` so a stale non-empty file cannot pass the success check.
-fn remove_stale(out_srt: &Path) -> Result<(), String> {
+pub(super) fn remove_stale(out_srt: &Path) -> Result<(), String> {
     match std::fs::remove_file(out_srt) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -254,8 +260,15 @@ fn remove_stale(out_srt: &Path) -> Result<(), String> {
     }
 }
 
-/// Blocks until ffmpeg has written the SRT (the filter reports no progress); polls `cancel` every 100 ms.
-/// Cancel and failure delete `out_srt`.
+static RECORDING: AtomicBool = AtomicBool::new(false);
+
+/// Told on every UI tick: while true, the in-app whisper engine neither starts nor computes.
+pub fn set_recording(on: bool) {
+    RECORDING.store(on, Ordering::SeqCst);
+}
+
+/// Blocks until the SRT is written; cancel and failure delete `out_srt`.
+/// Windows: ffmpeg's whisper filter. Elsewhere: whisper.cpp inside the app (feature `whisper`).
 pub fn transcribe(
     src: &Path,
     model: &Path,
@@ -264,12 +277,39 @@ pub fn transcribe(
     out_srt: &Path,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    transcribe_with_progress(src, model, language, use_gpu, out_srt, cancel, &mut |_| {})
+}
+
+/// `transcribe` that reports `0..=1` on the calling thread (ffmpeg's filter has nothing to report).
+pub fn transcribe_with_progress(
+    src: &Path,
+    model: &Path,
+    language: &str,
+    use_gpu: bool,
+    out_srt: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> Result<(), String> {
     if !valid_language(language) {
         return Err("invalid language code".into());
     }
     if !model.is_file() {
         return Err(format!("whisper model not found: {} \u{2014} download it first", model.display()));
     }
+    #[cfg(all(feature = "whisper", not(windows)))]
+    {
+        let job = super::whisper_native::Job { src, model, language, use_gpu, out_srt };
+        super::whisper_native::run(&job, cancel, &RECORDING, progress, &super::whisper_native::ffmpeg_decode, &super::whisper_native::whisper_cpp)
+    }
+    #[cfg(not(all(feature = "whisper", not(windows))))]
+    {
+        let _ = progress;
+        transcribe_ffmpeg(src, model, language, use_gpu, out_srt, cancel)
+    }
+}
+
+#[cfg(not(all(feature = "whisper", not(windows))))]
+fn transcribe_ffmpeg(src: &Path, model: &Path, language: &str, use_gpu: bool, out_srt: &Path, cancel: &AtomicBool) -> Result<(), String> {
     remove_stale(out_srt)?;
     let mut cmd = export_command("ffmpeg");
     cmd.args(transcribe_args(src, model, language, use_gpu, out_srt)?);
