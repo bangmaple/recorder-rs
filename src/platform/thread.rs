@@ -28,9 +28,18 @@ mod imp {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
 mod imp {
-    /// No-op until the macOS backend (QoS class) lands.
+    /// The utility QoS class for this thread; a refusal is ignored. Threads it starts do not inherit it for certain.
+    pub fn background_priority() {
+        // SAFETY: a plain call with scalar arguments, about the calling thread only
+        unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+mod imp {
+    /// No backend.
     pub fn background_priority() {}
 }
 

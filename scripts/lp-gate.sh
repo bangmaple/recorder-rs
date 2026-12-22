@@ -76,8 +76,9 @@ gate_linuxtest() {
 
 gate_mac() {
     local before=$FAILED
-    run_cargo mac-arm check --all-targets --target aarch64-apple-darwin --locked || true
-    run_cargo mac-x86 check --all-targets --target x86_64-apple-darwin --locked || true
+    # whisper.cpp is C++ that needs Apple's SDK to compile: a cross-check from here leaves the feature off
+    run_cargo mac-arm check --all-targets --target aarch64-apple-darwin --locked --no-default-features || true
+    run_cargo mac-x86 check --all-targets --target x86_64-apple-darwin --locked --no-default-features || true
     if [ "${LP_MAC_STRICT:-1}" = 0 ]; then
         FAILED=$before
     fi

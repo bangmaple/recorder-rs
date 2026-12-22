@@ -8,6 +8,11 @@ name = "recorder"
 path = "src/lib.rs"
 
 [features]
+default = ["whisper"]
+# Transcription inside the app (whisper.cpp) on Linux and macOS; needs cmake and a C++ compiler. Nothing on Windows,
+# which keeps ffmpeg's whisper filter. Metal is on for macOS; Vulkan is opt-in (needs glslc and spirv-headers).
+whisper = ["dep:whisper-rs"]
+whisper-vulkan = ["whisper", "whisper-rs/vulkan"]
 # MCP stdio server binary only; the GUI build and its dependency tree never see rmcp or tokio.
 mcp = ["dep:rmcp", "dep:tokio", "dep:schemars"]
 # MockSource and MockDownloader outside unit tests (integration tests, UI tests of the updater).
@@ -103,6 +108,10 @@ getrandom = "0.3"
 sha2 = "0.10"
 # Clipboard text and screenshots (Windows keeps its plain Win32 calls in platform/clipboard.rs)
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
+whisper-rs = { version = "0.16", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16", features = ["metal"], optional = true }
 
 # Unix control transport (socket peer credentials, statvfs, ownership checks); used from L3.1 on.
 [target.'cfg(unix)'.dependencies]

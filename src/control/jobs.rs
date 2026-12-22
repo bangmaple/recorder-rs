@@ -251,9 +251,9 @@ pub fn run_transcribe(
     }
     let srt = steps.claim_srt(&video).map_err(|_| TRANSCRIBE_FAILED.to_string())?;
     progress(0.0);
-    let mut made = steps.transcribe(&video, &model, language, true, &srt, cancel);
+    let mut made = steps.transcribe_with_progress(&video, &model, language, true, &srt, cancel, progress);
     if made.is_err() && !cancel.load(SeqCst) {
-        made = steps.transcribe(&video, &model, language, false, &srt, cancel);
+        made = steps.transcribe_with_progress(&video, &model, language, false, &srt, cancel, progress);
     }
     match made {
         Ok(()) => {
@@ -742,6 +742,10 @@ mod tests {
             std::fs::write(srt, "1\n00:00:00,000 --> 00:00:01,000\nSECRET WORDS\n").unwrap();
             Ok(())
         }
+        fn transcribe_with_progress(&self, v: &Path, m: &Path, l: &str, g: bool, o: &Path, c: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Result<(), String> {
+            progress(0.5);
+            self.transcribe(v, m, l, g, o, c)
+        }
         fn probe(&self, p: &Path) -> Result<MediaInfo, String> {
             self.note(format!("probe {}", p.file_name().unwrap().to_string_lossy()));
             Ok(info(1280, 720, 10.0))
@@ -824,7 +828,7 @@ mod tests {
         let out = run_transcribe(&t.0, &m.0, ModelChoice::TinyEn, "a.mp4", "en", &steps, &AtomicBool::new(false), &mut |f| seen.push(f)).unwrap();
         assert_eq!(out.file_name().unwrap(), "a_2.srt", "a.srt exists: claim_srt picks the next name");
         assert_eq!(std::fs::read(t.0.join("a.srt")).unwrap(), b"x", "the user's srt is untouched");
-        assert_eq!(seen.last(), Some(&1.0));
+        assert_eq!(seen, [0.0, 0.5, 1.0], "the engine's own progress reaches the job");
         assert!(std::fs::read(&out).unwrap().len() > 10);
         // GPU fails, the CPU retry works
         let steps = Fake { fail_gpu: true, ..Fake::default() };

@@ -62,6 +62,12 @@ pub trait Steps {
     /// Claims a free `.srt` name next to `video` (an empty file) for the transcript.
     fn claim_srt(&self, video: &Path) -> Result<PathBuf, String>;
     fn transcribe(&self, video: &Path, model: &Path, language: &str, use_gpu: bool, srt: &Path, cancel: &AtomicBool) -> Result<(), String>;
+    /// `transcribe` that also says how far it is (`0..=1`); steps that cannot tell stay silent.
+    #[allow(clippy::too_many_arguments, reason = "`transcribe` plus its progress")]
+    fn transcribe_with_progress(&self, video: &Path, model: &Path, language: &str, use_gpu: bool, srt: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Result<(), String> {
+        let _ = progress;
+        self.transcribe(video, model, language, use_gpu, srt, cancel)
+    }
     fn probe(&self, path: &Path) -> Result<MediaInfo, String>;
     /// The encoder setting these steps export with; `None` for fakes.
     fn encoder_pref(&self) -> Option<crate::settings::EncoderPref> {
@@ -107,6 +113,10 @@ impl Steps for Real {
 
     fn transcribe(&self, video: &Path, model: &Path, language: &str, use_gpu: bool, srt: &Path, cancel: &AtomicBool) -> Result<(), String> {
         subtitles::transcribe(video, model, language, use_gpu, srt, cancel)
+    }
+
+    fn transcribe_with_progress(&self, video: &Path, model: &Path, language: &str, use_gpu: bool, srt: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Result<(), String> {
+        subtitles::transcribe_with_progress(video, model, language, use_gpu, srt, cancel, progress)
     }
 
     fn probe(&self, path: &Path) -> Result<MediaInfo, String> {
@@ -260,9 +270,12 @@ pub fn run_export_flow(
     };
     // a machine without a usable GPU for whisper gets one more try on the CPU; a cancel is not retried
     let lang = subtitles::effective_language(snap.model, &snap.language);
-    let mut made = steps.transcribe(&first.path, &model, lang, true, &srt, cancel);
+    // the transcript's share of the bar; the second pass, when there is one, starts at 0.55
+    let done = if choice == SubtitleChoice::Sidecar { 1.0 } else { 0.55 };
+    let mut moved = |f: f64| report.overall(export_hi + f.clamp(0.0, 1.0) * (done - export_hi));
+    let mut made = steps.transcribe_with_progress(&first.path, &model, lang, true, &srt, cancel, &mut moved);
     if made.is_err() && !cancel.load(Ordering::SeqCst) {
-        made = steps.transcribe(&first.path, &model, lang, false, &srt, cancel);
+        made = steps.transcribe_with_progress(&first.path, &model, lang, false, &srt, cancel, &mut moved);
     }
     if let Err(e) = made {
         let why = if cancel.load(Ordering::SeqCst) { "Cancelled while making the subtitles".to_string() } else { format!("Could not make the subtitles: {e}") };
@@ -752,6 +765,43 @@ mod tests {
         fn probe(&self, p: &Path) -> Result<MediaInfo, String> {
             self.0.probe(p)
         }
+    }
+
+    /// The fake with an engine that says how far it is.
+    struct Halfway(Fake);
+
+    impl Steps for Halfway {
+        fn export(&self, p: &EditProject, f: Option<&Path>, on: &mut dyn FnMut(f64), c: &AtomicBool) -> Result<Exported, String> {
+            self.0.export(p, f, on, c)
+        }
+        fn claim_srt(&self, video: &Path) -> Result<PathBuf, String> {
+            self.0.claim_srt(video)
+        }
+        fn transcribe(&self, v: &Path, m: &Path, l: &str, g: bool, o: &Path, c: &AtomicBool) -> Result<(), String> {
+            self.0.transcribe(v, m, l, g, o, c)
+        }
+        fn transcribe_with_progress(&self, v: &Path, m: &Path, l: &str, g: bool, o: &Path, c: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Result<(), String> {
+            progress(0.5);
+            self.transcribe(v, m, l, g, o, c)
+        }
+        fn probe(&self, p: &Path) -> Result<MediaInfo, String> {
+            self.0.probe(p)
+        }
+    }
+
+    #[test]
+    fn transcription_progress_moves_the_bar_inside_its_share() {
+        let dir = model_dir("halfway", ModelChoice::TinyEn);
+        for (choice, want) in [(SubtitleChoice::Sidecar, 0.9), (SubtitleChoice::Embed, 0.525)] {
+            let mut s = session();
+            s.subtitles_after_export = Some(choice);
+            let snap = Snapshot::of(&s, None).unwrap_or_else(|e| panic!("{e}"));
+            let mut seen = Vec::new();
+            run_export_flow(&snap, &dir, &Halfway(Fake::default()), &AtomicBool::new(false), &mut |p| seen.push(p), &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+            assert!(seen.iter().any(|p: &f64| (p - want).abs() < 1e-9), "{choice:?}: {seen:?}");
+            assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

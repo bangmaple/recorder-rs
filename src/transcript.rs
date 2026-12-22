@@ -148,6 +148,8 @@ impl Transcriber {
     /// Call on the UI tick. Returns status lines to show. Cancels a running job while a recording is in progress (it
     /// goes back to the front of the queue), collects a finished one, and starts the next only when nothing is busy.
     pub fn poll(&mut self, busy: Busy) -> Vec<String> {
+        // jobs this queue does not own (the editor's, an agent's) stand still meanwhile
+        crate::editor::subtitles::set_recording(busy.recording);
         let mut lines = Vec::new();
         if let Some(r) = &self.running {
             if busy.recording {
