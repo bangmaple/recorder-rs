@@ -7,3 +7,4 @@
 --lib
 --bin recorder-rs
 --test area_real --test audio --test editor_behavior --test editor_export --test editor_flow --test editor_preview --test editor_subtitles --test fake_ffmpeg --test game_curl --test game_ffmpeg_fake --test games_discovery --test i18n --test kill_recovery --test mcp_control --test mcp_handles --test mcp_security --test mcp_stdio --test meeting --test pause_real --test perf_rules --test pulse_fake --test record --test startup_stack --test ui_agents --test ui_editor --test ui_games --test ui_meetings --test ui_render --test ui_settings --test ui_shell --test ui_update --test ui_videos --test update_curl --test window_real
+--test workflow_trim

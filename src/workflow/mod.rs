@@ -2,6 +2,7 @@
 //! as data (`store`), turned into jobs by `plan`, and run one at a time by the runner (added later).
 
 pub mod store;
+pub mod trim;
 
 use serde::{Deserialize, Serialize};
 
