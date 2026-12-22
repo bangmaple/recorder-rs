@@ -12,7 +12,7 @@ use super::{act, app_names, lang_lock};
 use crate::{
     assets::Assets,
     lang, theme,
-    win::{self, fake, indicator, Call},
+    win::{self, fake, indicator, outline, Call},
 };
 
 struct Blank;
@@ -130,4 +130,61 @@ fn prepared_strip_is_excluded_before_it_is_shown(cx: &mut TestAppContext) {
     app_indicator::hide();
     cx.run_until_parked();
     assert_eq!(fake::log().last().map(|c| c.1), Some(Call::Hide));
+}
+
+#[test]
+fn outline_is_a_2px_frame_with_a_clear_middle() {
+    let _lang = lang_lock();
+    app_names();
+    let mut cx = headless();
+    let window = cx.open_window(size(px(640.), px(480.)), |_, cx| cx.new(|_| outline::Outline)).expect("window");
+    cx.run_until_parked();
+    // the headless renderer has no alpha: what an empty window shows is "nothing was painted"
+    let empty = cx.open_window(size(px(640.), px(480.)), |_, cx| cx.new(|_| Blank)).expect("window");
+    cx.run_until_parked();
+    let clear = *cx.capture_screenshot(empty.into()).expect("screenshot").get_pixel(0, 0);
+    for dark in [false, true] {
+        act(&mut cx, window.into(), |cx| theme::apply(cx, dark));
+        let image = cx.capture_screenshot(window.into()).expect("screenshot");
+        let (w, h) = (image.width(), image.height());
+        for at in [(0, 0), (w - 1, h - 1)] {
+            assert_eq!(image.get_pixel(at.0, at.1).0, [0xdc, 0x26, 0x26, 0xff], "dark={dark} {at:?}");
+        }
+        assert_eq!(*image.get_pixel(w / 2, h / 2), clear, "the recorded area stays untouched");
+    }
+}
+
+#[gpui::test]
+fn outline_open_before_prepare_is_none(_: &mut TestAppContext) {
+    assert!(outline::open(RectPx { x: 0, y: 0, w: 640, h: 360 }).is_none());
+}
+
+#[gpui::test]
+fn outline_sits_just_outside_the_area_and_hides_on_drop(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    native(false);
+    cx.update(outline::prepare);
+    cx.run_until_parked();
+    let (guard, excluded) = outline::open(RectPx { x: 100, y: 50, w: 640, h: 360 }).expect("prepared");
+    cx.run_until_parked();
+    assert!(excluded);
+    let calls = |log: Vec<(isize, Call)>| log.into_iter().map(|(_, c)| c).collect::<Vec<_>>();
+    let placed = Call::Place(RectPx { x: 98, y: 48, w: 644, h: 364 });
+    assert_eq!(calls(fake::log()), [Call::Frame, Call::ExOutline, Call::Opaque, Call::Exclude, placed, Call::ShowNoActivate]);
+    drop(guard);
+    cx.run_until_parked();
+    assert_eq!(calls(fake::log()).last(), Some(&Call::Hide));
+}
+
+#[gpui::test]
+fn unexcluded_outline_is_never_queued_for_show(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    native(true);
+    cx.update(outline::prepare);
+    cx.run_until_parked();
+    let (guard, excluded) = outline::open(RectPx { x: 100, y: 50, w: 640, h: 360 }).expect("prepared");
+    assert!(!excluded);
+    drop(guard);
+    cx.run_until_parked();
+    assert!(!fake::log().iter().any(|(_, c)| matches!(c, Call::ShowNoActivate | Call::Place(_))));
 }
