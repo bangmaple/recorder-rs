@@ -1,4 +1,5 @@
 # SHA-256 of the downloaded programs put into the AppImage ("<hash>  <name>"). appimage.sh refuses anything else.
-# TO BE FILLED IN by the owner from the pinned ffmpeg build. PACTL/PAREC need a line only if not owned by root.
-REPLACE_WITH_REAL_SHA256  ffmpeg
-REPLACE_WITH_REAL_SHA256  ffprobe
+# From BtbN ffmpeg-n9.1-55-g7b14643730-linux64-gpl-9.1.tar.xz (archive SHA-256 277bb718f3ce204f97609c134aa19b67a1f281459f51c2ccdfb79bb82c6e24a8,
+# tag autobuild-2026-12-22-12-44). PACTL/PAREC need a line only if not owned by root.
+981644f59156dbf7e00da14f14b1ba440af4973d5a28cc8156429a19e511a8bb  ffmpeg
+ad8dbf3c2967fbd1325ef37bbe44dbe3871a9aff01d5e019c39ded578ca94032  ffprobe

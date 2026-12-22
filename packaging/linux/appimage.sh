@@ -41,7 +41,7 @@ done
 
 # Libraries that must be the host's: glibc, the C++ runtime, GPU drivers and loaders, the display server, PipeWire
 # (it has to match the host daemon and load its plugins) and fontconfig/freetype (the host's fonts).
-host='^(ld-linux|lib(c|m|dl|rt|pthread|resolv|gcc_s|stdc\+\+|GL|GLX|GLdispatch|EGL|OpenGL|vulkan|drm|gbm|va|va-drm|va-x11|wayland-[a-z]+|pipewire-0\.3|X11|X11-xcb|xcb|fontconfig|freetype|z)\.so|libnvidia)'
+host='^(ld-linux|lib(c|m|mvec|dl|rt|pthread|resolv|gcc_s|stdc\+\+|GL|GLX|GLdispatch|EGL|OpenGL|vulkan|drm|gbm|va|va-drm|va-x11|wayland-[a-z]+|pipewire-0\.3|X11|X11-xcb|xcb|fontconfig|freetype|z)\.so|libnvidia)'
 for b in "$bin/$name" "$libexec"/*; do
   # a static binary or a script has no list: ldd then fails, which is fine
   { ldd "$b" 2>/dev/null || true; } | awk '$2 == "=>" && $3 ~ /^\// { print $1, $3 }' | while read -r so path; do

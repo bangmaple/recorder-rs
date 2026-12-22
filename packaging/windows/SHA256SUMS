@@ -1,4 +1,11 @@
 # SHA-256 of every file in the ffmpeg payload folder ("<hash>  <name>"). build.sh refuses any file not matching.
-# TO BE FILLED IN by the owner from the pinned ffmpeg build; add one line per DLL of a shared build.
-REPLACE_WITH_REAL_SHA256  ffmpeg.exe
-REPLACE_WITH_REAL_SHA256  ffprobe.exe
+# From bin/ of gyan.dev ffmpeg-9.1-full_build-shared.7z (archive SHA-256 6bc6f09cd4379ed914489728044c1e0115861a9d47f7a1c07d71b8bec02708d7), without ffplay.exe.
+d412d9e0370b8555f4a706442108761c11d9c874ab2881f35b27e653fd1c607e  ffmpeg.exe
+c7732950f4a99f15e42e076a5490d5e0a2874c0648ee4ab95336cd378c03f86f  ffprobe.exe
+681867c13355a458bfed0cd0308811947dbf7c0966980da8bf6fc1d8e3bb3c12  avcodec-63.dll
+37b6e1e1d24644c161cfb3f4fa960ee83f04d826403edfd3905a5dc8b76daa16  avdevice-63.dll
+d7a6efc95a3299dad4b1c1f46f45cf0a411864df1c77f9e5845601b5835eda10  avfilter-12.dll
+cb0b375e21ac951f459ab6a537e9650c8f564c6ca2800604b954a8d33a3092a8  avformat-63.dll
+9f1310551040599ff02ffac0bfb8dfd64c39a418bf88fb4a023605169da9a36a  avutil-61.dll
+cb84faa87156cb6bed9eaf808057f26bfa075728488af498876ecc1d6a861847  swresample-7.dll
+65fdc78731a5f1cc3eeaac2aa16623ca4bc922731c0add73b95aee23a57d2b5c  swscale-10.dll
