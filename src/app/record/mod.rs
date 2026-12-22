@@ -910,6 +910,8 @@ pub(crate) mod host_tests {
         file_size: String,
         name: String,
         pub(crate) status: String,
+        /// A meeting strip is up.
+        pub(crate) strip: bool,
     }
 
     pub(crate) struct Mem {
@@ -953,6 +955,9 @@ pub(crate) mod host_tests {
     }
 
     impl Host for Mem {
+        fn indicator_shown(&self) -> bool {
+            self.st.borrow().strip
+        }
         fn post(&self) -> Post {
             let tx = Mutex::new(self.tx.clone());
             Arc::new(move |job| tx.lock().unwrap().send(job).is_ok())

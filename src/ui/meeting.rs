@@ -1,113 +1,99 @@
-//! Meeting detection glue: a 2 s poll on a worker feeds the `Tracker`; a detected meeting opens the non-modal prompt,
-//! and every start/stop goes through the same `record::start_from`/`stop_from` as REC and F12.
-//!
-//! Stop rule: only a recording with `Origin::Meeting` is stopped when the meeting ends, and that holds even after
-//! detection was turned off mid-recording (polling continues until that recording is over), so it is never stranded.
-//! A recording the user started (REC/F12) or an agent started is never stopped here.
+//! Slint's side of meeting detection (`recorder::app::meeting`): the `MeetingHost`, the taskbar flash and the 2 s timer.
 
 use super::indicator;
-use super::record::{start_from, stop_from, stop_when_ready, Ctx, Origin};
-use super::set_status;
-use super::settings::read_settings;
+use super::record::{stop_when_ready, Ctx};
 use crate::App;
 #[cfg(all(not(test), windows))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use recorder::meeting::tracker::{Event, Tracker};
-use recorder::meeting::win::{looks_blocked, mean_luma_of_window_excluding, Rect, WinSources};
-use recorder::meeting::{decide_action, detect, detector_may_run, Action, Gui, Meeting, MeetingApp, Sources};
-use recorder::settings::AudioSource;
+use recorder::app::meeting::{self as core, never, not_now, record, tick, MeetingHost, MeetingPost, Shared, State};
+use recorder::meeting::win::{Rect, WinSources};
+use recorder::meeting::{MeetingApp, Sources};
 use slint::{ComponentHandle, Timer, TimerMode};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
 #[cfg(all(not(test), windows))]
 use windows::Win32::Foundation::HWND;
 #[cfg(all(not(test), windows))]
 use windows::Win32::UI::WindowsAndMessaging::{FlashWindowEx, FLASHWINFO, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY};
-
-const POLL: Duration = Duration::from_secs(2);
-/// The meeting window needs a moment to paint after the recording starts; then 3 samples, 1 s apart.
-const SAMPLE_DELAY: Duration = Duration::from_secs(5);
-const SAMPLE_GAP: Duration = Duration::from_secs(1);
-const SAMPLES: usize = 3;
-
-pub fn capture_warning(app: MeetingApp) -> String {
-    format!("{} may be blocking screen capture: its window may be black in the recording.", app.label())
+// what the tests (the whole feature over a real window) name through `super::*`
+#[cfg(test)]
+use super::record::{start_from, stop_from, Origin};
+#[cfg(test)]
+use super::settings::read_settings;
+/// The strip as the tests raise it by hand.
+#[cfg(test)]
+fn show_indicator(ui: &App, ctx: &Ctx, app: MeetingApp) -> Result<(), String> {
+    MeetingHost::show_indicator(ui, app, ctx)
 }
+#[cfg(test)]
+use recorder::app::meeting::*;
+#[cfg(test)]
+use recorder::meeting::tracker::Tracker;
+#[cfg(test)]
+use recorder::meeting::Meeting;
+#[cfg(test)]
+use recorder::settings::AudioSource;
+#[cfg(test)]
+use std::sync::MutexGuard;
+#[cfg(test)]
+use std::time::{Duration, Instant};
 
-/// What the capture check measures and waits with; tests swap in a fake clock so nothing really sleeps.
-trait Probe: Send + Sync {
-    fn luma(&self, hwnd: isize, avoid: Option<Rect>) -> Option<f64>;
-    fn sleep(&self, d: Duration);
-}
-
-struct RealProbe;
-
-impl Probe for RealProbe {
-    fn luma(&self, hwnd: isize, avoid: Option<Rect>) -> Option<f64> {
-        mean_luma_of_window_excluding(hwnd, avoid)
+impl MeetingHost for App {
+    fn exporting(&self) -> bool {
+        self.get_exporting()
     }
-    fn sleep(&self, d: Duration) {
-        std::thread::sleep(d);
+    fn agent_job(&self) -> bool {
+        super::mcp::agent_job_running()
     }
-}
-
-/// `live` is asked before each sample: a recording that is over is never measured.
-/// True only when every one of the samples looks black. A window that cannot be measured (minimised, cloaked, off
-/// screen: `None`) or any bright sample means no warning: the check is advisory and must not cry wolf.
-fn all_blocked(p: &dyn Probe, hwnd: isize, avoid: Option<Rect>, live: &dyn Fn() -> bool) -> bool {
-    p.sleep(SAMPLE_DELAY);
-    for i in 0..SAMPLES {
-        if i > 0 {
-            p.sleep(SAMPLE_GAP);
+    fn meeting_post(&self) -> MeetingPost {
+        let weak = Mutex::new(self.as_weak());
+        Arc::new(move |job| {
+            let weak = weak.lock().unwrap_or_else(|e| e.into_inner());
+            weak.upgrade_in_event_loop(move |ui| job(&ui)).is_ok()
+        })
+    }
+    fn status(&self) -> String {
+        self.get_status().into()
+    }
+    fn set_prompt(&self, app: Option<MeetingApp>) {
+        if let Some(app) = app {
+            self.set_meeting_prompt_text(core::prompt_text(app).into());
+            self.set_meeting_never_text(core::never_text(app).into());
         }
-        if !live() || !p.luma(hwnd, avoid).is_some_and(looks_blocked) {
-            return false;
+        self.set_meeting_prompt_open(app.is_some());
+    }
+    fn flash(&self, on: bool) {
+        flash(self, on);
+    }
+    /// The strip's Stop button is the same `stop_from` as REC.
+    fn show_indicator(&self, app: MeetingApp, ctx: &Ctx) -> Result<(), String> {
+        let (weak, ctx) = (self.as_weak(), ctx.clone());
+        indicator::show(
+            app,
+            Box::new(move || {
+                if let Some(ui) = weak.upgrade() {
+                    stop_when_ready(&ui, &ctx);
+                }
+            }),
+        )
+        .map(|_| ())
+    }
+    fn indicator_rect(&self) -> Option<Rect> {
+        indicator::rect()
+    }
+    fn set_capture_warning(&self, text: Option<String>) {
+        let open = text.is_some();
+        if let Some(t) = text {
+            self.set_capture_warning_text(t.into());
+        }
+        self.set_capture_warning_open(open);
+    }
+    fn set_never(&self, app: MeetingApp) {
+        match app {
+            MeetingApp::Teams => self.set_meeting_teams_index(2),
+            MeetingApp::Zoom => self.set_meeting_zoom_index(2),
+            MeetingApp::Meet => self.set_meeting_meet_index(2),
         }
     }
-    true
-}
-
-#[derive(Default)]
-struct State {
-    tracker: Tracker,
-    /// A Started meeting not acted on yet (the user was recording, busy or exporting); re-evaluated each poll.
-    pending: Option<MeetingApp>,
-    prompt: Option<MeetingApp>,
-    /// The meeting ended; a meeting-origin recording is stopped once no start/stop is in flight.
-    stop_due: bool,
-    /// Our stop is in flight; its Saved line becomes `Recording saved …` when it lands.
-    saving: bool,
-    in_flight: Option<JoinHandle<()>>,
-    /// The capture check of the current meeting recording; never joined while it may still be waiting.
-    sampler: Arc<Mutex<Option<JoinHandle<()>>>>,
-    /// None: the real screen; tests inject a fake.
-    probe: Option<Arc<dyn Probe>>,
-}
-
-type Shared = Arc<Mutex<State>>;
-
-fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn gui(ui: &App, ctx: &Ctx) -> Gui {
-    Gui { recording: ui.get_recording(), busy: ctx.is_busy() || ui.get_busy(), exporting: ui.get_exporting(), agent_job: super::mcp::agent_job_running() }
-}
-
-fn close_prompt(ui: &App, st: &mut State) {
-    if st.prompt.take().is_some() {
-        flash(ui, false);
-    }
-    ui.set_meeting_prompt_open(false);
-}
-
-fn open_prompt(ui: &App, st: &mut State, app: MeetingApp) {
-    st.prompt = Some(app);
-    ui.set_meeting_prompt_text(format!("Meeting detected ({}) — Record?", app.label()).into());
-    ui.set_meeting_never_text(format!("Never for {}", app.label()).into());
-    ui.set_meeting_prompt_open(true);
-    flash(ui, true);
 }
 
 /// Tests record the calls instead of touching the OS.
@@ -139,213 +125,22 @@ fn flash(ui: &App, on: bool) {
 #[cfg(all(not(test), not(windows)))]
 fn flash(_: &App, _on: bool) {}
 
-/// Whether the poll runs: detection may run, or a meeting recording (or our stop of it) still needs the Ended event.
-fn should_poll(ui: &App, ctx: &Ctx, st: &State) -> bool {
-    detector_may_run(&read_settings(ui)) || ctx.origin() == Some(Origin::Meeting) || st.stop_due || st.saving
-}
-
-/// One poll result, on the UI thread.
-fn step(ui: &App, ctx: &Ctx, st: &mut State, seen: Option<Meeting>, now: Instant) {
-    match st.tracker.poll(seen, now) {
-        Some(Event::Started(m)) => st.pending = Some(m.app),
-        Some(Event::Ended(_)) => {
-            st.pending = None;
-            close_prompt(ui, st);
-            st.stop_due = true;
-        }
-        None => {}
-    }
-    if st.stop_due && !ctx.is_busy() {
-        st.stop_due = false;
-        if ctx.origin() == Some(Origin::Meeting) {
-            st.saving = stop_from(ui, ctx).is_ok();
-        }
-    }
-    if st.saving && !ctx.is_busy() {
-        st.saving = false;
-        if let Some(rest) = ui.get_status().strip_prefix("Saved ") {
-            let s = format!("Recording saved {rest}");
-            set_status(ui, s);
-        }
-    }
-    // the user started recording or exporting while the prompt was up: ask again once that is over
-    if let Some(app) = st.prompt {
-        let g = gui(ui, ctx);
-        if g.recording || g.busy || g.exporting || g.agent_job {
-            close_prompt(ui, st);
-            st.pending = Some(app);
-        }
-    }
-    let Some(app) = st.pending else { return };
-    // gone (or replaced) while it waited: nothing to ask about
-    if st.tracker.active().map(|m| m.app) != Some(app) {
-        st.pending = None;
-        return;
-    }
-    match decide_action(&read_settings(ui), app, gui(ui, ctx)) {
-        Action::Ignore => st.pending = None,
-        Action::Wait => {}
-        Action::Prompt => {
-            st.pending = None;
-            open_prompt(ui, st, app);
-        }
-        // never silent: the strip is up before capture starts; without it the user is asked instead
-        Action::AutoStart => {
-            st.pending = None;
-            let Some(m) = st.tracker.active().cloned() else { return };
-            match show_indicator(ui, ctx, app) {
-                Ok(()) => begin(ui, ctx, st, &m),
-                Err(e) => {
-                    set_status(ui, e);
-                    open_prompt(ui, st, app);
-                }
-            }
-        }
-    }
-}
-
-/// The strip for a meeting recording; its Stop button is the same `stop_from` as REC.
-fn show_indicator(ui: &App, ctx: &Ctx, app: MeetingApp) -> Result<(), String> {
-    let (weak, ctx) = (ui.as_weak(), ctx.clone());
-    indicator::show(
-        app,
-        Box::new(move || {
-            if let Some(ui) = weak.upgrade() {
-                stop_when_ready(&ui, &ctx);
-            }
-        }),
-    )
-    .map(|_| ())
-}
-
-/// Once per meeting recording, off the UI thread, counted from the moment the recording has landed (a slow start must
-/// not eat the wait): after a short wait, measure the meeting window (never the strip) and, only if it looks black
-/// every time, show the advisory banner. The window and strip rectangle are taken now, at the start request. No lock
-/// is held while sampling; a result that outlives its recording (stopped, restarted, someone else's) is dropped.
-/// Nothing here can stop or alter the recording.
-fn arm_capture_check(ui: &App, ctx: &Ctx, st: &State, m: &Meeting) {
-    let Some(hwnd) = m.hwnd else {
-        ctx.set_landed(None);
-        return;
-    };
-    let (avoid, app) = (indicator::rect(), m.app);
-    let probe = st.probe.clone().unwrap_or_else(|| Arc::new(RealProbe));
-    let sampler = st.sampler.clone();
-    let weak = ui.as_weak();
-    ctx.set_landed(Some(Box::new(move |_, ctx| {
-        let Some(ui) = weak.upgrade() else { return };
-        ui.set_capture_warning_open(false);
-        let epoch = ctx.next_epoch();
-        let (weak, ctx) = (ui.as_weak(), ctx.clone());
-        let h = std::thread::spawn(move || {
-            if !all_blocked(&*probe, hwnd, avoid, &|| ctx.epoch() == epoch) {
-                return;
-            }
-            let _ = weak.upgrade_in_event_loop(move |ui| {
-                if ctx.epoch() == epoch && ctx.origin() == Some(Origin::Meeting) {
-                    ui.set_capture_warning_text(capture_warning(app).into());
-                    ui.set_capture_warning_open(true);
-                }
-            });
-        });
-        *sampler.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
-    })));
-}
-
-/// Starts the meeting recording (the strip is already up); a refused start takes the strip down again.
-fn begin(ui: &App, ctx: &Ctx, st: &mut State, m: &Meeting) {
-    // app-only replaces system sound with the meeting app's; the mic stays so the user's own voice is recorded
-    let (audio, pid) = if read_settings(ui).meeting_app_audio_only { (Some(AudioSource::Both), Some(m.pid)) } else { (None, None) };
-    arm_capture_check(ui, ctx, st, m);
-    match start_from(ui, ctx, Origin::Meeting, audio, None, pid) {
-        Ok(()) => {}
-        Err(e) => {
-            ctx.set_landed(None);
-            indicator::hide();
-            set_status(ui, e);
-        }
-    }
-}
-
-/// Record on the prompt: pid from the meeting as it is now (the app may have restarted since Started).
-fn record(ui: &App, ctx: &Ctx, st: &mut State) {
-    let Some(app) = st.prompt else { return };
-    close_prompt(ui, st);
-    // the gate is re-checked: an export or recording may have begun since the prompt opened (the poll is 2 s apart)
-    let g = gui(ui, ctx);
-    if g.recording || g.busy || g.exporting || g.agent_job {
-        st.pending = Some(app);
-        return;
-    }
-    let Some(m) = st.tracker.active().filter(|m| m.app == app).cloned() else { return };
-    match show_indicator(ui, ctx, app) {
-        Ok(()) => begin(ui, ctx, st, &m),
-        Err(e) => set_status(ui, e),
-    }
-}
-
-fn not_now(ui: &App, st: &mut State) {
-    close_prompt(ui, st);
-    st.tracker.dismiss();
-}
-
-/// Same path as picking Never on the Meetings page: the control index (so the page shows it, without an echo) and the
-/// settings save; `read_settings` builds both lists from those indices, so Never also leaves Start automatically.
-fn never(ui: &App, ctx: &Ctx, st: &mut State) {
-    let Some(app) = st.prompt else { return };
-    match app {
-        MeetingApp::Teams => ui.set_meeting_teams_index(2),
-        MeetingApp::Zoom => ui.set_meeting_zoom_index(2),
-        MeetingApp::Meet => ui.set_meeting_meet_index(2),
-    }
-    if let Err(e) = ctx.persist(ui) {
-        set_status(ui, e);
-    }
-    not_now(ui, st);
-}
-
-/// One timer tick: skipped while the previous poll runs; the sources are read on a worker.
-fn tick(ui: &App, ctx: &Ctx, shared: &Shared, src: &Arc<dyn Sources + Send + Sync>) {
-    let mut st = lock(shared);
-    if st.in_flight.is_some() {
-        return;
-    }
-    if !should_poll(ui, ctx, &st) {
-        if st.prompt.is_some() || st.pending.is_some() || st.tracker.active().is_some() {
-            close_prompt(ui, &mut st);
-            *st = State::default();
-        }
-        return;
-    }
-    let (weak, ctx, shared2, src) = (ui.as_weak(), ctx.clone(), shared.clone(), src.clone());
-    st.in_flight = Some(std::thread::spawn(move || {
-        let seen = detect(&*src);
-        let _ = weak.upgrade_in_event_loop(move |ui| {
-            let mut st = lock(&shared2);
-            if let Some(h) = st.in_flight.take() {
-                let _ = h.join(); // the worker's last act was posting this
-            }
-            step(&ui, &ctx, &mut st, seen, Instant::now());
-        });
-    }));
-}
-
 fn wire_with(ui: &App, ctx: &Ctx, src: Arc<dyn Sources + Send + Sync>) -> (Timer, Shared) {
     let shared: Shared = Default::default();
-    let cb = |f: fn(&App, &Ctx, &mut State)| {
+    let cb = |f: fn(&dyn MeetingHost, &Ctx, &mut State)| {
         let (weak, ctx, shared) = (ui.as_weak(), ctx.clone(), shared.clone());
         move || {
             if let Some(ui) = weak.upgrade() {
-                f(&ui, &ctx, &mut lock(&shared));
+                f(&ui, &ctx, &mut core::lock(&shared));
             }
         }
     };
     ui.on_meeting_record(cb(record));
-    ui.on_meeting_not_now(cb(|ui, _, st| not_now(ui, st)));
+    ui.on_meeting_not_now(cb(|h, _, st| not_now(h, st)));
     ui.on_meeting_never(cb(never));
     let timer = Timer::default();
     let (weak, ctx, sh) = (ui.as_weak(), ctx.clone(), shared.clone());
-    timer.start(TimerMode::Repeated, POLL, move || {
+    timer.start(TimerMode::Repeated, core::POLL, move || {
         if let Some(ui) = weak.upgrade() {
             tick(&ui, &ctx, &sh, &src);
         }
@@ -1152,29 +947,6 @@ mod tests {
     }
 
     const BLACK3: [Option<f64>; 3] = [Some(0.5), Some(1.0), Some(0.0)];
-
-    #[test]
-    fn the_rule_is_all_three_black_and_waits_before_the_first_sample() {
-        let b = |s: &[Option<f64>]| {
-            let p = FakeProbe::new(s);
-            p.release();
-            (all_blocked(&*p, HW, None, &|| true), p.log())
-        };
-        let (w, log) = b(&BLACK3);
-        assert!(w);
-        assert_eq!(log, ["sleep 5000ms", "luma", "sleep 1000ms", "luma", "sleep 1000ms", "luma"]);
-        assert!(!b(&[Some(0.5), Some(1.0), Some(2.0)]).0, "2.0 is not black");
-        assert!(!b(&[Some(9.0), Some(0.0), Some(0.0)]).0, "bright first");
-        assert!(!b(&[Some(0.0), Some(9.0), Some(0.0)]).0, "bright middle");
-        assert!(!b(&[Some(0.0), Some(0.0), Some(9.0)]).0, "bright last: 2 of 3 is not enough");
-        assert!(!b(&[None, Some(0.0), Some(0.0)]).0, "unmeasurable first");
-        assert!(!b(&[Some(0.0), None, Some(0.0)]).0, "unmeasurable middle");
-        assert!(!b(&[Some(0.0), Some(0.0), None]).0, "unmeasurable last");
-        assert!(!b(&[]).0);
-        let (w, log) = b(&[Some(9.0)]);
-        assert!(!w);
-        assert_eq!(log, ["sleep 5000ms", "luma"], "stops sampling at the first bright sample");
-    }
 
     #[test]
     fn three_black_samples_warn_once_off_the_ui_thread_and_leave_the_recording_alone() {
