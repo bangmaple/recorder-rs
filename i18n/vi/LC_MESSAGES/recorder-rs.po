@@ -271,3 +271,68 @@ msgstr "Kéo để chọn · Enter để ghi · Esc để huỷ"
 msgctxt "GeneralPage"
 msgid "Show what's next"
 msgstr "Hiển thị bước tiếp theo"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Recording saved"
+msgstr "Đã lưu bản ghi"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Play"
+msgstr "Phát"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Open folder"
+msgstr "Mở thư mục"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Edit"
+msgstr "Chỉnh sửa"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Shrink to size"
+msgstr "Nén theo dung lượng"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Copy file"
+msgstr "Sao chép tệp"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Copy path"
+msgstr "Sao chép đường dẫn"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Transcript"
+msgstr "Bản chép lời"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Set up a workflow"
+msgstr "Thiết lập quy trình"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Dismiss"
+msgstr "Bỏ qua"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Open the editor instead"
+msgstr "Mở trình chỉnh sửa thay thế"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "File copied"
+msgstr "Đã sao chép tệp"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Path copied"
+msgstr "Đã sao chép đường dẫn"

@@ -7,6 +7,7 @@ mod agents;
 mod assets;
 mod consent;
 mod devices;
+mod finished;
 mod editor;
 mod games;
 mod meetings;

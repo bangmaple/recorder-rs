@@ -195,7 +195,7 @@ impl AppState {
     }
 
     /// Runs the desktop's own handler off the UI thread; a late error never overwrites a newer status.
-    fn open_outside(&mut self, work: impl FnOnce(fn(&Path) -> Result<(), usize>) -> Result<(), String> + Send + 'static, cx: &mut Context<Self>) {
+    pub(crate) fn open_outside(&mut self, work: impl FnOnce(fn(&Path) -> Result<(), usize>) -> Result<(), String> + Send + 'static, cx: &mut Context<Self>) {
         let (play, at) = (self.sys.play, self.status_gen.now());
         let job = cx.background_executor().spawn(async move { work(play) });
         cx.spawn(async move |this, cx| {

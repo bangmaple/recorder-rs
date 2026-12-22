@@ -271,3 +271,68 @@ msgstr "拖动以选择 · 按 Enter 录制 · 按 Esc 取消"
 msgctxt "GeneralPage"
 msgid "Show what's next"
 msgstr "显示后续操作"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Recording saved"
+msgstr "录制已保存"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Play"
+msgstr "播放"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Open folder"
+msgstr "打开文件夹"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Edit"
+msgstr "编辑"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Shrink to size"
+msgstr "压缩到指定大小"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Copy file"
+msgstr "复制文件"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Copy path"
+msgstr "复制路径"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Transcript"
+msgstr "转录文本"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Set up a workflow"
+msgstr "设置工作流"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Dismiss"
+msgstr "关闭"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Open the editor instead"
+msgstr "改为打开编辑器"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "File copied"
+msgstr "文件已复制"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Path copied"
+msgstr "路径已复制"

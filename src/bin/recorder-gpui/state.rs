@@ -126,6 +126,8 @@ pub struct AppState {
     pub videos: VideosUi,
     /// A rescan the recording workflow asked for, with the file to select.
     pub relist: Option<Option<PathBuf>>,
+    /// The last saved recording, until it is dismissed.
+    pub finished: Option<crate::finished::Card>,
     pub agents: Agents,
     pub games: Games,
     pub update: UpdateUi,
@@ -205,6 +207,7 @@ impl AppState {
             home_tab: 0,
             videos: VideosUi::new(cx),
             relist: None,
+            finished: None,
             agents: Agents::default(),
             games: Games::default(),
             update: UpdateUi::default(),
