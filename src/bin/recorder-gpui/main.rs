@@ -1,5 +1,8 @@
 //! The GPUI front end of recorder-rs (feature `gpui-ui`); the Slint app stays the default binary.
 
+// a window app: without this Windows opens a console beside it
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod agents;
 mod assets;
 mod consent;
@@ -39,6 +42,10 @@ fn main() {
     recorder::platform::process::harden_startup();
     // first, so the folders (config, state, runtime) are this app's own and never the Slint app's
     recorder::platform::paths::set_app_name("recorder-gpui");
+    // --help and usage errors still reach the terminal that started us
+    // SAFETY: no pointer arguments; it fails harmlessly without a parent console
+    #[cfg(windows)]
+    let _ = unsafe { windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS) };
     // `recorder-gpui --toggle|--pause|--screenshot|--status|--show`: talk to the running app and exit, no window
     if let Some(code) = recorder::app::cli::run(&recorder::app::cli::utf8_args(std::env::args_os().skip(1))) {
         std::process::exit(code);
