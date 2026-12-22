@@ -1,5 +1,3 @@
-#[cfg(unix)]
-mod cli;
 mod ui;
 
 use slint::ComponentHandle;
@@ -9,7 +7,7 @@ slint::include_modules!();
 fn main() -> Result<(), slint::PlatformError> {
     // `recorder-rs --toggle|--pause|--screenshot|--status`: talk to the running app and exit, no window
     #[cfg(unix)]
-    if let Some(code) = cli::run(&cli::utf8_args(std::env::args_os().skip(1))) {
+    if let Some(code) = recorder::app::cli::run(&recorder::app::cli::utf8_args(std::env::args_os().skip(1))) {
         std::process::exit(code);
     }
     let ui = App::new()?;
