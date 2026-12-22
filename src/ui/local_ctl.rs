@@ -1,34 +1,13 @@
 //! The user's own command socket (`ui.sock`): `--toggle`, `--pause`, `--screenshot`, `--status` of `recorder-rs`
 //! reach the running window through it. No token: peer uid only (see `control::ipc::unix_socket`).
 
-use crate::cli::Cmd;
 use crate::App;
-use slint::ComponentHandle;
-use recorder::control::pipe::{serve_local, ui_socket_name, Config, Server};
+use recorder::app::cli::Cmd;
+use recorder::app::local_ctl::{serve_at, status_json, RunOnUi};
+use recorder::control::pipe::{ui_socket_name, Server};
 use recorder::control::NOT_RUNNING;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::RecvTimeoutError;
+use slint::ComponentHandle;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
-pub type Act = Arc<dyn Fn(Cmd) -> Result<String, String> + Send + Sync>;
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Frame {
-    cmd: String,
-}
-
-/// One request frame to one reply frame; whatever is not exactly `{"cmd":"<word>"}` gets the fixed error.
-pub fn handle(frame: &str, act: &Act) -> String {
-    let reply: Result<String, String> = match serde_json::from_str::<Frame>(frame).ok().and_then(|f| Cmd::from_word(&f.cmd)) {
-        Some(c) => act(c),
-        None => Err("bad request".into()),
-    };
-    serde_json::to_string(&reply).unwrap_or_else(|_| r#"{"Err":"internal error"}"#.into())
-}
-
-const UI_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Runs on the UI thread: the same callbacks the buttons and (later) the shortcuts use.
 fn on_ui_thread(ui: &App, cmd: Cmd) -> Result<String, String> {
@@ -37,42 +16,23 @@ fn on_ui_thread(ui: &App, cmd: Cmd) -> Result<String, String> {
         Cmd::Pause => ui.invoke_toggle_pause(),
         Cmd::Screenshot => ui.invoke_take_screenshot(false),
         Cmd::Status => {
-            return Ok(serde_json::json!({
-                "recording": ui.get_recording(),
-                "paused": ui.get_paused(),
-                "busy": ui.get_busy(),
-                "elapsed": ui.get_elapsed().to_string(),
-                "status": ui.get_status().to_string(),
-            })
-            .to_string())
+            return Ok(status_json(ui.get_recording(), ui.get_paused(), ui.get_busy(), &ui.get_elapsed(), &ui.get_status()))
         }
     }
     Ok(format!("{} requested", cmd.word()))
 }
 
-/// Serves the command socket `name` for `ui`. The serving thread hands each command to the UI thread and waits for its answer
-/// (at most 5 s, and not past shutdown).
+/// Serves the command socket `name` for `ui`: each command runs on the UI thread.
 pub fn wire_at(ui: &App, name: &str) -> Result<Server, String> {
     let weak = Mutex::new(ui.as_weak());
-    let closing = Arc::new(AtomicBool::new(false));
-    let stop = closing.clone();
-    let act: Act = Arc::new(move |cmd| {
-        let (tx, rx) = std::sync::mpsc::channel();
+    let run: RunOnUi = Arc::new(move |cmd, tx| {
         let w = weak.lock().unwrap_or_else(|e| e.into_inner()).clone();
         slint::invoke_from_event_loop(move || {
             let _ = tx.send(w.upgrade().ok_or_else(|| NOT_RUNNING.to_string()).and_then(|ui| on_ui_thread(&ui, cmd)));
         })
-        .map_err(|_| NOT_RUNNING.to_string())?;
-        let start = Instant::now();
-        loop {
-            match rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(r) => return r,
-                Err(RecvTimeoutError::Timeout) if !stop.load(Ordering::SeqCst) && start.elapsed() < UI_TIMEOUT => {}
-                Err(_) => return Err("the window did not answer".into()),
-            }
-        }
+        .map_err(|_| NOT_RUNNING.to_string())
     });
-    serve_local(name, Arc::new(move |f| handle(f, &act)), Config::default(), closing)
+    serve_at(name, run)
 }
 
 /// Starts `ui.sock` for the running app; without a usable runtime folder (or with another instance on it) there is no
@@ -95,6 +55,7 @@ mod tests {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::time::Duration;
     
     #[test]
     fn socket_commands_reach_the_window_callbacks_and_status_reads_it() {
@@ -115,7 +76,7 @@ mod tests {
         let server = wire_at(&ui, &name).unwrap();
         let call = |c: Cmd| {
             let n = name.clone();
-            let h = std::thread::spawn(move || recorder::control::pipe::call_local(&n, &crate::cli::request(c), Duration::from_secs(10)));
+            let h = std::thread::spawn(move || recorder::control::pipe::call_local(&n, &recorder::app::cli::request(c), Duration::from_secs(10)));
             pump_until(|| h.is_finished());
             h.join().unwrap().unwrap()
         };
@@ -129,23 +90,5 @@ mod tests {
         assert!(v["elapsed"].is_string() && v["status"].is_string(), "{v}");
         drop(server);
         let _ = std::fs::remove_dir_all(&d);
-    }
-
-    fn act() -> Act {
-        Arc::new(|c| match c {
-            Cmd::Status => Ok("{\"recording\":false}".into()),
-            Cmd::Toggle => Err("Busy".into()),
-            _ => Ok("done".into()),
-        })
-    }
-
-    #[test]
-    fn handle_maps_commands_to_replies_and_junk_to_a_fixed_error() {
-        assert_eq!(handle(r#"{"cmd":"pause"}"#, &act()), r#"{"Ok":"done"}"#);
-        assert_eq!(handle(r#"{"cmd":"toggle"}"#, &act()), r#"{"Err":"Busy"}"#);
-        assert_eq!(handle(r#"{"cmd":"status"}"#, &act()), r#"{"Ok":"{\"recording\":false}"}"#);
-        for bad in ["", "nope", r#"{"cmd":"rm_rf"}"#, r#"{"cmd":"toggle","x":1}"#, r#"{"command":"toggle"}"#, r#"[1]"#] {
-            assert_eq!(handle(bad, &act()), r#"{"Err":"bad request"}"#, "{bad}");
-        }
     }
 }

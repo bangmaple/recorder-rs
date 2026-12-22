@@ -1,15 +1,57 @@
-#[cfg(unix)]
-mod cli;
 mod ui;
 
+use recorder::app::shutdown::ShutdownSteps;
 use slint::ComponentHandle;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 slint::include_modules!();
+
+/// This app's shutdown steps. The parts are dropped in this order by `release`.
+struct Exit<M, U>(Option<(Rc<RefCell<ui::mcp::Mcp>>, M, U, [slint::Timer; 2], ui::record::Ctx, App)>);
+
+impl<M, U> Exit<M, U> {
+    fn parts(&self) -> &(Rc<RefCell<ui::mcp::Mcp>>, M, U, [slint::Timer; 2], ui::record::Ctx, App) {
+        self.0.as_ref().expect("used before release")
+    }
+}
+
+impl<M, U> ShutdownSteps for Exit<M, U> {
+    fn hide_outline(&mut self) {
+        ui::hide_outline_at_exit();
+    }
+    fn stop_overlays(&mut self) {
+        ui::session_hooks::exit();
+    }
+    fn save_settings(&mut self) {
+        ui::settings::save_at_exit(&self.parts().5);
+    }
+    // an export, an agent job or a model download that is still running is told to stop at once (the engine deletes its
+    // .part.mp4), agent requests are refused and the pipe closed, the recorder shuts down meanwhile, then they are waited
+    // for (at most 5 s)
+    fn around_jobs(&mut self, inner: &mut dyn FnMut(&mut Self)) {
+        ui::export::shutdown_around(|| inner(self));
+    }
+    fn refuse_agents(&mut self) {
+        self.parts().0.borrow_mut().shutdown();
+    }
+    fn stop_recorder(&mut self) {
+        let (.., ctx, ui) = self.parts();
+        ctx.shutdown(ui);
+    }
+    fn stop_updater(&mut self) {
+        ui::update::shutdown();
+    }
+    // the pipe and everything holding the recorder go before the updated app starts and serves the pipe
+    fn release(&mut self) {
+        self.0.take();
+    }
+}
 
 fn main() -> Result<(), slint::PlatformError> {
     // `recorder-rs --toggle|--pause|--screenshot|--status`: talk to the running app and exit, no window
     #[cfg(unix)]
-    if let Some(code) = cli::run(&cli::utf8_args(std::env::args_os().skip(1))) {
+    if let Some(code) = recorder::app::cli::run(&recorder::app::cli::utf8_args(std::env::args_os().skip(1))) {
         std::process::exit(code);
     }
     let ui = App::new()?;
@@ -73,19 +115,9 @@ fn main() -> Result<(), slint::PlatformError> {
         slint::run_event_loop_until_quit()?;
         ui.hide()?;
     }
-    ui::hide_outline_at_exit();
-    ui::session_hooks::exit();
-    ui::settings::save_at_exit(&ui);
-    // an export, an agent job or a model download that is still running is told to stop at once (the engine deletes its .part.mp4),
-    // agent requests are refused and the pipe closed, the recorder shuts down meanwhile, then they are waited for
-    // (at most 5 s)
-    ui::export::shutdown_around(|| {
-        mcp.borrow_mut().shutdown();
-        ctx.shutdown();
-        ui::update::shutdown();
-    });
-    // the pipe and everything holding the recorder go before the updated app starts and serves the pipe
-    drop((mcp, _meeting_timer, _update_timer, _record_timers, ctx, ui));
+    // `ui`, the pipe and everything holding the recorder move in: `release` drops them
+    let mut exit = Exit(Some((mcp, _meeting_timer, _update_timer, _record_timers, ctx, ui)));
+    recorder::app::shutdown::shutdown(&mut exit);
     if let Some(exe) = exe {
         // last: the new process is detached and never in our kill-on-close job
         ui::update::relaunch_after_exit(&recorder::update::DetachedRelauncher, &exe, ui::record_next_start_message);

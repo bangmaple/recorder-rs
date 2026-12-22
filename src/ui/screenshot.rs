@@ -2,15 +2,20 @@
 //! the clipboard call and the status run on the UI thread.
 
 use crate::App;
-use recorder::capture::screenshot::{self as shot, Target};
+use recorder::app::screenshot::{ShotHost, ShotPost, ShotSys};
+use recorder::capture::area::Monitor;
+use recorder::capture::screenshot as shot;
 use recorder::capture::RectPx;
-use recorder::i18n::{tr, trf};
-use recorder::settings::{ensure_output_dir, RecordMode};
+#[cfg(not(test))]
+use recorder::i18n::tr;
+use recorder::settings::AreaSel;
 use slint::ComponentHandle;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use super::area_select::{self, Purpose};
+#[cfg(not(test))]
 use super::set_status;
 
 #[cfg(test)]
@@ -24,204 +29,70 @@ fn grab(r: RectPx) -> Result<Vec<u8>, String> {
     shot::capture_rect(r)
 }
 
-/// Where the cursor is, in virtual-screen pixels. Off Windows no portable global cursor query exists (Wayland has
-/// none): a point outside every monitor, so the first monitor is used.
-#[cfg(windows)]
-fn cursor_pos() -> windows::Win32::Foundation::POINT {
-    let mut p = windows::Win32::Foundation::POINT::default();
-    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) };
-    p
-}
+#[cfg(test)]
+pub(super) static SLEEP: std::sync::Mutex<Option<fn(Duration)>> = std::sync::Mutex::new(None);
 
-#[cfg(not(windows))]
-fn cursor_pos() -> Pt {
-    Pt { x: i32::MIN, y: i32::MIN }
-}
-
-#[cfg(not(windows))]
-struct Pt {
-    x: i32,
-    y: i32,
-}
-
-/// The monitor under the cursor, else the first one.
-fn cursor_monitor() -> Option<RectPx> {
-    let mons = area_select::monitors();
-    let p = cursor_pos();
-    let hit = mons.iter().find(|m| p.x >= m.rect.x && p.x < m.rect.x + m.rect.w && p.y >= m.rect.y && p.y < m.rect.y + m.rect.h);
-    hit.or(mons.first()).map(|m| m.rect)
-}
-
-/// The window's visible frame (no invisible DWM borders) and whether it is minimised. Off Windows a window handle is
-/// not a `u64` the app can query: nothing is known.
-#[cfg(not(windows))]
-fn window_frame(_hwnd: u64) -> (Option<RectPx>, bool) {
-    (None, false)
-}
-
-#[cfg(windows)]
-fn window_frame(hwnd: u64) -> (Option<RectPx>, bool) {
-    use windows::Win32::Foundation::{HWND, RECT};
-    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
-    let h = HWND(hwnd as *mut _);
-    let mut r = RECT::default();
-    // SAFETY: `r` is a valid RECT of the size DWM is told.
-    let dwm = unsafe { DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32) }.is_ok();
-    if !dwm && unsafe { GetWindowRect(h, &mut r) }.is_err() {
-        return (None, false);
+fn settle(d: Duration) {
+    #[cfg(test)]
+    if let Some(f) = *SLEEP.lock().unwrap_or_else(|e| e.into_inner()) {
+        return f(d);
     }
-    let rect = (r.right > r.left && r.bottom > r.top).then_some(RectPx { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top });
-    (rect, unsafe { IsIconic(h) }.as_bool())
+    std::thread::sleep(d);
+}
+
+impl ShotHost for App {
+    fn out_dir(&self) -> PathBuf {
+        PathBuf::from(self.get_out_dir().as_str())
+    }
+    fn screenshot_copy(&self) -> bool {
+        self.get_screenshot_copy()
+    }
+    fn monitors(&self) -> Vec<Monitor> {
+        area_select::monitors()
+    }
+    fn saved_area(&self, a: &AreaSel) -> Option<RectPx> {
+        area_select::saved_rect(a).map(|(_, _, r)| r)
+    }
+    fn chosen_window(&self, exe: &str) -> Option<u64> {
+        super::window_pick::current(exe)
+    }
+    fn select_region(&self, done: Box<dyn FnOnce(Option<RectPx>) + Send>) {
+        area_select::open(
+            Purpose::Shot,
+            Box::new(move |sel| {
+                // monitor-relative to desktop pixels
+                done(sel.and_then(|(name, _, r)| {
+                    let m = area_select::monitors().into_iter().find(|m| m.name == name)?;
+                    Some(RectPx { x: m.rect.x + r.x, y: m.rect.y + r.y, w: r.w, h: r.h })
+                }))
+            }),
+        );
+    }
+    fn put_on_clipboard(&self, payload: &[u8]) -> Result<(), String> {
+        super::videos::put_on_clipboard(self, payload)
+    }
+    fn shot_post(&self) -> ShotPost {
+        let weak = Mutex::new(self.as_weak());
+        Arc::new(move |job| {
+            let weak = weak.lock().unwrap_or_else(|e| e.into_inner());
+            weak.upgrade_in_event_loop(move |ui| job(&ui)).is_ok()
+        })
+    }
 }
 
 /// Ctrl+F12, the camera button (`region` false) and Ctrl+Shift+F12 / Shift+click (`region` true). UI thread.
 pub fn take(ui: &App, region: bool) {
+    // Wayland has no region grab: the control is off and says why (`Capability::RegionScreenshot`). The offscreen
+    // tests drive the selector with fakes on every OS, so they skip this check.
+    #[cfg(not(test))]
     if region {
-        // Wayland has no region grab: the control is off and says why (`Capability::RegionScreenshot`). The offscreen
-        // tests drive the selector with fakes on every OS, so they skip this check.
-        #[cfg(not(test))]
         if let Some(why) = shot::region_blocked() {
             return set_status(ui, tr(why).as_ref());
         }
-        return pick_region(ui);
     }
-    let s = super::settings::read_settings(ui);
     // tests keep the rect pipeline and its `GRAB` seam: they must never reach the real portal
-    #[cfg(all(target_os = "linux", not(test)))]
-    if true {
-        return take_portal(ui);
-    }
-    let Some(mon) = cursor_monitor() else { return set_status(ui, tr("No display found").as_ref()) };
-    let area = s.area.as_ref().and_then(area_select::saved_rect).map(|(_, _, r)| r);
-    let mut fallback = false;
-    let window = (s.record_mode == RecordMode::Window).then(|| s.window_exe.as_deref().and_then(super::window_pick::current)).flatten().map(|h| {
-        let (rect, iconic) = window_frame(h);
-        let mons: Vec<RectPx> = area_select::monitors().iter().map(|m| m.rect).collect();
-        let (r, fb) = shot::window_target(iconic, rect, &mons, mon);
-        fallback = fb;
-        r
-    });
-    match shot::target_for(s.record_mode, mon, area, window) {
-        Target::Rect(r) => start(ui, r, false, fallback),
-        Target::OpenSelector => pick_region(ui),
-    }
-}
-
-/// Linux: the desktop portal takes the whole-screen shot; it is filed in the output folder under the usual name.
-#[cfg(all(target_os = "linux", not(test)))]
-fn take_portal(ui: &App) {
-    let dir = super::settings::effective_dir(PathBuf::from(ui.get_out_dir().as_str()));
-    let weak = ui.as_weak();
-    let ok = recorder::videos_state::run_off_thread(
-        "screenshot",
-        move || {
-            ensure_output_dir(&dir)?;
-            shot::take_via_portal(&mut recorder::platform::linux::portal::AshpdClient::new(), &dir, SystemTime::now())
-        },
-        move |res| {
-            let _ = weak.upgrade_in_event_loop(move |ui| match res {
-                Err(e) => set_status(&ui, e),
-                Ok(p) => {
-                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    set_status(&ui, trf("Screenshot saved {0}", &[&name]));
-                    super::videos::refresh_videos(&ui, None);
-                }
-            });
-        },
-    );
-    if !ok {
-        set_status(ui, tr("Screenshot failed").as_ref());
-    }
-}
-
-/// A second request while the selector is open does nothing.
-static SELECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// One compose tick: the selector windows are hidden before `done` runs, the desktop needs a frame to repaint.
-const SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
-
-#[cfg(test)]
-pub(super) static SLEEP: std::sync::Mutex<Option<fn(std::time::Duration)>> = std::sync::Mutex::new(None);
-
-fn settle() {
-    #[cfg(test)]
-    if let Some(f) = *SLEEP.lock().unwrap_or_else(|e| e.into_inner()) {
-        return f(SETTLE);
-    }
-    std::thread::sleep(SETTLE);
-}
-
-/// The selector (capture-excluded, hidden before `done` runs) picks the rect; the worker waits one compose tick
-/// before the blit. Cancel does nothing.
-fn pick_region(ui: &App) {
-    use std::sync::atomic::Ordering::SeqCst;
-    if SELECTING.swap(true, SeqCst) {
-        return;
-    }
-    let weak = ui.as_weak();
-    area_select::open(
-        Purpose::Shot,
-        Box::new(move |sel| {
-            SELECTING.store(false, SeqCst);
-            let Some((name, _, r)) = sel else { return };
-            let Some(m) = area_select::monitors().into_iter().find(|m| m.name == name) else { return };
-            let r = RectPx { x: m.rect.x + r.x, y: m.rect.y + r.y, w: r.w, h: r.h };
-            let _ = weak.upgrade_in_event_loop(move |ui| start(&ui, r, true, false));
-        }),
-    );
-}
-
-struct Shot {
-    path: PathBuf,
-    dib: Option<Vec<u8>>,
-    black: bool,
-    fallback: bool,
-}
-
-fn work(r: RectPx, dir: PathBuf, copy: bool, wait: bool, fallback: bool) -> Result<Shot, String> {
-    if wait {
-        settle();
-    }
-    let mut px = grab(r)?;
-    let black = recorder::meeting::win::mean_luma_bgra(&px).is_some_and(|l| l < 2.0);
-    // the clipboard payload is built from the BGRA first; encode_png then swizzles the same buffer in place
-    let dib = copy.then(|| recorder::platform::clipboard::image_payload(r.w as u32, r.h as u32, &px));
-    let png = shot::encode_png(r.w as u32, r.h as u32, &mut px);
-    drop(px);
-    if png.is_empty() {
-        return Err(tr("Screenshot failed").into_owned()); // tr
-    }
-    ensure_output_dir(&dir)?;
-    let path = shot::write_new(&dir, &shot::shot_name(SystemTime::now()), &png)?;
-    Ok(Shot { path, dib, black, fallback })
-}
-
-fn start(ui: &App, r: RectPx, wait: bool, fallback: bool) {
-    let dir = super::settings::effective_dir(PathBuf::from(ui.get_out_dir().as_str()));
-    let copy = ui.get_screenshot_copy();
-    let weak = ui.as_weak();
-    let ok = recorder::videos_state::run_off_thread("screenshot", move || work(r, dir, copy, wait, fallback), move |res| {
-        let _ = weak.upgrade_in_event_loop(move |ui| match res {
-            Err(e) => set_status(&ui, e),
-            Ok(s) => {
-                let copied = s.dib.is_some_and(|d| super::videos::put_on_clipboard(&ui, &d).is_ok());
-                let name = s.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let mut msg = if copied { trf("Screenshot saved {0} (copied)", &[&name]) } else { trf("Screenshot saved {0}", &[&name]) };
-                if s.black {
-                    msg = format!("{msg} · {}", tr(shot::SHOT_BLACK));
-                }
-                if s.fallback {
-                    msg = format!("{msg} · {}", tr(shot::WINDOW_FALLBACK));
-                }
-                set_status(&ui, msg);
-                super::videos::refresh_videos(&ui, None);
-            }
-        });
-    });
-    if !ok {
-        set_status(ui, tr("Screenshot failed").as_ref());
-    }
+    let sys = ShotSys { grab, settle, portal: cfg!(all(target_os = "linux", not(test))) };
+    recorder::app::screenshot::take(ui, region, sys);
 }
 
 /// Connects the camera button; Shift+click takes a region.
@@ -238,6 +109,8 @@ pub fn wire(ui: &App) {
 mod tests {
     use super::super::test_support::{install_platform, pump, pump_lock};
     use super::*;
+    use recorder::app::screenshot::SETTLE;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::time::{Duration, Instant};
 

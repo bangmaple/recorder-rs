@@ -109,7 +109,7 @@ mod tests {
         T.with(|t| t.borrow().queued())
     }
 
-    fn no_persist(_: &App) -> Result<bool, String> {
+    fn no_persist(_: &dyn super::super::record::Host) -> Result<bool, String> {
         Ok(false)
     }
 

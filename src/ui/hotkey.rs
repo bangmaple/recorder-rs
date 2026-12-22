@@ -2,32 +2,28 @@
 
 use recorder::platform::hotkey::{VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
 
-pub use recorder::app::hotkey::{decode, dispatch, Do, HotAction};
+pub use recorder::app::hotkey::{dispatch, Do, HotAction};
 #[cfg(target_os = "linux")]
-pub use recorder::app::hotkey::{from_portal, pick_backend};
+pub use recorder::app::hotkey::from_portal;
+#[cfg(target_os = "linux")]
+use recorder::app::hotkey::{pick_backend, spawn_portal};
 
-/// Binds the shortcuts on a worker (the compositor's dialog may wait for the user), shows what it bound (or why nothing is)
+/// Binds the shortcuts on a worker (see `spawn_portal`), shows what it bound (or why nothing is)
 /// on the settings page, and delivers every activation to the UI thread.
 #[cfg(target_os = "linux")]
 pub fn wire_portal(ui: &crate::App, act: impl Fn(&crate::App, HotAction) + Send + Sync + 'static) {
-    use recorder::platform::linux::shortcuts::{settings_text, AshpdShortcuts, PortalShortcuts};
+    use recorder::platform::linux::shortcuts::{AshpdShortcuts, PortalShortcuts};
     use slint::ComponentHandle;
-    let weak = ui.as_weak();
+    let (text_weak, weak) = (ui.as_weak(), ui.as_weak());
     let act = std::sync::Arc::new(act);
-    let spawned = std::thread::Builder::new().name("shortcuts".into()).spawn(move || {
-        let mut backend = pick_backend(recorder::engine::video_input::wayland_session(), || Box::new(PortalShortcuts::new(Box::new(AshpdShortcuts::new()))));
-        let text = match backend.bind() {
-            Ok(bound) => settings_text(&bound),
-            Err(why) => why,
-        };
-        let _ = weak.upgrade_in_event_loop(move |ui| ui.global::<crate::Portal>().set_shortcuts_text(text.into()));
-        for a in backend.events() {
+    let spawned = spawn_portal(
+        || pick_backend(recorder::engine::video_input::wayland_session(), || Box::new(PortalShortcuts::new(Box::new(AshpdShortcuts::new())))),
+        move |text| text_weak.upgrade_in_event_loop(move |ui| ui.global::<crate::Portal>().set_shortcuts_text(text.into())).is_ok(),
+        move |a| {
             let act = act.clone();
-            if weak.upgrade_in_event_loop(move |ui| act(&ui, from_portal(a))).is_err() {
-                break;
-            }
-        }
-    });
+            weak.upgrade_in_event_loop(move |ui| act(&ui, a)).is_ok()
+        },
+    );
     if let Err(e) = spawned {
         eprintln!("recorder-rs: cannot start the shortcut worker: {e}");
     }

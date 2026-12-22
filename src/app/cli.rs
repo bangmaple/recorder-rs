@@ -29,7 +29,9 @@ impl Cmd {
     }
 }
 
-const USAGE: &str = "usage: recorder-rs [--toggle | --pause | --screenshot | --status]\n  no option: start the app; one option: tell the running app and exit";
+fn usage() -> String {
+    format!("usage: {} [--toggle | --pause | --screenshot | --status]\n  no option: start the app; one option: tell the running app and exit", crate::platform::paths::app_name())
+}
 
 /// The arguments the app understands: non-UTF-8 ones cannot be a flag of ours and are ignored, not a panic at launch.
 pub fn utf8_args(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<String> {
@@ -40,7 +42,7 @@ pub fn utf8_args(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<String> 
 /// (the text is the usage; a typo or `--help` must not start a GUI).
 pub fn parse(args: &[String]) -> Result<Option<Cmd>, String> {
     if let Some(bad) = args.iter().find(|a| a.starts_with('-') && !FLAGS.iter().any(|f| f.0 == a.as_str())) {
-        return Err(format!("unknown option {bad}\n{USAGE}"));
+        return Err(format!("unknown option {bad}\n{}", usage()));
     }
     let mut found = args.iter().filter_map(|a| FLAGS.iter().find(|f| f.0 == a).map(|f| f.1));
     match (found.next(), found.next()) {
@@ -55,7 +57,7 @@ pub fn request(cmd: Cmd) -> String {
 
 /// Sends `cmd` to the socket at `socket`; the reply text goes to `out` (exit 0) or the reason to `err` (exit 1).
 pub fn run_at(socket: &str, cmd: Cmd, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    let reply = recorder::control::pipe::call_local(socket, &request(cmd), Duration::from_secs(10));
+    let reply = crate::control::pipe::call_local(socket, &request(cmd), Duration::from_secs(10));
     let verdict = reply.and_then(|r| serde_json::from_str::<Result<String, String>>(&r).map_err(|_| "unreadable reply".to_string()).and_then(|v| v));
     match verdict {
         Ok(text) => {
@@ -79,7 +81,7 @@ pub fn run(args: &[String]) -> Option<i32> {
             return Some(2);
         }
     };
-    match recorder::control::pipe::ui_socket_name() {
+    match crate::control::pipe::ui_socket_name() {
         Ok(n) => Some(run_at(&n, cmd, &mut std::io::stdout(), &mut std::io::stderr())),
         Err(e) => {
             eprintln!("{e}");
@@ -91,8 +93,8 @@ pub fn run(args: &[String]) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use recorder::control::pipe::{serve_local, LocalHandler};
-    use recorder::control::NOT_RUNNING;
+    use crate::control::pipe::{serve_local, LocalHandler};
+    use crate::control::NOT_RUNNING;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;

@@ -22,6 +22,46 @@ pub fn decode(f12_edge: bool, shift: bool, ctrl: bool, alt_or_win: bool) -> Opti
     }
 }
 
+/// The key poll of the fixed hotkeys (Windows): one action per F12 press, however long it is held.
+#[derive(Default)]
+pub struct KeyPoll {
+    was_down: bool,
+}
+
+impl KeyPoll {
+    pub fn poll(&mut self, f12: bool, shift: bool, ctrl: bool, alt_or_win: bool) -> Option<HotAction> {
+        let action = decode(f12 && !self.was_down, shift, ctrl, alt_or_win);
+        self.was_down = f12;
+        action
+    }
+}
+
+/// Binds the shortcuts on a worker (the compositor's dialog may wait for the user), hands `on_text` what it bound (or why
+/// nothing is) and every activation to `on_action`, until that returns false. Both run on the worker.
+#[cfg(target_os = "linux")]
+pub fn spawn_portal(
+    backend: impl FnOnce() -> Box<dyn crate::platform::linux::shortcuts::ShortcutBackend> + Send + 'static,
+    on_text: impl FnOnce(String) -> bool + Send + 'static,
+    on_action: impl Fn(HotAction) -> bool + Send + 'static,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("shortcuts".into())
+        .spawn(move || {
+            let mut backend = backend();
+            let text = match backend.bind() {
+                Ok(bound) => crate::platform::linux::shortcuts::settings_text(&bound),
+                Err(why) => why,
+            };
+            let _ = on_text(text);
+            for a in backend.events() {
+                if !on_action(from_portal(a)) {
+                    break;
+                }
+            }
+        })
+        .map(drop)
+}
+
 /// The portal's `HotAction` (its own copy in `platform::linux::shortcuts`, which does not name this enum) as this module's, variant for variant.
 #[cfg(target_os = "linux")]
 pub fn from_portal(a: crate::platform::linux::shortcuts::HotAction) -> HotAction {
@@ -42,7 +82,7 @@ pub fn pick_backend(wayland: bool, portal: impl FnOnce() -> Box<dyn crate::platf
     if wayland {
         portal()
     } else {
-        Box::new(Unavailable(crate::i18n::tr(SHORTCUTS_UNAVAILABLE).into_owned()))
+        Box::new(Unavailable(crate::i18n::tr(SHORTCUTS_UNAVAILABLE).replace("recorder-rs", crate::platform::paths::app_name())))
     }
 }
 
@@ -66,6 +106,31 @@ pub fn dispatch(a: HotAction) -> Do {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_key_fires_once_per_press() {
+        let mut k = KeyPoll::default();
+        let got: Vec<_> = [false, true, true, false, true].into_iter().map(|f12| k.poll(f12, false, false, false)).collect();
+        assert_eq!(got, [None, Some(HotAction::Record), None, None, Some(HotAction::Record)]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unavailable_portal_reports_why_and_never_acts() {
+        use crate::platform::linux::shortcuts::Unavailable;
+        use std::sync::mpsc::channel;
+        let (tx, rx) = channel();
+        let (act_tx, act_rx) = channel();
+        spawn_portal(
+            || Box::new(Unavailable("why".into())),
+            move |t| tx.send(t).is_ok(),
+            move |a| act_tx.send(a).is_ok(),
+        )
+        .unwrap();
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).as_deref(), Ok("why"));
+        // the worker ends without acting: its sender is dropped
+        assert!(act_rx.recv_timeout(std::time::Duration::from_secs(5)).is_err());
+    }
 
     #[test]
     fn hotkey_decode_table() {

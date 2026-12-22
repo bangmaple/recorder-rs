@@ -95,7 +95,7 @@ pub fn sddl_for(sid: &str) -> String {
 }
 
 pub fn pipe_name() -> Result<String, String> {
-    Ok(format!(r"\\.\pipe\recorder-rs-{}", current_sid()?))
+    Ok(super::windows_pipe_name(crate::platform::paths::app_name(), &current_sid()?))
 }
 
 /// Raw (open mode, pipe mode) bits for `CreateNamedPipeW`; only the first instance is exclusive.

@@ -2,13 +2,24 @@
 
 pub mod about;
 pub mod caps;
+#[cfg(unix)]
+pub mod cli;
 pub mod dialogs;
 pub mod dir_commit;
 pub mod editor;
 pub mod errlog;
 pub mod export;
 pub mod hotkey;
+#[cfg(unix)]
+pub mod local_ctl;
 pub mod models;
 pub mod preview;
+pub mod record;
+pub mod screenshot;
 pub mod settings;
+pub mod shell_open;
+pub mod shutdown;
 pub mod source;
+pub mod status;
+#[cfg(target_os = "linux")]
+pub mod tray;

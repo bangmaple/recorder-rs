@@ -223,7 +223,7 @@ fn show_indicator(ui: &App, ctx: &Ctx, app: MeetingApp) -> Result<(), String> {
 /// every time, show the advisory banner. The window and strip rectangle are taken now, at the start request. No lock
 /// is held while sampling; a result that outlives its recording (stopped, restarted, someone else's) is dropped.
 /// Nothing here can stop or alter the recording.
-fn arm_capture_check(ctx: &Ctx, st: &State, m: &Meeting) {
+fn arm_capture_check(ui: &App, ctx: &Ctx, st: &State, m: &Meeting) {
     let Some(hwnd) = m.hwnd else {
         ctx.set_landed(None);
         return;
@@ -231,7 +231,9 @@ fn arm_capture_check(ctx: &Ctx, st: &State, m: &Meeting) {
     let (avoid, app) = (indicator::rect(), m.app);
     let probe = st.probe.clone().unwrap_or_else(|| Arc::new(RealProbe));
     let sampler = st.sampler.clone();
-    ctx.set_landed(Some(Box::new(move |ui, ctx| {
+    let weak = ui.as_weak();
+    ctx.set_landed(Some(Box::new(move |_, ctx| {
+        let Some(ui) = weak.upgrade() else { return };
         ui.set_capture_warning_open(false);
         let epoch = ctx.next_epoch();
         let (weak, ctx) = (ui.as_weak(), ctx.clone());
@@ -254,7 +256,7 @@ fn arm_capture_check(ctx: &Ctx, st: &State, m: &Meeting) {
 fn begin(ui: &App, ctx: &Ctx, st: &mut State, m: &Meeting) {
     // app-only replaces system sound with the meeting app's; the mic stays so the user's own voice is recorded
     let (audio, pid) = if read_settings(ui).meeting_app_audio_only { (Some(AudioSource::Both), Some(m.pid)) } else { (None, None) };
-    arm_capture_check(ctx, st, m);
+    arm_capture_check(ui, ctx, st, m);
     match start_from(ui, ctx, Origin::Meeting, audio, None, pid) {
         Ok(()) => {}
         Err(e) => {
@@ -371,7 +373,7 @@ mod tests {
         pub(super) static FLASHES: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
         static PERSISTS: Cell<usize> = const { Cell::new(0) };
     }
-    fn count_persist(_: &App) -> Result<bool, String> {
+    fn count_persist(_: &dyn super::super::record::Host) -> Result<bool, String> {
         PERSISTS.with(|p| p.set(p.get() + 1));
         Ok(true)
     }
@@ -836,7 +838,7 @@ mod tests {
         auto(&h);
         h.polls(zoom(5), 2);
         h.settle();
-        h.ctx.shutdown();
+        h.ctx.shutdown(&h.ui);
         assert!(!indicator::is_shown());
         assert_eq!(h.stops.load(SeqCst), 1);
     }
@@ -1407,7 +1409,12 @@ mod tests {
     fn a_stale_armed_check_never_runs_on_a_later_user_recording() {
         let _g = test_support::pump_lock();
         let h = H::new();
-        h.ctx.set_landed(Some(Box::new(|ui, _| ui.set_capture_warning_open(true))));
+        let weak = h.ui.as_weak();
+        h.ctx.set_landed(Some(Box::new(move |_, _| {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_capture_warning_open(true);
+            }
+        })));
         start_from(&h.ui, &h.ctx, Origin::User, None, None, None).unwrap();
         h.settle();
         assert!(h.ui.get_recording());
@@ -1465,7 +1472,7 @@ mod tests {
         let w1 = lock_v(&h.st.sampler).take().expect("first check");
         let second = FakeProbe::new(&[Some(9.0)]);
         h.probe(&second);
-        arm_capture_check(&h.ctx, &h.st, &Meeting { app: MeetingApp::Zoom, pid: 5, hwnd: Some(HW) });
+        arm_capture_check(&h.ui, &h.ctx, &h.st, &Meeting { app: MeetingApp::Zoom, pid: 5, hwnd: Some(HW) });
         h.ctx.land(&h.ui); // a second landing without any stop in between
         first.release();
         w1.join().unwrap();

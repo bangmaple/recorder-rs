@@ -30,9 +30,9 @@ pub mod visible;
 mod window_pick;
 
 use crate::App;
+use recorder::app::status::StatusGen;
 use recorder::platform::clipboard;
 use slint::{ComponentHandle, SharedString};
-use std::cell::Cell;
 
 /// Exit path: the Area outline must not outlive the event loop.
 pub fn hide_outline_at_exit() {
@@ -49,23 +49,20 @@ pub fn on_main_close(quit: impl FnOnce()) -> slint::CloseRequestResponse {
 pub use recorder::app::errlog::{record_exit_failure, record_next_start_message, startup_status, take_exit_failure};
 
 thread_local! {
-    /// Bumped by every status change (UI thread), so a late async result can tell its request is stale.
-    static STATUS_GEN: Cell<u64> = const { Cell::new(0) };
+    static STATUS_GEN: StatusGen = const { StatusGen::new() };
 }
 
 fn bump_status_generation() {
-    STATUS_GEN.with(|g| g.set(g.get() + 1));
+    STATUS_GEN.with(StatusGen::bump);
 }
 
 fn status_generation() -> u64 {
-    STATUS_GEN.with(Cell::get)
+    STATUS_GEN.with(StatusGen::now)
 }
 
 /// Runs `apply` (a late async result, e.g. a shell error) only if no status was set since `generation` was read.
 fn apply_if_status_unchanged_since(generation: u64, apply: impl FnOnce()) {
-    if status_generation() == generation {
-        apply();
-    }
+    STATUS_GEN.with(|g| g.apply_if_unchanged(generation, apply));
 }
 
 pub fn set_status(ui: &App, s: impl Into<SharedString>) {
@@ -94,19 +91,6 @@ mod tests {
         let mut quits = 0;
         assert_eq!(on_main_close(|| quits += 1), slint::CloseRequestResponse::HideWindow);
         assert_eq!(quits, 1);
-    }
-
-    #[test]
-    fn a_status_change_invalidates_earlier_requests() {
-        let at_request = status_generation();
-        let mut applied = 0;
-        apply_if_status_unchanged_since(at_request, || applied += 1);
-        assert_eq!(applied, 1, "status untouched: the late error is shown");
-        bump_status_generation(); // what set_status does
-        apply_if_status_unchanged_since(at_request, || applied += 1);
-        assert_eq!(applied, 1, "a newer status must not be overwritten");
-        apply_if_status_unchanged_since(status_generation(), || applied += 1);
-        assert_eq!(applied, 2);
     }
 }
 
