@@ -2345,3 +2345,12 @@ msgstr "在“视频”中显示"
 msgctxt "rs"
 msgid "Transcript skipped: the capture ended early"
 msgstr "已跳过转录:采集提前结束"
+
+msgid "Build: {0}"
+msgstr "版本：{0}"
+
+msgid "Result: Pass"
+msgstr "结果：通过"
+
+msgid "Result: Fail"
+msgstr "结果：失败"

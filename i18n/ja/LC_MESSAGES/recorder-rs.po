@@ -2345,3 +2345,12 @@ msgstr "「ビデオ」に表示"
 msgctxt "rs"
 msgid "Transcript skipped: the capture ended early"
 msgstr "文字起こしを省略しました: キャプチャが途中で終了しました"
+
+msgid "Build: {0}"
+msgstr "ビルド: {0}"
+
+msgid "Result: Pass"
+msgstr "結果: 合格"
+
+msgid "Result: Fail"
+msgstr "結果: 不合格"

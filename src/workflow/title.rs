@@ -1,10 +1,18 @@
 //! Caption and title-card text: line wrapping and the ASS file the `ass` filter burns in.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::fonts::{is_wide, scripts_of, Font, Script};
+use super::shrink::{rate_args, Budget};
+use super::{Meta, Verdict};
+use crate::editor::probe::MediaInfo;
+use crate::editor::project::escape_filter_path;
+use crate::engine::ffmpeg_args::{openh264_kbps, quality_value, OPENH264};
+use crate::i18n::{tr, trf};
+use crate::settings::{Codec, Quality};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssStyle {
@@ -164,6 +172,168 @@ fn time(seconds: f64) -> String {
     format!("{}:{:02}:{:02}.{:02}", cs / 360_000, cs / 6000 % 60, cs / 100 % 60, cs % 100)
 }
 
+/// Length of the title card.
+pub const INTRO_S: f64 = 3.0;
+
+/// The one encode of a workflow. The ASS files are written for `output_size`; `soft_srt` is already shifted past the
+/// card, the cue times of `caption_ass` are those of the source.
+pub struct Encode<'a> {
+    pub source: &'a Path,
+    pub info: &'a MediaInfo,
+    pub budget: Option<Budget>,
+    pub intro_ass: Option<&'a Path>,
+    pub caption_ass: Option<&'a Path>,
+    pub soft_srt: Option<&'a Path>,
+    pub fonts_dir: &'a Path,
+    pub encoder: &'a str,
+}
+
+/// Width and height of the encoded video: the budget's height at the source's shape, both even as yuv420p needs.
+pub fn output_size(info: &MediaInfo, budget: Option<Budget>) -> (u32, u32) {
+    let even = |n: u32| (n & !1).max(2);
+    match budget {
+        None => (even(info.width), even(info.height)),
+        Some(b) => {
+            let height = even(b.height);
+            let width = f64::from(info.width) * f64::from(height) / f64::from(info.height.max(1));
+            (even((width / 2.0).round() as u32 * 2), height)
+        }
+    }
+}
+
+/// ffmpeg arguments writing `out`: one filter graph scales the source, burns the captions and puts the title card in
+/// front of it.
+pub fn encode_args(e: &Encode, out: &Path) -> Vec<String> {
+    let (width, height) = output_size(e.info, e.budget);
+    let info = e.info;
+    let fps = match e.budget {
+        Some(b) => b.fps.to_string(),
+        None if info.fps_num > 0 && info.fps_den > 0 => format!("{}/{}", info.fps_num, info.fps_den),
+        None => "30".into(),
+    };
+    let burn = |file: &Path| format!(",ass='{}':fontsdir='{}'", escape_filter_path(file), escape_filter_path(e.fonts_dir));
+    let captions = e.caption_ass.map(burn).unwrap_or_default();
+    let audio = info.acodec.is_some();
+    let mut graph = format!("[0:v:0]scale={width}:{height},fps={fps},setsar=1{captions},format=yuv420p");
+    let mut audio_map = audio.then_some("0:a:0");
+    if let Some(card) = e.intro_ass {
+        let _ = write!(
+            graph,
+            "[main];color=c=black:s={width}x{height}:r={fps}:d={INTRO_S},setsar=1{},format=yuv420p[intro];",
+            burn(card)
+        );
+        if audio {
+            // concat needs both parts in one rate and layout
+            let _ = write!(
+                graph,
+                "anullsrc=r=48000:cl=stereo,atrim=duration={INTRO_S}[ia];\
+                 [0:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[ma];\
+                 [intro][ia][main][ma]concat=n=2:v=1:a=1[v][a]"
+            );
+            audio_map = Some("[a]");
+        } else {
+            graph.push_str("[intro][main]concat=n=2:v=1:a=0[v]");
+        }
+    } else {
+        graph.push_str("[v]");
+    }
+
+    let text = |p: &Path| p.to_string_lossy().into_owned();
+    let mut args: Vec<String> = ["-n", "-hide_banner", "-v", "error", "-progress", "pipe:1", "-i"].map(String::from).to_vec();
+    args.push(text(e.source));
+    if let Some(srt) = e.soft_srt {
+        args.extend(["-i".into(), text(srt)]);
+    }
+    args.extend(["-filter_complex".into(), graph, "-map".into(), "[v]".into()]);
+    if let Some(a) = audio_map {
+        args.extend(["-map".into(), a.into()]);
+    }
+    if e.soft_srt.is_some() {
+        args.extend(["-map", "1:0", "-c:s", "mov_text"].map(String::from));
+    }
+    match e.budget {
+        Some(b) => args.extend(rate_args(&b, e.encoder)),
+        None => args.extend(quality_args(e, (width, height))),
+    }
+    args.push(text(out));
+    args
+}
+
+/// The encode without a size limit: `Quality::Balanced`.
+fn quality_args(e: &Encode, (width, height): (u32, u32)) -> Vec<String> {
+    let mut args: Vec<String> = ["-c:v", e.encoder, "-pix_fmt", "yuv420p"].map(String::from).to_vec();
+    // libopenh264 has no CRF
+    if e.encoder == OPENH264 {
+        let fps = if e.info.fps > 0.0 { e.info.fps.round() as u32 } else { 30 };
+        args.extend(["-b:v".into(), format!("{}k", openh264_kbps(Quality::Balanced, width, height, fps))]);
+    } else {
+        args.extend(["-crf".into(), quality_value(Codec::H264, Quality::Balanced).to_string()]);
+    }
+    if e.info.acodec.is_some() {
+        args.extend(["-c:a", "aac", "-b:a", "160k"].map(String::from));
+    } else {
+        args.push("-an".into());
+    }
+    args.extend(["-movflags", "+faststart"].map(String::from));
+    args
+}
+
+/// Lines of the title card; what the user left empty is not there.
+pub fn intro_lines(meta: &Meta) -> Vec<String> {
+    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut lines = Vec::new();
+    let ticket = one_line(&meta.ticket);
+    if !ticket.is_empty() {
+        lines.push(ticket);
+    }
+    let build = one_line(&meta.build);
+    if !build.is_empty() {
+        lines.push(trf("Build: {0}", &[&build]));
+    }
+    if let Some(verdict) = meta.verdict {
+        lines.push(match verdict {
+            Verdict::Pass => tr("Result: Pass").into_owned(),
+            Verdict::Fail => tr("Result: Fail").into_owned(),
+        });
+    }
+    lines
+}
+
+/// `srt` with every cue `by_s` later.
+pub fn shift_srt(srt: &str, by_s: f64) -> String {
+    let stamp = |s: f64| {
+        let ms = ((s + by_s).max(0.0) * 1000.0).round() as u64;
+        format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+    };
+    parse_srt(srt)
+        .iter()
+        .enumerate()
+        .map(|(n, (start, end, text))| format!("{}\n{} --> {}\n{text}\n\n", n + 1, stamp(*start), stamp(*end)))
+        .collect()
+}
+
+/// The cues of an SRT file as (start, end, text) in seconds. A block without a timing line or text is skipped.
+pub fn parse_srt(srt: &str) -> Vec<(f64, f64, String)> {
+    let seconds = |stamp: &str| -> Option<f64> {
+        let (clock, ms) = stamp.trim().split_once(',')?;
+        let mut total = 0;
+        for part in clock.split(':') {
+            total = total * 60 + part.parse::<u32>().ok()?;
+        }
+        Some(f64::from(total) + f64::from(ms.parse::<u32>().ok()?) / 1000.0)
+    };
+    let mut cues = Vec::new();
+    let mut lines = srt.trim_start_matches('\u{feff}').lines();
+    while let Some(line) = lines.next() {
+        let Some((start, end)) = line.split_once("-->") else { continue };
+        let text: Vec<&str> = lines.by_ref().take_while(|l| !l.trim().is_empty()).collect();
+        if let (Some(start), Some(end), false) = (seconds(start), seconds(end), text.is_empty()) {
+            cues.push((start, end, text.join("\n")));
+        }
+    }
+    cues
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +402,107 @@ mod tests {
         let intro = ass((1280, 720), &[], &fonts(), "", AssStyle::Intro);
         assert!(!intro.contains("Language:"));
         assert_ne!(intro, ass((1280, 720), &[], &fonts(), "", AssStyle::Caption));
+    }
+
+    fn media(width: u32, height: u32, acodec: Option<&str>) -> MediaInfo {
+        MediaInfo {
+            duration_s: 20.0,
+            width,
+            height,
+            fps: 60.0,
+            fps_num: 60,
+            fps_den: 1,
+            pix_fmt: "yuv420p".into(),
+            vcodec: "h264".into(),
+            acodec: acodec.map(String::from),
+            bit_rate: None,
+            size_bytes: 1,
+        }
+    }
+
+    fn graph(args: &[String]) -> &str {
+        let i = args.iter().position(|a| a == "-filter_complex").expect("a graph");
+        &args[i + 1]
+    }
+
+    #[test]
+    fn one_graph_does_intro_captions_and_scale() {
+        let info = media(1920, 1080, Some("aac"));
+        let e = Encode {
+            source: Path::new("in.mp4"),
+            info: &info,
+            budget: Some(Budget { video_bps: 500_000, audio_bps: 64_000, height: 720, fps: 30 }),
+            intro_ass: Some(Path::new("j/intro.ass")),
+            caption_ass: Some(Path::new("j/it's.ass")),
+            soft_srt: Some(Path::new("j/cues.srt")),
+            fonts_dir: Path::new("j/fonts"),
+            encoder: "libx264",
+        };
+        let args = encode_args(&e, Path::new("out.part.mp4"));
+        let g = graph(&args);
+        for part in [
+            "[0:v:0]scale=1280:720,fps=30,setsar=1,ass='j/it\\'\\''s.ass':fontsdir='j/fonts',format=yuv420p[main]",
+            "color=c=black:s=1280x720:r=30:d=3,setsar=1,ass='j/intro.ass':fontsdir='j/fonts',format=yuv420p[intro]",
+            "anullsrc=",
+            "[intro][ia][main][ma]concat=n=2:v=1:a=1[v][a]",
+        ] {
+            assert!(g.contains(part), "{part} missing from {g}");
+        }
+        let line = args.join(" ");
+        for part in ["-n ", "-i in.mp4 -i j/cues.srt", "-map [v] -map [a] -map 1:0", "-c:s mov_text", "-b:v 500000", "-b:a 64000"] {
+            assert!(line.contains(part), "{part} missing from {line}");
+        }
+        assert_eq!(args.last().map(String::as_str), Some("out.part.mp4"));
+    }
+
+    #[test]
+    fn no_audio_has_no_audio_graph() {
+        let info = media(1281, 721, None);
+        let e = Encode {
+            source: Path::new("in.mp4"),
+            info: &info,
+            budget: None,
+            intro_ass: Some(Path::new("intro.ass")),
+            caption_ass: None,
+            soft_srt: None,
+            fonts_dir: Path::new("fonts"),
+            encoder: "libx264",
+        };
+        let args = encode_args(&e, Path::new("o.mp4"));
+        let g = graph(&args);
+        assert!(g.contains("scale=1280:720,fps=60/1,"), "{g}");
+        assert!(g.contains("[intro][main]concat=n=2:v=1:a=0[v]"), "{g}");
+        assert!(!g.contains("anullsrc") && !g.contains(":a:"), "{g}");
+        let line = args.join(" ");
+        assert!(line.contains("-an") && line.contains("-crf 25") && !line.contains("-c:a"), "{line}");
+
+        // no card: no concat, the sound is mapped as it is
+        let info = media(640, 480, Some("aac"));
+        let plain = Encode { info: &info, intro_ass: None, encoder: "libopenh264", ..e };
+        let args = encode_args(&plain, Path::new("o.mp4"));
+        assert!(!graph(&args).contains("concat"), "{}", graph(&args));
+        let line = args.join(" ");
+        assert!(line.contains("-map [v] -map 0:a:0") && line.contains("-c:a aac") && line.contains("-b:v "), "{line}");
+    }
+
+    #[test]
+    fn parse_srt_reads_cues() {
+        let srt = "\u{feff}1\r\n00:00:01,500 --> 00:00:02,000\r\nfirst\r\nsecond\r\n\r\n2\r\nbroken\r\n\r\n3\r\n01:02:03,004 --> 01:02:04,000\r\nlast\r\n";
+        assert_eq!(parse_srt(srt), vec![(1.5, 2.0, "first\nsecond".to_string()), (3723.004, 3724.0, "last".to_string())]);
+    }
+
+    #[test]
+    fn shift_adds_three_seconds() {
+        let out = shift_srt("1\n00:00:59,000 --> 00:00:59,500\nhello\n", INTRO_S);
+        assert_eq!(out, "1\n00:01:02,000 --> 00:01:02,500\nhello\n\n");
+    }
+
+    #[test]
+    fn intro_lines_omit_blanks() {
+        assert!(intro_lines(&Meta { ticket: "  ".into(), ..Meta::default() }).is_empty());
+        let meta = Meta { ticket: " AB-1 ".into(), build: "7.2".into(), verdict: Some(Verdict::Fail), note: "n".into() };
+        assert_eq!(intro_lines(&meta), ["AB-1", "Build: 7.2", "Result: Fail"]);
+        let meta = Meta { verdict: Some(Verdict::Pass), ..Meta::default() };
+        assert_eq!(intro_lines(&meta), ["Result: Pass"]);
     }
 }

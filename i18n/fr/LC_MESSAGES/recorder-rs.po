@@ -2345,3 +2345,12 @@ msgstr "Afficher dans Vidéos"
 msgctxt "rs"
 msgid "Transcript skipped: the capture ended early"
 msgstr "Transcription ignorée : la capture s’est terminée prématurément"
+
+msgid "Build: {0}"
+msgstr "Version : {0}"
+
+msgid "Result: Pass"
+msgstr "Résultat : réussi"
+
+msgid "Result: Fail"
+msgstr "Résultat : échec"

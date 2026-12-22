@@ -2345,3 +2345,12 @@ msgstr "Hiện trong Videos"
 msgctxt "rs"
 msgid "Transcript skipped: the capture ended early"
 msgstr "Bỏ qua chép lời: việc ghi hình đã kết thúc sớm"
+
+msgid "Build: {0}"
+msgstr "Bản dựng: {0}"
+
+msgid "Result: Pass"
+msgstr "Kết quả: Đạt"
+
+msgid "Result: Fail"
+msgstr "Kết quả: Không đạt"
