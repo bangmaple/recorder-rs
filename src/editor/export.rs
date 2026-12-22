@@ -64,28 +64,38 @@ fn reserve_output(source: &Path) -> Result<(PathBuf, PathBuf), String> {
 #[cfg(test)]
 fn reserve_output_with(source: &Path, after_taken: &mut dyn FnMut(&Path)) -> Result<(PathBuf, PathBuf), String> {
     let dir = source.parent().unwrap_or_else(|| Path::new(""));
-    reserve_in(dir, &stem_of(source), &create_part, after_taken).map_err(ReserveError::text)
+    reserve_in(dir, &stem_of(source), "edited", &create_part, after_taken).map_err(ReserveError::text)
 }
 
 fn stem_of(source: &Path) -> String {
     source.file_stem().map_or_else(|| "output".into(), |s| s.to_string_lossy().into_owned())
 }
 
-/// Claims the name next to `source`; when that folder refuses new files and `fallback` (the Videos folder) is another
-/// folder, claims it there instead. `create` makes the claim (tests make a folder refuse it).
+/// `reserve_output_or_fallback` with the name suffix `edited` (the edit export's names).
 fn reserve_output_or_fallback(
     source: &Path,
     fallback: Option<&Path>,
     create: &dyn Fn(&Path) -> std::io::Result<std::fs::File>,
 ) -> Result<(PathBuf, PathBuf), String> {
+    reserve_output_or_fallback_as(source, fallback, create, "edited")
+}
+
+/// Claims the name `<stem>_<suffix>[_N]` next to `source`; when that folder refuses new files and `fallback` (the Videos
+/// folder) is another folder, claims it there instead. `create` makes the claim (tests make a folder refuse it).
+fn reserve_output_or_fallback_as(
+    source: &Path,
+    fallback: Option<&Path>,
+    create: &dyn Fn(&Path) -> std::io::Result<std::fs::File>,
+    suffix: &str,
+) -> Result<(PathBuf, PathBuf), String> {
     let dir = source.parent().unwrap_or_else(|| Path::new(""));
     let stem = stem_of(source);
-    match reserve_in(dir, &stem, create, &mut |_| {}) {
+    match reserve_in(dir, &stem, suffix, create, &mut |_| {}) {
         Ok(r) => Ok(r),
         Err(ReserveError::Denied(first)) => match fallback.filter(|f| *f != dir) {
             Some(f) => {
                 std::fs::create_dir_all(f).map_err(|e| format!("{first}; cannot create {}: {e}", f.display()))?;
-                reserve_in(f, &stem, create, &mut |_| {}).map_err(|e| format!("{first}; and in {}: {}", f.display(), e.text()))
+                reserve_in(f, &stem, suffix, create, &mut |_| {}).map_err(|e| format!("{first}; and in {}: {}", f.display(), e.text()))
             }
             None => Err(first),
         },
@@ -96,11 +106,12 @@ fn reserve_output_or_fallback(
 fn reserve_in(
     dir: &Path,
     stem: &str,
+    suffix: &str,
     create: &dyn Fn(&Path) -> std::io::Result<std::fs::File>,
     after_taken: &mut dyn FnMut(&Path),
 ) -> Result<(PathBuf, PathBuf), ReserveError> {
     for n in 1u32..10_000 {
-        let name = if n == 1 { format!("{stem}_edited") } else { format!("{stem}_edited_{n}") };
+        let name = if n == 1 { format!("{stem}_{suffix}") } else { format!("{stem}_{suffix}_{n}") };
         let (fin, part) = (dir.join(format!("{name}.mp4")), dir.join(format!("{name}.part.mp4")));
         if fin.exists() {
             continue;
@@ -132,7 +143,7 @@ fn reserve_in(
             }
         }
     }
-    Err(ReserveError::Other(format!("no free output name for {stem}")))
+    Err(ReserveError::Other(format!("no free output name for {stem}_{suffix}")))
 }
 
 /// `out_time_us=1234567` gives `Some(1234567)`; `N/A`, negative values, other keys and garbage give `None`.
@@ -459,6 +470,28 @@ pub fn export_report_in(
     let leftover_part =
         run_and_publish(&out, &part, || run_export_owned("ffmpeg", args, total_duration_s(&p), &part, on_progress, cancel))?;
     Ok(Exported { path: out, leftover_part, note: None })
+}
+
+/// Runs ffmpeg into a new `<stem>_<suffix>[_N].mp4` next to `source` (the Videos folder when that folder refuses new
+/// files) and returns its path. `args` gets the claimed `.part.mp4` path and returns the full ffmpeg arguments. `source`
+/// is only read. Failure and cancel delete the part file; a part that cannot be deleted after publish is not reported.
+pub fn export_new(
+    source: &Path,
+    suffix: &str,
+    fallback: Option<&Path>,
+    total_s: f64,
+    args: &dyn Fn(&Path) -> Vec<String>,
+    on_progress: &mut dyn FnMut(f64),
+    cancel: &AtomicBool,
+) -> Result<PathBuf, String> {
+    let (out, part) = reserve_output_or_fallback_as(source, fallback, &create_part, suffix)?;
+    let mut args = args(&part);
+    // The part file exists (our reservation) and is ours, so ffmpeg may write into it.
+    if let Some(a) = args.first_mut().filter(|a| *a == "-n") {
+        *a = "-y".into();
+    }
+    run_and_publish(&out, &part, || run_export_owned("ffmpeg", args, total_s, &part, on_progress, cancel))?;
+    Ok(out)
 }
 
 /// Runs the export into `part`, then publishes it as `out`; returns the part file if it could not be deleted afterwards.
@@ -875,6 +908,38 @@ mod tests {
         let d = temp_dir("reserve_missing");
         let e = reserve_output(&d.join("no_such_dir").join("a.mp4")).err().unwrap_or_default();
         assert!(e.contains("cannot create"), "{e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn export_new_never_takes_an_existing_name() {
+        let d = temp_dir("export_new_taken");
+        let src = d.join("a.mp4");
+        assert!(std::fs::write(d.join("a_small.mp4"), b"x").is_ok());
+        let seen = std::cell::RefCell::new(None);
+        let args = |part: &Path| {
+            *seen.borrow_mut() = Some(part.to_path_buf());
+            vec!["-i".to_string(), d.join("no_such_input.mp4").display().to_string(), part.display().to_string()]
+        };
+        let r = export_new(&src, "small", None, 1.0, &args, &mut |_| {}, &AtomicBool::new(false));
+        assert!(r.is_err(), "a missing input must fail: {r:?}");
+        assert_eq!(seen.into_inner(), Some(d.join("a_small_2.part.mp4")), "the claim must skip the taken a_small.mp4");
+        assert_eq!(std::fs::read(d.join("a_small.mp4")).unwrap_or_default(), b"x", "the finished file was touched");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn export_new_failure_leaves_no_part() {
+        let d = temp_dir("export_new_fail");
+        let src = d.join("a.mp4");
+        assert!(std::fs::write(&src, b"source bytes").is_ok());
+        let args = |part: &Path| vec!["-i".to_string(), d.join("no_such_input.mp4").display().to_string(), part.display().to_string()];
+        let r = export_new(&src, "trim", None, 1.0, &args, &mut |_| {}, &AtomicBool::new(false));
+        assert!(r.is_err(), "{r:?}");
+        let mut names: Vec<String> = std::fs::read_dir(&d).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+        names.sort();
+        assert_eq!(names, ["a.mp4"], "a failed run must leave no part or final file");
+        assert_eq!(std::fs::read(&src).unwrap_or_default(), b"source bytes", "the original was changed");
         let _ = std::fs::remove_dir_all(&d);
     }
 
