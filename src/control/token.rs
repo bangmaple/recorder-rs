@@ -1,7 +1,7 @@
 //! Token primitives: the OS random generator, the hex token format and where the token file lives. Std plus the
 //! platform path facade only (no crate-internal types), so every OS's rules run in unit tests on every OS.
 
-use crate::platform::paths::{state_dir, NO_STATE_DIR};
+use crate::platform::paths::{state_dir, Os, NO_STATE_DIR};
 use std::path::PathBuf;
 
 pub(super) const TOKEN_LEN: usize = 64;
@@ -38,18 +38,19 @@ pub fn new_token() -> Result<String, String> {
 /// `<state dir>/mcp.token` (`platform::paths::state_dir`). No usable base directory is an error: a relative fallback would
 /// put the secret in whatever folder the process happens to run from.
 pub fn token_path() -> Result<PathBuf, String> {
-    token_file(state_dir())
+    token_file(Os::HOST, state_dir())
 }
 
 #[cfg(test)]
-fn token_path_for(os: crate::platform::paths::Os, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
-    token_file(crate::platform::paths::resolve(os, env, crate::platform::paths::Dir::State))
+fn token_path_for(os: Os, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+    token_file(os, crate::platform::paths::resolve(os, env, crate::platform::paths::Dir::State))
 }
 
-fn token_file(state: Option<PathBuf>) -> Result<PathBuf, String> {
+fn token_file(os: Os, state: Option<PathBuf>) -> Result<PathBuf, String> {
     match state {
-        // the path facade accepts a relative `LOCALAPPDATA` (the old token code never did), so the check stays here
-        Some(d) if d.is_absolute() => Ok(d.join("mcp.token")),
+        // the path facade accepts a relative `LOCALAPPDATA` (the old token code never did), so the check stays here; the
+        // Linux and macOS rules already refuse a relative base
+        Some(d) if os != Os::Windows || d.is_absolute() => Ok(d.join("mcp.token")),
         _ => Err(format!("{NO_STATE_DIR}, so there is no safe place for the token file")),
     }
 }

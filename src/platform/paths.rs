@@ -47,11 +47,12 @@ pub enum Dir {
 /// Why there is no safe place for per-user state (tokens, the activity log): shown next to "Agent access is off:".
 pub const NO_STATE_DIR: &str = if cfg!(windows) { "LOCALAPPDATA is not set" } else { "XDG_STATE_HOME and HOME are not set" };
 
-/// A non-empty value; `absolute` also requires an absolute path (the XDG spec ignores relative ones).
+/// A non-empty value; `absolute` also requires an absolute Unix path (the XDG spec ignores relative ones). Only the
+/// Linux and macOS rules ask for it, so it does not depend on the host: `Path::is_absolute` on Windows rejects `/x`.
 fn var(env: &dyn Fn(&str) -> Option<String>, k: &str, absolute: bool) -> Option<PathBuf> {
     let v = env(k).filter(|v| !v.is_empty())?;
     let p = PathBuf::from(v);
-    (!absolute || p.is_absolute()).then_some(p)
+    (!absolute || p.as_os_str().as_encoded_bytes().starts_with(b"/")).then_some(p)
 }
 
 /// The directory for `kind` under `env` on `os` for the app named `app_name()`, or `None` when the variables it needs are missing or unusable.
