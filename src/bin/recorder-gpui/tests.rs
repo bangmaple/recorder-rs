@@ -903,5 +903,7 @@ mod transcript_model;
 mod video;
 #[path = "tests/games.rs"]
 mod games_page;
+#[path = "tests/meetings.rs"]
+mod meetings_page;
 #[path = "tests/videos.rs"]
 mod videos;

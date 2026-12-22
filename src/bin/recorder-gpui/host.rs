@@ -16,6 +16,7 @@ use recorder::platform::linux::tray::TrayAction;
 use recorder::app::{
     agent::AgentJob,
     games::GamesEvent,
+    meeting::MeetingJob,
     area_select::{self, Picked, Purpose},
     hotkey::HotAction,
     indicator,
@@ -48,6 +49,8 @@ pub enum Msg {
     Camera(webcam::Job),
     /// What the shortcut portal bound, or why nothing is.
     ShortcutsText(String),
+    /// Work from meeting detection.
+    Meeting(MeetingJob),
     /// The Games page's workers.
     Games(GamesEvent),
     /// Work from agent access.
@@ -333,6 +336,9 @@ impl Host for UiHost<'_> {
     fn hide_indicator(&self) {
         indicator::hide();
     }
+    fn close_capture_warning(&self) {
+        self.0.borrow_mut().meetings.warning = None;
+    }
     fn tick_indicator(&self, secs: u64, paused: bool) {
         indicator::tick(secs, paused);
     }
@@ -527,6 +533,7 @@ fn deliver(state: &Entity<AppState>, msg: Msg, cx: &mut App) {
         Msg::Tray(_) => unreachable!("handled above"),
         Msg::Record(job) => job(h),
         Msg::Agent(job) => job(h),
+        Msg::Meeting(job) => job(h),
         Msg::Games(_) => unreachable!("handled above"),
         Msg::Area(picked, record) => area_picked(h, picked, record),
         Msg::Camera(job) => job(&Cam(h)),

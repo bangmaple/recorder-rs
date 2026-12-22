@@ -30,6 +30,7 @@ use recorder::transcript::Transcriber;
 use crate::{
     agents::Agents,
     games::Games,
+    meetings::Meetings,
     editor::model::EditorModel,
     host::{self, Cam, Msg, Sys, UiHost},
     lang,
@@ -118,6 +119,7 @@ pub struct AppState {
     pub relist: Option<Option<PathBuf>>,
     pub agents: Agents,
     pub games: Games,
+    pub meetings: Meetings,
     /// Why no recording may start now (an installing update).
     pub update_blocked: Option<&'static str>,
     /// The command socket; dropped at shutdown.
@@ -191,6 +193,7 @@ impl AppState {
             relist: None,
             agents: Agents::default(),
             games: Games::default(),
+            meetings: Meetings::default(),
             update_blocked: None,
             #[cfg(unix)]
             server: None,
@@ -361,6 +364,16 @@ impl AppState {
         if self.controls != before {
             self.changed(cx);
         }
+    }
+
+    /// The first-time meeting notice was read.
+    pub fn notice_ok(&mut self, cx: &mut Context<Self>) {
+        self.store.notice_seen = true;
+        self.meeting_notice_open = false;
+        if let Err(e) = self.persist() {
+            self.put_status(e);
+        }
+        cx.notify();
     }
 
     /// A mode segment: a mode this system cannot record is ignored. Game opens the game library.

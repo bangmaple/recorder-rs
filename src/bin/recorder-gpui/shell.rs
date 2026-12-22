@@ -9,6 +9,7 @@ use gpui_component::{scroll::ScrollableElement, ActiveTheme, Root, TitleBar};
 use crate::{
     editor::EditorPage,
     nav,
+    meetings::MeetingsPage,
     pages::{about::about, games::GamesPage, audio::AudioPage, general::GeneralPage, home::home, video::VideoPage},
     state::{AppState, Page},
     status, theme, toolbar,
@@ -23,11 +24,17 @@ pub struct Shell {
     editor: Entity<EditorPage>,
     home_focus: FocusHandle,
     games: Entity<GamesPage>,
+    meetings: Entity<MeetingsPage>,
+    notice_ok: FocusHandle,
+    notice_dialog: FocusHandle,
+    prompt_not_now: FocusHandle,
+    prompt_group: FocusHandle,
     sync_later: FocusHandle,
     sync_dialog: FocusHandle,
     consent_deny: FocusHandle,
     consent_dialog: FocusHandle,
     _observe: Subscription,
+    _tab: Subscription,
 }
 
 impl Shell {
@@ -36,6 +43,24 @@ impl Shell {
         let video = cx.new(|cx| VideoPage::new(state.clone(), window, cx));
         let audio = cx.new(|cx| AudioPage::new(state.clone(), window, cx));
         let editor = cx.new(|cx| EditorPage::new(state.clone(), window, cx));
+        let meetings = cx.new(|cx| MeetingsPage::new(state.clone(), window, cx));
+        let (prompt_not_now, prompt_group) = (cx.focus_handle(), cx.focus_handle());
+        // the prompt never takes the focus by itself; the first Tab lands on "Not now"
+        let tab = {
+            let (state, to, group) = (state.clone(), prompt_not_now.clone(), prompt_group.clone());
+            cx.intercept_keystrokes(move |e, window, cx| {
+                let k = &e.keystroke;
+                if k.key != "tab" || k.modifiers.modified() {
+                    return;
+                }
+                let s = state.read(cx);
+                let blocked = s.meeting_notice_open || s.agents.consent.core.borrow().is_open();
+                if s.meetings.prompt.is_some() && !blocked && !group.contains_focused(window, cx) {
+                    window.focus(&to, cx);
+                    cx.stop_propagation();
+                }
+            })
+        };
         let games = cx.new(|cx| GamesPage::new(state.clone(), window, cx));
         let observe = cx.observe(&state, |_, _, cx| cx.notify());
         Shell {
@@ -46,11 +71,17 @@ impl Shell {
             editor,
             home_focus: cx.focus_handle().tab_stop(true),
             games,
+            meetings,
+            notice_ok: cx.focus_handle(),
+            notice_dialog: cx.focus_handle(),
+            prompt_not_now,
+            prompt_group,
             sync_later: cx.focus_handle(),
             sync_dialog: cx.focus_handle(),
             consent_deny: cx.focus_handle(),
             consent_dialog: cx.focus_handle(),
             _observe: observe,
+            _tab: tab,
         }
     }
 }
@@ -74,6 +105,9 @@ impl Render for Shell {
         let line = || div().w_full().h(px(1.)).flex_none().bg(t.border_hairline);
         let state = self.state.clone();
         let videos = crate::videos::overlay(&state, window, cx, &t);
+        let prompt = crate::meetings::prompt(&state, &self.prompt_not_now, &self.prompt_group, cx, &t);
+        let notice = crate::meetings::notice(&state, &self.notice_ok, &self.notice_dialog, window, cx, &t);
+        let banner = crate::meetings::banner(&state, cx, &t);
         let sync = crate::pages::games::overlay(&state, &self.sync_later, &self.sync_dialog, window, cx, &t);
         let consent = crate::consent::overlay(&state, &self.consent_deny, &self.consent_dialog, window, cx, &t);
         let s = self.state.read(cx);
@@ -102,6 +136,7 @@ impl Render for Shell {
             .child(bar)
             .child(status)
             .child(line())
+            .children(banner)
             .child(
                 div()
                     .flex()
@@ -136,13 +171,16 @@ impl Render for Shell {
                                     Page::Audio => Some(self.audio.clone().into_any_element()),
                                     Page::About => Some(about(s, &t).into_any_element()),
                                     Page::Agents => Some(crate::agents::page(&self.state, s, &t)),
+                                    Page::Meetings => Some(self.meetings.clone().into_any_element()),
                                     Page::Games => Some(self.games.clone().into_any_element()),
                                     _ => None,
                                 })
                             })),
                     ),
             )
+            .children(prompt)
             .children(videos)
+            .children(notice)
             .children(sync)
             .children(consent)
     }
