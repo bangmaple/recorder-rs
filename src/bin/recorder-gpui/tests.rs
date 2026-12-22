@@ -829,6 +829,7 @@ fn change_area_shows_in_area_mode_unless_locked(cx: &mut TestAppContext) {
     assert!(ui.cx.debug_bounds("change-area").is_none());
 }
 
+mod audio_about;
 mod general;
 mod transcript_model;
 mod video;

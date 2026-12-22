@@ -8,7 +8,7 @@ use gpui_component::{scroll::ScrollableElement, ActiveTheme, Root, TitleBar};
 
 use crate::{
     nav,
-    pages::{general::GeneralPage, video::VideoPage},
+    pages::{about::about, audio::AudioPage, general::GeneralPage, video::VideoPage},
     state::{AppState, Page},
     status, theme, toolbar,
 };
@@ -18,6 +18,7 @@ pub struct Shell {
     /// Built once: a page keeps its scroll position and typed text while another one is shown.
     general: Entity<GeneralPage>,
     video: Entity<VideoPage>,
+    audio: Entity<AudioPage>,
     _observe: Subscription,
 }
 
@@ -25,11 +26,13 @@ impl Shell {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Shell {
         let general = cx.new(|cx| GeneralPage::new(state.clone(), window, cx));
         let video = cx.new(|cx| VideoPage::new(state.clone(), window, cx));
+        let audio = cx.new(|cx| AudioPage::new(state.clone(), window, cx));
         let observe = cx.observe(&state, |_, _, cx| cx.notify());
         Shell {
             state,
             general,
             video,
+            audio,
             _observe: observe,
         }
     }
@@ -103,6 +106,8 @@ impl Render for Shell {
                             .child(div().size_full().overflow_y_scrollbar().id(name).children(match page {
                                 Page::General => Some(self.general.clone().into_any_element()),
                                 Page::Video => Some(self.video.clone().into_any_element()),
+                                Page::Audio => Some(self.audio.clone().into_any_element()),
+                                Page::About => Some(about(s, &t).into_any_element()),
                                 _ => None,
                             })),
                     ),
