@@ -121,6 +121,7 @@ icons! {
     X => "x",
     ChevronDown => "chevron-down",
     ChevronLeft => "chevron-left",
+    ChevronRight => "chevron-right",
     Plus => "plus",
     Eye => "eye",
     Split => "split",
