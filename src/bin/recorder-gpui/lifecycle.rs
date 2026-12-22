@@ -75,7 +75,6 @@ impl ShutdownSteps for Exit<'_> {
     fn around_jobs(&mut self, inner: &mut dyn FnMut(&mut Self)) {
         self.0.transcriber.cancel_all();
         inner(self);
-        self.0.shutdown_downloads();
         self.0.transcriber.join_bounded(TRANSCRIPT_LIMIT);
     }
     fn stop_recorder(&mut self) {
@@ -90,5 +89,6 @@ impl ShutdownSteps for Exit<'_> {
 
 /// Finalises a running recording before the process goes.
 pub fn on_quit(state: &Entity<AppState>, cx: &mut App) {
-    state.update(cx, |s, _| shutdown(&mut Exit(s)));
+    // editor jobs and downloads are cancelled first and waited for after the recorder and settings
+    state.update(cx, |s, _| s.shutdown_around(|s| shutdown(&mut Exit(s))));
 }

@@ -168,6 +168,6 @@ fn quitting_cancels_a_running_download(cx: &mut TestAppContext) {
     });
     ui.click("download");
     let (cancel, working) = ui.get(|s| s.downloads.job()).expect("running");
-    ui.set(|s, _| s.shutdown_downloads());
+    ui.set(|s, _| s.shutdown_around(|_| {}));
     assert!(cancel.load(Ordering::SeqCst) && !working.load(Ordering::SeqCst));
 }

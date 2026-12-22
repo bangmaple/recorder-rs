@@ -2,8 +2,8 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, mpsc, Arc},
-    time::{Duration, Instant},
+    sync::{mpsc, Arc},
+    time::Duration,
 };
 
 use gpui::{Context, SharedString, Window, WindowHandle};
@@ -232,13 +232,20 @@ impl AppState {
         if self.locked() || !self.no_whisper.is_empty() {
             return;
         }
+        self.download_model(self.model(), downloader, cx);
+    }
+
+    /// Downloads `choice` on a worker; nothing starts while an export runs.
+    pub fn download_model(&mut self, choice: ModelChoice, downloader: Downloader, cx: &mut Context<Self>) {
+        if self.ed.export.view.exporting {
+            return;
+        }
         let (send, reports) = mpsc::channel();
         let progress = send.clone();
         let job = download_via(downloader, move |bytes| {
             let _ = progress.send(Download::Progress(bytes));
         });
         let blocked = self.update_blocked.map(Into::into);
-        let choice = self.model();
         let started = self
             .downloads
             .start(&self.model_folder, choice, blocked, job, self.spawner, move |done| {
@@ -284,7 +291,7 @@ impl AppState {
     }
 
     pub fn delete_model(&mut self, cx: &mut Context<Self>) {
-        if self.locked() {
+        if self.locked() || self.ed.export.view.exporting {
             return;
         }
         let choice = self.model();
@@ -294,20 +301,7 @@ impl AppState {
         cx.notify();
     }
 
-    /// Stops a running download before the app goes, waiting at most 5 s for its worker.
-    pub fn shutdown_downloads(&mut self) {
-        let Some((cancel, working)) = self.downloads.job() else {
-            return;
-        };
-        cancel.store(true, Ordering::SeqCst);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while working.load(Ordering::SeqCst) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
     /// The encoder picked in Settings, for the editor's export.
-    #[allow(dead_code)] // read by the export bar
     pub fn encoder_pref(&self) -> recorder::settings::EncoderPref {
         self.store.read(&self.controls).encoder
     }
@@ -471,6 +465,7 @@ impl AppState {
         // the picked model's file may have come or gone since it was last looked at
         self.downloads.recheck(&self.model_folder);
         self.apply_transcript_choice();
+        self.follow_transcript_settings(cx);
         if let Err(e) = self.persist() {
             self.put_status(e);
         }
