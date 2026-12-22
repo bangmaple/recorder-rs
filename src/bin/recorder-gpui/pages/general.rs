@@ -407,7 +407,8 @@ impl Render for GeneralPage {
                         )),
                 )
             }))
-            .children(shortcuts.is_empty().then(|| hotkey_rows(&t)).into_iter().flatten())
+            // no hotkey backend on macOS: promise no key there
+            .children((shortcuts.is_empty() && !cfg!(target_os = "macos")).then(|| hotkey_rows(&t)).into_iter().flatten())
             .child(crate::update_card::update_card(&self.state, self.state.read(cx), &t))
             .child(setting_row(
                 translated(tr("Screenshots")),
@@ -422,10 +423,9 @@ impl Render for GeneralPage {
                         translated(tr("Copy screenshots to the clipboard")),
                         |s, on, cx| s.edit(cx, |c| c.screenshot_copy = on),
                     ))
-                    .child(note(
-                        translated(tr("Ctrl+F12 takes a screenshot, Ctrl+Shift+F12 a region")),
-                        &t,
-                    ))
+                    .children((!cfg!(target_os = "macos")).then(|| {
+                        note(translated(tr("Ctrl+F12 takes a screenshot, Ctrl+Shift+F12 a region")), &t)
+                    }))
                     .children(
                         (!region.is_empty())
                             .then(|| div().debug_selector(|| "region-reason".into()).child(note(region, &t))),
