@@ -8,6 +8,7 @@ use std::{
 
 use gpui::{px, size, Modifiers, TestAppContext};
 use recorder::app::{
+    hotkey::HotAction,
     record::{
         start_from, testkit, toggle, Ctx, Origin, StartFn,
         testkit::{Counts, TempDir},
@@ -20,6 +21,7 @@ use recorder::settings::{AfterRecord, AudioSource, RecordMode, Settings};
 use super::Ui;
 use crate::{
     host::{self, with_host},
+    shortcuts,
     state::{AppState, Page},
 };
 
@@ -65,6 +67,12 @@ fn settled(s: &AppState) -> bool {
 fn press_rec(ui: &mut Ui, recording: bool) {
     ui.click("rec");
     pump(ui, "rec", |s| settled(s) && s.recording == recording);
+}
+
+fn run(ui: &mut Ui, action: HotAction) {
+    let state = ui.fx.state.clone();
+    ui.cx.update(|_, cx| shortcuts::run_action(&state, action, cx));
+    ui.cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -180,12 +188,37 @@ fn the_camera_button_saves_a_shot_and_shift_picks_a_region(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_blocked_region_shot_says_why(cx: &mut TestAppContext) {
+    let (mut ui, _counts, _out) = rec_ui(cx, "blocked", Settings::default());
+    ui.set(|s, _| {
+        s.reasons = recorder::app::caps::Reasons::new(no);
+    });
+    let why = ui.get(|s| s.reasons.get(Capability::RegionScreenshot).to_string());
+    run(&mut ui, HotAction::RegionShot);
+    assert_eq!(ui.get(|s| s.status.to_string()), why);
+}
+
+#[gpui::test]
 fn an_installing_update_blocks_a_start(cx: &mut TestAppContext) {
     let (mut ui, counts, _out) = rec_ui(cx, "gate", Settings::default());
     ui.set(|s, _| s.update_blocked = Some("Updating"));
     ui.click("rec");
     assert_eq!(ui.get(|s| (s.recording, s.busy, s.status.to_string())), (false, false, "Updating".into()));
     assert_eq!(counts.starts(), 0);
+}
+
+#[gpui::test]
+fn every_shortcut_reaches_the_workflow(cx: &mut TestAppContext) {
+    let (mut ui, counts, _out) = rec_ui(cx, "keys", Settings::default());
+    run(&mut ui, HotAction::Record);
+    pump(&mut ui, "start", |s| settled(s) && s.recording);
+    run(&mut ui, HotAction::Pause);
+    pump(&mut ui, "pause", |s| settled(s) && s.paused);
+    run(&mut ui, HotAction::Shot);
+    pump(&mut ui, "shot", |s| s.status.starts_with("Screenshot saved "));
+    run(&mut ui, HotAction::Record);
+    pump(&mut ui, "stop", |s| settled(s) && !s.recording);
+    assert_eq!((counts.starts(), counts.stops()), (1, 1));
 }
 
 fn play_fails(_: &std::path::Path) -> Result<(), usize> {
@@ -213,6 +246,26 @@ fn game_mode_has_nothing_to_record_yet(cx: &mut TestAppContext) {
     ui.click("rec");
     assert_eq!(ui.get(|s| s.status.to_string()), "Choose what to record first");
     assert_eq!(counts.starts(), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn select_screen_runs_the_portal_off_the_ui_thread_and_reports(cx: &mut TestAppContext) {
+    let (mut ui, _counts, _out) = rec_ui(cx, "portal", Settings::default());
+    ui.set(|s, _| {
+        s.page = Page::General;
+        s.portal_available = true;
+        s.sys.authorize = || Err("cancelled by the user".into());
+    });
+    ui.cx.simulate_resize(size(px(720.), px(1400.)));
+    ui.cx.run_until_parked();
+    ui.click("select-screen");
+    assert!(ui.get(|s| s.busy), "busy at once");
+    pump(&mut ui, "portal", |s| settled(s) && s.status.as_ref() == "cancelled by the user");
+    press_rec(&mut ui, true);
+    ui.set(|s, _| s.status = "kept".into());
+    ui.click("select-screen");
+    assert_eq!(ui.get(|s| (s.busy, s.status.to_string())), (false, "kept".into()));
 }
 
 #[gpui::test]

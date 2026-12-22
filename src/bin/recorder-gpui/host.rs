@@ -10,6 +10,7 @@ use std::{
 
 use gpui::{App, Entity};
 use recorder::app::{
+    hotkey::HotAction,
     record::{effective_after, tick, Ctx, Host, Job, Post},
     screenshot::{ShotHost, ShotJob, ShotPost, ShotSys},
     source::{window_alive, window_start_note, SourceSys},
@@ -29,6 +30,10 @@ pub enum Msg {
     Shot(ShotJob),
     /// The player did not start; dropped when a newer status replaced the one of the request.
     PlayFailed(u64, String),
+    /// A global shortcut or a tray menu entry.
+    Hot(HotAction),
+    /// What the shortcut portal bound, or why nothing is.
+    ShortcutsText(String),
 }
 
 /// The machine facts recording and screenshots ask for; tests put fakes here.
@@ -272,7 +277,9 @@ pub fn start_loops(state: Entity<AppState>, cx: &mut App) {
 }
 
 fn deliver(state: &Entity<AppState>, msg: Msg, cx: &mut App) {
-    with_host(state, cx, |h, _| match msg {
+    with_host(state, cx, |h, c| match msg {
+        Msg::Hot(action) => crate::shortcuts::run(h, c, action),
+        Msg::ShortcutsText(text) => h.0.borrow_mut().shortcuts_text = text,
         Msg::Record(job) => job(h),
         Msg::Shot(job) => job(h),
         Msg::PlayFailed(at, line) => {

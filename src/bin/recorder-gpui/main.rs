@@ -6,6 +6,7 @@ mod lang;
 mod nav;
 mod pages;
 mod shell;
+mod shortcuts;
 mod state;
 mod status;
 #[cfg(all(test, feature = "gpui-test", target_os = "linux"))]
@@ -36,6 +37,7 @@ fn main() {
         });
         state::save_on_quit(&state, cx);
         host::start_loops(state.clone(), cx);
+        shortcuts::wire(&state, cx);
         state.update(cx, |s, cx| s.check_whisper(cx));
         // parts of a recording interrupted while paused become visible files
         host::with_host(&state, cx, |h, _| recorder::app::record::sweep_on_start(h));
