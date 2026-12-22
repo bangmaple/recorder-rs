@@ -213,6 +213,7 @@ impl<'a> Ui<'a> {
             s.downloader = |_, _, _| Err("no network in tests".into());
             s.model_folder = models;
             s.downloads.recheck(&s.model_folder);
+            s.games.deps = Some(games_page::inert(&path.with_file_name("games")));
         });
         let shown = state.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -900,5 +901,7 @@ mod general;
 mod sweep;
 mod transcript_model;
 mod video;
+#[path = "tests/games.rs"]
+mod games_page;
 #[path = "tests/videos.rs"]
 mod videos;

@@ -9,7 +9,7 @@ use gpui_component::{scroll::ScrollableElement, ActiveTheme, Root, TitleBar};
 use crate::{
     editor::EditorPage,
     nav,
-    pages::{about::about, audio::AudioPage, general::GeneralPage, home::home, video::VideoPage},
+    pages::{about::about, games::GamesPage, audio::AudioPage, general::GeneralPage, home::home, video::VideoPage},
     state::{AppState, Page},
     status, theme, toolbar,
 };
@@ -22,6 +22,9 @@ pub struct Shell {
     audio: Entity<AudioPage>,
     editor: Entity<EditorPage>,
     home_focus: FocusHandle,
+    games: Entity<GamesPage>,
+    sync_later: FocusHandle,
+    sync_dialog: FocusHandle,
     consent_deny: FocusHandle,
     consent_dialog: FocusHandle,
     _observe: Subscription,
@@ -33,6 +36,7 @@ impl Shell {
         let video = cx.new(|cx| VideoPage::new(state.clone(), window, cx));
         let audio = cx.new(|cx| AudioPage::new(state.clone(), window, cx));
         let editor = cx.new(|cx| EditorPage::new(state.clone(), window, cx));
+        let games = cx.new(|cx| GamesPage::new(state.clone(), window, cx));
         let observe = cx.observe(&state, |_, _, cx| cx.notify());
         Shell {
             state,
@@ -41,6 +45,9 @@ impl Shell {
             audio,
             editor,
             home_focus: cx.focus_handle().tab_stop(true),
+            games,
+            sync_later: cx.focus_handle(),
+            sync_dialog: cx.focus_handle(),
             consent_deny: cx.focus_handle(),
             consent_dialog: cx.focus_handle(),
             _observe: observe,
@@ -67,6 +74,7 @@ impl Render for Shell {
         let line = || div().w_full().h(px(1.)).flex_none().bg(t.border_hairline);
         let state = self.state.clone();
         let videos = crate::videos::overlay(&state, window, cx, &t);
+        let sync = crate::pages::games::overlay(&state, &self.sync_later, &self.sync_dialog, window, cx, &t);
         let consent = crate::consent::overlay(&state, &self.consent_deny, &self.consent_dialog, window, cx, &t);
         let s = self.state.read(cx);
         div()
@@ -128,12 +136,14 @@ impl Render for Shell {
                                     Page::Audio => Some(self.audio.clone().into_any_element()),
                                     Page::About => Some(about(s, &t).into_any_element()),
                                     Page::Agents => Some(crate::agents::page(&self.state, s, &t)),
+                                    Page::Games => Some(self.games.clone().into_any_element()),
                                     _ => None,
                                 })
                             })),
                     ),
             )
             .children(videos)
+            .children(sync)
             .children(consent)
     }
 }

@@ -29,6 +29,7 @@ use recorder::transcript::Transcriber;
 
 use crate::{
     agents::Agents,
+    games::Games,
     editor::model::EditorModel,
     host::{self, Cam, Msg, Sys, UiHost},
     lang,
@@ -116,12 +117,13 @@ pub struct AppState {
     /// A rescan the recording workflow asked for, with the file to select.
     pub relist: Option<Option<PathBuf>>,
     pub agents: Agents,
+    pub games: Games,
     /// Why no recording may start now (an installing update).
     pub update_blocked: Option<&'static str>,
     /// The command socket; dropped at shutdown.
     #[cfg(unix)]
     pub server: Option<recorder::control::pipe::Server>,
-    store: Store,
+    pub(crate) store: Store,
     path: PathBuf,
     display: Option<(u32, u32)>,
     last_pref: Option<LanguagePref>,
@@ -188,6 +190,7 @@ impl AppState {
             videos: VideosUi::new(cx),
             relist: None,
             agents: Agents::default(),
+            games: Games::default(),
             update_blocked: None,
             #[cfg(unix)]
             server: None,
@@ -221,11 +224,6 @@ impl AppState {
     /// Settings are locked while recording or working.
     pub fn locked(&self) -> bool {
         self.recording || self.busy
-    }
-
-    /// The title of the game being recorded.
-    pub fn status_game(&self, _ctx: &Ctx) -> Option<String> {
-        None
     }
 
     /// Whether this system records an area: the selector, the outline and the recording overlays.

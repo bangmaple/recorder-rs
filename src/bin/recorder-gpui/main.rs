@@ -4,6 +4,7 @@ mod agents;
 mod assets;
 mod consent;
 mod editor;
+mod games;
 mod host;
 mod lang;
 mod lifecycle;
@@ -54,6 +55,7 @@ fn main() {
         });
         lifecycle::wire(&state, cx);
         videos::start(&state, cx);
+        games::start(&state, cx);
         agents::start(&state, agents::Setup::real(), cx);
         host::start_loops(state.clone(), cx);
         shortcuts::wire(&state, cx);

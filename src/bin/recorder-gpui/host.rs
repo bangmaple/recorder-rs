@@ -15,6 +15,7 @@ use recorder::app::{cli::Cmd, local_ctl::Reply};
 use recorder::platform::linux::tray::TrayAction;
 use recorder::app::{
     agent::AgentJob,
+    games::GamesEvent,
     area_select::{self, Picked, Purpose},
     hotkey::HotAction,
     indicator,
@@ -47,6 +48,8 @@ pub enum Msg {
     Camera(webcam::Job),
     /// What the shortcut portal bound, or why nothing is.
     ShortcutsText(String),
+    /// The Games page's workers.
+    Games(GamesEvent),
     /// Work from agent access.
     Agent(AgentJob),
     /// A request on the command socket.
@@ -356,7 +359,16 @@ impl Host for UiHost<'_> {
         self.0.borrow_mut().relist = Some(select);
     }
     fn open_games(&self) {
-        self.set_status(tr("Choose what to record first").into_owned());
+        if !self.0.borrow_mut().games_core().record_running() {
+            self.set_status(tr(recorder::app::games::REC_FAILED).into_owned());
+        }
+    }
+    fn cancel_art_sync(&self) {
+        recorder::app::games::cancel_sync();
+    }
+    /// The controller needs the context: `with_host` does that.
+    fn games_changed(&self, key: Option<recorder::games::GameKey>) {
+        self.0.borrow_mut().games.recorded = Some(key);
     }
     fn refresh_display(&self) {
         #[cfg(target_os = "linux")]
@@ -444,6 +456,9 @@ pub fn with_host<R>(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&UiHo
         for (name, path, trash, done) in std::mem::take(&mut s.agents.trash) {
             s.trash(name, path, trash, done, cx);
         }
+        if let Some(key) = s.games.recorded.take().filter(|_| s.games.core.is_some()) {
+            s.games(cx, |g, env| g.recording_changed(env, key));
+        }
         if let Some(select) = s.relist.take() {
             s.list_videos(select, cx);
         }
@@ -497,6 +512,10 @@ fn deliver(state: &Entity<AppState>, msg: Msg, cx: &mut App) {
         Msg::Tray(action) => return crate::tray::apply(state, action, cx),
         other => other,
     };
+    let msg = match msg {
+        Msg::Games(ev) => return crate::games::deliver(state, ev, cx),
+        other => other,
+    };
     with_host(state, cx, |h, c| match msg {
         Msg::Hot(action) => crate::shortcuts::run(h, c, action),
         Msg::ShortcutsText(text) => h.0.borrow_mut().shortcuts_text = text,
@@ -508,6 +527,7 @@ fn deliver(state: &Entity<AppState>, msg: Msg, cx: &mut App) {
         Msg::Tray(_) => unreachable!("handled above"),
         Msg::Record(job) => job(h),
         Msg::Agent(job) => job(h),
+        Msg::Games(_) => unreachable!("handled above"),
         Msg::Area(picked, record) => area_picked(h, picked, record),
         Msg::Camera(job) => job(&Cam(h)),
         Msg::Shot(job) => job(h),

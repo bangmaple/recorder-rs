@@ -78,7 +78,7 @@ impl AgentHost for UiHost<'_> {
         Ok(())
     }
     fn status_game(&self, ctx: &Ctx) -> Option<String> {
-        self.read(|s| s.status_game(ctx))
+        recorder::app::games::status_game(ctx)
     }
     fn trash(
         &self,
