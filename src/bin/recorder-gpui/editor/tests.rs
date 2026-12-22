@@ -69,7 +69,7 @@ fn editor<'a>(
     app_names();
     cx.update(gpui_component::init);
     let path = temp_settings(tag);
-    let state = cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, || vec!["en-US".into()], cx));
+    let state = cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, || vec!["en-US".into()], crate::tests::test_ctx(), cx));
     state.update(cx, |s, _| {
         s.ed.deps = fakes();
         s.model_folder = path.with_file_name("models");

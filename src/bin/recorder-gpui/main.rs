@@ -2,16 +2,23 @@
 
 mod assets;
 mod editor;
+mod host;
 mod lang;
+mod lifecycle;
+#[cfg(unix)]
+mod local_ctl;
 mod nav;
 mod pages;
 mod shell;
+mod shortcuts;
 mod state;
 mod status;
 #[cfg(all(test, feature = "gpui-test", target_os = "linux"))]
 mod tests;
 mod theme;
 mod toolbar;
+#[cfg(target_os = "linux")]
+mod tray;
 mod widgets;
 
 use gpui::AppContext;
@@ -22,6 +29,11 @@ use crate::state::AppState;
 fn main() {
     // first, so the folders (config, state, runtime) are this app's own and never the Slint app's
     recorder::platform::paths::set_app_name("recorder-gpui");
+    // `recorder-gpui --toggle|--pause|--screenshot|--status`: talk to the running app and exit, no window
+    #[cfg(unix)]
+    if let Some(code) = recorder::app::cli::run(&recorder::app::cli::utf8_args(std::env::args_os().skip(1))) {
+        std::process::exit(code);
+    }
     gpui_platform::application().with_assets(assets::Assets).run(|cx| {
         gpui_component::init(cx);
         let state = cx.new(|cx| {
@@ -30,14 +42,32 @@ fn main() {
                 recorder::platform::primary_size(),
                 recorder::platform::caps::support,
                 recorder::i18n::os_ui_languages,
+                recorder::app::record::Ctx::default(),
                 cx,
             )
         });
-        state::save_on_quit(&state, cx);
+        lifecycle::wire(&state, cx);
+        host::start_loops(state.clone(), cx);
+        shortcuts::wire(&state, cx);
+        // the tray starts before the window
+        #[cfg(target_os = "linux")]
+        let tray = tray::wire(&state, cx);
+        #[cfg(not(target_os = "linux"))]
+        let tray = false;
+        cx.set_quit_mode(lifecycle::quit_mode(tray));
         state.update(cx, |s, cx| s.check_whisper(cx));
-        let window = shell::open(state, cx);
-        cx.spawn(async move |_| {
-            if let Err(error) = window.await {
+        // parts of a recording interrupted while paused become visible files
+        host::with_host(&state, cx, |h, _| recorder::app::record::sweep_on_start(h));
+        #[cfg(unix)]
+        local_ctl::wire(&state, cx);
+        let window = shell::open(state.clone(), cx);
+        state.update(cx, |s, _| s.opening = true);
+        cx.spawn(async move |cx| match window.await {
+            Ok(window) => state.update(cx, |s, _| {
+                s.window = Some(window);
+                s.opening = false;
+            }),
+            Err(error) => {
                 eprintln!("recorder-gpui: cannot open a window: {error}");
                 std::process::exit(1);
             }

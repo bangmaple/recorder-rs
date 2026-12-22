@@ -1,16 +1,17 @@
 //! Toolbar row (`ui/app.slint`): mode segments, input toggles, pause, REC, screenshot.
-//! Pause, REC and screenshot draw their enabled state and have no handler yet.
 
 use gpui::{
-    div, prelude::FluentBuilder as _, px, svg, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled,
+    div, prelude::FluentBuilder as _, px, svg, App, ClickEvent, Div, Entity, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
+use recorder::app::record::{pause_toggle, toggle};
 use recorder::app::settings::{toggle_mic, toggle_speaker};
 use recorder::i18n::tr;
 use recorder::platform::caps::Capability;
 
 use crate::{
     assets::Icon,
+    host::with_host,
     state::AppState,
     theme::{self, Tokens},
     widgets::hinted,
@@ -105,11 +106,44 @@ fn square(side: f32) -> Div {
 }
 
 /// Pause and screenshot: ghost icon buttons.
-fn ghost(id: &'static str, icon: Icon, enabled: bool, t: &Tokens) -> impl IntoElement {
+fn ghost(
+    id: &'static str,
+    icon: Icon,
+    enabled: bool,
+    t: &Tokens,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let hover = t.surface_1;
     square(36.)
+        .id(id)
         .debug_selector(move || id.into())
         .when(!enabled, |d| d.opacity(0.4))
+        .when(enabled, |d| d.cursor_pointer().hover(move |d| d.bg(hover)).on_click(click))
         .child(svg().path(icon.path()).size(px(18.)).text_color(t.muted_foreground))
+}
+
+/// The round record button, the same red in both themes.
+fn record_button(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> impl IntoElement {
+    let rec = t.rec;
+    let mut darker = Hsla::from(rec);
+    darker.l *= 0.9;
+    let state = state.clone();
+    let busy = s.busy;
+    square(48.)
+        .id("rec")
+        .debug_selector(|| "rec".into())
+        .rounded(px(24.))
+        .bg(rec)
+        .when(busy, |d| d.opacity(0.5))
+        .when(!busy, |d| {
+            d.cursor_pointer()
+                .hover(move |d| d.bg(darker))
+                .on_click(move |_, _, cx| with_host(&state, cx, |h, c| toggle(h, c)))
+        })
+        .text_size(px(13.))
+        .font_weight(FontWeight::EXTRA_BOLD)
+        .text_color(t.on_accent)
+        .child(if s.recording { "STOP" } else { "REC" })
 }
 
 pub fn toolbar(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> impl IntoElement {
@@ -166,7 +200,8 @@ pub fn toolbar(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> impl IntoE
             }),
         );
 
-    let rec_bg = t.rec;
+    let (pause_state, shot_state) = (state.clone(), state.clone());
+    let pause_icon = if s.paused { Icon::Play } else { Icon::Pause };
     div()
         .debug_selector(|| "toolbar".into())
         .flex()
@@ -223,17 +258,14 @@ pub fn toolbar(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> impl IntoE
             t,
         ))
         .child(div().flex_1())
-        .child(ghost("pause", Icon::Pause, s.recording && !s.busy, t))
-        .child(
-            square(48.)
-                .debug_selector(|| "rec".into())
-                .rounded(px(24.))
-                .bg(rec_bg)
-                .when(s.busy, |d| d.opacity(0.5))
-                .text_size(px(13.))
-                .font_weight(FontWeight::EXTRA_BOLD)
-                .text_color(t.on_accent)
-                .child(if s.recording { "STOP" } else { "REC" }),
-        )
-        .child(ghost("screenshot", Icon::Camera, true, t))
+        .child(ghost("pause", pause_icon, s.recording && !s.busy, t, move |_, _, cx| {
+            with_host(&pause_state, cx, |h, c| {
+                let _ = pause_toggle(h, c); // the status line says why not
+            })
+        }))
+        .child(record_button(state, s, t))
+        .child(ghost("shot", Icon::Camera, true, t, move |event, _, cx| {
+            let region = event.modifiers().shift;
+            with_host(&shot_state, cx, |h, _| h.take_shot(region))
+        }))
 }

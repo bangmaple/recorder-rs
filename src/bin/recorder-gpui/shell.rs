@@ -1,15 +1,15 @@
 //! The main window: title row, toolbar, status row, page column and page area (`ui/app.slint`).
 
 use gpui::{
-    div, px, size, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    QuitMode, Render, Styled, Subscription, Task, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
+    div, px, size, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, Styled, Subscription, Task, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
 };
 use gpui_component::{scroll::ScrollableElement, ActiveTheme, Root, TitleBar};
 
 use crate::{
     editor::EditorPage,
     nav,
-    pages::{about::about, audio::AudioPage, general::GeneralPage, video::VideoPage},
+    pages::{about::about, audio::AudioPage, general::GeneralPage, home::home, video::VideoPage},
     state::{AppState, Page},
     status, theme, toolbar,
 };
@@ -21,6 +21,7 @@ pub struct Shell {
     video: Entity<VideoPage>,
     audio: Entity<AudioPage>,
     editor: Entity<EditorPage>,
+    home_focus: FocusHandle,
     _observe: Subscription,
 }
 
@@ -37,6 +38,7 @@ impl Shell {
             video,
             audio,
             editor,
+            home_focus: cx.focus_handle(),
             _observe: observe,
         }
     }
@@ -49,6 +51,7 @@ impl Render for Shell {
         let s = self.state.read(cx);
         let (page, busy) = (s.page, s.busy);
         let name = match page {
+            Page::Home => "page-home",
             Page::General => "page-general",
             Page::Video => "page-video",
             Page::Audio => "page-audio",
@@ -111,6 +114,7 @@ impl Render for Shell {
                             .children((page == Page::Editor).then(|| self.editor.clone()))
                             .children((page != Page::Editor).then(|| {
                                 div().size_full().overflow_y_scrollbar().id(name).children(match page {
+                                    Page::Home => Some(home(&self.state, s, &self.home_focus, &t).into_any_element()),
                                     Page::General => Some(self.general.clone().into_any_element()),
                                     Page::Video => Some(self.video.clone().into_any_element()),
                                     Page::Audio => Some(self.audio.clone().into_any_element()),
@@ -123,7 +127,7 @@ impl Render for Shell {
     }
 }
 
-/// Opens the main window; the app quits when the last window closes. A task because gpui opens windows
+/// Opens the main window; `main` decides whether closing it quits. A task because gpui opens windows
 /// asynchronously: await it to learn whether the window could be created.
 pub fn open(state: Entity<AppState>, cx: &mut App) -> Task<gpui::Result<WindowHandle<Root>>> {
     // With no display server gpui falls back to a headless platform that opens invisible windows, which
@@ -131,13 +135,13 @@ pub fn open(state: Entity<AppState>, cx: &mut App) -> Task<gpui::Result<WindowHa
     if cx.compositor_name() == "headless" {
         return Task::ready(Err(gpui::private::anyhow::anyhow!("no Wayland or X11 display")));
     }
-    cx.set_quit_mode(QuitMode::LastWindowClosed);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(720.), px(520.)), cx)),
         window_min_size: Some(size(px(640.), px(480.))),
         titlebar: Some(TitleBar::title_bar_options()),
         window_decorations: Some(WindowDecorations::Client),
         app_owns_titlebar_drag: true,
+        app_id: Some(recorder::platform::paths::app_name().into()),
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {

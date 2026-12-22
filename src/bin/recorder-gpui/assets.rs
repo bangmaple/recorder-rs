@@ -15,6 +15,8 @@ macro_rules! svg {
 
 const FILES: &[(&str, &[u8])] = &[
     svg!("monitor"),
+    svg!("square-dashed"),
+    svg!("app-window"),
     svg!("hdmi-port"),
     svg!("gamepad-2"),
     svg!("webcam"),
@@ -98,6 +100,8 @@ macro_rules! icons {
 
 icons! {
     Monitor => "monitor",
+    SquareDashed => "square-dashed",
+    AppWindow => "app-window",
     HdmiPort => "hdmi-port",
     Gamepad2 => "gamepad-2",
     Webcam => "webcam",

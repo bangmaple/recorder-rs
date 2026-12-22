@@ -3,5 +3,6 @@
 pub mod about;
 pub mod audio;
 pub mod general;
+pub mod home;
 pub mod transcript_model;
 pub mod video;

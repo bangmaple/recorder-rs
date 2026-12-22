@@ -13,25 +13,64 @@ use gpui::{
 };
 use gpui_component::{searchable_list::SearchableVec, select::SelectEvent, ActiveTheme, IconName, IconNamed, Root};
 use recorder::app::caps::Reasons;
+use recorder::app::record::{
+    testkit::{engine, no_persist},
+    Ctx,
+};
+use recorder::app::screenshot::ShotSys;
+use recorder::capture::{area::Monitor, RectPx};
 use recorder::i18n::{font_for, Lang};
 use recorder::platform::caps::{Capability, Support};
 use recorder::settings::Settings;
 
 use crate::{
     assets::{Assets, Icon},
-    lang, nav,
+    host::Sys,
+    lang, lifecycle, nav,
     shell::{self, Shell},
-    state::{self, AppState, Page},
+    state::{AppState, Page},
     theme::{self, Tokens},
     widgets::{self, Choice, Opt},
 };
 
+#[path = "tests_record.rs"]
+mod record;
 #[path = "tests_state.rs"]
 mod app_state;
 
 /// Tests never touch the folders of an installed app.
 pub(crate) fn app_names() {
     recorder::platform::paths::set_app_name("recorder-gpui-test");
+}
+
+/// A recorder that captures nothing and writes no settings.
+pub fn test_ctx() -> Ctx {
+    Ctx::with_engine(engine().0, no_persist)
+}
+
+fn fake_grab(r: RectPx) -> Result<Vec<u8>, String> {
+    Ok(vec![90; r.w as usize * r.h as usize * 4])
+}
+
+/// Nothing here reaches the desktop: no grab, portal, clipboard or player.
+fn fake_sys() -> Sys {
+    Sys {
+        shot: ShotSys {
+            grab: fake_grab,
+            settle: |_| {},
+            portal: false,
+        },
+        monitors: || {
+            vec![Monitor {
+                name: "one".into(),
+                rect: RectPx { x: 0, y: 0, w: 64, h: 32 },
+                handle: 1,
+            }]
+        },
+        clipboard: |_| Ok(()),
+        play: |_| Ok(()),
+        authorize: || Ok(()),
+    }
 }
 
 /// A settings file of its own, not written yet.
@@ -85,7 +124,7 @@ fn open_fails_on_a_headless_platform() {
     gpui_platform::headless().run(move |cx| {
         gpui_component::init(cx);
         app_names();
-        let state = cx.new(|cx| AppState::new(temp_settings("headless"), None, yes, english_os, cx));
+        let state = cx.new(|cx| AppState::new(temp_settings("headless"), None, yes, english_os, test_ctx(), cx));
         let window = shell::open(state, cx);
         cx.spawn(async move |cx| {
             seen.set(window.await.is_err());
@@ -122,7 +161,7 @@ fn shell_window_sized(width: f32, height: f32) -> (HeadlessAppContext, AnyWindow
         "shell-{}",
         N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
     ));
-    let state = cx.update(|cx| cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, english_os, cx)));
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, english_os, test_ctx(), cx)));
     let shown = state.clone();
     let window = cx
         .open_window(size(px(width), px(height)), |window, cx| {
@@ -159,10 +198,11 @@ impl<'a> Ui<'a> {
                 .save_if_changed(&path, &mut Settings::default())
                 .expect("settings");
         }
-        let state = cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, english_os, cx));
+        let state = cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, english_os, test_ctx(), cx));
         // no test opens a real dialog, touches the network or looks at the real model folder
         let models = path.with_file_name("models");
         state.update(cx, |s, _| {
+            s.sys = fake_sys();
             s.opener = |_| None;
             s.downloader = |_, _, _| Err("no network in tests".into());
             s.model_folder = models;
@@ -252,7 +292,7 @@ fn nine_nav_rows_in_order_and_a_click_opens_the_page(cx: &mut TestAppContext) {
 fn quitting_saves_an_uncommitted_folder(cx: &mut TestAppContext) {
     let mut ui = Ui::new(cx, "quit", Settings::default());
     let state = ui.fx.state.clone();
-    ui.cx.update(|_, cx| state::save_on_quit(&state, cx));
+    ui.cx.update(|_, cx| lifecycle::wire(&state, cx));
     ui.set(|s, _| s.controls.out_dir = "/tmp/typed".into());
     assert!(!ui.fx.path.exists());
     ui.cx.quit();

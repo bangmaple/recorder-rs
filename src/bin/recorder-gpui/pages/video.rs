@@ -148,6 +148,8 @@ impl VideoPage {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> VideoPage {
         let s = state.read(cx);
         let was_locked = s.locked();
+        // text typed in an earlier window and never committed is still in the field
+        let typed = s.overlay_draft.clone().unwrap_or_else(|| s.controls.overlay_text.clone());
         let controls = s.controls.clone();
         let choices: Vec<Choice> = DROPS
             .iter()
@@ -155,12 +157,20 @@ impl VideoPage {
             .collect();
         let text = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder(translated(tr("Text to show")));
-            input.set_value(controls.overlay_text.clone(), window, cx);
+            input.set_value(typed, window, cx);
             input
         });
         let mut subscriptions = vec![
             cx.observe_in(&state, window, Self::follow),
             cx.subscribe_in(&text, window, |this, text, event, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let raw = text.read(cx).value().to_string();
+                    this.state.update(cx, |s, _| {
+                        if !s.locked() {
+                            s.overlay_draft = Some(raw);
+                        }
+                    });
+                }
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     let raw = text.read(cx).value().to_string();
                     let clean = this.state.update(cx, |s, cx| {

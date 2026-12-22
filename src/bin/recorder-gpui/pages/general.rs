@@ -294,6 +294,17 @@ fn hotkey_rows(t: &Tokens) -> [gpui::Div; 2] {
     ]
 }
 
+/// The desktop's screen picker on a worker; the app stays busy until the user answers.
+fn select_screen_clicked(state: &Entity<AppState>, cx: &mut gpui::App) {
+    #[cfg(target_os = "linux")]
+    crate::host::with_host(state, cx, |h, c| {
+        let authorize = h.read(|s| s.sys.authorize);
+        recorder::app::record::select_screen(h, c, authorize);
+    });
+    #[cfg(not(target_os = "linux"))]
+    let _ = (state, cx);
+}
+
 impl Render for GeneralPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::current(cx);
@@ -364,7 +375,9 @@ impl Render for GeneralPage {
                 (!shortcuts.is_empty()).then(|| setting_row(translated(tr("Shortcuts")), note(shortcuts.clone(), &t))),
             )
             .children(portal.then(|| {
+                let state = self.state.clone();
                 let select = Button::new("select-screen")
+                    .on_click(move |_, _, cx| select_screen_clicked(&state, cx))
                     .outline()
                     .h(px(36.))
                     .disabled(locked)
