@@ -97,7 +97,8 @@ impl AppState {
             Ok(())
         };
         let (page_shown, busy, recording, cols) = (self.games_page_shown(), self.busy, self.recording, self.games.cols);
-        let mut env = Env { page_shown, minimized: false, busy, recording, cols, db: &mut db, save_db: &save };
+        let minimized = self.window_hidden;
+        let mut env = Env { page_shown, minimized, busy, recording, cols, db: &mut db, save_db: &save };
         let result = f(self.games_core(), &mut env);
         if let Some(g) = saved.take() {
             self.store.game_db = g;
@@ -168,10 +169,10 @@ pub fn deliver(state: &Entity<AppState>, ev: GamesEvent, cx: &mut App) {
 
 /// Tells the controller when the page comes and goes and when the recording state changes.
 pub fn start(state: &Entity<AppState>, cx: &mut App) {
-    let mut seen = (false, false, false);
+    let mut seen = (false, false, false, false);
     cx.observe(state, move |state, cx| {
         let s = state.read(cx);
-        let now = (s.games_page_shown(), s.recording, s.busy);
+        let now = (s.games_page_shown(), s.recording, s.busy, s.window_hidden);
         if now == seen {
             return;
         }

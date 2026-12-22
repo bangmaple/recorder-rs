@@ -1,7 +1,7 @@
 //! The main window: title row, toolbar, status row, page column and page area (`ui/app.slint`).
 
 use gpui::{
-    div, px, size, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    div, px, size, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, Modifiers, ParentElement,
     Render, Styled, Subscription, Task, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
 };
 use gpui_component::{scroll::ScrollableElement, ActiveTheme, Root, TitleBar};
@@ -11,6 +11,7 @@ use crate::{
     nav,
     devices::DeviceViews,
     meetings::MeetingsPage,
+    modal,
     pages::{about::about, games::GamesPage, audio::AudioPage, general::GeneralPage, home::home, video::VideoPage},
     state::{AppState, Page},
     status, theme, toolbar,
@@ -36,6 +37,7 @@ pub struct Shell {
     consent_deny: FocusHandle,
     consent_dialog: FocusHandle,
     _observe: Subscription,
+    _visibility: Subscription,
     _tab: Subscription,
 }
 
@@ -47,28 +49,50 @@ impl Shell {
         let editor = cx.new(|cx| EditorPage::new(state.clone(), window, cx));
         let meetings = cx.new(|cx| MeetingsPage::new(state.clone(), window, cx));
         let (prompt_not_now, prompt_group) = (cx.focus_handle(), cx.focus_handle());
-        // the prompt never takes the focus by itself; the first Tab lands on "Not now"
+        // the prompt never takes the focus by itself; the first Tab lands on "Not now", then Tab cycles inside it
         let tab = {
             let (state, to, group) = (state.clone(), prompt_not_now.clone(), prompt_group.clone());
             cx.intercept_keystrokes(move |e, window, cx| {
                 let k = &e.keystroke;
-                if k.key != "tab" || k.modifiers.modified() {
+                let back = k.modifiers == Modifiers::shift();
+                if k.key != "tab" || (k.modifiers.modified() && !back) {
                     return;
                 }
                 let s = state.read(cx);
                 let blocked = s.meeting_notice_open
                     || s.agents.consent.core.borrow().is_open()
                     || s.devices.picker.model.open
-                    || s.devices.windows.open;
-                if s.meetings.prompt.is_some() && !blocked && !group.contains_focused(window, cx) {
-                    window.focus(&to, cx);
-                    cx.stop_propagation();
+                    || s.devices.windows.open
+                    || s.videos.confirm.is_some()
+                    || s.games.core.as_ref().is_some_and(|g| g.sync_dialog.is_some());
+                if s.meetings.prompt.is_none() || blocked {
+                    return;
                 }
+                if group.contains_focused(window, cx) {
+                    modal::step(&group, back, window, cx);
+                } else if back {
+                    return;
+                } else {
+                    window.focus(&to, cx);
+                }
+                cx.stop_propagation();
             })
         };
         let devices = cx.new(|cx| DeviceViews::new(state.clone(), window, cx));
         let games = cx.new(|cx| GamesPage::new(state.clone(), window, cx));
         let observe = cx.observe(&state, |_, _, cx| cx.notify());
+        // minimised, or otherwise not presented: the games page stops polling then
+        let seen = |state: &Entity<AppState>, hidden: bool, cx: &mut App| {
+            state.update(cx, |s, cx| {
+                s.window_hidden = hidden;
+                cx.notify();
+            })
+        };
+        seen(&state, !window.is_visible(), cx);
+        let visibility = {
+            let state = state.clone();
+            window.observe_window_visibility(move |v, _, cx| seen(&state, !v.is_visible(), cx))
+        };
         Shell {
             state,
             general,
@@ -88,6 +112,7 @@ impl Shell {
             consent_deny: cx.focus_handle(),
             consent_dialog: cx.focus_handle(),
             _observe: observe,
+            _visibility: visibility,
             _tab: tab,
         }
     }

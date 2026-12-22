@@ -186,3 +186,15 @@ fn a_long_name_stays_inside_the_list(cx: &mut TestAppContext) {
     let mut ui = media(cx, "media-long", &dir, "tab-1");
     assert!(ui.at("media-row-0").right() <= ui.at("media-list").right());
 }
+
+#[gpui::test]
+fn tab_stays_in_the_delete_dialog_over_a_meeting_prompt(cx: &mut TestAppContext) {
+    let dir = folder(&["a.mp4"]);
+    let mut ui = media(cx, "media-tab", &dir, "tab-1");
+    ui.click("media-row-0");
+    ui.click("media-delete");
+    ui.set(|s, _| s.meetings.prompt = Some(recorder::meeting::MeetingApp::Teams));
+    let before = ui.cx.update(|window, cx| window.focused(cx));
+    ui.press("tab");
+    assert!(ui.cx.update(|window, cx| window.focused(cx)) != before, "Tab was taken by the prompt");
+}

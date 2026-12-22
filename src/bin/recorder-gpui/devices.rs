@@ -202,6 +202,13 @@ impl DeviceViews {
                 });
             }
         }));
+        // the focused control went away (a button disabled itself, a row was searched away): keys would go nowhere
+        subscriptions.push(cx.on_focus_lost(window, |this: &mut Self, window, cx| {
+            let s = this.state.read(cx);
+            if (s.devices.picker.model.open || s.devices.windows.open) && !s.agents.consent.is_open() {
+                window.focus(&this.cancel, cx);
+            }
+        }));
         DeviceViews {
             state,
             choices,

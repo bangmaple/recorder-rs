@@ -111,6 +111,8 @@ pub struct AppState {
     pub transcriber: Transcriber,
     /// The main window while one is open.
     pub window: Option<WindowHandle<Root>>,
+    /// The window is not being presented (minimised, or covered where the platform reports it).
+    pub window_hidden: bool,
     /// A window was asked for and has not appeared yet.
     pub opening: bool,
     /// A tray keeps the app running without a window.
@@ -190,6 +192,7 @@ impl AppState {
             overlay_draft: None,
             transcriber: Transcriber::new(Arc::new(recorder::transcript::Real)),
             window: None,
+            window_hidden: false,
             opening: false,
             tray: false,
             home_tab: 0,

@@ -311,3 +311,35 @@ fn empty_library_offers_to_scan_again(cx: &mut TestAppContext) {
     settle(&mut ui);
     assert_eq!(rig.scans.load(Ordering::SeqCst), 2);
 }
+
+#[gpui::test]
+fn tab_stays_in_the_sync_dialog_over_a_meeting_prompt(cx: &mut TestAppContext) {
+    let (mut ui, _rig) = open(cx, "games-sync-tab", 3, false, GameDbChoice::Ask);
+    ui.set(|s, _| s.meetings.prompt = Some(recorder::meeting::MeetingApp::Teams));
+    // armed, so there is more than one stop to move between
+    ui.cx.executor().advance_clock(Duration::from_millis(600));
+    ui.cx.run_until_parked();
+    let before = ui.cx.update(|window, cx| window.focused(cx));
+    ui.press("tab");
+    assert!(ui.cx.update(|window, cx| window.focused(cx)) != before, "Tab was taken by the prompt");
+}
+
+#[gpui::test]
+fn a_hidden_window_stops_the_game_poll(cx: &mut TestAppContext) {
+    let (mut ui, rig) = open(cx, "games-hidden", 1, true, GameDbChoice::Never);
+    let ticks = |ui: &mut Ui| {
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(3));
+            ui.cx.executor().advance_clock(Duration::from_secs(5));
+            ui.cx.run_until_parked();
+        }
+    };
+    ui.cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    ticks(&mut ui);
+    let looked = rig.looked.load(Ordering::SeqCst);
+    ticks(&mut ui);
+    assert_eq!(rig.looked.load(Ordering::SeqCst), looked);
+    ui.cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    ticks(&mut ui);
+    assert!(rig.looked.load(Ordering::SeqCst) > looked, "polling comes back");
+}

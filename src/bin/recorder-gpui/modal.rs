@@ -74,6 +74,7 @@ pub fn button(
 /// A dimmed backdrop over the whole window. A click beside the card and Escape call `dismiss`; Tab stays inside.
 pub fn modal(id: &'static str, focus: &FocusHandle, card: impl IntoElement, dismiss: Act, t: &Tokens) -> AnyElement {
     let outside = dismiss.clone();
+    let inside = focus.clone();
     deferred(
         div()
             .id(("scrim", id.len()))
@@ -113,7 +114,7 @@ pub fn modal(id: &'static str, focus: &FocusHandle, card: impl IntoElement, dism
                     .on_key_down(move |e: &KeyDownEvent, window, cx| {
                         match e.keystroke.key.as_str() {
                             "escape" => dismiss(window, cx),
-                            "left" | "right" => window.focus_next(cx),
+                            "left" | "right" => step(&inside, false, window, cx),
                             _ => {}
                         }
                         // typed text must reach a field in the card: stopping the key would swallow it
@@ -126,6 +127,22 @@ pub fn modal(id: &'static str, focus: &FocusHandle, card: impl IntoElement, dism
             ),
     )
     .into_any_element()
+}
+
+/// The next (or, `back`, previous) tab stop inside `container`, wrapping: `focus_next` alone walks out of it.
+pub fn step(container: &FocusHandle, back: bool, window: &mut Window, cx: &mut App) {
+    let advance = if back { Window::focus_prev } else { Window::focus_next };
+    advance(window, cx);
+    let mut seen = Vec::new();
+    while !container.contains_focused(window, cx) {
+        let at = window.focused(cx);
+        if seen.contains(&at) {
+            window.focus(container, cx);
+            break;
+        }
+        seen.push(at);
+        advance(window, cx);
+    }
 }
 
 /// Keeps the focus inside an open dialog: `default` takes it whenever it is anywhere else.

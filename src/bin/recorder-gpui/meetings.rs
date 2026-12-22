@@ -318,6 +318,7 @@ pub fn prompt(state: &Entity<AppState>, not_now_focus: &FocusHandle, group: &Foc
         })
     };
     let escape = state.clone();
+    let inside = group.clone();
     let ring = t.ring;
     Some(
         div()
@@ -327,8 +328,8 @@ pub fn prompt(state: &Entity<AppState>, not_now_focus: &FocusHandle, group: &Foc
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
                 match e.keystroke.key.as_str() {
                     "escape" => answer(&escape, cx, not_now),
-                    "right" => window.focus_next(cx),
-                    "left" => window.focus_prev(cx),
+                    "right" => modal::step(&inside, false, window, cx),
+                    "left" => modal::step(&inside, true, window, cx),
                     _ => return,
                 }
                 cx.stop_propagation();

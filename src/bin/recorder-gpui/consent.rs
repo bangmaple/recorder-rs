@@ -8,7 +8,7 @@ use std::{
 };
 
 use gpui::{
-    div, px, AnyElement, App, ClickEvent, Entity, FocusHandle, InteractiveElement, ParentElement,
+    div, prelude::FluentBuilder as _, px, AnyElement, App, ClickEvent, Entity, FocusHandle, InteractiveElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, WindowId,
 };
 use recorder::app::{
@@ -169,11 +169,14 @@ pub fn overlay(
     let allow = {
         let state = state.clone();
         let armed = ui.armed.get();
-        face("consent-allow", "Allow", Look::Primary, armed, t).on_click(move |e: &ClickEvent, _, cx| {
-            // the keyboard can only ever refuse
-            if matches!(e, ClickEvent::Mouse(_)) {
-                answer(&state, true, cx);
-            }
+        // no handler while unarmed: a press begun then must not count when released after arming
+        face("consent-allow", "Allow", Look::Primary, armed, t).when(armed, |d| {
+            d.on_click(move |e: &ClickEvent, _, cx| {
+                // the keyboard can only ever refuse
+                if matches!(e, ClickEvent::Mouse(_)) {
+                    answer(&state, true, cx);
+                }
+            })
         })
     };
     let card = div()
