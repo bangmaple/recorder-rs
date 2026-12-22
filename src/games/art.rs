@@ -296,19 +296,26 @@ impl<K: PartialEq, V> ByteLru<K, V> {
     pub fn new(budget: usize) -> Self {
         ByteLru { budget, bytes: 0, items: Vec::new() }
     }
-    /// An entry larger than the whole budget is not kept.
-    pub fn insert(&mut self, k: K, v: V, bytes: usize) {
+    /// An entry larger than the whole budget is not kept. Returns the values that are no longer (or never were) held.
+    pub fn insert(&mut self, k: K, v: V, bytes: usize) -> Vec<V> {
+        let mut gone = Vec::new();
         if let Some(i) = self.items.iter().position(|e| e.0 == k) {
-            self.bytes -= self.items.remove(i).2;
+            let old = self.items.remove(i);
+            self.bytes -= old.2;
+            gone.push(old.1);
         }
         if bytes > self.budget {
-            return;
+            gone.push(v);
+            return gone;
         }
         self.items.push((k, v, bytes));
         self.bytes += bytes;
         while self.bytes > self.budget {
-            self.bytes -= self.items.remove(0).2;
+            let old = self.items.remove(0);
+            self.bytes -= old.2;
+            gone.push(old.1);
         }
+        gone
     }
     pub fn get(&mut self, k: &K) -> Option<&V> {
         let i = self.items.iter().position(|e| &e.0 == k)?;
@@ -316,10 +323,12 @@ impl<K: PartialEq, V> ByteLru<K, V> {
         self.items.push(e);
         self.items.last().map(|e| &e.1)
     }
-    /// Keeps the entries whose key `keep` accepts.
-    pub fn retain(&mut self, keep: impl Fn(&K) -> bool) {
-        self.items.retain(|e| keep(&e.0));
+    /// Keeps the entries whose key `keep` accepts; returns the dropped values.
+    pub fn retain(&mut self, keep: impl Fn(&K) -> bool) -> Vec<V> {
+        let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.items).into_iter().partition(|e| keep(&e.0));
+        self.items = kept;
         self.bytes = self.items.iter().map(|e| e.2).sum();
+        gone.into_iter().map(|e| e.1).collect()
     }
     pub fn bytes(&self) -> usize {
         self.bytes
