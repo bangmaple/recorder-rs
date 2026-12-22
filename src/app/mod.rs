@@ -6,5 +6,6 @@ pub mod dialogs;
 pub mod dir_commit;
 pub mod errlog;
 pub mod hotkey;
+pub mod models;
 pub mod settings;
 pub mod source;

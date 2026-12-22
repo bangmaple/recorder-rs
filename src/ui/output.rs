@@ -6,43 +6,24 @@
 
 use super::editor::{refresh, with_session};
 use crate::App;
-use recorder::editor::output_ui::{self, ModelStatus, OutputDraftView, OutputPage};
+use recorder::app::models::{self, Downloader, Downloads, Start};
+use recorder::editor::output_ui::{self, OutputDraftView, OutputPage};
 use recorder::editor::subtitles::{self, ModelChoice};
 use slint::ComponentHandle;
 use std::cell::RefCell;
-use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 /// Hands a job to a thread. A parameter so a refused spawn can be tested.
-pub type Spawner = fn(Box<dyn FnOnce() + Send>) -> Result<(), String>;
+pub use recorder::app::models::{Finished, Spawner};
 
 pub fn spawn_thread(job: Box<dyn FnOnce() + Send>) -> Result<(), String> {
     std::thread::Builder::new().name("model-download".into()).spawn(job).map(drop).map_err(|e| e.to_string())
 }
 
-/// The one download that is running (the guard against a second one): which model, and its cancel flag.
-struct Running {
-    choice: ModelChoice,
-    cancel: Arc<AtomicBool>,
-    /// True until the worker has stopped (cleared by the worker itself, so it also works with no event loop left:
-    /// closing the app waits on it).
-    working: Arc<AtomicBool>,
-}
-
-struct State {
-    running: Option<Running>,
-    /// The last failed download (not a cancelled one), shown for its model until the next attempt.
-    error: Option<(ModelChoice, String)>,
-    /// Both models on disk as last looked at (`recheck`): a stat on every editor refresh would be needless disk work.
-    status: [ModelStatus; 5],
-    /// Bytes of the running download so far (`None` until the first report).
-    progress: Option<u64>,
-}
-
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { running: None, error: None, status: [ModelStatus::Missing; 5], progress: None }) };
+    static STATE: RefCell<Downloads> = RefCell::new(Downloads::default());
     /// Tests look at their own folder, never at the real model folder.
     #[cfg(test)]
     static TEST_DIR: RefCell<PathBuf> = RefCell::new(std::env::temp_dir().join("recorder-rs-test-no-models"));
@@ -60,16 +41,11 @@ pub(super) fn model_folder() -> PathBuf {
     }
 }
 
-fn slot(c: ModelChoice) -> usize {
-    output_ui::model_to_index(c) as usize
-}
-
 /// Looks at the model folder again (two stats). Called when the folder can have changed: a session opens, a pick on
 /// the page, a download ends.
 pub fn recheck() {
     let dir = model_folder();
-    let status = subtitles::ALL.map(|c| output_ui::model_status(&dir, c));
-    STATE.with(|s| s.borrow_mut().status = status);
+    STATE.with(|s| s.borrow_mut().recheck(&dir));
 }
 
 /// Tests look at this folder from now on (and the cached state is read from it).
@@ -81,7 +57,7 @@ pub(super) fn use_model_folder(dir: PathBuf) {
 
 /// The running download's `(cancel flag, still working flag)`, for closing the app.
 pub(super) fn download_job() -> Option<(Arc<AtomicBool>, Arc<AtomicBool>)> {
-    STATE.with(|s| s.borrow().running.as_ref().map(|r| (r.cancel.clone(), r.working.clone())))
+    STATE.with(|s| s.borrow().job())
 }
 
 /// What the two panels show for the session, from the model state kept here.
@@ -89,10 +65,8 @@ fn page() -> Option<(OutputPage, bool)> {
     with_session(|s| {
         STATE.with(|st| {
             let st = st.borrow();
-            let c = s.sub_model;
-            let downloading = st.running.as_ref().is_some_and(|r| r.choice == c);
-            let error = st.error.as_ref().filter(|(e, _)| *e == c).map(|(_, e)| e.as_str());
-            (output_ui::page_of(s, st.status[slot(c)], downloading, error), st.running.is_some())
+            let (status, downloading, error) = st.state_of(s.sub_model);
+            (output_ui::page_of(s, status, downloading, error), st.job().is_some())
         })
     })
 }
@@ -152,13 +126,6 @@ fn output_changed(ui: &App) {
     refresh(ui);
 }
 
-/// How a download ended, on the worker; `finish` applies it on the UI thread.
-pub struct Finished {
-    choice: ModelChoice,
-    cancelled: bool,
-    result: Result<PathBuf, String>,
-}
-
 /// `download-model`: downloads the model chosen on the page with `downloader` on a worker; `deliver` gets the outcome
 /// on that worker and must hand it to `finish` on the UI thread. Refused (nothing started) while an export runs, while
 /// another download runs (the guard), and when the model is on disk already. The guard is released by `finish`, or
@@ -173,56 +140,22 @@ pub fn start_download(
     if ui.get_exporting() {
         return;
     }
-    if let Some(m) = super::update::start_blocked() {
-        super::set_status(ui, m);
-        return;
-    }
-    recheck();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let working = Arc::new(AtomicBool::new(true));
-    let begun = STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        if s.running.is_some() || s.status[slot(choice)] != ModelStatus::Missing {
-            return false;
-        }
-        s.running = Some(Running { choice, cancel: cancel.clone(), working: working.clone() });
-        s.error = None;
-        s.progress = None;
-        true
-    });
-    if !begun {
-        push(ui); // the page shows "Ready" if the model turned up on disk
-        push_settings(ui);
-        return;
-    }
-    let job = Box::new(move || {
-        let result = std::panic::catch_unwind(AssertUnwindSafe(|| downloader(choice, &cancel)))
-            .unwrap_or_else(|_| Err("the download stopped unexpectedly".to_string()));
-        working.store(false, Ordering::SeqCst);
-        deliver(Finished { choice, cancelled: cancel.load(Ordering::SeqCst), result });
-    });
-    match spawn(job) {
-        Ok(()) => {
+    let blocked = super::update::start_blocked().map(Into::into);
+    let dir = model_folder();
+    match STATE.with(|s| s.borrow_mut().start(&dir, choice, blocked, downloader, spawn, deliver)) {
+        Start::Blocked(why) => super::set_status(ui, why),
+        // refused: the page shows "Ready" if the model turned up on disk, or why the worker did not start
+        Start::Started | Start::Refused => {
             push(ui);
             push_settings(ui);
         }
-        Err(e) => finish(ui, Finished { choice, cancelled: false, result: Err(format!("cannot start the download: {e}")) }),
     }
 }
 
-/// A download ended: the guard is released, a failure (not a cancel) is remembered for its model, and the page shows
-/// the new state.
+/// A download ended: see `Downloads::finish`; the page shows the new state.
 pub fn finish(ui: &App, done: Finished) {
-    STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        s.running = None;
-        s.progress = None;
-        s.error = match done.result {
-            Err(e) if !done.cancelled => Some((done.choice, e)),
-            _ => None,
-        };
-    });
-    recheck();
+    let dir = model_folder();
+    STATE.with(|s| s.borrow_mut().finish(&dir, done));
     push(ui);
     push_settings(ui);
 }
@@ -236,30 +169,14 @@ thread_local! {
 /// open editor session follows the same values (one source of truth).
 pub fn push_settings(ui: &App) {
     let m = output_ui::model_from_index(ui.get_transcript_model_index());
-    let items: Vec<crate::SelectItem> = subtitles::ALL
-        .iter()
-        .map(|c| crate::SelectItem { value: c.name().into(), label: format!("{} \u{b7} {} \u{b7} {} MiB", c.name(), recorder::i18n::tr(c.tier()), (c.bytes() + (1 << 19)) >> 20).into() })
-        .collect();
+    let items: Vec<crate::SelectItem> = models::model_items().into_iter().map(|(value, label)| crate::SelectItem { value: value.into(), label: label.into() }).collect();
     ui.set_transcript_model_items(std::rc::Rc::new(slint::VecModel::from(items)).into());
-    let (state, text) = STATE.with(|s| {
-        let s = s.borrow();
-        let downloading = s.running.as_ref().is_some_and(|r| r.choice == m);
-        let error = s.error.as_ref().filter(|(e, _)| *e == m).map(|(_, e)| e.as_str());
-        let st = s.status[slot(m)];
-        let state = if downloading { 1 } else if st != ModelStatus::Missing { 2 } else if error.is_some() { 3 } else { 0 };
-        let mut text = match (downloading, s.progress) {
-            (true, Some(b)) => recorder::i18n::trf("Downloading\u{2026} {0} %", &[&(b.saturating_mul(100) / m.bytes().max(1)).min(99)]), // tr
-            _ => output_ui::status_text(st, downloading, error),
-        };
-        if m.unverified() {
-            text = format!("{text} \u{b7} {}", recorder::i18n::tr("not verified yet")); // tr
-        }
-        (state, text)
-    });
-    ui.set_transcript_state(state);
-    ui.set_transcript_status(text.into());
-    ui.set_transcript_model_lock(recorder::i18n::tr(NO_WHISPER.with(|n| *n.borrow())).into_owned().into());
-    ui.set_transcript_language_lock(if m.english_only() { recorder::i18n::tr(output_ui::ENGLISH_ONLY).into_owned().into() } else { Default::default() });
+    let no_whisper = NO_WHISPER.with(|n| *n.borrow());
+    let view = STATE.with(|s| s.borrow().view(m, no_whisper));
+    ui.set_transcript_state(view.state);
+    ui.set_transcript_status(view.status.into());
+    ui.set_transcript_model_lock(view.model_lock.into());
+    ui.set_transcript_language_lock(view.language_lock.into());
     let lang = output_ui::lang_from_index(ui.get_transcript_language_index()).to_string();
     if with_session(|s| (s.sub_model, s.sub_language.clone()) != (m, lang.clone())).unwrap_or(false) {
         with_session(|s| (s.sub_model, s.sub_language) = (m, lang));
@@ -270,13 +187,13 @@ pub fn push_settings(ui: &App) {
 /// `delete-transcript-model`: removes the file (not while it downloads or an export runs).
 pub fn delete_model(ui: &App, i: i32) {
     let m = output_ui::model_from_index(i);
-    if ui.get_exporting() || STATE.with(|s| s.borrow().running.as_ref().is_some_and(|r| r.choice == m)) {
+    if ui.get_exporting() {
         return;
     }
-    if let Err(e) = subtitles::delete_model(&model_folder(), m) {
+    let dir = model_folder();
+    if let Err(e) = STATE.with(|s| s.borrow_mut().delete(&dir, m)) {
         super::set_status(ui, e);
     }
-    recheck();
     push(ui);
     push_settings(ui);
 }
@@ -288,42 +205,23 @@ pub fn cancel_download(ui: &App) {
     if ui.get_exporting() {
         return;
     }
-    STATE.with(|s| {
-        if let Some(r) = &s.borrow().running {
-            r.cancel.store(true, Ordering::SeqCst);
-        }
-    });
+    STATE.with(|s| s.borrow_mut().cancel());
 }
 
 /// The running download reported `bytes` (UI thread): the settings status shows the percentage.
 pub fn set_progress(ui: &App, bytes: u64) {
     if STATE.with(|s| {
         let mut s = s.borrow_mut();
-        s.progress = Some(bytes);
-        s.running.is_some()
+        s.set_progress(bytes);
+        s.job().is_some()
     }) {
         push_settings(ui);
     }
 }
 
-/// Passes at most one report per `every` on to `apply` (the first one always); worker side.
-fn throttled(apply: impl Fn(u64) + Send + Sync, every: std::time::Duration) -> impl Fn(u64) + Send + Sync {
-    let last = std::sync::Mutex::new(None::<std::time::Instant>);
-    move |b| {
-        let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
-        if l.is_none_or(|t| t.elapsed() >= every) {
-            *l = Some(std::time::Instant::now());
-            apply(b);
-        }
-    }
-}
-
-type Downloader = fn(ModelChoice, &AtomicBool, &dyn Fn(u64)) -> Result<PathBuf, String>;
-
 /// `start_download` with progress: the downloader's reports are throttled (5 per second) before `apply` gets them.
 fn download_via(ui: &App, choice: ModelChoice, dl: Downloader, apply: impl Fn(u64) + Send + Sync + 'static, spawn: Spawner, deliver: impl FnOnce(Finished) + Send + 'static) {
-    let sink = throttled(apply, std::time::Duration::from_millis(200));
-    start_download(ui, choice, move |m, c| dl(m, c, &sink), spawn, deliver);
+    start_download(ui, choice, models::download_via(dl, apply), spawn, deliver);
 }
 
 /// A Download click (editor or settings): the only way a model download starts.
@@ -400,6 +298,7 @@ pub fn wire(ui: &App) {
 mod tests {
     use super::super::editor::tests::app_with_session;
     use super::*;
+    use std::sync::atomic::Ordering;
     use std::sync::mpsc;
 
     thread_local! {
@@ -695,7 +594,7 @@ mod tests {
         let _rx = start(&ui, fail, defer);
         ui.set_exporting(true);
         cancel_download(&ui);
-        STATE.with(|s| assert!(s.borrow().running.as_ref().is_some_and(|r| !r.cancel.load(Ordering::SeqCst)), "cancel reached the download"));
+        assert!(download_job().is_some_and(|(cancel, _)| !cancel.load(Ordering::SeqCst)), "cancel reached the download");
         // a pick that gets through (a bug in the page) is not stored
         ui.set_out_fps_index(2);
         ui.invoke_output_changed();
