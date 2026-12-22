@@ -2,8 +2,8 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::mpsc,
-    time::Duration,
+    sync::{atomic::Ordering, mpsc},
+    time::{Duration, Instant},
 };
 
 use gpui::{App, Context, Entity, SharedString, Window};
@@ -12,13 +12,24 @@ use recorder::app::{
     dialogs::{apply_picked_dir, pick_folder_with, prepare_folder, spawn_thread, usable_owner, FolderOpener, Spawner},
     dir_commit::DirCommit,
     errlog,
+    models::{download_via, Downloader, Downloads, Finished, Start},
     settings::{language_repick, lock_text, pick, summary_text, Controls, Store, SummaryExtra, LANGUAGES},
+};
+use recorder::editor::{
+    output_ui::model_from_index,
+    subtitles::{self, ModelChoice},
 };
 use recorder::i18n::trf;
 use recorder::platform::caps::{Capability, Support};
 use recorder::settings::{LanguagePref, RecordMode};
 
 use crate::lang;
+
+/// What the download worker reports.
+enum Download {
+    Progress(u64),
+    Done(Finished),
+}
 
 /// The page numbers of `ui/app.slint`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +50,10 @@ pub enum Page {
 pub fn save_on_quit(state: &Entity<AppState>, cx: &mut App) {
     let state = state.clone();
     cx.on_app_quit(move |cx| {
-        state.update(cx, |s, _| s.save_at_exit());
+        state.update(cx, |s, _| {
+            s.save_at_exit();
+            s.shutdown_downloads();
+        });
         async {}
     })
     .detach();
@@ -69,6 +83,12 @@ pub struct AppState {
     /// The blocking native dialog and the thread it runs on; tests put fakes here.
     pub opener: FolderOpener,
     pub spawner: Spawner,
+    pub downloads: Downloads,
+    pub model_folder: PathBuf,
+    /// Why every transcript control is greyed; empty when whisper is there or not checked yet.
+    pub no_whisper: &'static str,
+    /// Fetches a model from the network; tests put a fake here.
+    pub downloader: Downloader,
     store: Store,
     path: PathBuf,
     display: Option<(u32, u32)>,
@@ -107,6 +127,10 @@ impl AppState {
             dialog_open: false,
             opener: |p| p.with_start().pick_folder(),
             spawner: spawn_thread,
+            downloads: Downloads::default(),
+            model_folder: subtitles::model_dir(),
+            no_whisper: "",
+            downloader: subtitles::download_model,
             store,
             path,
             display,
@@ -116,6 +140,7 @@ impl AppState {
         state.dir_commit.external(&state.controls.out_dir, false);
         state.apply_language(cx);
         state.refresh_summary();
+        state.downloads.recheck(&state.model_folder);
         state.meeting_notice_open = state.store.notice_due(&state.controls);
         let version = cx
             .background_executor()
@@ -134,6 +159,105 @@ impl AppState {
     /// Settings are locked while recording or working.
     pub fn locked(&self) -> bool {
         self.recording || self.busy
+    }
+
+    /// The transcript model the settings pick.
+    pub fn model(&self) -> ModelChoice {
+        model_from_index(self.controls.transcript_model_index)
+    }
+
+    /// Asks ffmpeg off the UI thread whether it can transcribe.
+    pub fn check_whisper(&mut self, cx: &mut Context<Self>) {
+        let ready = cx.background_executor().spawn(async { subtitles::whisper_ready() });
+        cx.spawn(async move |this, cx| {
+            if let Err(why) = ready.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.no_whisper = why;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Downloads the picked model on a worker; nothing starts while locked or without whisper.
+    pub fn download(&mut self, downloader: Downloader, cx: &mut Context<Self>) {
+        if self.locked() || !self.no_whisper.is_empty() {
+            return;
+        }
+        let (send, reports) = mpsc::channel();
+        let progress = send.clone();
+        let job = download_via(downloader, move |bytes| {
+            let _ = progress.send(Download::Progress(bytes));
+        });
+        // nothing blocks a download before there is an export or an updater
+        let blocked = None;
+        let choice = self.model();
+        let started = self
+            .downloads
+            .start(&self.model_folder, choice, blocked, job, self.spawner, move |done| {
+                let _ = send.send(Download::Done(done));
+            });
+        cx.notify();
+        match started {
+            Start::Blocked(why) => self.set_status(why, cx),
+            Start::Refused => {}
+            Start::Started => cx
+                .spawn(async move |this, cx| loop {
+                    let report = match reports.try_recv() {
+                        Err(mpsc::TryRecvError::Disconnected) => break,
+                        Err(mpsc::TryRecvError::Empty) => {
+                            cx.background_executor().timer(Duration::from_millis(50)).await;
+                            continue;
+                        }
+                        Ok(report) => report,
+                    };
+                    let updated = this.update(cx, |this, cx| match report {
+                        Download::Progress(bytes) => {
+                            this.downloads.set_progress(bytes);
+                            cx.notify();
+                        }
+                        Download::Done(done) => this.finish_download(done, cx),
+                    });
+                    if updated.is_err() {
+                        break;
+                    }
+                })
+                .detach(),
+        }
+    }
+
+    pub fn finish_download(&mut self, done: Finished, cx: &mut Context<Self>) {
+        self.downloads.finish(&self.model_folder, done);
+        cx.notify();
+    }
+
+    pub fn cancel_download(&mut self, cx: &mut Context<Self>) {
+        self.downloads.cancel();
+        cx.notify();
+    }
+
+    pub fn delete_model(&mut self, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        let choice = self.model();
+        if let Err(e) = self.downloads.delete(&self.model_folder, choice) {
+            self.set_status(e, cx);
+        }
+        cx.notify();
+    }
+
+    /// Stops a running download before the app goes, waiting at most 5 s for its worker.
+    pub fn shutdown_downloads(&mut self) {
+        let Some((cancel, working)) = self.downloads.job() else {
+            return;
+        };
+        cancel.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while working.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     pub fn lock_hint(&self) -> Option<&'static str> {
@@ -256,6 +380,8 @@ impl AppState {
             self.apply_language(cx);
         }
         self.refresh_summary();
+        // the picked model's file may have come or gone since it was last looked at
+        self.downloads.recheck(&self.model_folder);
         let s = self.store.read(&self.controls);
         recorder::transcript::set_choice(s.transcript_model, &s.transcript_language);
         if let Err(e) = self.store.persist(&self.controls, &self.path) {

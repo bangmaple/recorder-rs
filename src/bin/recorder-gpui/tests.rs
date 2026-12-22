@@ -156,7 +156,14 @@ impl<'a> Ui<'a> {
                 .expect("settings");
         }
         let state = cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, english_os, cx));
-        state.update(cx, |s, _| s.opener = |_| None); // no test opens a real dialog
+        // no test opens a real dialog, touches the network or looks at the real model folder
+        let models = path.with_file_name("models");
+        state.update(cx, |s, _| {
+            s.opener = |_| None;
+            s.downloader = |_, _, _| Err("no network in tests".into());
+            s.model_folder = models;
+            s.downloads.recheck(&s.model_folder);
+        });
         let shown = state.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| Shell::new(shown, window, cx));
@@ -823,3 +830,4 @@ fn change_area_shows_in_area_mode_unless_locked(cx: &mut TestAppContext) {
 }
 
 mod general;
+mod transcript_model;

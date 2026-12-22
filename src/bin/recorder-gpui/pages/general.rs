@@ -18,6 +18,7 @@ use recorder::platform::caps::Capability;
 
 use crate::{
     assets::Icon,
+    pages::transcript_model::TranscriptModel,
     state::AppState,
     theme::{self, Tokens},
     widgets::{hinted, page_title, setting_row, toggle, Choice, Opt},
@@ -32,6 +33,7 @@ pub struct GeneralPage {
     focus: FocusHandle,
     language: Choice,
     after: Choice,
+    model: Entity<TranscriptModel>,
     dir: Entity<InputState>,
     dir_width: Pixels,
     was_locked: bool,
@@ -49,6 +51,7 @@ impl GeneralPage {
         let was_locked = s.locked();
         let language = Choice::new(language_labels(), language_index, window, cx);
         let after = Choice::new(after_labels(), after_index, window, cx);
+        let model = cx.new(|cx| TranscriptModel::new(state.clone(), window, cx));
         let dir = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("Default recordings folder");
             input.set_value(out_dir, window, cx);
@@ -93,6 +96,7 @@ impl GeneralPage {
             focus: cx.focus_handle(),
             language,
             after,
+            model,
             dir,
             dir_width: px(0.),
             was_locked,
@@ -350,7 +354,8 @@ impl Render for GeneralPage {
                         "Uses the local whisper model; runs in the background at low priority. \
                          Download the model below if missing.",
                         &t,
-                    )),
+                    ))
+                    .child(self.model.clone()),
             )
             .children(
                 (!shortcuts.is_empty()).then(|| setting_row(translated("Shortcuts"), note(shortcuts.clone(), &t))),
