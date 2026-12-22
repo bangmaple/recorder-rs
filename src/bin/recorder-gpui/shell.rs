@@ -156,7 +156,8 @@ impl Render for Shell {
             .child(
                 TitleBar::new()
                     .h(px(40.))
-                    .pl(px(20.))
+                    // 80 clears the window buttons macOS draws over the bar
+                    .pl(px(if cfg!(target_os = "macos") { 80. } else { 20. }))
                     // Linux draws its own close button, which skips `on_window_should_close`
                     .on_close_window(move |_, window, cx| {
                         if crate::lifecycle::may_close(&closing, false, window, cx) {
