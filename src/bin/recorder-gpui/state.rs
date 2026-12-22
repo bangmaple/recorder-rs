@@ -111,6 +111,7 @@ pub struct AppState {
     /// Overlay text typed but not committed yet.
     pub overlay_draft: Option<String>,
     pub transcriber: Transcriber,
+    pub home_tab: usize,
     /// Why no recording may start now (an installing update).
     pub update_blocked: Option<&'static str>,
     store: Store,
@@ -169,6 +170,7 @@ impl AppState {
             status_gen: StatusGen::default(),
             overlay_draft: None,
             transcriber: Transcriber::new(Arc::new(recorder::transcript::Real)),
+            home_tab: 0,
             update_blocked: None,
             store,
             path,
@@ -323,6 +325,9 @@ impl AppState {
         };
         if needs.is_some_and(|c| !self.reasons.get(c).is_empty()) {
             return;
+        }
+        if mode <= 2 {
+            self.last_screen_mode = mode;
         }
         self.edit(cx, |c| c.record_mode = mode);
         if mode == 4 {

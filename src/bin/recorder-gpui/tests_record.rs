@@ -14,6 +14,7 @@ use recorder::app::{
     },
 };
 use recorder::engine::Recorder;
+use recorder::platform::caps::{Capability, Support};
 use recorder::settings::{AfterRecord, AudioSource, RecordMode, Settings};
 
 use super::Ui;
@@ -21,6 +22,10 @@ use crate::{
     host::{self, with_host},
     state::{AppState, Page},
 };
+
+fn no(_: Capability) -> Support {
+    Support::No("not on this system")
+}
 
 /// The shell with the worker channel running, a counting fake recorder and an output folder of its own.
 fn rec_ui<'a>(cx: &'a mut TestAppContext, tag: &str, settings: Settings) -> (Ui<'a>, Counts, TempDir) {
@@ -130,7 +135,7 @@ fn typed_overlay_text_is_used_by_a_shortcut_start(cx: &mut TestAppContext) {
 
 /// `pump` once the window is gone.
 #[track_caller]
-fn pump_app(mut cx: TestAppContext, state: &gpui::Entity<AppState>, done: impl Fn(&AppState) -> bool) {
+fn pump_app(cx: TestAppContext, state: &gpui::Entity<AppState>, done: impl Fn(&AppState) -> bool) {
     let end = Instant::now() + Duration::from_secs(5);
     loop {
         cx.executor().advance_clock(Duration::from_millis(20));
@@ -208,4 +213,59 @@ fn game_mode_has_nothing_to_record_yet(cx: &mut TestAppContext) {
     ui.click("rec");
     assert_eq!(ui.get(|s| s.status.to_string()), "Choose what to record first");
     assert_eq!(counts.starts(), 0);
+}
+
+#[gpui::test]
+fn home_tiles_pick_the_mode(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "tiles", Settings::default());
+    for (tile, mode, last) in [("tile-0", 0, 0), ("tile-2", 2, 2), ("tile-5", 5, 2), ("tile-1", 1, 1)] {
+        ui.click(tile);
+        assert_eq!(ui.get(|s| (s.controls.record_mode, s.last_screen_mode)), (mode, last), "{tile}");
+    }
+    ui.click("tile-4");
+    assert_eq!(ui.get(|s| (s.controls.record_mode, s.page)), (4, Page::Games));
+}
+
+#[gpui::test]
+fn a_tile_with_a_reason_cannot_be_picked(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "tiles-off", Settings::default());
+    ui.set(|s, _| s.reasons = recorder::app::caps::Reasons::new(no));
+    let before = ui.get(|s| s.controls.record_mode);
+    for tile in ["tile-0", "tile-2", "tile-3", "tile-4"] {
+        ui.click(tile);
+    }
+    assert_eq!(ui.get(|s| (s.controls.record_mode, s.page)), (before, Page::Home));
+    assert!(ui.hover_shows("tile-3", "hint"));
+}
+
+#[gpui::test]
+fn home_tabs_switch_wrap_and_lock_while_busy(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "tabs", Settings::default());
+    ui.click("tab-3");
+    assert_eq!(ui.get(|s| s.home_tab), 3);
+    assert!(ui.cx.debug_bounds("tile-0").is_none(), "only Get Started has content");
+    ui.cx.simulate_keystrokes("right");
+    assert_eq!(ui.get(|s| s.home_tab), 0);
+    ui.cx.simulate_keystrokes("left");
+    assert_eq!(ui.get(|s| s.home_tab), 3);
+    ui.set(|s, _| s.busy = true);
+    ui.click("tab-1");
+    ui.cx.simulate_keystrokes("right");
+    assert_eq!(ui.get(|s| s.home_tab), 3);
+}
+
+#[gpui::test]
+fn home_fits_the_window_at_both_sizes(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "fit", Settings::default());
+    for (w, h) in [(640., 480.), (720., 520.)] {
+        ui.cx.simulate_resize(size(px(w), px(h)));
+        ui.cx.run_until_parked();
+        let (caption, rec) = (ui.at("caption"), ui.at("rec"));
+        assert!(caption.bottom() <= px(h), "{w}x{h}: caption ends at {:?}", caption.bottom());
+        assert!(rec.right() <= px(w), "{w}x{h}");
+        for tile in ["tile-0", "tile-5"] {
+            let b = ui.at(tile);
+            assert!(b.right() <= px(w) && b.bottom() <= caption.top() && b.size.height >= px(80.), "{w}x{h} {tile}: {b:?}");
+        }
+    }
 }

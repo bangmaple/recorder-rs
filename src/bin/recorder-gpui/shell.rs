@@ -1,14 +1,14 @@
 //! The main window: title row, toolbar, status row, page column and page area (`ui/app.slint`).
 
 use gpui::{
-    div, px, size, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    div, px, size, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
     QuitMode, Render, Styled, Subscription, Task, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
 };
 use gpui_component::{scroll::ScrollableElement, ActiveTheme, Root, TitleBar};
 
 use crate::{
     nav,
-    pages::{about::about, audio::AudioPage, general::GeneralPage, video::VideoPage},
+    pages::{about::about, audio::AudioPage, general::GeneralPage, home::home, video::VideoPage},
     state::{AppState, Page},
     status, theme, toolbar,
 };
@@ -19,6 +19,7 @@ pub struct Shell {
     general: Entity<GeneralPage>,
     video: Entity<VideoPage>,
     audio: Entity<AudioPage>,
+    home_focus: FocusHandle,
     _observe: Subscription,
 }
 
@@ -33,6 +34,7 @@ impl Shell {
             general,
             video,
             audio,
+            home_focus: cx.focus_handle(),
             _observe: observe,
         }
     }
@@ -45,6 +47,7 @@ impl Render for Shell {
         let s = self.state.read(cx);
         let (page, busy) = (s.page, s.busy);
         let name = match page {
+            Page::Home => "page-home",
             Page::General => "page-general",
             Page::Video => "page-video",
             Page::Audio => "page-audio",
@@ -104,6 +107,7 @@ impl Render for Shell {
                             .min_w_0()
                             .h_full()
                             .child(div().size_full().overflow_y_scrollbar().id(name).children(match page {
+                                Page::Home => Some(home(&self.state, s, &self.home_focus, &t).into_any_element()),
                                 Page::General => Some(self.general.clone().into_any_element()),
                                 Page::Video => Some(self.video.clone().into_any_element()),
                                 Page::Audio => Some(self.audio.clone().into_any_element()),
