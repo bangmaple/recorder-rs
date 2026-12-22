@@ -32,6 +32,9 @@ pub struct Tokens {
     pub info: Rgba,
     #[allow(dead_code)]
     pub ring: Rgba,
+    /// The translucent focus ring.
+    #[allow(dead_code)] // read by the editor's own controls
+    pub ring_muted: Rgba,
     #[allow(dead_code)]
     pub destructive_text: Rgba,
     #[allow(dead_code)]
@@ -66,6 +69,10 @@ pub fn tokens(dark: bool) -> Tokens {
         on_accent: rgb(0xffffff),
         info: rgb(0x2563eb),
         ring: pick(0x404040, 0x737373),
+        ring_muted: Rgba {
+            a: 0.5,
+            ..pick(0x404040, 0x737373)
+        },
         destructive_text: pick(0x991b1b, 0xffa2a2),
         border_hairline: overlay(0.10),
         border_hairline_strong: overlay(0.20),

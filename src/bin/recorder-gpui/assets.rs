@@ -37,6 +37,10 @@ const FILES: &[(&str, &[u8])] = &[
     svg!("download"),
     svg!("x"),
     svg!("chevron-down"),
+    svg!("chevron-left"),
+    svg!("plus"),
+    svg!("split"),
+    svg!("rotate-ccw"),
     // only asked for by gpui-component
     svg!("chevron-right"),
     svg!("check"),
@@ -116,4 +120,9 @@ icons! {
     Download => "download",
     X => "x",
     ChevronDown => "chevron-down",
+    ChevronLeft => "chevron-left",
+    Plus => "plus",
+    Eye => "eye",
+    Split => "split",
+    RotateCcw => "rotate-ccw",
 }

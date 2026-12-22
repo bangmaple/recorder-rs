@@ -1,6 +1,7 @@
 //! The GPUI front end of recorder-rs (feature `gpui-ui`); the Slint app stays the default binary.
 
 mod assets;
+mod editor;
 mod lang;
 mod nav;
 mod pages;

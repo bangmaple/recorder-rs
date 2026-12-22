@@ -30,12 +30,12 @@ use crate::{
 mod app_state;
 
 /// Tests never touch the folders of an installed app.
-fn app_names() {
+pub(crate) fn app_names() {
     recorder::platform::paths::set_app_name("recorder-gpui-test");
 }
 
 /// A settings file of its own, not written yet.
-fn temp_settings(tag: &str) -> std::path::PathBuf {
+pub(crate) fn temp_settings(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("recorder-gpui-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -395,11 +395,11 @@ fn surface_and_rec_tokens() {
 /// The UI language is process-wide.
 static LANG: Mutex<()> = Mutex::new(());
 
-fn lang_lock() -> MutexGuard<'static, ()> {
+pub(crate) fn lang_lock() -> MutexGuard<'static, ()> {
     LANG.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn yes(_: Capability) -> Support {
+pub(crate) fn yes(_: Capability) -> Support {
     Support::Yes
 }
 
