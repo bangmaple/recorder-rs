@@ -299,6 +299,8 @@ pub fn run_export_flow(
             smooth_fps: false,
             scale: None,
             codec: snap.project.output.codec,
+            codec_auto: snap.project.output.codec_auto,
+            opus: snap.project.output.opus,
             quality: snap.project.output.quality,
             subtitles: mode,
         },

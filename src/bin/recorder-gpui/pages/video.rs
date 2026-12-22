@@ -13,6 +13,7 @@ use gpui_component::{
     select::SelectEvent,
     Disableable,
 };
+use recorder::engine::ffmpeg::CodecCaps;
 use recorder::app::settings::{encoder_items, Controls};
 use recorder::capture::text::grapheme_count;
 use recorder::i18n::tr;
@@ -53,13 +54,23 @@ const DROPS: [Drop; 9] = [
     Drop::TextCorner,
 ];
 
+/// The Codec list: AV1 only when a GPU trial encode worked (or it is what is saved).
+pub(crate) fn codec_labels(caps: CodecCaps, auto: bool, index: i32) -> Vec<SharedString> {
+    let first = if caps.software_only && auto { "Automatic (H.264 on CPU)" } else { "HEVC (smaller)" };
+    let mut labels = vec![first.into(), "H.264 (compatible)".into()];
+    if caps.av1_record || index == 2 {
+        labels.push("AV1 (smallest)".into());
+    }
+    labels
+}
+
 impl Drop {
     fn labels(self) -> Vec<SharedString> {
         let plain = |labels: &[&'static str]| labels.iter().map(|l| SharedString::from(*l)).collect();
         let shown = |labels: [Cow<'static, str>; 4]| labels.into_iter().map(translated).collect();
         match self {
             Drop::Engine => plain(&["ffmpeg", "native"]),
-            Drop::Codec => plain(&["HEVC (smaller)", "H.264 (compatible)"]),
+            Drop::Codec => codec_labels(CodecCaps::default(), false, 0),
             Drop::Quality => plain(&["Small", "Balanced", "High"]),
             Drop::Fps => plain(&["30", "60"]),
             Drop::Encoder => encoder_items().into_iter().map(|(_, l)| l.into()).collect(),
@@ -390,7 +401,14 @@ impl Render for VideoPage {
         let t = theme::current(cx);
         let controls = self.state.read(cx).controls.clone();
         for (drop, choice) in DROPS.into_iter().zip(&self.choices) {
-            choice.sync(drop.labels(), drop.get(&controls), window, cx);
+            let labels = match drop {
+                Drop::Codec => {
+                    let s = self.state.read(cx);
+                    codec_labels(s.codec_caps, s.codec_auto(), controls.codec_index)
+                }
+                _ => drop.labels(),
+            };
+            choice.sync(labels, drop.get(&controls), window, cx);
         }
         let typed = grapheme_count(&self.text.read(cx).value());
         let s = self.state.read(cx);

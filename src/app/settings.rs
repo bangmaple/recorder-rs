@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 pub const CORNERS: [Corner; 4] = [Corner::Tl, Corner::Tr, Corner::Bl, Corner::Br];
 pub const ENGINES: [Engine; 2] = [Engine::Ffmpeg, Engine::Native];
 pub const AUDIOS: [AudioSource; 4] = [AudioSource::None, AudioSource::System, AudioSource::Mic, AudioSource::Both];
-pub const CODECS: [Codec; 2] = [Codec::Hevc, Codec::H264];
+pub const CODECS: [Codec; 3] = [Codec::Hevc, Codec::H264, Codec::Av1];
 pub const CAM_SIZES: [crate::settings::WebcamSize; 3] = { use crate::settings::WebcamSize::*; [S, M, L] };
 pub const CAM_SHAPES: [crate::settings::WebcamShape; 2] = { use crate::settings::WebcamShape::*; [Circle, Rect] };
 pub const LANGUAGES: [LanguagePref; 6] =
@@ -178,6 +178,7 @@ pub fn summary_text(s: &Settings, size: Option<(u32, u32)>, extra: &SummaryExtra
     let codec = match s.codec {
         Codec::Hevc => "HEVC",
         Codec::H264 => "H.264",
+        Codec::Av1 => "AV1",
     };
     let fps = trf("{0} fps", &[&s.fps]);
     match s.record_mode {
@@ -298,6 +299,8 @@ impl Store {
             engine: pick(&ENGINES, c.engine_index),
             audio: pick(&AUDIOS, c.audio_index),
             codec: pick(&CODECS, c.codec_index),
+            // picking another codec is a choice; until then it stays automatic
+            codec_auto: self.saved.codec_auto && pick(&CODECS, c.codec_index) == self.saved.codec,
             encoder: pick(&ENCODERS, c.encoder_index),
             quality: pick(&QUALITIES, c.quality_index),
             fps: if c.fps_index == 0 { 30 } else { 60 },
@@ -455,5 +458,14 @@ mod tests {
         let mut st = Store::default();
         assert_eq!(st.commit_overlay_text("Li\u{202E}ve"), ("Live".to_string(), true));
         assert_eq!(st.commit_overlay_text("Live"), ("Live".to_string(), false));
+    }
+
+    #[test]
+    fn choosing_another_codec_ends_the_automatic_default() {
+        let (store, mut c, _) = Store::load(&std::env::temp_dir().join(format!("codec-auto-{}.json", std::process::id())));
+        assert!(store.read(&c).codec_auto);
+        c.codec_index = 2;
+        let s = store.read(&c);
+        assert_eq!((s.codec, s.codec_auto), (Codec::Av1, false));
     }
 }

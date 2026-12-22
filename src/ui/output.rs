@@ -98,6 +98,7 @@ fn draft_view(ui: &App) -> OutputDraftView {
         smooth: ui.get_out_smooth(),
         res_index: ui.get_out_res_index(),
         codec_index: ui.get_out_codec_index(),
+        opus_index: 0,
         quality_index: ui.get_out_quality_index(),
         sub_mode_index: ui.get_sub_mode_index(),
         sub_lang_index: ui.get_sub_lang_index(),

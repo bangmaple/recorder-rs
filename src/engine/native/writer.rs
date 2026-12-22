@@ -25,13 +25,15 @@ fn pack(hi: u32, lo: u32) -> u64 {
 fn codec_name(c: Codec) -> &'static str {
     match c {
         Codec::Hevc => "HEVC",
+        Codec::Av1 => "AV1",
         Codec::H264 => "H.264",
     }
 }
 
 fn codec_guid(c: Codec) -> GUID {
     match c {
-        Codec::Hevc => MFVideoFormat_HEVC,
+        // `route` sends AV1 to ffmpeg
+        Codec::Hevc | Codec::Av1 => MFVideoFormat_HEVC,
         Codec::H264 => MFVideoFormat_H264,
     }
 }

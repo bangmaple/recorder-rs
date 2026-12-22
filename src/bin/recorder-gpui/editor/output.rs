@@ -9,6 +9,7 @@ use gpui::{
 use gpui_component::{
     button::Button, searchable_list::SearchableVec, select::Select, select::SelectEvent, Disableable, Sizable,
 };
+use recorder::settings::Codec;
 use recorder::app::{editor::Edit, models::Downloader};
 use recorder::editor::{
     output_ui::{self, OutputDraftView, OutputPage},
@@ -151,7 +152,8 @@ fn translated(text: Cow<'static, str>) -> SharedString {
 
 const FPS: [&str; 5] = ["Keep original", "24 fps", "30 fps", "60 fps", "120 fps"];
 const RES: [&str; 6] = ["Keep original", "2160p (4K)", "1440p", "1080p", "720p", "480p"];
-const CODEC: [&str; 2] = ["HEVC", "H.264"];
+const CODEC: [&str; 3] = ["HEVC", "H.264", "AV1"];
+const AUDIO: [&str; 2] = ["AAC", "Opus"];
 const QUALITY: [&str; 3] = ["Small", "Balanced", "High"];
 const MODE: [&str; 4] = ["Off", "Sidecar .srt", "Embed in video", "Burn in"];
 const LANGUAGE: [&str; 9] = [
@@ -173,6 +175,7 @@ pub struct OutputPanel {
     fps: Choice,
     res: Choice,
     codec: Choice,
+    audio: Choice,
     quality: Choice,
     open: bool,
     _subscriptions: Vec<Subscription>,
@@ -183,13 +186,15 @@ impl OutputPanel {
         let mut subs = Vec::new();
         let fps = choice(&state, &FPS, |v, i| v.fps_index = i, window, &mut subs, cx);
         let res = choice(&state, &RES, |v, i| v.res_index = i, window, &mut subs, cx);
-        let codec = choice(&state, &CODEC, |v, i| v.codec_index = i, window, &mut subs, cx);
+        let codec = choice(&state, &CODEC[..2], |v, i| v.codec_index = i, window, &mut subs, cx);
+        let audio = choice(&state, &AUDIO, |v, i| v.opus_index = i, window, &mut subs, cx);
         let quality = choice(&state, &QUALITY, |v, i| v.quality_index = i, window, &mut subs, cx);
         OutputPanel {
             state,
             fps,
             res,
             codec,
+            audio,
             quality,
             open: true,
             _subscriptions: subs,
@@ -205,9 +210,16 @@ impl Render for OutputPanel {
             return div();
         };
         let d = page.drafts;
+        // AV1 only where libsvtav1 works; HEVC nobody chose is exported as H.264 without a GPU
+        let caps = s.codec_caps;
+        let mut codecs = CODEC[..if caps.av1_export || d.codec_index == 2 { 3 } else { 2 }].to_vec();
+        if caps.software_only && s.ed.editor.session.as_ref().is_some_and(|e| e.codec_auto && e.codec == Codec::Hevc) {
+            codecs[0] = "Auto (H.264)";
+        }
         sync(&self.fps, &FPS, d.fps_index, locked, window, cx);
         sync(&self.res, &RES, d.res_index, locked, window, cx);
-        sync(&self.codec, &CODEC, d.codec_index, locked, window, cx);
+        sync(&self.codec, &codecs, d.codec_index, locked, window, cx);
+        sync(&self.audio, &AUDIO, d.opus_index, locked, window, cx);
         sync(&self.quality, &QUALITY, d.quality_index, locked, window, cx);
 
         let panel = cx.entity();
@@ -279,6 +291,7 @@ impl Render for OutputPanel {
                 select(&self.codec, "out-codec", locked),
                 cx,
             ))
+            .when(d.codec_index == 2, |this| this.child(field("Audio", select(&self.audio, "out-audio", locked), cx)))
             .child(field("Quality", select(&self.quality, "out-quality", locked), cx))
             .child(muted(page.estimate, cx).debug_selector(|| "out-estimate".into()));
         card.child(div().flex().flex_col().child(header).child(body.pt(px(4.))))
@@ -471,6 +484,20 @@ mod tests {
             assert_eq!((d.res_index, d.codec_index, d.quality_index), (1, 1, 2));
             assert_eq!(s.downloads.page(session).estimate, output_ui::estimate_line(session));
         });
+    }
+
+    #[gpui::test]
+    fn av1_export_offers_opus(cx: &mut TestAppContext) {
+        let (state, cx, _lang) = editor(cx, "output-av1", 1100., 2400.);
+        open(&state, cx, "/v/a.mp4");
+        assert!(cx.debug_bounds("out-audio").is_none());
+        state.update(cx, |s, cx| {
+            s.codec_caps.av1_export = true;
+            cx.notify();
+        });
+        pick(cx, "out-codec", "row-2");
+        pick(cx, "out-audio", "row-1");
+        assert_eq!((drafts(&state, cx).codec_index, drafts(&state, cx).opus_index), (2, 1));
     }
 
     #[gpui::test]

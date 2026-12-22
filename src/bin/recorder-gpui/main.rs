@@ -74,6 +74,7 @@ fn main() {
         state.update(cx, |s, cx| {
             s.tray = tray;
             s.check_whisper(cx);
+            s.check_codecs(cx);
         });
         // parts of a recording interrupted while paused become visible files
         host::with_host(&state, cx, |h, _| recorder::app::record::sweep_on_start(h));

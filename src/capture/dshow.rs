@@ -179,6 +179,7 @@ pub fn preview_rgba(program: &str, alt: &str, fmt: Option<&DevFmt>, kill: &Atomi
     let src = CaptureSource::Device { video: alt.into(), audio: None, fmt: fmt.cloned() };
     let mut args = vec!["-hide_banner".to_string()];
     args.extend(input_args(&src, 30, &InputCaps::default())?);
+    crate::engine::ffmpeg::fit_input_queue(program, &mut args);
     let (w, h) = (PREVIEW_W, PREVIEW_H);
     let vf = format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2");
     args.extend(["-frames:v", "1", "-vf", &vf, "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"].map(String::from));

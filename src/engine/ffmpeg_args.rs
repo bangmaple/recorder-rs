@@ -12,9 +12,19 @@ pub enum Encoder {
     Vaapi,
     /// macOS VideoToolbox.
     Videotoolbox,
+    /// Intel Quick Sync (Windows auto order).
+    Qsv,
 }
 
+/// CRF-style quality. AV1 is the libsvtav1 CRF table (0-63).
 pub fn quality_value(codec: Codec, q: Quality) -> u32 {
+    if codec == Codec::Av1 {
+        return match q {
+            Quality::Small => 40,
+            Quality::Balanced => 34,
+            Quality::High => 28,
+        };
+    }
     let hevc = match q {
         Quality::Small => 32,
         Quality::Balanced => 28,
@@ -23,6 +33,7 @@ pub fn quality_value(codec: Codec, q: Quality) -> u32 {
     match codec {
         Codec::Hevc => hevc,
         Codec::H264 => hevc - 3,
+        Codec::Av1 => hevc,
     }
 }
 
@@ -32,6 +43,7 @@ pub fn software_name(codec: Codec, available: &dyn Fn(&str) -> bool) -> Option<&
     let candidates: &[&'static str] = match codec {
         Codec::H264 => &["libx264", "libopenh264"],
         Codec::Hevc => &["libx265"],
+        Codec::Av1 => &["libsvtav1"],
     };
     candidates.iter().copied().find(|n| available(n))
 }
@@ -73,6 +85,15 @@ pub fn openh264_kbps(q: Quality, w: u32, h: u32, fps: u32) -> u32 {
 
 pub fn encoder_name(codec: Codec, enc: Encoder) -> &'static str {
     match (codec, enc) {
+        (Codec::Av1, Encoder::Nvenc) => "av1_nvenc",
+        (Codec::Av1, Encoder::Amf) => "av1_amf",
+        (Codec::Av1, Encoder::Qsv) => "av1_qsv",
+        (Codec::Av1, Encoder::Vaapi) => "av1_vaapi",
+        // no such encoder in the mac builds: its trial fails, so AV1 is not offered there
+        (Codec::Av1, Encoder::Videotoolbox) => "av1_videotoolbox",
+        (Codec::Av1, Encoder::Software) => "libsvtav1",
+        (Codec::Hevc, Encoder::Qsv) => "hevc_qsv",
+        (Codec::H264, Encoder::Qsv) => "h264_qsv",
         (Codec::Hevc, Encoder::Nvenc) => "hevc_nvenc",
         (Codec::H264, Encoder::Nvenc) => "h264_nvenc",
         (Codec::Hevc, Encoder::Amf) => "hevc_amf",
@@ -170,7 +191,16 @@ pub fn video_codec_args(codec: Codec, quality: Quality, enc: Encoder) -> Vec<Str
 
 /// `video_codec_args` for an output of `(w, h, fps)`; only `libopenh264` (bitrate, no CRF) looks at the size.
 pub fn video_codec_args_sized(codec: Codec, quality: Quality, enc: Encoder, (w, h, fps): (u32, u32, u32)) -> Vec<String> {
-    let qv = quality_value(codec, quality).to_string();
+    let mut q = quality_value(codec, quality);
+    // AV1 hardware quantizer scales differ from the libsvtav1 CRF: NVENC CQ 0-63, AMF and VA-API QP 0-255, QSV 1-51
+    if codec == Codec::Av1 {
+        q = match enc {
+            Encoder::Amf | Encoder::Vaapi => q * 3,
+            Encoder::Qsv => q - 6,
+            _ => q,
+        };
+    }
+    let qv = q.to_string();
     let kbps = format!("{}k", openh264_kbps(quality, w, h, fps));
     let tail: &[&str] = match enc {
         Encoder::Nvenc => &["-rc", "vbr", "-cq", &qv, "-b:v", "0"],
@@ -180,6 +210,8 @@ pub fn video_codec_args_sized(codec: Codec, quality: Quality, enc: Encoder, (w, 
         // VideoToolbox has no CRF: the same bitrate scale as libopenh264; `hvc1` lets QuickTime open HEVC
         Encoder::Videotoolbox if codec == Codec::Hevc => &["-b:v", &kbps, "-pix_fmt", "yuv420p", "-tag:v", "hvc1"],
         Encoder::Videotoolbox => &["-b:v", &kbps, "-pix_fmt", "yuv420p"],
+        Encoder::Qsv => &["-global_quality", &qv, "-preset", "veryfast", "-pix_fmt", "nv12"],
+        Encoder::Software if codec == Codec::Av1 => &["-crf", &qv, "-preset", "8", "-pix_fmt", "yuv420p"],
         Encoder::Software if encoder_name(codec, enc) == OPENH264 => &["-b:v", &kbps, "-pix_fmt", "yuv420p"],
         Encoder::Software => &["-crf", &qv, "-pix_fmt", "yuv420p"],
     };
@@ -196,6 +228,8 @@ pub fn game_codec_tail(enc: Encoder) -> &'static [&'static str] {
         Encoder::Nvenc => &["-preset", "p1"],
         Encoder::Amf => &["-quality", "speed"],
         Encoder::Software => &["-preset", "ultrafast"],
+        // already veryfast in the codec tail
+        Encoder::Qsv => &[],
         // games are Windows-only; neither has a preset the fast path needs
         Encoder::Vaapi => &[],
         Encoder::Videotoolbox => &["-realtime", "1"],
@@ -308,7 +342,7 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     } else if device {
         // RGB/YUYV device frames -> 4:2:0, which every player decodes
         a.extend(["-vf", "format=yuv420p"].map(String::from));
-    } else if enc == Encoder::Software && windows {
+    } else if matches!(enc, Encoder::Software | Encoder::Qsv) && windows {
         // ddagrab and gfxcapture yield D3D11 frames; the software encoder needs them in system memory (x11grab already does).
         a.extend(["-vf", "hwdownload,format=bgra"].map(String::from));
     }
@@ -316,6 +350,9 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     // libopenh264 has no `-preset` (ffmpeg would refuse the option)
     if s.game.is_some() && !(enc == Encoder::Software && encoder_name(s.codec, enc) == OPENH264) {
         a.extend(game_codec_tail(enc).iter().map(|x| x.to_string()));
+    } else if enc == Encoder::Software && encoder_name(s.codec, enc) == "libx264" {
+        // real time on a CPU that has no GPU encoder to lean on
+        a.extend(["-preset", "veryfast"].map(String::from));
     }
     // h264_nvenc emits B-frames by default; with an audio pipe attached that stalls the whole pipeline (4 s recording -> 0.8 s).
     a.extend(["-bf", "0"].map(String::from));
@@ -773,5 +810,90 @@ mod tests {
         // an element count check: the device name stays one argv element
         let a = ddagrab::input_args(&dev("@v", Some("@a"), None), 60, &gfx).unwrap();
         assert_eq!(a.last().map(String::as_str), Some("video=@v:audio=@a"));
+    }
+
+    #[test]
+    fn qsv_av1_and_software_presets() {
+        assert_eq!(encoder_name(Codec::H264, Encoder::Qsv), "h264_qsv");
+        assert_eq!(encoder_name(Codec::Hevc, Encoder::Qsv), "hevc_qsv");
+        let q = video_codec_args(Codec::H264, Quality::Balanced, Encoder::Qsv).join(" ");
+        assert_eq!(q, "-c:v h264_qsv -global_quality 25 -preset veryfast -pix_fmt nv12");
+        let names = [Encoder::Nvenc, Encoder::Amf, Encoder::Qsv, Encoder::Vaapi].map(|e| encoder_name(Codec::Av1, e));
+        assert_eq!(names, ["av1_nvenc", "av1_amf", "av1_qsv", "av1_vaapi"]);
+        assert_eq!(software_name(Codec::Av1, &|_| true), Some("libsvtav1"));
+        let sw = video_codec_args(Codec::Av1, Quality::Balanced, Encoder::Software).join(" ");
+        assert_eq!(sw, "-c:v libsvtav1 -crf 34 -preset 8 -pix_fmt yuv420p");
+        assert_eq!([Quality::Small, Quality::Balanced, Quality::High].map(|q| quality_value(Codec::Av1, q)), [40, 34, 28]);
+    }
+
+    #[test]
+    fn software_h264_records_veryfast_and_qsv_downloads_d3d11_frames() {
+        let s = Settings { codec: Codec::H264, ..Settings::default() };
+        assert!(in_order(&ba(&s, Encoder::Software, false), &["-c:v libx264", "-preset veryfast"]));
+        assert!(in_order(&ba(&s, Encoder::Qsv, false), &["-vf hwdownload,format=bgra", "-c:v h264_qsv"]));
+        let with = |n| with_software(n, || ba(&s, Encoder::Software, false));
+        assert!(!with("libopenh264").iter().any(|x| x == "-preset"));
+    }
+
+    /// A real argument list made runnable here: capture devices become generated sources, the input options stay.
+    fn on_generated_sources(args: &[String]) -> Vec<String> {
+        let mut a: Vec<String> = Vec::new();
+        let mut it = args.iter().cloned();
+        let mut dshow = false;
+        while let Some(x) = it.next() {
+            match x.as_str() {
+                "dshow" => {
+                    dshow = true;
+                    a.push("lavfi".into());
+                }
+                "-rtbufsize" | "-video_size" | "-framerate" | "-vcodec" if dshow => {
+                    it.next();
+                }
+                "-vf" => match it.next() {
+                    Some(v) if v.starts_with("hwdownload") => {}
+                    v => a.extend([x].into_iter().chain(v)),
+                },
+                "-i" => {
+                    let v = it.next().unwrap_or_default();
+                    let video = "testsrc2=size=320x240:rate=30";
+                    let v = match v {
+                        v if v.starts_with("video=") && v.contains(":audio=") => format!("{video}[out0];sine[out1]"),
+                        v if v.starts_with("video=") || v.starts_with("gfxcapture") || v.starts_with("ddagrab") => video.into(),
+                        v => v,
+                    };
+                    a.extend([x, v]);
+                    dshow = false;
+                }
+                _ => a.push(x),
+            }
+        }
+        let out = a.pop().unwrap_or_default();
+        a.extend(["-t".into(), "0.3".into(), out]);
+        a
+    }
+
+    /// `RECORDER_TEST_FFMPEG=/path/to/ffmpeg cargo test real_input_args` (run it with each ffmpeg version that ships).
+    #[test]
+    fn real_input_args_run_on_the_ffmpeg_under_test() {
+        use std::io::Write;
+        let Ok(program) = std::env::var("RECORDER_TEST_FFMPEG") else { return };
+        let dev = |audio: Option<&str>| Settings { codec: Codec::H264, source: CaptureSource::Device { video: "@v".into(), audio: audio.map(Into::into), fmt: None }, ..Settings::default() };
+        for (name, s) in [("game", game(true, None)), ("device with sound", dev(Some("@a"))), ("device with piped sound", dev(None))] {
+            let out = std::env::temp_dir().join(format!("input-args-{}-{name}.mp4", std::process::id()));
+            let mut args = on_generated_sources(&build_args_on(true, &s, Encoder::Software, true, &out, &InputCaps { gfxcapture: true, ..Default::default() }).unwrap());
+            crate::engine::ffmpeg::fit_input_queue(&program, &mut args);
+            let mut child = std::process::Command::new(&program)
+                .args(&args)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            // one second of silence; ffmpeg may stop reading first
+            let _ = child.stdin.take().unwrap().write_all(&vec![0; 48_000 * 8]);
+            let done = child.wait_with_output().unwrap();
+            let _ = std::fs::remove_file(&out);
+            assert!(done.status.success(), "{name}: {}\n{args:?}", String::from_utf8_lossy(&done.stderr));
+        }
     }
 }

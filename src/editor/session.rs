@@ -52,6 +52,10 @@ pub struct Session {
     /// Target height; the width follows the first clip's aspect ratio.
     pub scale_height: Option<u32>,
     pub codec: Codec,
+    /// No codec was picked for this file: see `Output::codec_auto`.
+    pub codec_auto: bool,
+    /// Opus instead of AAC (AV1 only).
+    pub opus: bool,
     pub quality: Quality,
     pub subtitles_after_export: Option<SubtitleChoice>,
     /// Whisper language code: `auto` or one of `output_ui::LANGUAGES` (always accepted by `subtitles::transcribe`).
@@ -70,6 +74,8 @@ impl Session {
             smooth_fps: false,
             scale_height: None,
             codec: Codec::Hevc,
+            codec_auto: true,
+            opus: false,
             quality: Quality::Balanced,
             subtitles_after_export: None,
             sub_language: "auto".into(),
@@ -270,7 +276,7 @@ impl Session {
     pub fn is_dirty(&self) -> bool {
         // Exhaustive on purpose (no `..`): a new `Session` field is a compile error here until it is classified as
         // "work worth keeping" (add it to the checks) or "view state" (bind it to `_`), and `is_dirty_matrix` covers it.
-        let Session { clips, selected: _, playhead: _, adjust, fps, smooth_fps, scale_height, codec, quality, subtitles_after_export, sub_language: _, sub_model: _ } = self;
+        let Session { clips, selected: _, playhead: _, adjust, fps, smooth_fps, scale_height, codec, codec_auto: _, opus, quality, subtitles_after_export, sub_language: _, sub_model: _ } = self;
         clips.len() > 1
             || clips.iter().any(|c| c.segs != [(0.0, c.info.duration_s)])
             || *adjust != Adjustments::default()
@@ -278,6 +284,7 @@ impl Session {
             || *smooth_fps
             || scale_height.is_some()
             || *codec != Codec::Hevc
+            || *opus
             || *quality != Quality::Balanced
             || subtitles_after_export.is_some()
     }
@@ -304,6 +311,8 @@ impl Session {
                 smooth_fps: self.fps.is_some() && self.smooth_fps,
                 scale: self.scale_height.map(|h| scale_for(h, first.width, first.height)),
                 codec: self.codec,
+                codec_auto: self.codec_auto,
+                opus: self.opus,
                 quality: self.quality,
                 // Subtitles are a second pass on the finished export.
                 subtitles: SubtitleMode::None,

@@ -67,7 +67,7 @@ fn export_copy_cut_produces_playable_file() {
     let p = EditProject {
         clips: vec![Clip { path: src.clone(), info, segments: vec![(1.0, 4.0)] }],
         adjust: Adjustments::default(),
-        output: Output { fps: None, smooth_fps: false, scale: None, codec: common::default_codec(), quality: Quality::Balanced, subtitles: SubtitleMode::None },
+        output: Output { fps: None, smooth_fps: false, scale: None, codec: common::default_codec(), codec_auto: false, opus: false, quality: Quality::Balanced, subtitles: SubtitleMode::None },
     };
     let mut seen: Vec<f64> = Vec::new();
     let out = export(&p, &mut |f| seen.push(f), &AtomicBool::new(false)).unwrap_or_else(|e| panic!("export: {e}"));
@@ -191,7 +191,7 @@ fn project_for(src: &Path, segments: Vec<(f64, f64)>, adjust: Adjustments) -> Ed
     EditProject {
         clips: vec![Clip { path: src.to_path_buf(), info, segments }],
         adjust,
-        output: Output { fps: None, smooth_fps: false, scale: None, codec: Codec::H264, quality: Quality::Balanced, subtitles: SubtitleMode::None },
+        output: Output { fps: None, smooth_fps: false, scale: None, codec: Codec::H264, codec_auto: false, opus: false, quality: Quality::Balanced, subtitles: SubtitleMode::None },
     }
 }
 

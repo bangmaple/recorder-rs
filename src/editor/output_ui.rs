@@ -44,11 +44,15 @@ pub fn res_to_index(height: Option<u32>) -> i32 {
 }
 
 pub fn codec_from_index(i: i32) -> Codec {
-    at(&[Codec::Hevc, Codec::H264], i, Codec::Hevc)
+    at(&[Codec::Hevc, Codec::H264, Codec::Av1], i, Codec::Hevc)
 }
 
 pub fn codec_to_index(c: Codec) -> i32 {
-    i32::from(c == Codec::H264)
+    match c {
+        Codec::Hevc => 0,
+        Codec::H264 => 1,
+        Codec::Av1 => 2,
+    }
 }
 
 pub fn quality_from_index(i: i32) -> Quality {
@@ -105,6 +109,8 @@ pub struct OutputDraftView {
     pub smooth: bool,
     pub res_index: i32,
     pub codec_index: i32,
+    /// 0 AAC, 1 Opus (AV1 only).
+    pub opus_index: i32,
     pub quality_index: i32,
     pub sub_mode_index: i32,
     pub sub_lang_index: i32,
@@ -117,7 +123,9 @@ pub fn apply_output(s: &mut Session, v: OutputDraftView) {
     s.fps = fps_from_index(v.fps_index);
     s.smooth_fps = v.smooth && s.fps.is_some();
     s.scale_height = res_from_index(v.res_index);
+    s.codec_auto &= codec_from_index(v.codec_index) == s.codec;
     s.codec = codec_from_index(v.codec_index);
+    s.opus = v.opus_index == 1;
     s.quality = quality_from_index(v.quality_index);
     s.subtitles_after_export = mode_from_index(v.sub_mode_index);
     let model = model_from_index(v.sub_model_index);
@@ -137,6 +145,7 @@ pub fn view_of(s: &Session) -> OutputDraftView {
         smooth: s.smooth_fps && s.fps.is_some(),
         res_index: res_to_index(s.scale_height),
         codec_index: codec_to_index(s.codec),
+        opus_index: i32::from(s.opus),
         quality_index: quality_to_index(s.quality),
         sub_mode_index: mode_to_index(s.subtitles_after_export),
         sub_lang_index: lang_to_index(&s.sub_language),
@@ -350,7 +359,7 @@ mod tests {
     fn apply_stores_every_choice_and_view_reads_them_back() {
         let mut s = sess(1920, 1080, 30.0, 10.0);
         s.sub_model = ModelChoice::Small; // the row is read only while a multilingual model is chosen
-        let v = OutputDraftView { fps_index: 3, smooth: true, res_index: 4, codec_index: 1, quality_index: 2, sub_mode_index: 3, sub_lang_index: 2, sub_model_index: 3 };
+        let v = OutputDraftView { fps_index: 3, smooth: true, res_index: 4, codec_index: 1, opus_index: 0, quality_index: 2, sub_mode_index: 3, sub_lang_index: 2, sub_model_index: 3 };
         apply_output(&mut s, v);
         assert_eq!((s.fps, s.smooth_fps, s.scale_height, s.codec, s.quality), (Some(60), true, Some(720), Codec::H264, Quality::High));
         assert_eq!((s.subtitles_after_export, s.sub_language.as_str(), s.sub_model), (Some(SubtitleChoice::Burn), "vi", ModelChoice::Small));
@@ -515,5 +524,17 @@ mod tests {
         assert_eq!(p.warning, "", "no red hint while the model is on its way");
         // Export's own check does not look at the download: it still refuses a missing model
         assert_eq!(missing_model_message(&s, ModelStatus::Missing).as_deref(), Some("Download the tiny.en model to make subtitles"));
+    }
+
+    #[test]
+    fn av1_and_opus_drafts() {
+        let mut s = sess(1280, 720, 30.0, 5.0);
+        let v = view_of(&s);
+        apply_output(&mut s, v);
+        assert!(s.codec_auto, "an unrelated change is not a codec choice");
+        let v = OutputDraftView { codec_index: 2, opus_index: 1, ..view_of(&s) };
+        apply_output(&mut s, v);
+        assert_eq!((s.codec, s.codec_auto, s.opus), (Codec::Av1, false, true));
+        assert_eq!((view_of(&s).codec_index, view_of(&s).opus_index), (2, 1));
     }
 }

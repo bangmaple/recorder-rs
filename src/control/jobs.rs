@@ -154,6 +154,8 @@ pub fn project_for_with(dir: &Path, a: &ExportArgs, probe: &dyn Fn(&Path) -> Res
             smooth_fps: false,
             scale: a.height.map(|height| scale_for(height, w, h)),
             codec: Codec::H264,
+            codec_auto: false,
+            opus: false,
             quality: Quality::Balanced,
             subtitles,
         },
