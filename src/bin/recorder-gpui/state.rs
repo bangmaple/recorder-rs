@@ -31,6 +31,7 @@ use crate::{
     agents::Agents,
     devices::Devices,
     games::Games,
+    update_card::UpdateUi,
     meetings::Meetings,
     editor::model::EditorModel,
     host::{self, Cam, Msg, Sys, UiHost},
@@ -120,6 +121,7 @@ pub struct AppState {
     pub relist: Option<Option<PathBuf>>,
     pub agents: Agents,
     pub games: Games,
+    pub update: UpdateUi,
     pub devices: Devices,
     pub meetings: Meetings,
     /// Why no recording may start now (an installing update).
@@ -195,6 +197,7 @@ impl AppState {
             relist: None,
             agents: Agents::default(),
             games: Games::default(),
+            update: UpdateUi::default(),
             devices: Devices::default(),
             meetings: Meetings::default(),
             update_blocked: None,

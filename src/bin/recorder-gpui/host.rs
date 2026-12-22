@@ -327,7 +327,7 @@ impl Host for UiHost<'_> {
     fn target_alive(&self, src: &CaptureSource) -> bool {
         window_alive(src)
     }
-    /// There is no updater in this app yet; whatever installs one sets `update_blocked`.
+    /// The updater keeps `update_blocked` while it installs.
     fn start_blocked(&self) -> Option<&'static str> {
         self.0.borrow().update_blocked
     }

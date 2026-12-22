@@ -102,6 +102,9 @@ impl ShutdownSteps for Exit<'_> {
         let ctx = self.0.rec.clone();
         ctx.shutdown(&UiHost::new(self.0));
     }
+    fn stop_updater(&mut self) {
+        self.0.update_shutdown();
+    }
     fn release(&mut self) {
         #[cfg(unix)]
         drop(self.0.server.take());
@@ -111,5 +114,9 @@ impl ShutdownSteps for Exit<'_> {
 /// Finalises a running recording before the process goes.
 pub fn on_quit(state: &Entity<AppState>, cx: &mut App) {
     // editor jobs and downloads are cancelled first and waited for after the recorder and settings
-    state.update(cx, |s, _| s.shutdown_around(|s| shutdown(&mut Exit(s))));
+    state.update(cx, |s, _| {
+        s.shutdown_around(|s| shutdown(&mut Exit(s)));
+        // last: the new process is detached and never in our kill-on-close job
+        s.update_relaunch();
+    });
 }

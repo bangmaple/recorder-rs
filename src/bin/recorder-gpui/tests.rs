@@ -910,5 +910,7 @@ mod games_page;
 mod meetings_page;
 #[path = "tests/devices.rs"]
 mod device_pages;
+#[path = "tests/update.rs"]
+mod update_page;
 #[path = "tests/videos.rs"]
 mod videos;

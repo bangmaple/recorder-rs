@@ -23,6 +23,7 @@ mod status;
 mod tests;
 mod theme;
 mod toolbar;
+mod update_card;
 #[cfg(target_os = "linux")]
 mod tray;
 mod videos;
@@ -59,6 +60,7 @@ fn main() {
         videos::start(&state, cx);
         games::start(&state, cx);
         meetings::start(&state, cx);
+        update_card::start(&state, cx);
         agents::start(&state, agents::Setup::real(), cx);
         host::start_loops(state.clone(), cx);
         shortcuts::wire(&state, cx);
