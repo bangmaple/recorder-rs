@@ -5,6 +5,7 @@ pub mod fonts;
 pub mod shrink;
 pub mod store;
 pub mod title;
+pub mod trim;
 
 use serde::{Deserialize, Serialize};
 
