@@ -34,6 +34,12 @@ use recorder::app::status::StatusGen;
 use recorder::platform::clipboard;
 use slint::{ComponentHandle, SharedString};
 
+/// Startup: this front end's strip, selector and outline windows (tests install fakes instead).
+pub fn install_windows() {
+    indicator::install();
+    area_select::install();
+}
+
 /// Exit path: the Area outline must not outlive the event loop.
 pub fn hide_outline_at_exit() {
     area_select::hide_outline();

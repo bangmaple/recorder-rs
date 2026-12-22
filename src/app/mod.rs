@@ -1,6 +1,7 @@
 //! UI logic with no toolkit (neither slint nor gpui), shared by the front ends.
 
 pub mod about;
+pub mod area_select;
 pub mod caps;
 #[cfg(unix)]
 pub mod cli;
@@ -10,6 +11,7 @@ pub mod editor;
 pub mod errlog;
 pub mod export;
 pub mod hotkey;
+pub mod indicator;
 #[cfg(unix)]
 pub mod local_ctl;
 pub mod models;
