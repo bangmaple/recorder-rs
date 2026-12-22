@@ -71,7 +71,8 @@ impl Deps for Real {
     }
 }
 
-enum Outcome {
+pub enum Outcome {
+    /// The file name of the new transcript.
     Saved(String),
     Failed,
     Skipped,
@@ -92,7 +93,8 @@ pub struct Transcriber {
     closing: bool,
 }
 
-fn run_job(deps: &dyn Deps, video: &Path, cancel: &AtomicBool) -> Outcome {
+/// Writes a new `<stem>[_N].srt` next to `video`. Short and silent videos, and a missing model, are skipped.
+pub fn transcribe_sidecar(deps: &dyn Deps, video: &Path, cancel: &AtomicBool) -> Outcome {
     let Ok(info) = deps.probe(video) else { return Outcome::Skipped };
     if info.duration_s < MIN_SECONDS || info.acodec.is_none() {
         return Outcome::Skipped;
@@ -182,7 +184,7 @@ impl Transcriber {
             }
             let cancel = Arc::new(AtomicBool::new(false));
             let (deps, c, p) = (self.deps.clone(), cancel.clone(), path.clone());
-            match std::thread::Builder::new().name("auto-transcript".into()).spawn(move || run_job(&*deps, &p, &c)) {
+            match std::thread::Builder::new().name("auto-transcript".into()).spawn(move || transcribe_sidecar(&*deps, &p, &c)) {
                 Ok(handle) => self.running = Some(Running { path, cancel, handle }),
                 Err(_) => lines.push(FAILED.into()),
             }
