@@ -25,12 +25,25 @@ pub(crate) fn command(program: &str) -> Command {
     c
 }
 
-/// `command` for an export ffmpeg: also below normal priority (Windows).
+/// `command` for an export ffmpeg: also below normal priority (Windows; on unix nice 10, set in the child before exec,
+/// since a thread's priority is not inherited by the process the spawner starts).
 pub(crate) fn export_command(program: &str) -> Command {
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut c = Command::new(crate::platform::tools::program(program));
     #[cfg(windows)]
     c.creation_flags(EXPORT_FLAGS);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: the closure runs between fork and exec and calls only setpriority (async-signal-safe); it allocates
+        // nothing. Lowering the priority is best effort: a failure leaves the child at the parent's priority.
+        unsafe {
+            c.pre_exec(|| {
+                let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                Ok(())
+            });
+        }
+    }
     c
 }
 
@@ -191,6 +204,19 @@ mod tests {
         let probe = code_of(include_str!("probe.rs"));
         assert!(probe.contains("command(\""), "probe.rs no longer builds its child with `command`");
         assert!(!probe.contains("export_command") && !probe.contains("BELOW_NORMAL") && !probe.contains("EXPORT_FLAGS"), "the probe lowered its child's priority");
+    }
+
+    /// Linux: the export child runs at nice 10 or more (field 19 of /proc/<pid>/stat, counted after the `)` of the name).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn export_child_is_niced() {
+        let o = export_command("sh")
+            .args(["-c", "read -r l < /proc/self/stat; echo \"$l\""])
+            .output()
+            .unwrap_or_else(|e| panic!("cannot start sh: {e}"));
+        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+        let nice: i32 = text.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(16)).and_then(|v| v.parse().ok()).unwrap_or(-99);
+        assert!(nice >= 10, "export child nice is {nice}: {text:?}");
     }
 
     #[test]
