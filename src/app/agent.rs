@@ -531,6 +531,11 @@ impl Mcp {
             Ok(n) => n.clone(),
             Err(e) => return self.set_state(h, &format!("Agent access is off: {e}")),
         };
+        // macOS keeps the token in the settings folder, which saving the settings makes with the default mode
+        #[cfg(unix)]
+        if let Some(dir) = self.token_file.parent() {
+            crate::control::unix_token::tighten_own_dir(dir);
+        }
         *lock(&self.token) = token.clone();
         let closing = Arc::new(AtomicBool::new(false));
         let handler = handler(self.post.clone(), self.rate.clone(), self.log.clone(), self.gen.clone(), closing.clone());

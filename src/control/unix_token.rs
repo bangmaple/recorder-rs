@@ -61,6 +61,17 @@ fn open_private_dir(dir: &Path, create: bool) -> Result<OwnedFd, String> {
     Ok(fd)
 }
 
+/// Narrows this app's own token folder to `0700`; only a real folder of ours, through its descriptor (never a link's
+/// target). Anything else is left for `write` to refuse.
+#[allow(clippy::unnecessary_cast, reason = "mode_t widths differ per unix")]
+pub(crate) fn tighten_own_dir(dir: &Path) {
+    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let Ok(fd) = open(dir, flags, Mode::empty()) else { return };
+    if fstat(&fd).is_ok_and(|st| st.st_uid == euid() && st.st_mode as u32 & 0o077 != 0) {
+        let _ = fchmod(&fd, Mode::from_bits_truncate(0o700));
+    }
+}
+
 /// Temp file (`create_new`, `0600`, no link followed) in the verified folder, then a rename over the token.
 #[allow(clippy::unnecessary_cast, reason = "mode_t and nlink_t widths differ per unix; the cast is needed off Linux")]
 pub(super) fn write(path: &Path, token: &str) -> Result<(), String> {
