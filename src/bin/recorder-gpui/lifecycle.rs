@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use gpui::{App, Entity, QuitMode};
+use gpui::{App, Entity, KeyBinding, PromptButton, PromptLevel, QuitMode, Window};
+use recorder::i18n::tr;
 use recorder::app::shutdown::{shutdown, ShutdownSteps};
 
 use crate::{host::UiHost, shell, state::AppState};
@@ -119,4 +120,54 @@ pub fn on_quit(state: &Entity<AppState>, cx: &mut App) {
         // last: the new process is detached and never in our kill-on-close job
         s.update_relaunch();
     });
+}
+
+gpui::actions!(recorder, [Quit]);
+
+/// Cmd+Q: there is no menu bar, so nothing quits the app without this binding.
+pub fn wire_quit_key(state: &Entity<AppState>, cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    let state = state.clone();
+    cx.on_action(move |_: &Quit, cx| {
+        let state = state.clone();
+        // the action runs inside the window's own update
+        cx.defer(move |cx| {
+            let window = state.read(cx).window;
+            let may = window.and_then(|w| w.update(cx, |_, window, cx| may_close(&state, true, window, cx)).ok());
+            if may.unwrap_or(true) {
+                cx.quit();
+            }
+        });
+    });
+}
+
+/// False while closing would end a running export: the question is up, and its answer closes (or quits). `quit`: the
+/// app is asked to go, not only its window, which a tray keeps running without.
+pub fn may_close(state: &Entity<AppState>, quit: bool, window: &mut Window, cx: &mut App) -> bool {
+    let s = state.read(cx);
+    if !s.ed.export.view.exporting || (s.tray && !quit) {
+        return true;
+    }
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        &tr("An export is running"),
+        Some(&tr("Closing now cancels it.")),
+        &[PromptButton::cancel(tr("Keep exporting")), PromptButton::new(tr("Stop export and close"))],
+        cx,
+    );
+    let (handle, state) = (window.window_handle(), state.clone());
+    cx.spawn(async move |cx| {
+        if answer.await == Ok(1) {
+            cx.update(|cx| {
+                state.update(cx, |s, cx| s.cancel_export(cx));
+                if quit {
+                    cx.quit();
+                } else {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+            });
+        }
+    })
+    .detach();
+    false
 }

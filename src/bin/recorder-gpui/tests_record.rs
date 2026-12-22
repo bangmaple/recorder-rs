@@ -493,3 +493,42 @@ fn home_renders_in_every_state_theme_size_and_language() {
         super::act(&mut cx, window, |cx| crate::lang::apply(Lang::En, cx));
     }
 }
+
+#[gpui::test]
+fn closing_during_an_export_asks_first(cx: &mut TestAppContext) {
+    let (mut ui, _counts, _out) = rec_ui(cx, "close-export", Settings::default());
+    assert!(ui.cx.simulate_close(), "nothing runs: closes at once");
+    ui.set(|s, _| s.ed.export.view.exporting = true);
+    assert!(!ui.cx.simulate_close(), "an export runs: held back");
+    ui.cx.simulate_prompt_answer("Keep exporting");
+    ui.cx.run_until_parked();
+    assert_eq!(ui.cx.update(|_, cx| cx.windows().len()), 1);
+    assert!(!ui.cx.simulate_close());
+    ui.cx.simulate_prompt_answer("Stop export and close");
+    ui.cx.cx.run_until_parked();
+    assert_eq!(ui.cx.cx.update(|cx| cx.windows().len()), 0);
+}
+
+#[gpui::test]
+fn with_a_tray_the_export_goes_on_without_a_window(cx: &mut TestAppContext) {
+    let (mut ui, _counts, _out) = rec_ui(cx, "close-tray", Settings::default());
+    ui.set(|s, _| {
+        s.ed.export.view.exporting = true;
+        s.tray = true;
+    });
+    assert!(ui.cx.simulate_close());
+}
+
+#[gpui::test]
+fn the_quit_key_closes_the_app_but_not_over_an_export(cx: &mut TestAppContext) {
+    let (mut ui, _counts, _out) = rec_ui(cx, "quit-key", Settings::default());
+    let state = ui.fx.state.clone();
+    ui.cx.update(|window, cx| {
+        state.update(cx, |s, _| s.window = window.window_handle().downcast());
+        lifecycle::wire_quit_key(&state, cx);
+    });
+    ui.set(|s, _| s.ed.export.view.exporting = true);
+    ui.cx.simulate_keystrokes("cmd-q");
+    ui.cx.run_until_parked();
+    assert!(ui.cx.has_pending_prompt(), "asks before quitting over an export");
+}

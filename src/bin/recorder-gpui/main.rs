@@ -60,6 +60,9 @@ fn main() {
             )
         });
         lifecycle::wire(&state, cx);
+        if cfg!(target_os = "macos") {
+            lifecycle::wire_quit_key(&state, cx);
+        }
         videos::start(&state, cx);
         games::start(&state, cx);
         meetings::start(&state, cx);
