@@ -266,3 +266,8 @@ msgstr "Desktop sẽ hỏi chia sẻ màn hình nào. Chọn một lần ở đ�
 msgctxt "rs"
 msgid "Drag to select · Enter to record · Esc to cancel"
 msgstr "Kéo để chọn · Enter để ghi · Esc để huỷ"
+
+#: src/bin/recorder-gpui/pages/general.rs
+msgctxt "GeneralPage"
+msgid "Show what's next"
+msgstr "Hiển thị bước tiếp theo"

@@ -76,7 +76,9 @@ fn general_input_switch_and_browse(cx: &mut TestAppContext) {
     ui.typed("q");
     ui.blur();
     assert_eq!(ui.saved_folder(), "/clipsxyz12q", "focus loss commits");
-    assert_eq!(ui.get(|s| s.controls.after_record_index), 0);
+    assert_eq!(ui.get(|s| s.controls.after_record_index), 3, "the default is the guide");
+    ui.pick_next("after");
+    assert_eq!(ui.saved().after_record, AfterRecord::Editor);
     ui.pick_next("after");
     assert_eq!(ui.saved().after_record, AfterRecord::Play);
     ui.pick_next("after");

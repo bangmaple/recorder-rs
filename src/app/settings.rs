@@ -16,7 +16,7 @@ pub const LANGUAGES: [LanguagePref; 6] =
 /// `record-mode` in app.slint: 0 Area, 1 Fullscreen, 2 Window, 3 Device, 4 Game, 5 Audio.
 pub const RECORD_MODES: [RecordMode; 6] =
     [RecordMode::Area, RecordMode::Fullscreen, RecordMode::Window, RecordMode::Device, RecordMode::Game, RecordMode::Audio];
-pub const AFTER_RECORDS: [AfterRecord; 3] = [AfterRecord::Editor, AfterRecord::Play, AfterRecord::Nothing];
+pub const AFTER_RECORDS: [AfterRecord; 4] = [AfterRecord::Editor, AfterRecord::Play, AfterRecord::Nothing, AfterRecord::Guide];
 /// Agents page order: Do nothing, Open in editor, Play in default player.
 pub const AFTER_AGENT: [AfterRecord; 3] = [AfterRecord::Nothing, AfterRecord::Editor, AfterRecord::Play];
 /// The encoder Select, per OS: only what the OS can run. Software stays at index 3 where there are four entries (a

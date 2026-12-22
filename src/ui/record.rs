@@ -192,7 +192,7 @@ fn route_after_record(
     match action {
         AfterRecord::Editor => editor(ui, vec![path]),
         AfterRecord::Play => play(ui, path, saved),
-        AfterRecord::Nothing => {}
+        AfterRecord::Nothing | AfterRecord::Guide => {}
     }
 }
 

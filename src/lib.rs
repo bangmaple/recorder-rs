@@ -10,6 +10,7 @@ pub mod control;
 pub mod meeting;
 pub mod update;
 pub mod transcript;
+pub mod workflow;
 pub mod games;
 pub mod platform;
 pub mod app;

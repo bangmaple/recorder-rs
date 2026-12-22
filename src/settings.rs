@@ -57,6 +57,8 @@ pub enum AfterRecord {
     Editor,
     Play,
     Nothing,
+    /// Shows the finished card with what can run on the recording; opens and plays nothing by itself.
+    Guide,
 }
 
 // `default`: a settings file from an older version (missing keys) keeps every key it has; unknown keys are ignored.
@@ -82,6 +84,10 @@ pub struct Settings {
     /// The same choice for a recording an agent started; an unknown value reads as Nothing.
     #[serde(deserialize_with = "lenient_after")]
     pub after_record_agent: AfterRecord,
+    /// Files from before the guide (no `guide_version` key) move once to `Guide` (`migrate`).
+    pub guide_version: u32,
+    /// Set when the upgrade moved the user to `Guide`: the card offers to go back to the editor. Cleared by that offer.
+    pub guide_undo_offer: bool,
     /// Write `<recording>.srt` in the background after each recording (local whisper model, never downloaded here).
     pub auto_transcript: bool,
     pub meeting_detect: bool,
@@ -392,7 +398,11 @@ fn lenient_language_code<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Strin
 
 fn lenient_after<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AfterRecord, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
-    Ok(serde_json::from_value(v).unwrap_or(AfterRecord::Nothing))
+    // Guide is for the user's own recordings; an agent's recording never shows the card
+    Ok(match serde_json::from_value(v) {
+        Ok(AfterRecord::Guide) | Err(_) => AfterRecord::Nothing,
+        Ok(a) => a,
+    })
 }
 
 impl Default for Settings {
@@ -407,8 +417,10 @@ impl Default for Settings {
             fps: 60,
             fps_auto: true,
             output_dir: crate::platform::paths::video_dir(),
-            after_record: AfterRecord::Editor,
+            after_record: AfterRecord::Guide,
             after_record_agent: AfterRecord::Nothing,
+            guide_version: 1,
+            guide_undo_offer: false,
             auto_transcript: true,
             meeting_detect: false,
             meeting_auto: Vec::new(),
@@ -520,7 +532,7 @@ impl Settings {
     }
 }
 
-/// Older files have `auto_play: bool` instead of `after_record`: true -> editor (the new default), false -> nothing.
+/// Older files have `auto_play: bool` instead of `after_record`: true -> editor (then moved to guide), false -> nothing.
 fn migrate(mut v: serde_json::Value) -> serde_json::Value {
     if let Some(o) = v.as_object_mut() {
         if o.contains_key("codec") {
@@ -533,6 +545,14 @@ fn migrate(mut v: serde_json::Value) -> serde_json::Value {
         if !o.contains_key("after_record") {
             if let Some(b) = old.and_then(|b| b.as_bool()) {
                 o.insert("after_record".into(), if b { "editor" } else { "nothing" }.into());
+            }
+        }
+        // the guide is the new default: a file from before it (no `guide_version`) that says editor, or nothing at all, moves once
+        if !o.contains_key("guide_version") {
+            o.insert("guide_version".into(), 1.into());
+            if o.get("after_record").is_none_or(|v| v == "editor") {
+                o.insert("after_record".into(), "guide".into());
+                o.insert("guide_undo_offer".into(), true.into());
             }
         }
     }
@@ -863,6 +883,8 @@ mod tests {
             output_dir: PathBuf::from("D:\\Clips"),
             after_record: AfterRecord::Play,
             after_record_agent: AfterRecord::Editor,
+            guide_version: 1,
+            guide_undo_offer: true,
             auto_transcript: false,
             meeting_detect: true,
             meeting_auto: vec![MeetingApp::Zoom],
@@ -969,6 +991,30 @@ mod tests {
         let (s, msg) = Settings::load_with_report(&path);
         assert_eq!((s.meeting_auto, s.meeting_never, s.fps, msg), (vec![MeetingApp::Zoom], vec![MeetingApp::Teams], 30, None));
         assert!(!dir.join("settings.json.bad").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guide_is_the_default_and_upgraders_move_once() {
+        let d = Settings::default();
+        assert_eq!((d.after_record, d.guide_undo_offer, d.guide_version), (AfterRecord::Guide, false, 1));
+        let dir = temp_dir("guide");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let got = |raw: &str| {
+            std::fs::write(&path, raw).unwrap();
+            let s = Settings::load(&path);
+            (s.after_record, s.guide_undo_offer)
+        };
+        assert_eq!(got(r#"{"after_record":"editor"}"#), (AfterRecord::Guide, true));
+        assert_eq!(got(r#"{"fps":30}"#), (AfterRecord::Guide, true));
+        assert_eq!(got(r#"{"after_record":"play"}"#), (AfterRecord::Play, false));
+        assert_eq!(got(r#"{"after_record":"nothing"}"#), (AfterRecord::Nothing, false));
+        assert_eq!(got(r#"{"auto_play":false}"#), (AfterRecord::Nothing, false));
+        assert_eq!(got(r#"{"guide_version":1,"after_record":"editor"}"#), (AfterRecord::Editor, false));
+        assert_eq!(Settings::load(&path).after_record_agent, AfterRecord::Nothing);
+        std::fs::write(&path, r#"{"after_record_agent":"guide"}"#).unwrap();
+        assert_eq!(Settings::load(&path).after_record_agent, AfterRecord::Nothing);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1250,7 +1296,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         let old = |b: &str| format!(r#"{{"engine":"native","audio":"mic","codec":"h264","quality":"high","fps":30,"output_dir":"D:/C","auto_play":{b},"future":1}}"#);
-        for (b, want) in [("true", AfterRecord::Editor), ("false", AfterRecord::Nothing)] {
+        for (b, want) in [("true", AfterRecord::Guide), ("false", AfterRecord::Nothing)] {
             std::fs::write(&path, old(b)).unwrap();
             let (s, msg) = Settings::load_with_report(&path);
             assert_eq!((s.after_record, s.engine, s.fps, msg), (want, Engine::Native, 30, None), "auto_play {b}");
@@ -1259,7 +1305,7 @@ mod tests {
         std::fs::write(&path, r#"{"auto_play":false,"after_record":"play"}"#).unwrap();
         assert_eq!(Settings::load(&path).after_record, AfterRecord::Play);
         std::fs::write(&path, r#"{"fps":30}"#).unwrap();
-        assert_eq!((Settings::load(&path).after_record, Settings::load(&path).fps), (AfterRecord::Editor, 30));
+        assert_eq!((Settings::load(&path).after_record, Settings::load(&path).fps), (AfterRecord::Guide, 30));
         assert!(!dir.join("settings.json.bad").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
