@@ -2,4 +2,5 @@
 
 pub mod errlog;
 pub mod hotkey;
+pub mod preview;
 pub mod source;
