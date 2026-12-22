@@ -373,6 +373,8 @@ impl VideoPage {
                                 .debug_selector(|| "overlay-text".into())
                                 .child(Input::new(&self.text).disabled(!can).h(px(36.))),
                         )
+                        // a column stretches the box inside to the row; in a row it shrinks to nothing
+                        .flex_col()
                         .flex_1()
                         .min_w_0(),
                     )
