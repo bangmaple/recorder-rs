@@ -62,7 +62,7 @@ pub trait AgentHost: Host {
 pub const TRASH_FAILED: &str = "Could not move the recording to the Recycle Bin";
 /// What an agent is told when a start or stop fails: the app's own message holds folder paths and engine text.
 pub const RECORD_FAILED: &str = "Recording failed; see the app";
-pub const NO_BIN: &str = "This volume has no Recycle Bin; the recording was not deleted";
+pub use crate::videos::NO_BIN;
 pub const ANOTHER: &str = "Another recorder window serves agents";
 pub const STILL_STOPPING: &str = "Agent access is still stopping; turn it on again in a few seconds";
 /// Activity lines the Agents page shows, newest first.

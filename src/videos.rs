@@ -182,7 +182,14 @@ pub fn format_date(t: SystemTime) -> String {
     DateTime::<Local>::from(t).format("%Y-%m-%d %H:%M").to_string()
 }
 
+pub const NO_BIN: &str = "This volume has no Recycle Bin; the recording was not deleted";
+
+/// The one delete of both apps, the Videos tabs and agents alike. Where the volume has no trash (a share, a removable
+/// drive) the `trash` crate would delete for good without a word, so it is refused there.
 pub fn delete_to_trash(path: &Path) -> Result<(), String> {
+    if !crate::control::volume::has_recycle_bin(path) {
+        return Err(NO_BIN.to_string());
+    }
     trash::delete(path).map_err(|e| format!("cannot move {} to the trash: {e}", path.display()))
 }
 
@@ -434,6 +441,32 @@ mod tests {
         let trashed = xdg.join("Trash").join("files").join("trash-me.mp4");
         assert!(trashed.exists(), "file not in the scratch trash at {}", trashed.display());
         assert_eq!(fs::read(&trashed).expect("read trashed"), b"x", "content survives the move");
+    }
+
+    /// A volume with no trash (here another tmpfs, with no `.Trash-<uid>`) is refused: the file is neither deleted nor
+    /// moved. On Windows the same check refuses shares and removable drives (`control::volume`).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn delete_refuses_a_volume_without_a_trash() {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: getuid has no failure mode and no arguments.
+        let uid = unsafe { libc::getuid() };
+        if Path::new("/dev/shm").join(format!(".Trash-{uid}")).exists() || Path::new("/dev/shm/.Trash").exists() {
+            println!("note: /dev/shm has a trash of its own, nothing to check");
+            return;
+        }
+        let dir = Path::new("/dev/shm").join(format!("rs-no-bin-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("keep.mp4");
+        fs::write(&file, b"x").expect("write file");
+        let data = dirs::data_dir().expect("data dir");
+        let anchor = data.ancestors().find_map(|a| fs::metadata(a).ok()).expect("anchor");
+        assert_ne!(anchor.dev(), fs::metadata(&file).expect("md").dev(), "the test needs a second volume");
+        let r = delete_to_trash(&file);
+        let kept = file.exists();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(r, Err(NO_BIN.to_string()));
+        assert!(kept, "the file must stay");
     }
 
     fn info(fps: f64, acodec: Option<&str>, bit_rate: Option<u64>) -> MediaInfo {
