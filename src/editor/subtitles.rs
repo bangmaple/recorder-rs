@@ -299,7 +299,7 @@ pub fn transcribe_with_progress(
     #[cfg(all(feature = "whisper", not(windows)))]
     {
         let job = super::whisper_native::Job { src, model, language, use_gpu, out_srt };
-        super::whisper_native::run(&job, cancel, &RECORDING, progress, &super::whisper_native::ffmpeg_decode, &super::whisper_native::whisper_cpp)
+        super::whisper_native::run(&job, cancel, &RECORDING, progress, &super::whisper_native::ffmpeg_decode, super::whisper_native::whisper_cpp)
     }
     #[cfg(not(all(feature = "whisper", not(windows))))]
     {
