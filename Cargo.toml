@@ -10,7 +10,7 @@ path = "src/lib.rs"
 [features]
 default = ["whisper"]
 # Transcription inside the app (whisper.cpp) on Linux and macOS; needs cmake and a C++ compiler. Nothing on Windows,
-# which keeps ffmpeg's whisper filter. Metal is on for macOS; Vulkan is opt-in (needs glslc and spirv-headers).
+# which keeps ffmpeg's whisper filter. Metal is on for Apple silicon Macs only; Vulkan is opt-in (needs glslc and spirv-headers).
 whisper = ["dep:whisper-rs"]
 whisper-vulkan = ["whisper", "whisper-rs/vulkan"]
 # MCP stdio server binary only; the GUI build and its dependency tree never see rmcp or tokio.
@@ -113,7 +113,8 @@ sha2 = "0.10"
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 whisper-rs = { version = "0.16", optional = true }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+# Metal only on Apple silicon: on an Intel Mac whisper.cpp segfaults in Metal, so the CPU retry never runs.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 whisper-rs = { version = "0.16", features = ["metal"], optional = true }
 
 # Unix control transport (socket peer credentials, statvfs, ownership checks); used from L3.1 on.

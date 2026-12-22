@@ -1,9 +1,12 @@
 //! Transcription inside the app with whisper.cpp (Linux and macOS): ffmpeg decodes the audio, whisper runs on a
 //! background-priority thread, and the caller's thread forwards cancel and progress.
+//!
+//! Cancel does not wait for that thread. whisper.cpp runs its graphs through a scheduler that never gets the abort
+//! callback, so an encoder pass (over 10 s for large-v3-turbo on a CPU) finishes first; the thread then stops by itself.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::cmd::export_command;
@@ -11,6 +14,8 @@ use super::subtitles;
 
 const POLL: Duration = Duration::from_millis(50);
 const CANCELLED: &str = "transcription cancelled";
+/// One engine at a time: a cancelled one still holds its model and cores until its current pass ends.
+static ENGINE: Mutex<()> = Mutex::new(());
 
 /// One subtitle cue; times are in centiseconds, as whisper.cpp counts them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,7 +54,6 @@ pub struct Request<'a> {
     pub use_gpu: bool,
 }
 
-pub type Engine<'a> = dyn Fn(&Request, &Arc<Control>) -> Result<Vec<Segment>, String> + Sync + 'a;
 /// Writes `src`'s audio to the given file as 16 kHz mono f32le.
 pub type Decode<'a> = dyn Fn(&Path, &Path, &AtomicBool) -> Result<(), String> + 'a;
 
@@ -105,7 +109,11 @@ fn samples(pcm: &Path) -> Result<Vec<f32>, String> {
 }
 
 /// Blocks until the SRT is written. `paused` is read while it runs; cancel and failure leave no `out_srt`.
-pub fn run(job: &Job, cancel: &AtomicBool, paused: &AtomicBool, progress: &mut dyn FnMut(f64), decode: &Decode, engine: &Engine) -> Result<(), String> {
+/// Cancel returns at once, even while `engine` is still inside a pass.
+pub fn run<E>(job: &Job, cancel: &AtomicBool, paused: &AtomicBool, progress: &mut dyn FnMut(f64), decode: &Decode, engine: E) -> Result<(), String>
+where
+    E: FnOnce(&Request, &Arc<Control>) -> Result<Vec<Segment>, String> + Send + 'static,
+{
     subtitles::remove_stale(job.out_srt)?;
     let cancelled = || cancel.load(Ordering::SeqCst);
     while paused.load(Ordering::SeqCst) && !cancelled() {
@@ -119,28 +127,36 @@ pub fn run(job: &Job, cancel: &AtomicBool, paused: &AtomicBool, progress: &mut d
         decode(job.src, &scratch.0, cancel)?;
         samples(&scratch.0)?
     };
-    let request = Request { model: job.model, pcm: &pcm, language: whisper_language(job.language), use_gpu: job.use_gpu };
+    let (model, use_gpu) = (job.model.to_path_buf(), job.use_gpu);
+    let language = whisper_language(job.language).map(str::to_owned);
     let control = Arc::new(Control::default());
-    let made = std::thread::scope(|scope| {
-        let worker = std::thread::Builder::new().name("whisper".into()).spawn_scoped(scope, || {
-            // on Linux the engine's own threads inherit this
-            crate::platform::thread::background_priority();
-            engine(&request, &control)
-        });
-        let worker = worker.map_err(|e| format!("cannot start the whisper thread: {e}"))?;
-        let mut shown = 0;
-        while !worker.is_finished() {
-            control.stop.store(cancelled(), Ordering::SeqCst);
-            control.pause.store(paused.load(Ordering::SeqCst), Ordering::SeqCst);
-            let percent = control.percent.load(Ordering::SeqCst).clamp(0, 100);
-            if percent > shown {
-                shown = percent;
-                progress(f64::from(percent) / 100.0);
-            }
-            std::thread::sleep(POLL);
+    let theirs = control.clone();
+    let worker = std::thread::Builder::new().name("whisper".into()).spawn(move || {
+        // on Linux the engine's own threads inherit this
+        crate::platform::thread::background_priority();
+        let _one = ENGINE.lock().unwrap_or_else(PoisonError::into_inner);
+        if theirs.stop.load(Ordering::SeqCst) {
+            return Err(CANCELLED.into());
         }
-        worker.join().unwrap_or_else(|_| Err("whisper crashed".into()))
+        engine(&Request { model: &model, pcm: &pcm, language: language.as_deref(), use_gpu }, &theirs)
     });
+    let worker = worker.map_err(|e| format!("cannot start the whisper thread: {e}"))?;
+    let mut shown = 0;
+    while !worker.is_finished() {
+        if cancelled() {
+            // left to finish on its own: it owns its input and writes nothing
+            control.stop.store(true, Ordering::SeqCst);
+            return Err(CANCELLED.into());
+        }
+        control.pause.store(paused.load(Ordering::SeqCst), Ordering::SeqCst);
+        let percent = control.percent.load(Ordering::SeqCst).clamp(0, 100);
+        if percent > shown {
+            shown = percent;
+            progress(f64::from(percent) / 100.0);
+        }
+        std::thread::sleep(POLL);
+    }
+    let made = worker.join().unwrap_or_else(|_| Err("whisper crashed".into()));
     if cancelled() {
         return Err(CANCELLED.into());
     }
@@ -284,7 +300,7 @@ mod tests {
             Ok(vec![seg(0, 100, "hi")])
         };
         let mut seen = Vec::new();
-        run(&job(&out), &AtomicBool::new(false), &AtomicBool::new(false), &mut |p| seen.push(p), &two_samples, &engine).unwrap();
+        run(&job(&out), &AtomicBool::new(false), &AtomicBool::new(false), &mut |p| seen.push(p), &two_samples, engine).unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "1\n00:00:00,000 --> 00:00:01,000\nhi\n\n");
         assert_eq!(seen, [0.4, 1.0]);
         assert_eq!(files(&d), ["v.srt"]);
@@ -305,9 +321,35 @@ mod tests {
             }
             Err("aborted".into())
         };
-        let r = run(&job(&out), &cancel, &AtomicBool::new(false), &mut |_| {}, &two_samples, &engine);
+        let r = run(&job(&out), &cancel, &AtomicBool::new(false), &mut |_| {}, &two_samples, engine);
         assert_eq!(r, Err("transcription cancelled".into()));
         assert!(files(&d).is_empty(), "{:?}", files(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // the encoder pass cannot be aborted from outside, so cancel must not wait for the engine
+    #[test]
+    fn cancel_returns_while_the_engine_is_still_busy_and_the_next_one_waits_for_it() {
+        let d = tmpd("busy");
+        let out = d.join("v.srt");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let (theirs, finished) = (cancel.clone(), done.clone());
+        let busy = move |_: &Request, _: &Arc<Control>| {
+            theirs.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(3));
+            finished.store(true, Ordering::SeqCst);
+            Err("aborted".into())
+        };
+        let started = std::time::Instant::now();
+        let r = run(&job(&out), &cancel, &AtomicBool::new(false), &mut |_| {}, &two_samples, busy);
+        assert_eq!(r, Err("transcription cancelled".into()));
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        let next = move |_: &Request, _: &Arc<Control>| {
+            assert!(done.load(Ordering::SeqCst), "two engines ran at once");
+            Ok(vec![seg(0, 100, "hi")])
+        };
+        run(&job(&out), &AtomicBool::new(false), &AtomicBool::new(false), &mut |_| {}, &two_samples, next).unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -315,20 +357,24 @@ mod tests {
     fn nothing_starts_while_recording_and_the_engine_stands_still() {
         let d = tmpd("pause");
         let out = d.join("v.srt");
-        let paused = AtomicBool::new(true);
+        let paused = Arc::new(AtomicBool::new(true));
         let decoded = AtomicBool::new(false);
         let decode = |s: &Path, p: &Path, c: &AtomicBool| {
             assert!(!paused.load(Ordering::SeqCst), "decoded while recording");
             decoded.store(true, Ordering::SeqCst);
             two_samples(s, p, c)
         };
-        let checks = AtomicI32::new(0);
-        let engine = |_: &Request, c: &Arc<Control>| {
-            paused.store(true, Ordering::SeqCst);
+        let checks = Arc::new(AtomicI32::new(0));
+        let (theirs, counted) = (paused.clone(), checks.clone());
+        let entered = Arc::new(AtomicBool::new(false));
+        let inside = entered.clone();
+        let engine = move |_: &Request, c: &Arc<Control>| {
+            theirs.store(true, Ordering::SeqCst);
+            inside.store(true, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(200));
             assert!(!c.should_abort());
-            checks.fetch_add(1, Ordering::SeqCst);
-            assert!(!paused.load(Ordering::SeqCst), "the abort check returned during a recording");
+            counted.fetch_add(1, Ordering::SeqCst);
+            assert!(!theirs.load(Ordering::SeqCst), "the abort check returned during a recording");
             Ok(vec![seg(0, 100, "hi")])
         };
         std::thread::scope(|s| {
@@ -336,10 +382,14 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(200));
                 assert!(!decoded.load(Ordering::SeqCst));
                 paused.store(false, Ordering::SeqCst);
+                // the engine may first wait for another test's engine
+                while !entered.load(Ordering::SeqCst) {
+                    std::thread::sleep(POLL);
+                }
                 std::thread::sleep(Duration::from_millis(600));
                 paused.store(false, Ordering::SeqCst);
             });
-            run(&job(&out), &AtomicBool::new(false), &paused, &mut |_| {}, &decode, &engine).unwrap();
+            run(&job(&out), &AtomicBool::new(false), &paused, &mut |_| {}, &decode, engine).unwrap();
         });
         assert_eq!(checks.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_dir_all(&d);
@@ -349,10 +399,11 @@ mod tests {
     fn an_engine_failure_or_silence_is_an_error_without_a_file() {
         let d = tmpd("fail");
         let out = d.join("v.srt");
-        let go = |engine: &Engine| run(&job(&out), &AtomicBool::new(false), &AtomicBool::new(false), &mut |_| {}, &two_samples, engine);
-        assert_eq!(go(&|_, _| Err("boom".into())), Err("boom".into()));
-        assert_eq!(go(&|_, _| Ok(Vec::new())), Err("whisper produced no subtitles".into()));
-        assert_eq!(go(&|_, _| panic!("x")), Err("whisper crashed".into()));
+        type Plain = fn(&Request, &Arc<Control>) -> Result<Vec<Segment>, String>;
+        let go = |engine: Plain| run(&job(&out), &AtomicBool::new(false), &AtomicBool::new(false), &mut |_| {}, &two_samples, engine);
+        assert_eq!(go(|_, _| Err("boom".into())), Err("boom".into()));
+        assert_eq!(go(|_, _| Ok(Vec::new())), Err("whisper produced no subtitles".into()));
+        assert_eq!(go(|_, _| panic!("x")), Err("whisper crashed".into()));
         assert!(files(&d).is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -369,7 +420,7 @@ mod tests {
                 assert!(nice >= 10, "{nice}");
                 Ok(vec![seg(0, 1, "a")])
             };
-            run(&job(&out), &AtomicBool::new(false), &AtomicBool::new(false), &mut |_| {}, &two_samples, &engine).unwrap();
+            run(&job(&out), &AtomicBool::new(false), &AtomicBool::new(false), &mut |_| {}, &two_samples, engine).unwrap();
             let _ = std::fs::remove_dir_all(&d);
         }
     }
