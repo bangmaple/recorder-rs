@@ -226,17 +226,9 @@ impl TrayBackend for KsniBackend {
     }
 }
 
-/// Fire-and-forget desktop notification through the portal. Errors (no portal, sandbox rules) are dropped: the window and the
-/// tray already show the state.
+/// Desktop notification (the portal here); the shared implementation is `platform::notify`.
 pub fn notify(title: &str, body: &str) {
-    let (title, body) = (title.to_string(), body.to_string());
-    let _ = std::thread::Builder::new().name("notify".into()).spawn(move || {
-        let _ = pollster::block_on(async {
-            use ashpd::desktop::notification::{Notification, NotificationProxy};
-            let p = NotificationProxy::new().await?;
-            p.add_notification(app_name(), Notification::new(&title).body(body.as_str())).await
-        });
-    });
+    crate::platform::notify::notify(title, body);
 }
 
 #[cfg(test)]
