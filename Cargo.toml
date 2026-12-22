@@ -12,6 +12,8 @@ path = "src/lib.rs"
 mcp = ["dep:rmcp", "dep:tokio", "dep:schemars"]
 # MockSource and MockDownloader outside unit tests (integration tests, UI tests of the updater).
 update-mock = []
+# Windows single exe: ffmpeg and ffprobe inside it, from the folder named by RECORDER_FFMPEG_PAYLOAD at build time.
+embed-ffmpeg = []
 # The GPUI UI, built next to the Slint app; neither is part of the default build.
 gpui-ui = ["dep:gpui", "dep:gpui_platform", "dep:gpui-component"]
 # Headless GPUI harness for its tests (kept out of [dev-dependencies] so Slint test builds never compile gpui).
@@ -120,6 +122,8 @@ pipewire = "0.10"
 slint-build = "1"
 # reads the .po files into the Rust catalog; already in the lock file through the Slint compiler
 rspolib = "=0.1.2"
+# hashes the embedded ffmpeg payload (feature embed-ffmpeg); already in the lock file for the non-Windows updater
+sha2 = "0.10"
 
 # test-only: offscreen software renderer harness (tests/common/ui.rs); the app build is unaffected.
 [dev-dependencies]

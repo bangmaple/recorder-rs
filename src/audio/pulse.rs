@@ -67,7 +67,7 @@ pub struct ParecStream {
 
 impl ParecStream {
     pub fn spawn(program: &str, source: &str) -> Result<ParecStream, String> {
-        let mut cmd = Command::new(program);
+        let mut cmd = Command::new(crate::platform::tools::program(program));
         cmd.args([
             &format!("--device={source}"),
             "--format=float32le",
@@ -137,7 +137,7 @@ impl Stream for ParecStream {
 
 /// Runs `pactl` with a deadline; stdout as text.
 fn pactl(args: &[&str]) -> Result<String, String> {
-    let mut cmd = Command::new("pactl");
+    let mut cmd = Command::new(crate::platform::tools::program("pactl"));
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = spawn(cmd).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound { PACTL_MISSING.to_string() } else { format!("cannot start pactl: {e}") }

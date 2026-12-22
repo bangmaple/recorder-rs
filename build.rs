@@ -15,6 +15,8 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=recorder-rs=/STACK:16777216,1048576");
     }
 
+    embed_ffmpeg();
+
     println!("cargo:rerun-if-changed=i18n");
     let mut singles: std::collections::BTreeMap<String, [String; 4]> = Default::default();
     let mut plurals: std::collections::BTreeMap<String, [[String; 2]; 4]> = Default::default();
@@ -48,4 +50,38 @@ fn main() {
     }
     out.push_str("];\n");
     std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("catalog.rs"), out).unwrap();
+}
+
+/// Feature `embed-ffmpeg` for Windows: `$OUT_DIR/payload.rs` includes every file of the folder
+/// `RECORDER_FFMPEG_PAYLOAD` (ffmpeg.exe, ffprobe.exe and, for a shared build, their DLLs) with its SHA-256.
+fn embed_ffmpeg() {
+    use sha2::{Digest, Sha256};
+    println!("cargo:rerun-if-env-changed=RECORDER_FFMPEG_PAYLOAD");
+    let on = |v: &str| std::env::var(v).ok();
+    if on("CARGO_FEATURE_EMBED_FFMPEG").is_none() || on("CARGO_CFG_TARGET_OS").as_deref() != Some("windows") {
+        return;
+    }
+    let dir = std::env::var_os("RECORDER_FFMPEG_PAYLOAD").expect("feature embed-ffmpeg: set RECORDER_FFMPEG_PAYLOAD to the folder holding ffmpeg.exe and ffprobe.exe");
+    let dir = std::fs::canonicalize(&dir).unwrap_or_else(|e| panic!("RECORDER_FFMPEG_PAYLOAD {dir:?}: {e}"));
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file()).collect();
+    files.sort();
+    let mut all = Sha256::new();
+    let mut body = String::new();
+    let mut names = Vec::new();
+    for path in &files {
+        println!("cargo:rerun-if-changed={}", path.display());
+        let name = path.file_name().unwrap().to_str().expect("payload file names must be UTF-8");
+        let sha: String = Sha256::digest(std::fs::read(path).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
+        all.update(format!("{name}\0{sha}\n"));
+        writeln!(body, "    Payload {{ name: {name:?}, bytes: include_bytes!({path:?}), sha256: {sha:?} }},").unwrap();
+        names.push(name.to_string());
+    }
+    for need in ["ffmpeg.exe", "ffprobe.exe"] {
+        assert!(names.iter().any(|n| n == need), "{need} is missing from {}", dir.display());
+    }
+    // one folder per payload, so an upgraded app never overwrites files an older one is running
+    let id: String = all.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let out = format!("pub const ID: &str = {id:?};\npub static FILES: &[Payload] = &[\n{body}];\n");
+    std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("payload.rs"), out).unwrap();
 }

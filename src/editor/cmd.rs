@@ -20,7 +20,7 @@ pub(crate) const EXPORT_FLAGS: u32 = NO_WINDOW_FLAGS | BELOW_NORMAL_PRIORITY_CLA
 
 /// `Command::new(program)` that opens no console window on Windows.
 pub(crate) fn command(program: &str) -> Command {
-    let mut c = Command::new(program);
+    let mut c = Command::new(crate::platform::tools::program(program));
     crate::platform::process::no_window(&mut c);
     c
 }
@@ -28,7 +28,7 @@ pub(crate) fn command(program: &str) -> Command {
 /// `command` for an export ffmpeg: also below normal priority (Windows).
 pub(crate) fn export_command(program: &str) -> Command {
     #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut c = Command::new(program);
+    let mut c = Command::new(crate::platform::tools::program(program));
     #[cfg(windows)]
     c.creation_flags(EXPORT_FLAGS);
     c

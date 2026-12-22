@@ -7,7 +7,7 @@ pub fn version_line(stdout: &str) -> String {
 
 /// `ffmpeg -version`, first line. Blocking.
 pub fn ffmpeg_version() -> String {
-    let mut cmd = std::process::Command::new("ffmpeg");
+    let mut cmd = std::process::Command::new(crate::platform::tools::program("ffmpeg"));
     cmd.arg("-version");
     let out = crate::platform::process::no_window(&mut cmd).output();
     match out {

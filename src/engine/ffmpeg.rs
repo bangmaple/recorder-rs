@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 const NOT_FOUND: &str = "ffmpeg not found on PATH";
 
 fn command(program: &str) -> Command {
-    let mut c = Command::new(program);
+    let mut c = Command::new(crate::platform::tools::program(program));
     no_window(&mut c);
     // kill-on-parent-exit comes from platform::process::SpawnTied (spawner thread), see the Linux port ledger
     c
