@@ -23,7 +23,7 @@ fn pane<'a>(
     app_names();
     cx.update(gpui_component::init);
     let path = temp_settings(tag);
-    let state = cx.new(|cx| AppState::new(path, Some((1920, 1080)), yes, || vec!["en-US".into()], cx));
+    let state = cx.new(|cx| AppState::new(path, Some((1920, 1080)), yes, || vec!["en-US".into()], crate::tests::test_ctx(), cx));
     state.update(cx, |s, _| s.ed.deps = fakes());
     let shown = state.clone();
     let (view, cx) = cx.add_window_view(|window, cx| PreviewPane::new(shown, window, cx));
