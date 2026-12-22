@@ -1,66 +1,48 @@
-//! Device recording dialog (T8): lists dshow devices on a worker only when the dialog opens, reads the formats and one
-//! still frame of the chosen video device, and saves `device_video` / `device_audio` / `device_format` on OK.
+//! Slint's side of the device recording dialog (T8, `recorder::app::devices`): saves `device_video` / `device_audio` /
+//! `device_format` on OK.
 
 use super::settings::{stash, stash_mut};
 use crate::{App, DeviceState, SelectItem};
-use recorder::capture::dshow::{self, default_format, preselect_audio, DevEntry, DevKind, PREVIEW_H, PREVIEW_W};
-use recorder::engine::ffmpeg::ffmpeg_program;
-use recorder::control::activity::sanitize;
-use recorder::engine::ffmpeg_args::dshow_input;
-use recorder::i18n::tr;
-use recorder::settings::DevFmt;
+use recorder::app::devices::{DevicePicker, DevicePost};
+#[cfg(test)]
+pub use recorder::app::devices::Deps;
+use recorder::capture::dshow::{PREVIEW_H, PREVIEW_W};
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
-
-type Rgba = Result<Vec<u8>, String>;
-
-/// The children the dialog starts; tests swap in fakes.
-#[derive(Clone, Copy)]
-pub struct Deps {
-    pub list: fn(&str, &AtomicBool) -> Result<Vec<DevEntry>, String>,
-    pub options: fn(&str, &str, &AtomicBool) -> Result<Vec<DevFmt>, String>,
-    pub preview: fn(&str, &str, Option<&DevFmt>, &AtomicBool) -> Rgba,
-}
-
-const REAL: Deps = Deps { list: dshow::list_devices, options: dshow::list_options, preview: dshow::preview_rgba };
-
-#[derive(Default)]
-struct State {
-    videos: Vec<DevEntry>,
-    audios: Vec<DevEntry>,
-    formats: Vec<DevFmt>,
-    /// friendly name of the saved video device, for the summary line
-    name: Option<String>,
-}
+// what the tests name through `super::*`
+#[cfg(test)]
+use recorder::app::devices::Rgba;
+#[cfg(test)]
+use recorder::capture::dshow::{DevEntry, DevKind};
+#[cfg(test)]
+use recorder::settings::DevFmt;
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 
 thread_local! {
-    static DEPS: Cell<Deps> = const { Cell::new(REAL) };
-    static STATE: RefCell<State> = RefCell::new(State::default());
-    /// bumped by every listing and device change; a worker result from an older generation is dropped
-    static GEN: Cell<u64> = const { Cell::new(0) };
-    /// the running worker's kill flag; every new generation sets it, so the old ffmpeg dies at once
-    static KILL: RefCell<Arc<AtomicBool>> = RefCell::new(Arc::new(AtomicBool::new(false)));
+    static STATE: RefCell<DevicePicker> = RefCell::new(DevicePicker::default());
     static SAVED: RefCell<Option<Rc<dyn Fn(&App)>>> = RefCell::new(None);
 }
 
 #[cfg(test)]
 pub fn set_deps(d: Deps) {
-    DEPS.with(|x| x.set(d));
+    STATE.with(|s| s.borrow_mut().deps = d);
 }
 
-fn label(name: &str) -> String {
-    sanitize(name, 80)
+#[cfg(test)]
+fn next_gen() -> u64 {
+    STATE.with(|s| s.borrow_mut().next_gen())
 }
 
-fn fmt_label(f: &DevFmt) -> String {
-    format!("{}×{} · {} fps · {}", f.w, f.h, f.fps, f.codec)
+#[cfg(test)]
+fn kill_flag() -> Arc<std::sync::atomic::AtomicBool> {
+    STATE.with(|s| s.borrow().kill_flag())
 }
 
-fn items(v: impl IntoIterator<Item = String>) -> ModelRc<SelectItem> {
-    let v: Vec<SelectItem> = v.into_iter().map(|l| SelectItem { value: l.clone().into(), label: l.into() }).collect();
+fn items(v: &[String]) -> ModelRc<SelectItem> {
+    let v: Vec<SelectItem> = v.iter().map(|l| SelectItem { value: l.as_str().into(), label: l.as_str().into() }).collect();
     ModelRc::new(VecModel::from(v))
 }
 
@@ -69,23 +51,60 @@ pub fn shown_name() -> Option<String> {
     STATE.with(|s| s.borrow().name.clone())
 }
 
-/// One ffmpeg at a time: a worker holds this from before its first child until its last one is gone.
-static SLOT: Mutex<()> = Mutex::new(());
-
-fn next_gen() -> u64 {
-    KILL.with(|k| k.replace(Arc::new(AtomicBool::new(false))).store(true, SeqCst));
-    GEN.with(|g| {
-        g.set(g.get() + 1);
-        g.get()
+fn post(ui: &App) -> DevicePost {
+    let weak = Mutex::new(ui.as_weak());
+    Arc::new(move |ev| {
+        let weak = weak.lock().unwrap_or_else(|e| e.into_inner());
+        weak.upgrade_in_event_loop(move |ui| {
+            let (saved, post) = (stash(), post(&ui));
+            with(&ui, |p| p.apply(ev, &saved, &post));
+        })
+        .is_ok()
     })
 }
 
-fn kill_flag() -> Arc<AtomicBool> {
-    KILL.with(|k| k.borrow().clone())
-}
-
-fn current(gen: u64) -> bool {
-    GEN.with(Cell::get) == gen
+/// Runs `f` on the picker with the dialog's current values, then draws what it says.
+fn with<R>(ui: &App, f: impl FnOnce(&mut DevicePicker) -> R) -> R {
+    let st = ui.global::<DeviceState>();
+    let (r, changes) = STATE.with(|p| {
+        let mut p = p.borrow_mut();
+        let m = &mut p.model;
+        // the dialog's own controls (and other code closing it) are the truth for these
+        m.open = st.get_open();
+        m.working = st.get_working();
+        m.video_index = st.get_video_index();
+        m.format_index = st.get_format_index();
+        m.audio_index = st.get_audio_index();
+        m.status = st.get_status().into();
+        let r = f(&mut p);
+        (r, p.take_changes())
+    });
+    STATE.with(|p| {
+        let p = p.borrow();
+        let m = &p.model;
+        if changes.videos {
+            st.set_videos(items(&m.videos));
+        }
+        if changes.audios {
+            st.set_audios(items(&m.audios));
+        }
+        if changes.formats {
+            st.set_formats(items(&m.formats));
+        }
+        st.set_video_index(m.video_index);
+        st.set_format_index(m.format_index);
+        st.set_audio_index(m.audio_index);
+        if changes.preview {
+            if let Some(px) = &m.preview {
+                st.set_preview(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(px, PREVIEW_W, PREVIEW_H)));
+            }
+            st.set_has_preview(m.preview.is_some());
+        }
+        st.set_status(m.status.as_str().into());
+        st.set_working(m.working);
+        st.set_open(m.open);
+    });
+    r
 }
 
 /// Wires the dialog callbacks; `saved` persists the settings after OK. Nothing is spawned here.
@@ -95,18 +114,8 @@ pub fn wire(ui: &App, saved: impl Fn(&App) + 'static) {
     let w = ui.as_weak();
     st.on_picked(move |row, i| {
         let Some(ui) = w.upgrade() else { return };
-        let st = ui.global::<DeviceState>();
-        match row {
-            0 => {
-                st.set_video_index(i);
-                load_video(&ui, i, None);
-            }
-            1 => {
-                st.set_format_index(i);
-                load_preview(&ui, i);
-            }
-            _ => st.set_audio_index(i),
-        }
+        let (saved, post) = (stash(), post(&ui));
+        with(&ui, |p| p.picked(row, i, &saved, &post));
     });
     let w = ui.as_weak();
     st.on_refresh(move || {
@@ -123,8 +132,7 @@ pub fn wire(ui: &App, saved: impl Fn(&App) + 'static) {
     let w = ui.as_weak();
     st.on_cancel(move || {
         if let Some(ui) = w.upgrade() {
-            next_gen();
-            ui.global::<DeviceState>().set_open(false);
+            with(&ui, DevicePicker::cancel);
         }
     });
 }
@@ -138,179 +146,18 @@ pub fn on_mode(ui: &App, m: i32) {
 
 /// Opens the dialog and lists devices on a worker.
 pub fn open(ui: &App) {
-    let st = ui.global::<DeviceState>();
-    st.set_open(true);
-    st.set_working(true);
-    st.set_has_preview(false);
-    st.set_status(tr("Looking for devices…").as_ref().into());
-    let gen = next_gen();
-    let deps = DEPS.with(Cell::get);
-    let kill = kill_flag();
-    let w = ui.as_weak();
-    let spawned = std::thread::Builder::new()
-        .name("dshow-list".into())
-        .spawn(move || {
-            let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
-            let r = if kill.load(SeqCst) { Err("cancelled".into()) } else { (deps.list)(ffmpeg_program(), &kill) };
-            let _ = w.upgrade_in_event_loop(move |ui| {
-                if current(gen) {
-                    listed(&ui, r);
-                }
-            });
-        })
-        .is_ok();
-    if !spawned {
-        st.set_working(false);
-        st.set_status(tr("Could not list devices").as_ref().into());
-    }
+    let post = post(ui);
+    with(ui, |p| p.open(&post));
 }
 
-fn listed(ui: &App, r: Result<Vec<DevEntry>, String>) {
-    let st = ui.global::<DeviceState>();
-    let all = match r {
-        Ok(a) => a,
-        Err(e) => {
-            st.set_working(false);
-            st.set_status(e.into());
-            return;
-        }
-    };
-    let (videos, audios): (Vec<DevEntry>, Vec<DevEntry>) = all.into_iter().partition(|e| e.kind == DevKind::Video);
-    let saved = stash();
-    let vi = saved.device_video.as_ref().and_then(|a| videos.iter().position(|v| &v.alt == a));
-    st.set_videos(items(videos.iter().map(|v| label(&v.name))));
-    st.set_audios(items(std::iter::once(tr("None").into_owned()).chain(audios.iter().map(|a| label(&a.name)))));
-    st.set_formats(items([]));
-    st.set_format_index(-1);
-    let ai = saved.device_audio.as_ref().and_then(|a| audios.iter().position(|x| &x.alt == a));
-    STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        s.name = vi.map(|i| label(&videos[i].name));
-        s.videos = videos;
-        s.audios = audios;
-        s.formats.clear();
-    });
-    if STATE.with(|s| s.borrow().videos.is_empty()) {
-        st.set_video_index(-1);
-        st.set_audio_index(0);
-        st.set_working(false);
-        st.set_status(tr("No capture device found. Connect one and press Refresh").as_ref().into());
-        return;
-    }
-    let i = vi.unwrap_or(0) as i32;
-    st.set_video_index(i);
-    load_video(ui, i, ai.map(|a| a as i32 + 1));
-}
-
-/// Device `i` chosen: its audio partner, then formats and a still frame on a worker.
-fn load_video(ui: &App, i: i32, audio: Option<i32>) {
-    let st = ui.global::<DeviceState>();
-    let Some(v) = STATE.with(|s| s.borrow().videos.get(i.max(0) as usize).cloned()) else { return };
-    let a = audio.unwrap_or_else(|| STATE.with(|s| preselect_audio(&v.name, &s.borrow().audios)).map_or(0, |x| x as i32 + 1));
-    st.set_audio_index(a);
-    st.set_has_preview(false);
-    if let Err(e) = dshow_input(&v.alt, None) {
-        st.set_working(false);
-        st.set_status(format!("{} ({e})", tr("This device cannot be used; pick another one")).into());
-        return;
-    }
-    st.set_working(true);
-    st.set_status(tr("Reading the device…").as_ref().into());
-    let saved_fmt = stash().device_format.filter(|_| stash().device_video.as_deref() == Some(v.alt.as_str()));
-    let gen = next_gen();
-    let deps = DEPS.with(Cell::get);
-    let kill = kill_flag();
-    let w = ui.as_weak();
-    let _ = std::thread::Builder::new().name("dshow-options".into()).spawn(move || {
-        let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
-        let formats = if kill.load(SeqCst) { Err("cancelled".into()) } else { (deps.options)(ffmpeg_program(), &v.alt, &kill) };
-        let pick = formats.as_ref().ok().and_then(|f| saved_fmt.filter(|s| f.contains(s)).or_else(|| default_format(f)));
-        let png = if kill.load(SeqCst) { Err("cancelled".into()) } else { (deps.preview)(ffmpeg_program(), &v.alt, pick.as_ref(), &kill).and_then(|p| decode(&p)) };
-        let _ = w.upgrade_in_event_loop(move |ui| {
-            if !current(gen) {
-                return;
-            }
-            let st = ui.global::<DeviceState>();
-            let f = formats.unwrap_or_default();
-            st.set_formats(items(f.iter().map(fmt_label)));
-            st.set_format_index(pick.and_then(|p| f.iter().position(|x| *x == p)).map_or(-1, |x| x as i32));
-            STATE.with(|s| s.borrow_mut().formats = f);
-            shown(&ui, png);
-        });
-    });
-}
-
-fn load_preview(ui: &App, fi: i32) {
-    let st = ui.global::<DeviceState>();
-    let (v, f) = STATE.with(|s| {
-        let s = s.borrow();
-        (s.videos.get(st.get_video_index().max(0) as usize).cloned(), s.formats.get(fi.max(0) as usize).cloned())
-    });
-    let Some(v) = v else { return };
-    st.set_working(true);
-    let gen = next_gen();
-    let deps = DEPS.with(Cell::get);
-    let kill = kill_flag();
-    let w = ui.as_weak();
-    let _ = std::thread::Builder::new().name("dshow-preview".into()).spawn(move || {
-        let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
-        let png = if kill.load(SeqCst) { Err("cancelled".into()) } else { (deps.preview)(ffmpeg_program(), &v.alt, f.as_ref(), &kill).and_then(|p| decode(&p)) };
-        let _ = w.upgrade_in_event_loop(move |ui| {
-            if current(gen) {
-                shown(&ui, png);
-            }
-        });
-    });
-}
-
-fn shown(ui: &App, png: Result<SharedPixelBuffer<Rgba8Pixel>, String>) {
-    let st = ui.global::<DeviceState>();
-    st.set_working(false);
-    match png {
-        Ok(px) => {
-            st.set_preview(Image::from_rgba8(px));
-            st.set_has_preview(true);
-            st.set_status("".into());
-        }
-        Err(e) => {
-            st.set_has_preview(false);
-            st.set_status(e.into());
-        }
-    }
-}
-
-fn decode(rgba: &[u8]) -> Result<SharedPixelBuffer<Rgba8Pixel>, String> {
-    if rgba.len() != (PREVIEW_W * PREVIEW_H * 4) as usize {
-        return Err("bad preview frame".into()); // tr
-    }
-    Ok(SharedPixelBuffer::clone_from_slice(rgba, PREVIEW_W, PREVIEW_H))
-}
-
-/// OK: refuses a device whose name ffmpeg cannot take (visible message, dialog stays), else saves and closes.
+/// OK: saves and closes, unless the picker refuses the device.
 fn ok(ui: &App) {
-    let st = ui.global::<DeviceState>();
-    let (v, a, f) = STATE.with(|s| {
-        let s = s.borrow();
-        let a = st.get_audio_index();
-        (
-            s.videos.get(st.get_video_index().max(0) as usize).cloned(),
-            if a > 0 { s.audios.get(a as usize - 1).cloned() } else { None },
-            s.formats.get(st.get_format_index().max(0) as usize).cloned().filter(|_| st.get_format_index() >= 0),
-        )
-    });
-    let Some(v) = v else { return };
-    if dshow_input(&v.alt, a.as_ref().map(|a| a.alt.as_str())).is_err() {
-        st.set_status(tr("This device cannot be used; pick another one").as_ref().into());
-        return;
-    }
+    let Some(c) = with(ui, DevicePicker::ok) else { return };
     stash_mut(|s| {
-        s.device_video = Some(v.alt.clone());
-        s.device_audio = a.map(|a| a.alt);
-        s.device_format = f;
+        s.device_video = Some(c.video);
+        s.device_audio = c.audio;
+        s.device_format = c.format;
     });
-    STATE.with(|s| s.borrow_mut().name = Some(label(&v.name)));
-    next_gen();
-    st.set_open(false);
     ui.set_record_mode(3);
     if let Some(saved) = SAVED.with(|s| s.borrow().clone()) {
         saved(ui);

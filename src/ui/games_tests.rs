@@ -138,40 +138,6 @@ fn workers_run_at_background_priority_in_the_app() {
 }
 
 #[test]
-fn filter_matches_norm_contains_and_hides_hidden() {
-    let games = vec![game(620, "Portal 2™"), game(70, "Half-Life"), game(400, "Portal")];
-    let hidden: BTreeSet<GameKey> = [games[2].key.clone()].into();
-    assert_eq!(filter(&games, &hidden, "portal", false), [0]);
-    assert_eq!(filter(&games, &hidden, "portal", true), [0, 2]);
-    assert_eq!(filter(&games, &hidden, "", false), [0, 1]);
-    assert_eq!(filter(&games, &hidden, "half life", false), [1], "punctuation is not part of the match");
-    assert_eq!(filter(&games, &hidden, "  PORTAL  ", false), [0]);
-    assert!(filter(&games, &hidden, "zzz", true).is_empty());
-}
-
-#[test]
-fn rows_for_chunks_by_cols() {
-    let g: Vec<Game> = (1..=7).map(|i| game(i, "x")).collect();
-    let r: Vec<&Game> = g.iter().collect();
-    assert_eq!(rows_for(&r, 3), [vec![0, 1, 2], vec![3, 4, 5], vec![6]]);
-    assert_eq!(rows_for(&r, 7), [(0..7).collect::<Vec<_>>()]);
-    assert_eq!(rows_for(&r, 0).len(), 7, "zero columns never divides by zero");
-    assert!(rows_for(&[], 4).is_empty());
-}
-
-#[test]
-fn wanted_rows_are_near_the_viewport_only() {
-    let (req, keep) = wanted_rows(10, 14, 600);
-    assert_eq!((*req.start(), *req.end()), (9, 15));
-    assert_eq!((*keep.start(), *keep.end()), (7, 17));
-    let (req, keep) = wanted_rows(0, 3, 600);
-    assert_eq!((*req.start(), *req.end()), (0, 4));
-    assert_eq!((*keep.start(), *keep.end()), (0, 6));
-    let (req, _) = wanted_rows(598, 620, 600);
-    assert_eq!(*req.end(), 599, "clamped to the last row");
-}
-
-#[test]
 fn opening_the_page_scans_once_and_lists_games_from_the_worker() {
     let (d, rig) = deps("open", vec![game(620, "Portal 2"), game(70, "Half-Life")]);
     let p = page(d);
@@ -1609,20 +1575,6 @@ fn a_visible_hint_steps_aside_when_a_game_recording_starts() {
     recording_changed(&p.ui, Some(GameKey { source: Source::Steam, id: "620".into() }));
     assert!(!p.ui.get_game_hint_visible());
     let _ = std::fs::remove_dir_all(&rig.dir);
-}
-
-fn running(v: &[(&str, &[u32])]) -> Vec<(String, Vec<u32>)> {
-    v.iter().map(|(k, p)| (k.to_string(), p.to_vec())).collect()
-}
-
-#[test]
-fn pick_game_zero_one_two_and_foreground() {
-    assert_eq!(pick_game(&[], Some(1)), None);
-    assert_eq!(pick_game(&running(&[("steam:1", &[7])]), None).as_deref(), Some("steam:1"));
-    let two = running(&[("steam:1", &[7]), ("steam:2", &[9])]);
-    assert_eq!(pick_game(&two, None), None, "two games, none in front");
-    assert_eq!(pick_game(&two, Some(5)), None, "foreground is not a game");
-    assert_eq!(pick_game(&two, Some(9)).as_deref(), Some("steam:2"));
 }
 
 #[test]

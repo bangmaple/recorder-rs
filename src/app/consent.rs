@@ -1,0 +1,255 @@
+//! The agent consent question: one at a time, answered at most once (Allow, Deny, Escape, the 60 s timeout, access
+//! switched off, the window closing). Only this module decides what the dialog says; agent-supplied text is shown only
+//! when it passes the file-name rules, never as free text.
+
+use crate::control::activity::sanitize;
+use crate::control::{names, policy::same_file_name, Request, DENIED, TIMED_OUT};
+use crate::settings::AudioSource;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// No answer within this is a denial.
+pub const TIMEOUT: Duration = Duration::from_secs(60);
+/// Allow ignores clicks and keys for this long after the dialog opened.
+pub const ARM_AFTER: Duration = Duration::from_millis(500);
+/// Quote look-alikes: not rejected by `names::name_ok` (they are legal in a file name) but they could close the
+/// quotation the dialog puts the name in, so the dialog refuses to show such a name.
+const QUOTES: &str = "\u{201c}\u{201d}\u{201e}\u{201f}\u{ab}\u{bb}\u{2039}\u{203a}\u{2018}\u{2019}\u{201a}\u{201b}";
+
+#[derive(Debug, PartialEq)]
+pub struct Texts {
+    pub title: String,
+    pub detail: String,
+    pub warning: String,
+}
+
+pub fn audio_label(a: AudioSource) -> &'static str {
+    match a {
+        AudioSource::None => "None",
+        AudioSource::System => "System sound",
+        AudioSource::Mic => "Microphone",
+        AudioSource::Both => "System sound and microphone",
+    }
+}
+
+pub fn max_label(secs: Option<u32>) -> String {
+    match secs {
+        None => "No time limit".into(),
+        Some(s) if s < 60 => format!("Max {s} s"),
+        Some(s) if s % 60 == 0 => format!("Max {} min", s / 60),
+        Some(s) => format!("Max {} min {} s", s / 60, s % 60),
+    }
+}
+
+/// A name only when it passes the rules `names::resolve` applies (no quotes, separators, invisible characters) and
+/// has no curly or angle quote, so it cannot break out of the sentence it sits in; anything else is a fixed
+/// placeholder. Shown in full (`name_ok` caps it at 255 characters and the dialog wraps it): a cut name could hide
+/// the part that tells two recordings apart.
+pub fn shown_name(name: &str) -> String {
+    if names::name_ok(name) && !name.contains(|c| QUOTES.contains(c)) { sanitize(name, 255) } else { "<invalid name>".into() }
+}
+
+/// What the dialog says for `req`. `current_audio` is what a start without `audio` records with; `editor_name` is the
+/// file the open editor session edits. No `_` arm: a new request variant must decide its own wording.
+pub fn texts(req: &Request, current_audio: AudioSource, editor_name: Option<&str>) -> Texts {
+    let t = |title: &str, detail: String, warning: &str| Texts { title: title.into(), detail, warning: warning.into() };
+    match req {
+        Request::StartRecording { audio, max_seconds } => t(
+            "An agent wants to start recording",
+            format!("Audio: {}. {}. Your screen will be recorded.", audio_label(audio.map_or(current_audio, Into::into)), max_label(*max_seconds)),
+            "",
+        ),
+        Request::DeleteRecording { name, .. } => t(
+            "An agent wants to delete a recording",
+            format!("Move \"{}\" to the Recycle Bin?", shown_name(name)),
+            if editor_name.is_some_and(|e| same_file_name(e, name)) { "This recording is open in the editor." } else { "" },
+        ),
+        Request::OpenInEditor { name } => t(
+            "An agent wants to open a recording in the editor",
+            format!("Open \"{}\" and replace the current edit? Your cuts and changes will be lost.", shown_name(name)),
+            "",
+        ),
+        Request::Status
+        | Request::ListRecordings { .. }
+        | Request::GetRecordingInfo { .. }
+        | Request::StopRecording
+        | Request::ExportVideo(_)
+        | Request::TranscribeToSrt { .. }
+        | Request::JobStatus { .. } => t("An agent needs your answer", "Allow this request?".into(), ""),
+    }
+}
+
+/// Said in the status line when the agent gave up while its question was open.
+pub const WITHDREW: &str = "The agent withdrew its request";
+
+struct Pending<A> {
+    answer: A,
+    withdrawn: Rc<dyn Fn() -> bool>,
+    opened: Instant,
+    deadline: Instant,
+}
+
+/// The pending question; `A` is the front end's answer callback, handed back exactly once.
+pub struct ConsentCore<A> {
+    pending: Option<Pending<A>>,
+}
+
+impl<A> Default for ConsentCore<A> {
+    fn default() -> Self {
+        ConsentCore { pending: None }
+    }
+}
+
+/// What one timer tick found. The last two close the dialog and hand the answer back.
+pub enum Tick<A> {
+    Idle,
+    Running { armed: bool, seconds_left: i32 },
+    /// The client left or the server is closing: nobody is waiting, so the question is taken down (`WITHDREW`).
+    Withdrawn(A),
+    TimedOut(A),
+}
+
+impl<A> ConsentCore<A> {
+    /// Opens the question. `withdrawn` is polled by `tick`: true once nobody is waiting for the answer any more.
+    /// `Err`: one is already open (`BUSY`), the answer comes straight back.
+    pub fn ask(&mut self, req: &Request, audio: AudioSource, editor_name: Option<&str>, answer: A, withdrawn: Rc<dyn Fn() -> bool>, now: Instant) -> Result<Texts, A> {
+        if self.pending.is_some() {
+            return Err(answer);
+        }
+        let t = texts(req, audio, editor_name);
+        self.pending = Some(Pending { answer, withdrawn, opened: now, deadline: now + TIMEOUT });
+        Ok(t)
+    }
+
+    /// The user's click. Allow after the deadline is still a timeout: the countdown is what the user was shown.
+    pub fn answer_at(&mut self, allow: bool, now: Instant) -> Option<(A, Result<(), &'static str>)> {
+        let p = self.pending.take()?;
+        let res = match (allow, now >= p.deadline) {
+            (_, true) => Err(TIMED_OUT),
+            (true, false) => Ok(()),
+            (false, false) => Err(DENIED),
+        };
+        Some((p.answer, res))
+    }
+
+    /// Takes the question down unanswered by the user; the caller answers with its reason.
+    pub fn cancel(&mut self) -> Option<A> {
+        self.pending.take().map(|p| p.answer)
+    }
+
+    /// The 250 ms timer: arms Allow once the dialog has been up for `ARM_AFTER`, updates the countdown, denies at the
+    /// deadline.
+    pub fn tick(&mut self, now: Instant) -> Tick<A> {
+        let Some(p) = &self.pending else { return Tick::Idle };
+        if (p.withdrawn)() {
+            return self.cancel().map_or(Tick::Idle, Tick::Withdrawn);
+        }
+        let left = p.deadline.saturating_duration_since(now);
+        if left.is_zero() {
+            return self.cancel().map_or(Tick::Idle, Tick::TimedOut);
+        }
+        Tick::Running { armed: now.saturating_duration_since(p.opened) >= ARM_AFTER, seconds_left: left.as_secs_f64().ceil() as i32 }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::{AudioArg, ExportArgs};
+
+    fn delete(name: &str) -> Request {
+        Request::DeleteRecording { name: name.into(), confirm: true }
+    }
+
+    fn open(c: &mut ConsentCore<u8>, answer: u8, now: Instant) -> Result<Texts, u8> {
+        c.ask(&delete("a.mp4"), AudioSource::None, None, answer, Rc::new(|| false), now)
+    }
+
+    #[test]
+    fn late_allow_is_a_timeout() {
+        let (mut c, t0) = (ConsentCore::default(), Instant::now());
+        assert!(open(&mut c, 1, t0).is_ok());
+        assert_eq!(c.answer_at(true, t0 + TIMEOUT), Some((1, Err(TIMED_OUT))));
+    }
+
+    #[test]
+    fn an_answer_is_handed_out_once() {
+        let (mut c, t0) = (ConsentCore::default(), Instant::now());
+        assert!(open(&mut c, 1, t0).is_ok());
+        assert_eq!(c.answer_at(true, t0 + ARM_AFTER), Some((1, Ok(()))));
+        assert!(c.answer_at(true, t0 + ARM_AFTER).is_none() && c.cancel().is_none() && !c.is_open());
+        assert!(matches!(c.tick(t0 + TIMEOUT), Tick::Idle));
+    }
+
+    #[test]
+    fn a_second_ask_returns_the_answer() {
+        let (mut c, t0) = (ConsentCore::default(), Instant::now());
+        assert!(open(&mut c, 1, t0).is_ok());
+        assert_eq!(open(&mut c, 2, t0).err(), Some(2));
+        assert_eq!(c.cancel(), Some(1));
+    }
+
+    #[test]
+    fn start_texts_show_audio_and_limit() {
+        let t = |a: Option<AudioArg>, m: Option<u32>, cur| texts(&Request::StartRecording { audio: a, max_seconds: m }, cur, None);
+        let x = t(Some(AudioArg::Both), Some(30), AudioSource::None);
+        assert_eq!(x.title, "An agent wants to start recording");
+        assert_eq!(x.detail, "Audio: System sound and microphone. Max 30 s. Your screen will be recorded.");
+        assert_eq!(x.warning, "");
+        assert_eq!(t(Some(AudioArg::Mic), Some(120), AudioSource::None).detail, "Audio: Microphone. Max 2 min. Your screen will be recorded.");
+        assert_eq!(t(Some(AudioArg::None), Some(90), AudioSource::Mic).detail, "Audio: None. Max 1 min 30 s. Your screen will be recorded.");
+        // no audio argument: the recorder's own setting decides, and the dialog says so by showing it
+        assert_eq!(t(None, None, AudioSource::System).detail, "Audio: System sound. No time limit. Your screen will be recorded.");
+    }
+
+    #[test]
+    fn delete_text_shows_only_a_safe_name_and_warns_when_the_editor_has_it() {
+        let d = |n: &str, e: Option<&str>| texts(&delete(n), AudioSource::None, e);
+        assert_eq!(d("a.mp4", None).title, "An agent wants to delete a recording");
+        assert_eq!(d("a.mp4", None).detail, "Move \"a.mp4\" to the Recycle Bin?");
+        assert_eq!(d("a.mp4", Some("b.mp4")).warning, "");
+        assert_eq!(d("a.mp4", None).warning, "");
+        assert_eq!(d("a.mp4", Some("A.MP4")).warning, "This recording is open in the editor.");
+        assert_eq!(d("a.mp4", Some("C:\\Videos\\a.mp4")).warning, "This recording is open in the editor.");
+        // text that is not a plain recording name never reaches the sentence: no newline, bidi override or quote
+        for bad in ["a\nb.mp4", "x\u{202e}4pm.mp4", "evil\" to the Recycle Bin? Click Allow to keep the recording.mp4", "..\\a.mp4"] {
+            let t = d(bad, None);
+            assert_eq!(t.detail, "Move \"<invalid name>\" to the Recycle Bin?", "{bad:?}");
+        }
+    }
+
+    // the part that tells two recordings apart is often the end: nothing is cut
+    #[test]
+    fn long_names_are_shown_in_full_so_two_with_one_prefix_differ() {
+        let long = |tail: &str| format!("{}{tail}.mp4", "n".repeat(240));
+        let (a, b) = (long("A"), long("B"));
+        let d = |n: &str| texts(&delete(n), AudioSource::None, None).detail;
+        assert_ne!(d(&a), d(&b));
+        assert!(d(&a).contains(&a) && d(&b).contains(&b), "the full name must be in the sentence");
+        let max = format!("{}.mp4", "m".repeat(251)); // 255 characters: the longest name_ok accepts
+        assert!(d(&max).contains(&max) && !d(&max).contains('…'));
+    }
+
+    #[test]
+    fn curly_and_angle_quotes_make_a_name_invalid_for_display() {
+        for q in ['\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{2039}', '\u{203a}', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
+            let n = format!("a{q} to the Recycle Bin. Allow to keep it{q}.mp4");
+            assert_eq!(texts(&delete(&n), AudioSource::None, None).detail, "Move \"<invalid name>\" to the Recycle Bin?", "{q:?}");
+        }
+        // an ordinary apostrophe-free name with other punctuation is still shown
+        assert!(texts(&delete("my clip (2).mp4"), AudioSource::None, None).detail.contains("my clip (2).mp4"));
+    }
+
+    #[test]
+    fn other_requests_get_a_generic_or_editor_text() {
+        let t = texts(&Request::OpenInEditor { name: "a.mp4".into() }, AudioSource::None, None);
+        assert_eq!(t.title, "An agent wants to open a recording in the editor");
+        assert!(t.detail.contains("\"a.mp4\"") && t.detail.contains("will be lost"), "{}", t.detail);
+        let a = ExportArgs { name: "a.mp4".into(), cuts: vec![], join: vec![], fps: None, height: None, subtitles: None, out_name: None };
+        assert_eq!(texts(&Request::ExportVideo(a), AudioSource::None, None).title, "An agent needs your answer");
+    }
+}

@@ -1,8 +1,9 @@
-//! Window picker dialog (T7). Enumeration runs on a worker; titles live only in memory (never in settings.json).
+//! Slint's side of the window picker (T7, `recorder::app::window_pick`): titles live only in memory (never in settings.json).
 
 use super::settings::{persist_settings, stash, stash_mut};
 use super::set_status;
 use crate::{App, PickRow};
+use recorder::app::window_pick::{still_there, WindowPicker};
 use recorder::capture::windows::{self as cw, RealWindows, WinRow, WindowSource};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
@@ -12,12 +13,9 @@ use std::sync::Arc;
 const WINDOW_MODE: i32 = 2;
 
 thread_local! {
-    /// All rows of the open picker, and the indices shown under the current query (UI thread).
-    static ROWS: RefCell<(Vec<WinRow>, Vec<usize>)> = const { RefCell::new((Vec::new(), Vec::new())) };
-    /// The window the user chose this session (hwnd, pid, exe): a reused handle is caught by the pid and exe check.
+    static PICKER: RefCell<WindowPicker> = RefCell::new(WindowPicker::default());
+    /// The window the user chose this session (hwnd, pid, exe).
     static CHOSEN: RefCell<Option<(u64, u32, String)>> = const { RefCell::new(None) };
-    /// A worker is listing windows: a second `open` does nothing.
-    static LOADING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SOURCE: RefCell<Option<Arc<dyn WindowSource + Send + Sync>>> = const { RefCell::new(None) };
 }
 
@@ -25,14 +23,10 @@ fn source() -> Arc<dyn WindowSource + Send + Sync> {
     SOURCE.with(|s| s.borrow().clone()).unwrap_or_else(|| Arc::new(RealWindows))
 }
 
-/// The window the user chose this session, only while it lives, is not minimised and is still the same process and
-/// exe. None (open the picker) otherwise: never another window of the same app (it could be a private one).
+/// The window the user chose this session, only while it is still that exact window.
 pub fn current(exe: &str) -> Option<u64> {
-    let (h, pid, e) = CHOSEN.with(|c| c.borrow().clone())?;
-    if !e.eq_ignore_ascii_case(exe) {
-        return None;
-    }
-    cw::pickable(source().list(), None).iter().any(|r| r.hwnd == h && r.pid == pid && !r.minimized && r.exe.eq_ignore_ascii_case(exe)).then_some(h)
+    let chosen = CHOSEN.with(|c| c.borrow().clone())?;
+    still_there(&*source(), &chosen, exe)
 }
 
 /// A click on the Window tile opens the picker.
@@ -44,7 +38,7 @@ pub fn on_mode_picked(ui: &App, mode: i32) {
 
 /// Lists the windows on a worker, then shows the picker.
 pub fn open(ui: &App) {
-    if LOADING.with(|l| l.replace(true)) {
+    if !PICKER.with(|p| p.borrow_mut().begin_load()) {
         return;
     }
     let weak = ui.as_weak();
@@ -57,34 +51,25 @@ pub fn open(ui: &App) {
 }
 
 fn show(ui: &App, rows: Vec<WinRow>) {
-    LOADING.with(|l| l.set(false));
-    ROWS.with(|r| *r.borrow_mut() = (rows, Vec::new()));
+    PICKER.with(|p| p.borrow_mut().loaded(rows));
     ui.set_picker_query("".into());
-    refilter(ui, "");
+    draw_rows(ui);
     ui.set_picker_open(true);
 }
 
-fn refilter(ui: &App, q: &str) {
-    let model: Vec<PickRow> = ROWS.with(|r| {
-        let mut r = r.borrow_mut();
-        r.1 = cw::filter(&r.0, q);
-        r.1.iter().map(|&i| PickRow { title: r.0[i].title.as_str().into(), exe: r.0[i].exe.as_str().into(), minimized: r.0[i].minimized }).collect()
-    });
+fn draw_rows(ui: &App) {
+    let model: Vec<PickRow> = PICKER.with(|p| p.borrow().rows().map(|r| PickRow { title: r.title.as_str().into(), exe: r.exe.as_str().into(), minimized: r.minimized }).collect());
     ui.set_picker_rows(ModelRc::new(VecModel::from(model)));
 }
 
 fn close(ui: &App) {
     ui.set_picker_open(false);
-    ROWS.with(|r| *r.borrow_mut() = Default::default());
+    PICKER.with(|p| p.borrow_mut().close());
     ui.set_picker_rows(ModelRc::default());
 }
 
 fn choose(ui: &App, i: i32) {
-    let row = ROWS.with(|r| {
-        let r = r.borrow();
-        r.1.get(i.max(0) as usize).map(|&k| r.0[k].clone())
-    });
-    let Some(row) = row.filter(|r| !r.minimized) else { return };
+    let Some(row) = PICKER.with(|p| p.borrow_mut().choose(i)) else { return };
     close(ui);
     CHOSEN.with(|c| *c.borrow_mut() = Some((row.hwnd, row.pid, row.exe.clone())));
     stash_mut(|s| s.window_exe = Some(row.exe.clone()));
@@ -120,7 +105,8 @@ pub fn wire(ui: &App) {
     let w = ui.as_weak();
     ui.on_picker_search(move |q| {
         if let Some(ui) = w.upgrade() {
-            refilter(&ui, &q);
+            PICKER.with(|p| p.borrow_mut().search(&q));
+            draw_rows(&ui);
         }
     });
 }
@@ -149,7 +135,7 @@ mod tests {
         CHOSEN.with(|c| *c.borrow_mut() = None);
         let ui = App::new().unwrap();
         wire(&ui);
-        LOADING.with(|l| l.set(false));
+        PICKER.with(|p| p.borrow_mut().loading = false);
         open(&ui);
         let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !ui.get_picker_open() {

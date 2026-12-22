@@ -280,9 +280,13 @@ impl Default for Library {
     }
 }
 
+fn library_path_in(root: PathBuf, app: &str) -> PathBuf {
+    root.join(app).join("library.json")
+}
+
 impl Library {
     pub fn default_path() -> PathBuf {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("recorder-rs").join("library.json")
+        library_path_in(std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default(), crate::platform::paths::app_name())
     }
 
     /// Never panics. Missing file: empty. Oversize, unparsable or foreign-schema file: moved to `.bad`, empty.
@@ -352,4 +356,18 @@ pub fn merge(found: Vec<Game>, cached: &Library) -> Library {
     games.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()).then_with(|| a.key.cmp(&b.key)));
     let hidden = cached.hidden.iter().take(MAX_GAMES).cloned().collect();
     Library { schema: 1, games, hidden }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn library_and_art_paths_follow_the_app_name() {
+        let root = PathBuf::from("root");
+        for app in ["recorder-rs", "recorder-gpui"] {
+            assert_eq!(library_path_in(root.clone(), app), root.join(app).join("library.json"));
+            assert_eq!(sync::art_dir_in(root.clone(), app), root.join(app).join("art"));
+        }
+    }
 }

@@ -136,6 +136,9 @@ impl Host for UiHost<'_> {
     fn set_recording(&self, v: bool) {
         self.0.borrow_mut().recording = v;
     }
+    fn busy(&self) -> bool {
+        self.0.borrow().busy
+    }
     fn set_busy(&self, v: bool) {
         self.0.borrow_mut().busy = v;
     }
