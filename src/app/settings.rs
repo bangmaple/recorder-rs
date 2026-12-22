@@ -217,7 +217,16 @@ pub fn summary_text(s: &Settings, size: Option<(u32, u32)>, extra: &SummaryExtra
 
 /// Blank folder field -> default folder; otherwise `create_dir_all("")` and `join` would target the working directory.
 pub fn effective_dir(dir: PathBuf) -> PathBuf {
-    if dir.to_string_lossy().trim().is_empty() { Settings::default().output_dir } else { dir }
+    if dir.to_string_lossy().trim().is_empty() { Settings::default().output_dir } else { expand_home(dir) }
+}
+
+/// A typed `~` or `~/…` is the home folder; no shell expands it for us.
+fn expand_home(dir: PathBuf) -> PathBuf {
+    match (dir.strip_prefix("~"), std::env::home_dir()) {
+        (Ok(rest), Some(home)) if rest.as_os_str().is_empty() => home,
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => dir,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -304,7 +313,7 @@ impl Store {
             encoder: pick(&ENCODERS, c.encoder_index),
             quality: pick(&QUALITIES, c.quality_index),
             fps: if c.fps_index == 0 { 30 } else { 60 },
-            output_dir: PathBuf::from(&c.out_dir),
+            output_dir: expand_home(PathBuf::from(&c.out_dir)),
             after_record: pick(&AFTER_RECORDS, c.after_record_index),
             language: pick(&LANGUAGES, c.language_index),
             after_record_agent: pick(&AFTER_AGENT, c.after_record_agent_index),
@@ -364,6 +373,15 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leading_tilde_in_the_output_dir_is_the_home_folder() {
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(effective_dir(PathBuf::from("~")), home);
+        assert_eq!(effective_dir(PathBuf::from("~/clips")), home.join("clips"));
+        assert_eq!(effective_dir(PathBuf::from("~other/x")), PathBuf::from("~other/x"));
+        assert_eq!(effective_dir(PathBuf::from("/a/~/b")), PathBuf::from("/a/~/b"));
+    }
 
     #[test]
     fn blank_output_dir_falls_back_to_default() {
