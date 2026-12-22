@@ -22,6 +22,22 @@ use crate::{
     widgets::{self, Choice, Opt},
 };
 
+#[path = "tests_state.rs"]
+mod app_state;
+
+/// Tests never touch the folders of an installed app.
+fn app_names() {
+    recorder::platform::paths::set_app_name("recorder-gpui-test");
+}
+
+/// A settings file of its own, not written yet.
+fn temp_settings(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("recorder-gpui-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("settings.json")
+}
+
 #[test]
 fn shell_renders_offscreen() {
     let mut cx = HeadlessAppContext::with_platform(
