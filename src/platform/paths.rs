@@ -1,8 +1,21 @@
 //! Where the app keeps its files. `resolve` is pure (std only) so every OS's rules are tested on every OS; the
 //! facade functions feed it the real environment.
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
-const APP: &str = "recorder-rs";
+const DEFAULT_APP: &str = "recorder-rs";
+static APP_NAME: OnceLock<&'static str> = OnceLock::new();
+
+/// The app folder name: `recorder-rs`, unless `set_app_name` chose another one before this was first read.
+pub fn app_name() -> &'static str {
+    APP_NAME.get_or_init(|| DEFAULT_APP)
+}
+
+/// Chooses the app folder name for this process (`recorder-gpui` for the GPUI binary). False, and no change,
+/// once a name was already set or read.
+pub fn set_app_name(name: &'static str) -> bool {
+    APP_NAME.set(name).is_ok()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {
@@ -41,28 +54,33 @@ fn var(env: &dyn Fn(&str) -> Option<String>, k: &str, absolute: bool) -> Option<
     (!absolute || p.is_absolute()).then_some(p)
 }
 
-/// The directory for `kind` under `env` on `os`, or `None` when the variables it needs are missing or unusable.
-/// `Config`, `Data`, `State` and `Runtime` end in `recorder-rs` (the macOS `Runtime` in `rs`, for the socket path limit); `Video` is the user's videos folder itself.
+/// The directory for `kind` under `env` on `os` for the app named `app_name()`, or `None` when the variables it needs are missing or unusable.
+/// `Config`, `Data`, `State` and `Runtime` end in the app name (the macOS `Runtime` in `rs`, for the socket path limit); `Video` is the user's videos folder itself.
 pub fn resolve(os: Os, env: &dyn Fn(&str) -> Option<String>, kind: Dir) -> Option<PathBuf> {
+    resolve_named(os, env, kind, app_name())
+}
+
+/// `resolve` for an explicit app folder `name`. The macOS `Runtime` folder is `rs` for the default name and `rsg` for any other.
+pub fn resolve_named(os: Os, env: &dyn Fn(&str) -> Option<String>, kind: Dir, name: &str) -> Option<PathBuf> {
     match os {
         Os::Windows => match kind {
-            Dir::Config => var(env, "APPDATA", false).map(|p| p.join(APP)),
-            Dir::Data | Dir::State => var(env, "LOCALAPPDATA", false).map(|p| p.join(APP)),
+            Dir::Config => var(env, "APPDATA", false).map(|p| p.join(name)),
+            Dir::Data | Dir::State => var(env, "LOCALAPPDATA", false).map(|p| p.join(name)),
             Dir::Runtime => None,
             Dir::Video => var(env, "USERPROFILE", false).map(|p| p.join("Videos")),
         },
         Os::Linux => {
             let home = || var(env, "HOME", true);
             let xdg = |k: &str, fallback: &[&str]| match var(env, k, true) {
-                Some(p) => Some(p.join(APP)),
-                None => home().map(|h| fallback.iter().fold(h, |p, s| p.join(s)).join(APP)),
+                Some(p) => Some(p.join(name)),
+                None => home().map(|h| fallback.iter().fold(h, |p, s| p.join(s)).join(name)),
             };
             match kind {
                 Dir::Config => xdg("XDG_CONFIG_HOME", &[".config"]),
                 Dir::Data => xdg("XDG_DATA_HOME", &[".local", "share"]),
                 Dir::State => xdg("XDG_STATE_HOME", &[".local", "state"]),
                 // no HOME fallback: a guessed location could be readable by other users
-                Dir::Runtime => var(env, "XDG_RUNTIME_DIR", true).map(|p| p.join(APP)),
+                Dir::Runtime => var(env, "XDG_RUNTIME_DIR", true).map(|p| p.join(name)),
                 Dir::Video => home().map(|h| h.join("Videos")),
             }
         }
@@ -71,11 +89,12 @@ pub fn resolve(os: Os, env: &dyn Fn(&str) -> Option<String>, kind: Dir) -> Optio
             // directory checks that). The folder is `rs`, not `recorder-rs`: a unix socket path must fit in 104 bytes there.
             // No fallback to a shared /tmp.
             if kind == Dir::Runtime {
-                return var(env, "TMPDIR", true).map(|p| p.join("rs"));
+                let short = if name == DEFAULT_APP { "rs" } else { "rsg" };
+                return var(env, "TMPDIR", true).map(|p| p.join(short));
             }
             let home = var(env, "HOME", true)?;
             match kind {
-                Dir::Config | Dir::Data | Dir::State => Some(home.join("Library").join("Application Support").join(APP)),
+                Dir::Config | Dir::Data | Dir::State => Some(home.join("Library").join("Application Support").join(name)),
                 Dir::Runtime => None, // handled above
                 Dir::Video => Some(home.join("Movies")),
             }
@@ -100,7 +119,7 @@ pub fn config_file(name: &str) -> PathBuf {
 
 /// `config_file` with an injectable OS and environment (pure, so every OS's rule is tested on every OS).
 pub fn config_file_with(os: Os, env: &dyn Fn(&str) -> Option<String>, name: &str) -> PathBuf {
-    resolve(os, env, Dir::Config).unwrap_or_else(|| PathBuf::from(APP)).join(name)
+    resolve(os, env, Dir::Config).unwrap_or_else(|| PathBuf::from(app_name())).join(name)
 }
 
 /// Windows `%LOCALAPPDATA%\recorder-rs`; Linux `$XDG_DATA_HOME/recorder-rs`.
@@ -232,6 +251,32 @@ mod tests {
         // Linux and Windows ignore TMPDIR for the runtime dir
         assert_eq!(resolve(Os::Linux, &env(&[("TMPDIR", t), ("HOME", "/home/u")]), Dir::Runtime), None);
         assert_eq!(resolve(Os::Windows, &env(&[("TMPDIR", t)]), Dir::Runtime), None);
+    }
+
+    #[test]
+    fn another_app_name_gets_its_own_folders() {
+        let g = "recorder-gpui";
+        let full = env(&[
+            ("APPDATA", r"C:\R"),
+            ("XDG_CONFIG_HOME", "/x/c"),
+            ("XDG_DATA_HOME", "/x/d"),
+            ("XDG_STATE_HOME", "/x/s"),
+            ("XDG_RUNTIME_DIR", "/run/user/1000"),
+            ("HOME", "/home/u"),
+        ]);
+        assert_eq!(resolve_named(Os::Linux, &full, Dir::Config, g), Some(PathBuf::from("/x/c").join(g)));
+        assert_eq!(resolve_named(Os::Linux, &full, Dir::State, g), Some(PathBuf::from("/x/s").join(g)));
+        assert_eq!(resolve_named(Os::Linux, &full, Dir::Runtime, g), Some(PathBuf::from("/run/user/1000").join(g)));
+        assert_eq!(resolve_named(Os::Windows, &full, Dir::Config, g), Some(PathBuf::from(r"C:\R").join(g)));
+        // macOS: the socket-length short folder is `rsg` for any name other than the default
+        let t = "/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T";
+        let mac_pairs = [("HOME", "/Users/u"), ("TMPDIR", t)];
+        let mac = env(&mac_pairs);
+        assert_eq!(resolve_named(Os::Macos, &mac, Dir::Runtime, g), Some(PathBuf::from(t).join("rsg")));
+        assert_eq!(resolve_named(Os::Macos, &mac, Dir::Runtime, "recorder-rs"), Some(PathBuf::from(t).join("rs")));
+        // the default name is unchanged through `resolve`
+        assert_eq!(resolve(Os::Linux, &full, Dir::Config), Some(PathBuf::from("/x/c/recorder-rs")));
+        assert_eq!(resolve(Os::Macos, &mac, Dir::Runtime), Some(PathBuf::from(t).join("rs")));
     }
 
     #[test]
