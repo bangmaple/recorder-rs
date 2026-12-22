@@ -708,7 +708,8 @@ fn finish_start(post: Post, c: Ctx, res: Result<(PathBuf, String), String>, orig
                 }
                 h.set_recording(true);
                 h.refresh_display();
-                h.set_status(crate::i18n::trf("Recording {0} · {1}", &[&path.display(), &info]));
+                // the name only: the folder pushed the encoder and capture notes off the status line
+                h.set_status(crate::i18n::trf("Recording {0} · {1}", &[&name, &info]));
                 h.set_encoder_line(info);
                 h.hook_started(&Settings { source: src.clone(), ..h.settings() }, origin);
                 *lock(&c.source) = Some(src);
@@ -1177,7 +1178,8 @@ pub(crate) mod host_tests {
         {
             let s = h.st.borrow();
             assert_eq!((s.elapsed.as_str(), s.file_size.as_str()), ("00:00:00", "0.0"));
-            assert!(s.status.starts_with("Recording "), "{}", s.status);
+            // the file name only: a full path pushed the encoder and capture notes off the status line
+            assert!(s.status.starts_with("Recording ") && !s.status.contains(std::path::MAIN_SEPARATOR), "{}", s.status);
         }
         pause_toggle(&h, &c).unwrap();
         h.pump(|s| s.paused && !s.busy);

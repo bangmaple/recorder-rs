@@ -1,4 +1,4 @@
-//! Status row (`ui/app.slint`): summary, "Change area", status text of up to three lines.
+//! Status row (`ui/app.slint`): summary, "Change area", status text of up to six lines.
 
 use gpui::{
     Entity,
@@ -12,7 +12,8 @@ use crate::{state::AppState, theme::Tokens};
 
 const TEXT: f32 = 13.;
 const LINE: f32 = 18.;
-const LINES: usize = 3;
+/// A software recording through GDI names the encoder, the rate and the capture method: six lines hold them at 720 px.
+const LINES: usize = 6;
 /// Space left of the summary, right of the status and between the texts.
 const SIDE: f32 = 20.;
 const GAP: f32 = 8.;
@@ -73,7 +74,7 @@ pub fn status_row(state: &Entity<AppState>, s: &AppState, family: &SharedString,
         .items_center()
         .gap(px(GAP))
         .min_h(px(40.))
-        .max_h(px(72.))
+        .max_h(px(LINES as f32 * LINE + 16.))
         .py(px(8.))
         .relative()
         .pl(px(left))

@@ -878,7 +878,7 @@ fn long_status_has_full_text_tooltip(cx: &mut TestAppContext) {
         });
         let (row, text) = (ui.at("status-row"), ui.at("status"));
         assert!(
-            row.size.height > px(40.) && row.size.height <= px(72.),
+            row.size.height > px(40.) && row.size.height <= px(124.),
             "{w}x{h}: {row:?}"
         );
         assert!(text.bottom() <= row.bottom(), "{w}x{h}: {text:?} overflows {row:?}");
@@ -890,6 +890,25 @@ fn long_status_has_full_text_tooltip(cx: &mut TestAppContext) {
             "{w}x{h}: {tip:?}"
         );
     }
+}
+
+/// The notes a Windows recording without a GPU adds: the GDI one is last and must be readable without a tooltip.
+#[gpui::test]
+fn gdi_fallback_status_is_shown_in_full(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx, "status-gdi", Settings::default());
+    ui.cx.simulate_resize(size(px(720.), px(520.)));
+    ui.set(|s, _| {
+        (s.recording, s.area_link) = (true, false);
+        s.summary = "Fullscreen · 1920×1080 · 60 fps · HEVC".into();
+        (s.elapsed, s.file_size) = ("00:00:29".into(), "1.1".into());
+        s.status = format!(
+            "Recording rec_2026-12-23_05-40-25.mp4 · ffmpeg · libx265 · 30 fps · software encoder — may drop frames at 4K · {} · {}",
+            recorder::engine::ffmpeg::SOFTWARE_30_FPS,
+            "Direct3D screen capture is not available: recording with GDI capture",
+        )
+        .into();
+    });
+    assert!(!ui.hover_shows("status", "status-hint"), "cut off: {:?}", ui.at("status"));
 }
 
 #[gpui::test]
