@@ -370,3 +370,12 @@ msgstr "音声のみを録音し、その後で文字起こしします。"
 msgctxt "rs"
 msgid "Turn on system sound or the microphone to record audio"
 msgstr "音声を録音するには、システム音声かマイクをオンにしてください"
+
+msgid "Build: {0}"
+msgstr "ビルド: {0}"
+
+msgid "Result: Pass"
+msgstr "結果: 合格"
+
+msgid "Result: Fail"
+msgstr "結果: 不合格"

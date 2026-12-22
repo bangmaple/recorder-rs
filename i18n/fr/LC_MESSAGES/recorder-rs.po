@@ -370,3 +370,12 @@ msgstr "Enregistre uniquement le son, avec une transcription ensuite."
 msgctxt "rs"
 msgid "Turn on system sound or the microphone to record audio"
 msgstr "Activez le son du système ou le micro pour enregistrer l’audio"
+
+msgid "Build: {0}"
+msgstr "Version : {0}"
+
+msgid "Result: Pass"
+msgstr "Résultat : réussi"
+
+msgid "Result: Fail"
+msgstr "Résultat : échec"

@@ -370,3 +370,12 @@ msgstr "Chỉ ghi âm thanh, sau đó có bản chép lời."
 msgctxt "rs"
 msgid "Turn on system sound or the microphone to record audio"
 msgstr "Hãy bật âm thanh hệ thống hoặc micrô để ghi âm"
+
+msgid "Build: {0}"
+msgstr "Bản dựng: {0}"
+
+msgid "Result: Pass"
+msgstr "Kết quả: Đạt"
+
+msgid "Result: Fail"
+msgstr "Kết quả: Không đạt"

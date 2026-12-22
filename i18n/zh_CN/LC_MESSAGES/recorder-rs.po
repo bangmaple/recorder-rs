@@ -370,3 +370,12 @@ msgstr "仅录制声音，之后生成转录文本。"
 msgctxt "rs"
 msgid "Turn on system sound or the microphone to record audio"
 msgstr "请打开系统声音或麦克风以录制音频"
+
+msgid "Build: {0}"
+msgstr "版本：{0}"
+
+msgid "Result: Pass"
+msgstr "结果：通过"
+
+msgid "Result: Fail"
+msgstr "结果：失败"
