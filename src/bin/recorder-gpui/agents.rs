@@ -28,6 +28,9 @@ use crate::{
 
 const LOG_LINES: usize = 500;
 
+/// Name, file, the mover and what hears the result.
+type Move = (String, PathBuf, Trash, Done);
+
 #[derive(Default)]
 pub struct Agents {
     pub dispatcher: Option<Rc<Dispatcher>>,
@@ -40,7 +43,8 @@ pub struct Agents {
     /// The inline "are you sure" under Regenerate token.
     pub confirming: bool,
     /// Files an agent's delete wants moved: the move needs the context, `with_host` does it.
-    pub trash: Vec<(String, PathBuf, Trash, Done)>,
+    pub trash: Vec<Move>,
+#[allow(clippy::type_complexity)]
     pub copy: Option<fn(&str) -> Result<(), String>>,
 }
 

@@ -240,7 +240,7 @@ fn contrast(text: Rgba, fill: Rgba, under: Rgba) -> f32 {
 
 #[gpui::test]
 fn dialog_button_text_reads_in_both_themes(cx: &mut TestAppContext) {
-    let mut ui = Ui::new(cx, "contrast", Settings::default());
+    let ui = Ui::new(cx, "contrast", Settings::default());
     for dark in [false, true] {
         ui.cx.update(|_, cx| {
             theme::apply(cx, dark);

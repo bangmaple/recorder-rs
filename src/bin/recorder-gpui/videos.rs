@@ -67,7 +67,7 @@ impl VideosUi {
 }
 
 fn bgra(w: u32, h: u32, mut px: Vec<u8>) -> Option<Arc<RenderImage>> {
-    px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+    px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
     let buf = image::RgbaImage::from_raw(w, h, px)?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }

@@ -62,7 +62,7 @@ impl Default for Games {
 
 /// gpui wants BGRA.
 fn art(width: u32, height: u32, mut px: Vec<u8>) -> Art {
-    px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+    px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
     let buffer = image::RgbaImage::from_raw(width, height, px).unwrap_or_else(|| image::RgbaImage::new(1, 1));
     Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
 }

@@ -43,12 +43,14 @@ pub enum Msg {
     /// The player did not start; dropped when a newer status replaced the one of the request.
     PlayFailed(u64, String),
     /// A global shortcut or a tray menu entry.
+    #[cfg_attr(windows, allow(dead_code))]
     Hot(HotAction),
     /// The area selector closed; with a context the recording it was opened for starts.
     Area(Picked, Option<Ctx>),
     /// A camera lookup or failure.
     Camera(webcam::Job),
     /// What the shortcut portal bound, or why nothing is.
+    #[cfg_attr(windows, allow(dead_code))]
     ShortcutsText(String),
     /// The device dialog's workers.
     Devices(DeviceEvent),
@@ -75,6 +77,7 @@ pub struct Sys {
     pub clipboard: fn(&[u8]) -> Result<(), String>,
     pub play: fn(&Path) -> Result<(), usize>,
     /// The desktop's "which screen" dialog; blocks until the user answers.
+    #[cfg_attr(windows, allow(dead_code))]
     pub authorize: fn() -> Result<(), String>,
     /// Looks for a camera after a settings change that switched the webcam on.
     pub camera: fn(&dyn CamHost),
@@ -514,7 +517,7 @@ pub fn start_loops(state: Entity<AppState>, cx: &mut App) {
     cx.spawn(async move |cx| loop {
         cx.background_executor().timer(DRAIN).await;
         turns = turns.wrapping_add(1);
-        if turns % EXPIRE_EVERY == 0 {
+        if turns.is_multiple_of(EXPIRE_EVERY) {
             expire_preview();
         }
         let Some(state) = weak.upgrade() else { break };

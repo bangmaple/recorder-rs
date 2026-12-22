@@ -300,7 +300,7 @@ mod tests {
             Ok(Exported {
                 path: "/v/a_edited.mp4".into(),
                 leftover_part: None,
-                note: Some("a note".into()),
+                note: Some("a note"),
             })
         }
         fn transcribe(&self, _: &Path, _: &Path, _: &str, _: bool, _: &Path, _: &AtomicBool) -> Result<(), String> {

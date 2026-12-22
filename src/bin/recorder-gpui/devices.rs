@@ -66,7 +66,7 @@ impl Default for Devices {
 }
 
 fn picture(mut rgba: Vec<u8>) -> Option<Arc<RenderImage>> {
-    rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+    rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
     let buffer = image::RgbaImage::from_raw(PREVIEW_W, PREVIEW_H, rgba)?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
@@ -298,7 +298,7 @@ impl DeviceViews {
         }
         let run = |f: fn(&mut AppState, &mut Context<AppState>)| {
             let state = self.state.clone();
-            act(move |_, cx| state.update(cx, |s, cx| f(s, cx)))
+            act(move |_, cx| state.update(cx, f))
         };
         let s = self.state.read(cx);
         let m = &s.devices.picker.model;

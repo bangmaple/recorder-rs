@@ -514,6 +514,7 @@ impl AppState {
     }
 
     /// The primary display changed or became known.
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn set_display(&mut self, display: Option<(u32, u32)>) {
         self.display = display;
         self.refresh_summary();

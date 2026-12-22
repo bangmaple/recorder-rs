@@ -40,6 +40,7 @@ pub fn wire(state: &Entity<AppState>, cx: &mut App) {
 }
 
 /// Activates the open window, else opens one. Never two.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn show(state: &Entity<AppState>, cx: &mut App) {
     if let Some(window) = state.read(cx).window {
         if window.update(cx, |_, window, _| window.activate_window()).is_ok() {
