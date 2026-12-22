@@ -119,3 +119,14 @@ fn a_reopened_pane_is_not_left_comparing(cx: &mut TestAppContext) {
     });
     assert!(!state.read_with(cx, |s, _| s.ed.compare));
 }
+
+#[gpui::test]
+fn a_picture_larger_than_the_pane_is_fitted_not_cropped(cx: &mut TestAppContext) {
+    let (state, _, cx, _lang) = pane(cx, "preview-fit");
+    let big = render_image(&Pixels { width: 640, height: 360, rgba: vec![0; 640 * 360 * 4] });
+    show(&state, cx, Some(big));
+    cx.simulate_resize(size(px(1200.), px(200.)));
+    cx.run_until_parked();
+    let (frame, picture) = (at(cx, "preview-frame"), at(cx, "preview-picture"));
+    assert!(picture.top() >= frame.top() && picture.bottom() <= frame.bottom(), "{picture:?} in {frame:?}");
+}

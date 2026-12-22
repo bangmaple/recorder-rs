@@ -314,7 +314,7 @@ impl AppState {
             let _ = this.update(cx, |s, cx| {
                 s.videos.lib.end_delete(&path);
                 match res {
-                    Ok(()) => s.set_status(format!("Moved {name} to the Recycle Bin"), cx),
+                    Ok(()) => s.set_status(format!("Moved {name} to the {}", videos::BIN), cx),
                     Err(e) => s.set_status(e, cx),
                 }
                 s.list_videos(None, cx);
@@ -466,7 +466,7 @@ pub fn page(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> AnyElement {
     let why = if recorded {
         Some("Being recorded")
     } else if deleting {
-        Some("Moving to the Recycle Bin…")
+        Some(if cfg!(windows) { "Moving to the Recycle Bin…" } else { "Moving to the Trash…" })
     } else if s.busy && has {
         Some("Locked while working")
     } else {
@@ -542,7 +542,9 @@ pub fn page(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> AnyElement {
                 .debug_selector(|| "media-preview".into())
                 .h(px(110.))
                 .flex_none()
-                .child(img(ImageSource::Render(p)).h_full().object_fit(ObjectFit::Contain))
+                .relative()
+                // sized by the box: with a height alone the picture keeps its own size and covers what follows
+                .child(img(ImageSource::Render(p)).debug_selector(|| "media-image".into()).absolute().size_full().object_fit(ObjectFit::Contain))
         }))
         // the row keeps its height while the probe runs
         .child(div().flex().flex_none().gap(px(6.)).h(px(22.)).children(v.details.iter().map(|b| {
@@ -595,12 +597,12 @@ pub fn overlay(state: &Entity<AppState>, window: &mut Window, cx: &mut App, t: &
                 .text_color(t.muted_foreground)
                 .child(div().flex_none().child("Move \""))
                 .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
-                .child(div().flex_none().child("\" to the Recycle Bin?")),
+                .child(div().flex_none().child(format!("\" to the {}?", videos::BIN))),
         )
         .child(
             modal::buttons()
                 .child(button("delete-cancel", "Cancel", Look::Outline, true, Some(&cancel), t, close(false)))
-                .child(button("delete-ok", "Move to Recycle Bin", Look::Danger, true, None, t, close(true))),
+                .child(button("delete-ok", if cfg!(windows) { "Move to Recycle Bin" } else { "Move to Trash" }, Look::Danger, true, None, t, close(true))),
         );
     Some(modal::modal("delete-dialog", &dialog, card, close(false), t))
 }

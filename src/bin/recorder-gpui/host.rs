@@ -9,8 +9,7 @@ use std::{
 };
 
 use gpui::{App, Entity};
-#[cfg(unix)]
-use recorder::app::{cli::Cmd, local_ctl::Reply};
+use recorder::app::cli::Cmd;
 #[cfg(target_os = "linux")]
 use recorder::platform::linux::tray::TrayAction;
 use recorder::app::{
@@ -62,9 +61,8 @@ pub enum Msg {
     Games(GamesEvent),
     /// Work from agent access.
     Agent(AgentJob),
-    /// A request on the command socket.
-    #[cfg(unix)]
-    Command(Cmd, Reply),
+    /// A request from a later process of this app.
+    Command(Cmd, mpsc::Sender<Result<String, String>>),
     #[cfg(target_os = "linux")]
     Tray(TrayAction),
 }
@@ -498,6 +496,10 @@ pub fn with_host<R>(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&UiHo
         cx.notify();
         (result, s.agents.consent.activate.take().then_some(s.window).flatten())
     });
+    if state.update(cx, |s, _| std::mem::take(&mut s.show_requested)) {
+        cx.activate(true);
+        crate::lifecycle::show(state, cx);
+    }
     // a question from an agent brings an open window forward; a closed one is not reopened
     if let Some(window) = ask {
         cx.activate(true);
@@ -554,7 +556,6 @@ fn deliver(state: &Entity<AppState>, msg: Msg, cx: &mut App) {
     with_host(state, cx, |h, c| match msg {
         Msg::Hot(action) => crate::shortcuts::run(h, c, action),
         Msg::ShortcutsText(text) => h.0.borrow_mut().shortcuts_text = text,
-        #[cfg(unix)]
         Msg::Command(cmd, reply) => {
             let _ = reply.send(crate::local_ctl::on_ui_thread(h, c, cmd));
         }

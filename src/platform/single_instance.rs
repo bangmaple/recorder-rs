@@ -10,6 +10,48 @@ pub fn lock(name: &str) -> bool {
 /// they all sweep the same default videos folder. It is the released recorder-rs's name, so old installs still exclude.
 pub const PARTS_SWEEP: &str = "Local\\recorder-rs-parts-sweep";
 
+/// The running app `app` listens on one named event per command word: true when one took it. Windows only; Unix has
+/// `ui.sock`.
+#[cfg(windows)]
+pub fn signal(app: &str, word: &str) -> bool {
+    use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+    // SAFETY: the name outlives the call; the handle is owned here and closed by `Owned`.
+    unsafe {
+        let Ok(h) = OpenEventW(EVENT_MODIFY_STATE, false, &event_name(app, word)) else { return false };
+        let h = windows::core::Owned::new(h);
+        SetEvent(*h).is_ok()
+    }
+}
+
+/// Creates the events of `words` and calls `on` with the index of each one signalled, on its own thread, until `on`
+/// returns false.
+#[cfg(windows)]
+pub fn listen(app: &str, words: &[&str], mut on: impl FnMut(usize) -> bool + Send + 'static) -> Result<(), String> {
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, INFINITE};
+    let events = words
+        .iter()
+        // SAFETY: the name outlives the call. Auto-reset, not signalled; the handles live as long as the process.
+        .map(|w| unsafe { CreateEventW(None, false, false, &event_name(app, w)) }.map(|h| h.0 as isize).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    std::thread::spawn(move || {
+        let handles: Vec<HANDLE> = events.iter().map(|&h| HANDLE(h as _)).collect();
+        loop {
+            // SAFETY: every handle is open for the life of the process.
+            let i = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) }.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+            if i >= handles.len() || !on(i) {
+                return;
+            }
+        }
+    });
+    Ok(())
+}
+
+#[cfg(windows)]
+fn event_name(app: &str, word: &str) -> windows::core::HSTRING {
+    windows::core::HSTRING::from(format!("Local\\{app}-cmd-{word}"))
+}
+
 #[cfg(windows)]
 mod imp {
     /// Takes a named mutex for the life of the process; false when another process (a second instance) holds it.

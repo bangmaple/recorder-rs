@@ -198,3 +198,21 @@ fn tab_stays_in_the_delete_dialog_over_a_meeting_prompt(cx: &mut TestAppContext)
     ui.press("tab");
     assert!(ui.cx.update(|window, cx| window.focused(cx)) != before, "Tab was taken by the prompt");
 }
+
+#[gpui::test]
+fn the_image_preview_never_covers_the_buttons(cx: &mut TestAppContext) {
+    let dir = folder(&[]);
+    image::RgbaImage::new(1920, 1200).save(dir.join("x.png")).unwrap();
+    let mut ui = media(cx, "media-small", &dir, "tab-2");
+    ui.click("media-row-0");
+    wait(&mut ui);
+    for (w, h) in [(720., 520.), (640., 480.)] {
+        ui.cx.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
+        ui.cx.run_until_parked();
+        let (list, preview, copy) = (ui.at("media-list"), ui.at("media-preview"), ui.at("media-copy"));
+        assert!(preview.top() >= list.bottom(), "{w}x{h}: list {list:?}, preview {preview:?}");
+        let image = ui.at("media-image");
+        assert!(image.top() >= preview.top() && image.bottom() <= preview.bottom(), "{w}x{h}: image {image:?}, box {preview:?}");
+        assert!(preview.bottom() <= copy.top(), "{w}x{h}: preview {preview:?}, copy {copy:?}");
+    }
+}

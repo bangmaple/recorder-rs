@@ -325,3 +325,39 @@ fn a_press_begun_before_arming_does_not_grant(cx: &mut TestAppContext) {
     let got = reply.try_recv().map(|r| r.map(|_| ()));
     assert!(a.open() && got.is_err(), "the press began unarmed: open={} {got:?}", a.open());
 }
+
+/// macOS keeps the token beside `settings.json`, in a folder that saving the settings made with the default mode.
+#[gpui::test]
+fn access_switches_on_when_the_apps_own_folder_is_open_to_others(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "loose-dir", false);
+    let dir = a.token.with_file_name("config");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let state = a.ui.fx.state.clone();
+    a.ui.cx.update(|_, cx| {
+        let mcp = state.read(cx).agents.mcp.clone().expect("mcp");
+        mcp.borrow_mut().token_file = dir.join("token");
+        agents::set_access(&state, true, cx);
+    });
+    a.ui.cx.run_until_parked();
+    assert!(dir.join("token").exists(), "{}", a.ui.get(|s| s.agents.state_line.clone()));
+    assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+    a.ui.cx.update(|_, cx| agents::set_access(&state, false, cx));
+}
+
+#[gpui::test]
+fn the_switch_goes_back_off_when_access_cannot_start(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "no-token", false);
+    let blocked = a.token.with_file_name("a-file");
+    std::fs::write(&blocked, "x").unwrap();
+    let state = a.ui.fx.state.clone();
+    a.ui.cx.update(|_, cx| {
+        let mcp = state.read(cx).agents.mcp.clone().expect("mcp");
+        mcp.borrow_mut().token_file = blocked.join("token");
+        agents::set_access(&state, true, cx);
+    });
+    a.ui.cx.run_until_parked();
+    let (on, why) = a.ui.get(|s| (s.controls.mcp_enabled, s.agents.state_line.clone()));
+    assert!(why.starts_with("Agent access is off: "), "{why}");
+    assert!(!on, "the switch must not claim access that is off");
+}

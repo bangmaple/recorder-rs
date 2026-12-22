@@ -184,7 +184,14 @@ pub fn set_access(state: &Entity<AppState>, on: bool, cx: &mut App) {
         s.edit(cx, |c| c.mcp_enabled = on);
     });
     let Some(mcp) = state.read(cx).agents.mcp.clone() else { return };
-    host::with_host(state, cx, |h, _| mcp.borrow_mut().set_enabled(h, on));
+    let failed = host::with_host(state, cx, |h, _| {
+        mcp.borrow_mut().set_enabled(h, on);
+        on && h.0.borrow().agents.state_line.starts_with("Agent access is off:")
+    });
+    // the reason stays on the page; only the switch and the saved setting go back
+    if failed {
+        state.update(cx, |s, cx| s.edit(cx, |c| c.mcp_enabled = false));
+    }
 }
 
 fn regenerate(state: &Entity<AppState>, cx: &mut App) {

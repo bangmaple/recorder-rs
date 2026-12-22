@@ -93,6 +93,8 @@ impl Shell {
             let state = state.clone();
             window.observe_window_visibility(move |v, _, cx| seen(&state, !v.is_visible(), cx))
         };
+        let closing = state.clone();
+        window.on_window_should_close(cx, move |window, cx| crate::lifecycle::may_close(&closing, false, window, cx));
         Shell {
             state,
             general,
@@ -136,6 +138,7 @@ impl Render for Shell {
         let status = status::status_row(&self.state, s, &family, window, &t);
         let line = || div().w_full().h(px(1.)).flex_none().bg(t.border_hairline);
         let state = self.state.clone();
+        let closing = self.state.clone();
         let videos = crate::videos::overlay(&state, window, cx, &t);
         let prompt = crate::meetings::prompt(&state, &self.prompt_not_now, &self.prompt_group, cx, &t);
         let notice = crate::meetings::notice(&state, &self.notice_ok, &self.notice_dialog, window, cx, &t);
@@ -153,7 +156,14 @@ impl Render for Shell {
             .child(
                 TitleBar::new()
                     .h(px(40.))
-                    .pl(px(20.))
+                    // 80 clears the window buttons macOS draws over the bar
+                    .pl(px(if cfg!(target_os = "macos") { 80. } else { 20. }))
+                    // Linux draws its own close button, which skips `on_window_should_close`
+                    .on_close_window(move |_, window, cx| {
+                        if crate::lifecycle::may_close(&closing, false, window, cx) {
+                            window.remove_window();
+                        }
+                    })
                     .bg(t.background)
                     .border_color(t.border_hairline)
                     .child(

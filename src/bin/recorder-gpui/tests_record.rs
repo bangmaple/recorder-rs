@@ -370,6 +370,33 @@ fn socket_commands_drive_the_app_without_a_window(cx: &mut TestAppContext) {
 }
 
 #[cfg(unix)]
+#[gpui::test]
+fn a_second_launch_brings_the_window_back_instead_of_opening_another_app(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let (ui, counts, out) = rec_ui(cx, "show", Settings::default());
+    std::fs::set_permissions(&out.0, std::fs::Permissions::from_mode(0o700)).expect("mode");
+    let name = out.0.join("ui.sock").to_string_lossy().into_owned();
+    let state = ui.fx.state.clone();
+    ui.cx.update(|_, cx| lifecycle::wire(&state, cx));
+    ui.cx.update(|window, _| window.remove_window());
+    let app = ui.cx.cx.clone();
+    app.run_until_parked();
+    let _server = app.update(|cx| crate::local_ctl::serve(&state, &name, cx)).expect("serve");
+    let n = name.clone();
+    // the frame a second launch sends
+    let h = std::thread::spawn(move || recorder::control::pipe::call_local(&n, r#"{"cmd":"show"}"#, Duration::from_secs(10)));
+    while !h.is_finished() {
+        app.executor().advance_clock(Duration::from_millis(20));
+        app.run_until_parked();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(h.join().expect("client").expect("reply"), r#"{"Ok":"show requested"}"#);
+    pump_app(app.clone(), &state, |s| s.window.is_some() && !s.opening);
+    assert_eq!(app.update(|cx| cx.windows().len()), 1);
+    assert_eq!(counts.starts(), 0);
+}
+
+#[cfg(unix)]
 #[test]
 fn the_command_socket_is_this_apps_own() {
     super::app_names();
@@ -465,4 +492,43 @@ fn home_renders_in_every_state_theme_size_and_language() {
         }
         super::act(&mut cx, window, |cx| crate::lang::apply(Lang::En, cx));
     }
+}
+
+#[gpui::test]
+fn closing_during_an_export_asks_first(cx: &mut TestAppContext) {
+    let (mut ui, _counts, _out) = rec_ui(cx, "close-export", Settings::default());
+    assert!(ui.cx.simulate_close(), "nothing runs: closes at once");
+    ui.set(|s, _| s.ed.export.view.exporting = true);
+    assert!(!ui.cx.simulate_close(), "an export runs: held back");
+    ui.cx.simulate_prompt_answer("Keep exporting");
+    ui.cx.run_until_parked();
+    assert_eq!(ui.cx.update(|_, cx| cx.windows().len()), 1);
+    assert!(!ui.cx.simulate_close());
+    ui.cx.simulate_prompt_answer("Stop export and close");
+    ui.cx.cx.run_until_parked();
+    assert_eq!(ui.cx.cx.update(|cx| cx.windows().len()), 0);
+}
+
+#[gpui::test]
+fn with_a_tray_the_export_goes_on_without_a_window(cx: &mut TestAppContext) {
+    let (mut ui, _counts, _out) = rec_ui(cx, "close-tray", Settings::default());
+    ui.set(|s, _| {
+        s.ed.export.view.exporting = true;
+        s.tray = true;
+    });
+    assert!(ui.cx.simulate_close());
+}
+
+#[gpui::test]
+fn the_quit_key_closes_the_app_but_not_over_an_export(cx: &mut TestAppContext) {
+    let (mut ui, _counts, _out) = rec_ui(cx, "quit-key", Settings::default());
+    let state = ui.fx.state.clone();
+    ui.cx.update(|window, cx| {
+        state.update(cx, |s, _| s.window = window.window_handle().downcast());
+        lifecycle::wire_quit_key(&state, cx);
+    });
+    ui.set(|s, _| s.ed.export.view.exporting = true);
+    ui.cx.simulate_keystrokes("cmd-q");
+    ui.cx.run_until_parked();
+    assert!(ui.cx.has_pending_prompt(), "asks before quitting over an export");
 }

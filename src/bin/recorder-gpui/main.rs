@@ -1,5 +1,8 @@
 //! The GPUI front end of recorder-rs (feature `gpui-ui`); the Slint app stays the default binary.
 
+// a window app: without this Windows opens a console beside it
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod agents;
 mod assets;
 mod consent;
@@ -10,7 +13,6 @@ mod meetings;
 mod host;
 mod lang;
 mod lifecycle;
-#[cfg(unix)]
 mod local_ctl;
 mod modal;
 mod nav;
@@ -40,10 +42,17 @@ fn main() {
     recorder::platform::process::harden_startup();
     // first, so the folders (config, state, runtime) are this app's own and never the Slint app's
     recorder::platform::paths::set_app_name("recorder-gpui");
-    // `recorder-gpui --toggle|--pause|--screenshot|--status`: talk to the running app and exit, no window
-    #[cfg(unix)]
+    // --help and usage errors still reach the terminal that started us
+    // SAFETY: no pointer arguments; it fails harmlessly without a parent console
+    #[cfg(windows)]
+    let _ = unsafe { windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS) };
+    // `recorder-gpui --toggle|--pause|--screenshot|--status|--show`: talk to the running app and exit, no window
     if let Some(code) = recorder::app::cli::run(&recorder::app::cli::utf8_args(std::env::args_os().skip(1))) {
         std::process::exit(code);
+    }
+    // one app: a second launch shows the first one's window
+    if recorder::app::cli::second_launch() {
+        return;
     }
     gpui_platform::application().with_assets(assets::Assets).run(|cx| {
         gpui_component::init(cx);
@@ -58,6 +67,9 @@ fn main() {
             )
         });
         lifecycle::wire(&state, cx);
+        if cfg!(target_os = "macos") {
+            lifecycle::wire_quit_key(&state, cx);
+        }
         videos::start(&state, cx);
         games::start(&state, cx);
         meetings::start(&state, cx);
@@ -78,7 +90,6 @@ fn main() {
         });
         // parts of a recording interrupted while paused become visible files
         host::with_host(&state, cx, |h, _| recorder::app::record::sweep_on_start(h));
-        #[cfg(unix)]
         local_ctl::wire(&state, cx);
         #[cfg(windows)]
         win::install(cx);

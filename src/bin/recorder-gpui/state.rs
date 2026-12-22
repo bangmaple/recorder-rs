@@ -96,6 +96,8 @@ pub struct AppState {
     pub ed: EditorModel,
     /// A recording waiting to open in the editor.
     pub edit_next: Option<Vec<std::path::PathBuf>>,
+    /// A later launch (or `--show`) asked for the window.
+    pub show_requested: bool,
     /// The recording workflow's shared state.
     pub rec: Ctx,
     /// Workers report here; `host::start_loops` takes the other end.
@@ -183,6 +185,7 @@ impl AppState {
             downloader: subtitles::download_model,
             ed: EditorModel::default(),
             edit_next: None,
+            show_requested: false,
             rec,
             jobs,
             inbox: Some(inbox),

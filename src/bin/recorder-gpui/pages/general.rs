@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use gpui::Rgba;
 use gpui::{
     canvas, div, prelude::FluentBuilder as _, px, svg, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
@@ -28,6 +29,12 @@ use crate::{
 
 /// The padding of the folder field's text, the width its elided copy has less than the field.
 const PAD: f32 = 12.;
+
+/// The fill of the folder field's elided copy, which has to hide the field's own text under it.
+fn cover(t: &Tokens) -> Rgba {
+    // `surface_1` is a 4 percent wash: on its own the field's text shows through
+    t.background.blend(t.surface_1)
+}
 
 pub struct GeneralPage {
     state: Entity<AppState>,
@@ -172,7 +179,7 @@ impl GeneralPage {
         .absolute()
         .size_full();
         let dir = self.dir.clone();
-        let (surface, foreground) = (t.surface_1, t.foreground);
+        let (surface, foreground) = (cover(t), t.foreground);
         let field = div()
             .id("dir")
             .relative()
@@ -400,7 +407,8 @@ impl Render for GeneralPage {
                         )),
                 )
             }))
-            .children(shortcuts.is_empty().then(|| hotkey_rows(&t)).into_iter().flatten())
+            // no hotkey backend on macOS: promise no key there
+            .children((shortcuts.is_empty() && !cfg!(target_os = "macos")).then(|| hotkey_rows(&t)).into_iter().flatten())
             .child(crate::update_card::update_card(&self.state, self.state.read(cx), &t))
             .child(setting_row(
                 translated(tr("Screenshots")),
@@ -415,15 +423,24 @@ impl Render for GeneralPage {
                         translated(tr("Copy screenshots to the clipboard")),
                         |s, on, cx| s.edit(cx, |c| c.screenshot_copy = on),
                     ))
-                    .child(note(
-                        translated(tr("Ctrl+F12 takes a screenshot, Ctrl+Shift+F12 a region")),
-                        &t,
-                    ))
+                    .children((!cfg!(target_os = "macos")).then(|| {
+                        note(translated(tr("Ctrl+F12 takes a screenshot, Ctrl+Shift+F12 a region")), &t)
+                    }))
                     .children(
                         (!region.is_empty())
                             .then(|| div().debug_selector(|| "region-reason".into()).child(note(region, &t))),
                     ),
             ))
             .child(div().debug_selector(|| "page-bottom".into()).h(px(1.)).flex_none())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_elided_folder_hides_the_text_under_it() {
+        for dark in [false, true] {
+            assert_eq!(super::cover(&crate::theme::tokens(dark)).a, 1., "dark={dark}");
+        }
     }
 }

@@ -58,7 +58,9 @@ impl Render for PreviewPane {
             Some(image) => div()
                 .debug_selector(|| "preview-image".into())
                 .size_full()
-                .child(img(ImageSource::Render(image)).size_full().object_fit(ObjectFit::Contain)),
+                // out of flow: an img in flow keeps its own height and is cut off by the frame
+                .relative()
+                .child(img(ImageSource::Render(image)).debug_selector(|| "preview-picture".into()).absolute().size_full().object_fit(ObjectFit::Contain)),
             None => div()
                 .size_full()
                 .flex()

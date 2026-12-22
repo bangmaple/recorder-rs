@@ -59,10 +59,13 @@ pub trait AgentHost: Host {
     fn copy_text(&self, s: &str) -> Result<(), String>;
 }
 
+#[cfg(windows)]
 pub const TRASH_FAILED: &str = "Could not move the recording to the Recycle Bin";
+#[cfg(not(windows))]
+pub const TRASH_FAILED: &str = "Could not move the recording to the Trash";
 /// What an agent is told when a start or stop fails: the app's own message holds folder paths and engine text.
 pub const RECORD_FAILED: &str = "Recording failed; see the app";
-pub const NO_BIN: &str = "This volume has no Recycle Bin; the recording was not deleted";
+pub use crate::videos::NO_BIN;
 pub const ANOTHER: &str = "Another recorder window serves agents";
 pub const STILL_STOPPING: &str = "Agent access is still stopping; turn it on again in a few seconds";
 /// Activity lines the Agents page shows, newest first.
@@ -531,6 +534,11 @@ impl Mcp {
             Ok(n) => n.clone(),
             Err(e) => return self.set_state(h, &format!("Agent access is off: {e}")),
         };
+        // macOS keeps the token in the settings folder, which saving the settings makes with the default mode
+        #[cfg(unix)]
+        if let Some(dir) = self.token_file.parent() {
+            crate::control::unix_token::tighten_own_dir(dir);
+        }
         *lock(&self.token) = token.clone();
         let closing = Arc::new(AtomicBool::new(false));
         let handler = handler(self.post.clone(), self.rate.clone(), self.log.clone(), self.gen.clone(), closing.clone());

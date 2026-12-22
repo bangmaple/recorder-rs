@@ -96,10 +96,15 @@ pub fn take_exit_failure() -> Option<String> {
     take_exit_save_failure_in(&app_dir(), &std::env::temp_dir(), last_save)
 }
 
+/// Only where something reads the key: macOS has no hotkey backend.
+fn ready_line(hotkeys: bool) -> &'static str {
+    if hotkeys { "Ready — F12 to record" } else { "Ready" }
+}
+
 /// First status line: both are kept when both exist.
 pub fn startup_status(load_report: Option<String>, exit_failure: Option<String>) -> String {
     let parts: Vec<String> = [load_report, exit_failure].into_iter().flatten().collect();
-    if parts.is_empty() { "Ready — F12 to record".to_string() } else { parts.join("; ") }
+    if parts.is_empty() { ready_line(!cfg!(target_os = "macos")).to_string() } else { parts.join("; ") }
 }
 
 #[cfg(test)]
@@ -201,6 +206,12 @@ mod tests {
         assert_eq!(take_exit_save_failure_in(&primary, &fallback, Some(later)), None);
         assert!(!primary.join(EXIT_SAVE_MARKER).exists(), "a stale marker is still removed");
         let _ = fs::remove_dir_all(&primary);
+    }
+
+    #[test]
+    fn the_ready_line_promises_f12_only_where_it_works() {
+        assert_eq!(ready_line(true), "Ready — F12 to record");
+        assert_eq!(ready_line(false), "Ready");
     }
 
     #[test]
