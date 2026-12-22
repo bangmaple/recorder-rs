@@ -1,1 +1,3 @@
 //! The pages of the content area. The ones of later steps (Home, Editor, Meetings, Agents, Games) draw nothing.
+
+pub mod general;

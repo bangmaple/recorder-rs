@@ -1,0 +1,407 @@
+//! The General page (`ui/pages/general.slint`). The Updates card is not part of this UI.
+
+use gpui::{
+    canvas, div, prelude::FluentBuilder as _, px, svg, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, TextRun, Window,
+};
+use gpui_component::{
+    button::Button,
+    input::{Input, InputEvent, InputState},
+    searchable_list::SearchableVec,
+    select::SelectEvent,
+    tooltip::Tooltip,
+    ActiveTheme, Disableable,
+};
+use recorder::i18n::tr;
+use recorder::platform::caps::Capability;
+
+use crate::{
+    assets::Icon,
+    state::AppState,
+    theme::{self, Tokens},
+    widgets::{hinted, page_title, setting_row, toggle, Choice, Opt},
+};
+
+/// The padding of the folder field's text, the width its elided copy has less than the field.
+const PAD: f32 = 12.;
+
+pub struct GeneralPage {
+    state: Entity<AppState>,
+    /// Takes the focus when the settings lock, which closes an open dropdown.
+    focus: FocusHandle,
+    language: Choice,
+    after: Choice,
+    dir: Entity<InputState>,
+    dir_width: Pixels,
+    was_locked: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl GeneralPage {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> GeneralPage {
+        let s = state.read(cx);
+        let (language_index, after_index, out_dir) = (
+            s.controls.language_index,
+            s.controls.after_record_index,
+            s.controls.out_dir.clone(),
+        );
+        let was_locked = s.locked();
+        let language = Choice::new(language_labels(), language_index, window, cx);
+        let after = Choice::new(after_labels(), after_index, window, cx);
+        let dir = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Default recordings folder");
+            input.set_value(out_dir, window, cx);
+            input
+        });
+        let subscriptions = vec![
+            cx.observe_in(&state, window, Self::follow),
+            cx.subscribe_in(&language.state, window, |this, _, event, _, cx| {
+                if let SelectEvent::<SearchableVec<Opt>>::Confirm(Some(index)) = event {
+                    let index = *index as i32;
+                    this.state.update(cx, |s, cx| s.set_language(index, cx));
+                }
+            }),
+            cx.subscribe_in(&after.state, window, |this, _, event, _, cx| {
+                if let SelectEvent::<SearchableVec<Opt>>::Confirm(Some(index)) = event {
+                    let index = *index as i32;
+                    this.state.update(cx, |s, cx| {
+                        if !s.locked() {
+                            s.edit(cx, |c| c.after_record_index = index);
+                        }
+                    });
+                }
+            }),
+            cx.subscribe_in(&dir, window, |this, dir, event, _, cx| match event {
+                // live text feeds REC at once; settings.json is written on Enter or focus loss only
+                InputEvent::Change => {
+                    let value = dir.read(cx).value().to_string();
+                    this.state.update(cx, |s, cx| {
+                        s.controls.out_dir = value;
+                        cx.notify();
+                    });
+                }
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    this.state.update(cx, |s, cx| s.commit_dir(cx));
+                    cx.notify();
+                }
+                InputEvent::Focus => cx.notify(),
+            }),
+        ];
+        GeneralPage {
+            state,
+            focus: cx.focus_handle(),
+            language,
+            after,
+            dir,
+            dir_width: px(0.),
+            was_locked,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The state changed: push an outside folder into the field, and handle the start and end of a lock.
+    fn follow(&mut self, state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) {
+        let s = state.read(cx);
+        let (out_dir, locked) = (s.controls.out_dir.clone(), s.locked());
+        let focused = self.dir.focus_handle(cx).is_focused(window);
+        if self.dir.read(cx).value().as_ref() != out_dir {
+            self.dir
+                .update(cx, |input, cx| input.set_value(out_dir.clone(), window, cx));
+            state.update(cx, |s, _| s.dir_commit.external(&out_dir, focused));
+        }
+        // a field being edited keeps the focus: its text is saved when the user leaves it
+        if locked && !self.was_locked && !focused {
+            window.focus(&self.focus, cx);
+        }
+        // typed while the lock began (F12 pressed, then the field was left): save it as soon as the lock ends
+        if !locked && self.was_locked && !focused {
+            state.update(cx, |s, cx| s.commit_dir(cx));
+        }
+        self.was_locked = locked;
+        cx.notify();
+    }
+
+    fn folder_row(
+        &self,
+        path: SharedString,
+        locked: bool,
+        lock: Option<SharedString>,
+        t: &Tokens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let focused = self.dir.focus_handle(cx).is_focused(window);
+        let elided = !path.is_empty() && {
+            let run = TextRun {
+                len: path.len(),
+                font: gpui::font(cx.theme().font_family.clone()),
+                color: Default::default(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let size = px(14.);
+            let text = window.text_system().shape_line(path.clone(), size, &[run], None);
+            text.width > self.dir_width - px(2. * PAD)
+        };
+        let hint = lock.clone().or_else(|| (elided && !focused).then(|| path.clone()));
+        let page = cx.entity();
+        let seen = self.dir_width;
+        let measure = canvas(
+            move |bounds, window, cx| {
+                let width = bounds.size.width;
+                if width != seen {
+                    window.defer(cx, move |_, cx| {
+                        page.update(cx, |page, cx| {
+                            page.dir_width = width;
+                            cx.notify();
+                        })
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let dir = self.dir.clone();
+        let (surface, foreground) = (t.surface_1, t.foreground);
+        let field = div()
+            .id("dir")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .debug_selector(|| "dir".into())
+            .child(measure)
+            .child(Input::new(&self.dir).disabled(locked).h(px(36.)))
+            .when(elided && !focused, |d| {
+                d.child(
+                    div()
+                        .id("dir-elided")
+                        .debug_selector(|| "dir-elided".into())
+                        .absolute()
+                        .top(px(1.))
+                        .bottom(px(1.))
+                        .left(px(1.))
+                        .right(px(1.))
+                        .flex()
+                        .items_center()
+                        .px(px(PAD - 1.))
+                        .rounded(theme::RADIUS_MD)
+                        .bg(surface)
+                        .text_size(px(14.))
+                        .text_color(foreground)
+                        .when(locked, |d| d.opacity(0.5))
+                        .child(div().w_full().text_ellipsis_middle().child(path.clone()))
+                        .when(!locked, |d| {
+                            d.cursor_text()
+                                .on_click(move |_, window, cx| dir.update(cx, |input, cx| input.focus(window, cx)))
+                        }),
+                )
+            })
+            .when_some(hint, |d, hint| {
+                d.tooltip(move |window, cx| {
+                    let hint = hint.clone();
+                    Tooltip::element(move |_, _| {
+                        div()
+                            .debug_selector(|| "hint".into())
+                            .max_w(px(440.))
+                            .child(hint.clone())
+                    })
+                    .build(window, cx)
+                })
+            });
+
+        let state = self.state.clone();
+        let browse = Button::new("browse")
+            .outline()
+            .h(px(36.))
+            .disabled(locked)
+            .child(svg().path(Icon::FolderOpen.path()).size(px(16.)).text_color(foreground))
+            .child("Browse")
+            .on_click(move |_, window, cx| state.update(cx, |s, cx| s.browse(Some(window), s.opener, s.spawner, cx)));
+        setting_row(
+            "Output folder",
+            div()
+                .flex()
+                .w_full()
+                .gap(px(8.))
+                .child(field)
+                .child(hinted("browse", lock, browse)),
+        )
+    }
+}
+
+fn language_labels() -> Vec<SharedString> {
+    let system: SharedString = tr("Use Windows language").into_owned().into();
+    // native names are not translated
+    std::iter::once(system)
+        .chain(["English", "Tiếng Việt", "Français", "简体中文", "日本語"].map(SharedString::from))
+        .collect()
+}
+
+fn after_labels() -> Vec<SharedString> {
+    ["Open in editor", "Play in default player", "Do nothing"]
+        .map(SharedString::from)
+        .to_vec()
+}
+
+/// Secondary text under or beside a control.
+fn note(text: impl Into<SharedString>, t: &Tokens) -> impl IntoElement {
+    div()
+        .text_size(px(13.))
+        .text_color(t.muted_foreground)
+        .child(text.into())
+}
+
+fn translated(msgid: &'static str) -> SharedString {
+    tr(msgid).into_owned().into()
+}
+
+/// The keys as they are when the compositor does not own them.
+fn hotkey_rows(t: &Tokens) -> [gpui::Div; 2] {
+    let key = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(26.))
+        .px(px(10.))
+        .bg(t.surface_1)
+        .border_1()
+        .border_color(t.border_hairline_strong)
+        .rounded(theme::RADIUS_SM)
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .child("F12");
+    [
+        setting_row(
+            "Hotkey",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(key)
+                .child(note("starts and stops recording", t)),
+        ),
+        setting_row("", note(translated("Shift+F12 pauses and resumes"), t)),
+    ]
+}
+
+impl Render for GeneralPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme::current(cx);
+        let s = self.state.read(cx);
+        let (language, after) = (s.controls.language_index, s.controls.after_record_index);
+        self.language.sync(language_labels(), language, window, cx);
+        self.after.sync(after_labels(), after, window, cx);
+        let s = self.state.read(cx);
+        let locked = s.locked();
+        let lock: Option<SharedString> = s.lock_hint().map(translated);
+        let shortcuts = s.shortcuts_text.clone();
+        let portal = s.portal_available;
+        let auto_transcript = s.controls.auto_transcript;
+        let screenshot_copy = s.controls.screenshot_copy;
+        let region = s.reasons.get(Capability::RegionScreenshot).to_owned();
+        let path: SharedString = s.controls.out_dir.clone().into();
+        let folder_row = self.folder_row(path, locked, lock.clone(), &t, window, cx);
+
+        let switch =
+            |id: &'static str, on: bool, label: SharedString, set: fn(&mut AppState, bool, &mut Context<AppState>)| {
+                let state = self.state.clone();
+                let toggle = toggle(id, on, locked, move |on, _, cx| {
+                    let on = *on;
+                    state.update(cx, |s, cx| set(s, on, cx));
+                })
+                .label(label);
+                hinted(id, lock.clone(), toggle)
+            };
+
+        div()
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .pr(px(12.))
+            .child(page_title("General"))
+            // applies live and is not locked while recording
+            .child(setting_row(
+                translated("Language"),
+                hinted("language", None, self.language.render(false)),
+            ))
+            .child(folder_row)
+            .child(setting_row(
+                "After recording",
+                hinted("after", lock.clone(), self.after.render(locked)),
+            ))
+            .child(note(translated("Audio recordings open in your player"), &t))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(6.))
+                    .child(switch(
+                        "auto-transcript",
+                        auto_transcript,
+                        "Create a text transcript (.srt) after each recording".into(),
+                        |s, on, cx| s.edit(cx, |c| c.auto_transcript = on),
+                    ))
+                    .child(note(
+                        "Uses the local whisper model; runs in the background at low priority. \
+                         Download the model below if missing.",
+                        &t,
+                    )),
+            )
+            .children(
+                (!shortcuts.is_empty()).then(|| setting_row(translated("Shortcuts"), note(shortcuts.clone(), &t))),
+            )
+            .children(portal.then(|| {
+                let select = Button::new("select-screen")
+                    .outline()
+                    .h(px(36.))
+                    .disabled(locked)
+                    .child(svg().path(Icon::Monitor.path()).size(px(16.)).text_color(t.foreground))
+                    .child(translated("Select screen"));
+                setting_row(
+                    translated("Screen sharing"),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(6.))
+                        .child(hinted("select-screen", lock.clone(), select))
+                        .child(note(
+                            translated(
+                                "Your desktop asks which screen to share. Choose it once here and recordings \
+                                 reuse the choice.",
+                            ),
+                            &t,
+                        )),
+                )
+            }))
+            .children(shortcuts.is_empty().then(|| hotkey_rows(&t)).into_iter().flatten())
+            .child(setting_row(
+                translated("Screenshots"),
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(6.))
+                    .child(switch(
+                        "screenshot-copy",
+                        screenshot_copy,
+                        translated("Copy screenshots to the clipboard"),
+                        |s, on, cx| s.edit(cx, |c| c.screenshot_copy = on),
+                    ))
+                    .child(note(
+                        translated("Ctrl+F12 takes a screenshot, Ctrl+Shift+F12 a region"),
+                        &t,
+                    ))
+                    .children(
+                        (!region.is_empty())
+                            .then(|| div().debug_selector(|| "region-reason".into()).child(note(region, &t))),
+                    ),
+            ))
+            .child(div().debug_selector(|| "page-bottom".into()).h(px(1.)).flex_none())
+    }
+}

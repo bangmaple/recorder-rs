@@ -1,13 +1,20 @@
 //! The one owner of what the pages show: views render from `AppState` and every edit goes through it.
 
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc,
+    time::Duration,
+};
 
-use gpui::{App, Context, Entity, SharedString};
+use gpui::{App, Context, Entity, SharedString, Window};
 use recorder::app::{
     caps::{correct_engine, Reasons},
+    dialogs::{apply_picked_dir, pick_folder_with, prepare_folder, spawn_thread, usable_owner, FolderOpener, Spawner},
+    dir_commit::DirCommit,
     errlog,
     settings::{language_repick, lock_text, pick, summary_text, Controls, Store, SummaryExtra, LANGUAGES},
 };
+use recorder::i18n::trf;
 use recorder::platform::caps::{Capability, Support};
 use recorder::settings::{LanguagePref, RecordMode};
 
@@ -56,6 +63,12 @@ pub struct AppState {
     pub portal_available: bool,
     pub reasons: Reasons,
     pub meeting_notice_open: bool,
+    pub dir_commit: DirCommit,
+    /// A folder dialog is up: a second click does nothing.
+    pub dialog_open: bool,
+    /// The blocking native dialog and the thread it runs on; tests put fakes here.
+    pub opener: FolderOpener,
+    pub spawner: Spawner,
     store: Store,
     path: PathBuf,
     display: Option<(u32, u32)>,
@@ -90,12 +103,17 @@ impl AppState {
             portal_available: false,
             reasons: Reasons::new(support),
             meeting_notice_open: false,
+            dir_commit: DirCommit::default(),
+            dialog_open: false,
+            opener: |p| p.with_start().pick_folder(),
+            spawner: spawn_thread,
             store,
             path,
             display,
             last_pref: None,
             os_langs,
         };
+        state.dir_commit.external(&state.controls.out_dir, false);
         state.apply_language(cx);
         state.refresh_summary();
         state.meeting_notice_open = state.store.notice_due(&state.controls);
@@ -150,6 +168,55 @@ impl AppState {
         }
     }
 
+    /// Enter or focus loss on the output folder: saved when it differs from what was last committed.
+    pub fn commit_dir(&mut self, cx: &mut Context<Self>) {
+        let locked = self.locked();
+        if self.dir_commit.commit(&self.controls.out_dir, locked) {
+            self.changed(cx);
+        }
+    }
+
+    /// Opens the native folder dialog on the spawner's thread; `apply_pick` gets the result.
+    pub fn browse(&mut self, owner: Option<&Window>, opener: FolderOpener, spawn: Spawner, cx: &mut Context<Self>) {
+        if self.locked() || self.dialog_open {
+            return;
+        }
+        self.dialog_open = true;
+        let start = (!self.controls.out_dir.trim().is_empty()).then(|| PathBuf::from(&self.controls.out_dir));
+        let prepared = prepare_folder(owner.filter(|w| usable_owner(*w)), start);
+        let (send, picked) = mpsc::channel();
+        let started = pick_folder_with(opener, spawn, prepared, move |dir| {
+            let _ = send.send(dir);
+        });
+        if let Err(e) = started {
+            self.dialog_open = false;
+            self.set_status(trf("Could not open the folder dialog: {0}", &[&e]), cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| loop {
+            match picked.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => cx.background_executor().timer(Duration::from_millis(50)).await,
+                result => {
+                    let _ = this.update(cx, |this, cx| this.apply_pick(result.ok().flatten(), cx));
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The dialog closed. A pick made after the lock began is dropped.
+    pub fn apply_pick(&mut self, picked: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.dialog_open = false;
+        if !self.locked() {
+            if let Some(dir) = apply_picked_dir(Path::new(&self.controls.out_dir), picked) {
+                self.controls.out_dir = dir.display().to_string();
+                self.commit_dir(cx);
+            }
+        }
+        cx.notify();
+    }
+
     /// Applies live, also while recording.
     pub fn set_language(&mut self, index: i32, cx: &mut Context<Self>) {
         self.edit(cx, |c| c.language_index = index);
@@ -169,7 +236,6 @@ impl AppState {
         }
     }
 
-    #[allow(dead_code)] // first used by the General page
     pub fn set_status(&mut self, status: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.status = status.into();
         cx.notify();

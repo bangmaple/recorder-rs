@@ -156,12 +156,14 @@ impl<'a> Ui<'a> {
                 .expect("settings");
         }
         let state = cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, english_os, cx));
+        state.update(cx, |s, _| s.opener = |_| None); // no test opens a real dialog
         let shown = state.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| Shell::new(shown, window, cx));
             Root::new(view, window, cx)
         });
         cx.update(|window, _| window.activate_window());
+        cx.simulate_resize(size(px(720.), px(520.)));
         cx.run_until_parked();
         Ui {
             cx,
@@ -819,3 +821,5 @@ fn change_area_shows_in_area_mode_unless_locked(cx: &mut TestAppContext) {
     ui.set(|s, _| s.recording = true);
     assert!(ui.cx.debug_bounds("change-area").is_none());
 }
+
+mod general;
