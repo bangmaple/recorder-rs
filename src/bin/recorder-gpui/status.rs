@@ -1,6 +1,7 @@
 //! Status row (`ui/app.slint`): summary, "Change area", status text of up to three lines.
 
 use gpui::{
+    Entity,
     div, font, px, Div, InteractiveElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
     TextRun, Window,
 };
@@ -48,7 +49,7 @@ fn lines(text: &str, width: f32, family: &SharedString, window: &Window) -> usiz
         .unwrap_or(1)
 }
 
-pub fn status_row(s: &AppState, family: &SharedString, window: &Window, t: &Tokens) -> Div {
+pub fn status_row(state: &Entity<AppState>, s: &AppState, family: &SharedString, window: &Window, t: &Tokens) -> Div {
     let total = f32::from(window.viewport_size().width);
     // a very long summary elides instead of squeezing the status text out
     let summary = width_of(&s.summary, family, window).ceil().min(total * 0.45);
@@ -95,7 +96,15 @@ pub fn status_row(s: &AppState, family: &SharedString, window: &Window, t: &Toke
                 .w(px(link_width))
                 .whitespace_nowrap()
                 .text_color(t.primary)
-                .children(link.map(|l| div().debug_selector(|| "change-area".into()).cursor_pointer().child(l))),
+                .children(link.map(|l| {
+                    let state = state.clone();
+                    div()
+                        .id("change-area")
+                        .debug_selector(|| "change-area".into())
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| crate::host::pick_area(state.read(cx), None))
+                        .child(l)
+                })),
         )
         .child(status_text(shown, status, truncated, total))
 }

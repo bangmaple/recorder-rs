@@ -38,6 +38,7 @@ fn pick_tab(state: &Entity<AppState>, tab: usize, cx: &mut gpui::App) {
 fn tabs(state: &Entity<AppState>, s: &AppState, focus: &FocusHandle, t: &Tokens) -> Div {
     let (current, busy) = (s.home_tab, s.busy);
     let keys = state.clone();
+    let ring = t.ring;
     let items = TABS.iter().enumerate().map(|(i, label)| {
         let active = i == current;
         let hover = t.surface_1;
@@ -81,7 +82,11 @@ fn tabs(state: &Entity<AppState>, s: &AppState, focus: &FocusHandle, t: &Tokens)
             })
             .flex()
             .gap(px(4.))
-            .p(px(4.))
+            // 2 px of the padding is the focus ring
+            .p(px(2.))
+            .border_2()
+            .border_color(gpui::transparent_black())
+            .focus_visible(move |d| d.border_color(ring))
             .h(px(36.))
             .rounded(theme::RADIUS_LG)
             .bg(t.muted)

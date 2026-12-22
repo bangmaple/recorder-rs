@@ -61,12 +61,12 @@ pub fn defer(exec: &ForegroundExecutor, f: impl FnOnce() + 'static) {
     exec.spawn(async move { f() }).detach();
 }
 
-/// Hidden overlay windows must not keep the app alive: quit when the main window closes instead.
-// ponytail: no tray in this front end yet; with one, `quit` must do nothing while the tray is there
-pub fn quit_with_main_window(main: WindowId, quit: impl Fn(&mut App) + 'static, cx: &mut App) {
+/// Hidden overlay windows must not keep the app alive: quit when the main window closes instead, unless a tray
+/// keeps the app running.
+pub fn quit_with_main_window(main: WindowId, has_tray: impl Fn(&App) -> bool + 'static, quit: impl Fn(&mut App) + 'static, cx: &mut App) {
     cx.set_quit_mode(QuitMode::Explicit);
     cx.on_window_closed(move |cx, id| {
-        if id == main {
+        if id == main && !has_tray(cx) {
             quit(cx)
         }
     })

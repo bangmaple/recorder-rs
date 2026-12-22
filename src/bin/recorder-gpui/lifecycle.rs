@@ -69,6 +69,12 @@ pub fn show(state: &Entity<AppState>, cx: &mut App) {
 struct Exit<'a>(&'a mut AppState);
 
 impl ShutdownSteps for Exit<'_> {
+    fn hide_outline(&mut self) {
+        recorder::app::area_select::hide_outline();
+    }
+    fn stop_overlays(&mut self) {
+        recorder::app::session_hooks::exit();
+    }
     fn save_settings(&mut self) {
         self.0.save_at_exit();
     }

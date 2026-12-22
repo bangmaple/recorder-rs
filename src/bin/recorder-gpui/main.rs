@@ -57,7 +57,10 @@ fn main() {
         #[cfg(not(target_os = "linux"))]
         let tray = false;
         cx.set_quit_mode(lifecycle::quit_mode(tray));
-        state.update(cx, |s, cx| s.check_whisper(cx));
+        state.update(cx, |s, cx| {
+            s.tray = tray;
+            s.check_whisper(cx);
+        });
         // parts of a recording interrupted while paused become visible files
         host::with_host(&state, cx, |h, _| recorder::app::record::sweep_on_start(h));
         #[cfg(unix)]

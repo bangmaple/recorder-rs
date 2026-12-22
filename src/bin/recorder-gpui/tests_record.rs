@@ -28,12 +28,12 @@ use crate::{
     theme,
 };
 
-fn no(_: Capability) -> Support {
+pub(super) fn no(_: Capability) -> Support {
     Support::No("not on this system")
 }
 
 /// The shell with the worker channel running, a counting fake recorder and an output folder of its own.
-fn rec_ui<'a>(cx: &'a mut TestAppContext, tag: &str, settings: Settings) -> (Ui<'a>, Counts, TempDir) {
+pub(super) fn rec_ui<'a>(cx: &'a mut TestAppContext, tag: &str, settings: Settings) -> (Ui<'a>, Counts, TempDir) {
     let out = TempDir::new(tag);
     let settings = Settings {
         output_dir: out.0.clone(),
@@ -50,7 +50,7 @@ fn rec_ui<'a>(cx: &'a mut TestAppContext, tag: &str, settings: Settings) -> (Ui<
 
 /// Lets the workers and the UI timers run until `done`, at most 5 s.
 #[track_caller]
-fn pump(ui: &mut Ui, what: &str, done: impl Fn(&AppState) -> bool) {
+pub(super) fn pump(ui: &mut Ui, what: &str, done: impl Fn(&AppState) -> bool) {
     let end = Instant::now() + Duration::from_secs(5);
     loop {
         ui.cx.executor().advance_clock(Duration::from_millis(20));
@@ -67,12 +67,12 @@ fn settled(s: &AppState) -> bool {
     !s.busy
 }
 
-fn press_rec(ui: &mut Ui, recording: bool) {
+pub(super) fn press_rec(ui: &mut Ui, recording: bool) {
     ui.click("rec");
     pump(ui, "rec", |s| settled(s) && s.recording == recording);
 }
 
-fn run(ui: &mut Ui, action: HotAction) {
+pub(super) fn run(ui: &mut Ui, action: HotAction) {
     let state = ui.fx.state.clone();
     ui.cx.update(|_, cx| shortcuts::run_action(&state, action, cx));
     ui.cx.run_until_parked();
@@ -183,11 +183,14 @@ fn the_camera_button_saves_a_shot_and_shift_picks_a_region(cx: &mut TestAppConte
     ui.click("shot");
     pump(&mut ui, "shot", |s| s.status.starts_with("Screenshot saved "));
     assert_eq!(std::fs::read_dir(&out.0).expect("folder").count(), 1);
-    // no selector yet: the region path ends in the default refusal
+    // Shift: the area selector, here one that is cancelled, so no second file
+    recorder::app::area_select::fake::install(None);
     let at = ui.at("shot").center();
     ui.cx.simulate_click(at, Modifiers::shift());
     ui.cx.run_until_parked();
-    assert_eq!(ui.get(|s| s.status.to_string()), "Screenshot failed");
+    let opened = recorder::app::area_select::fake::OPENED.with(|o| o.borrow().clone());
+    assert_eq!(opened, [recorder::app::area_select::Purpose::Shot]);
+    assert_eq!(std::fs::read_dir(&out.0).expect("folder").count(), 1);
 }
 
 #[gpui::test]
