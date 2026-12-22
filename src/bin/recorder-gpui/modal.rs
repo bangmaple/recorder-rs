@@ -116,7 +116,10 @@ pub fn modal(id: &'static str, focus: &FocusHandle, card: impl IntoElement, dism
                             "left" | "right" => window.focus_next(cx),
                             _ => {}
                         }
-                        cx.stop_propagation();
+                        // typed text must reach a field in the card: stopping the key would swallow it
+                        if e.keystroke.key_char.is_none() || e.keystroke.key == "enter" {
+                            cx.stop_propagation();
+                        }
                     })
                     .child(card)
                     .focus_trap(id, focus),

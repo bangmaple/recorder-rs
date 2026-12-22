@@ -807,6 +807,8 @@ fn game_segment_opens_games_and_hdmi_saves_device_mode(cx: &mut TestAppContext) 
     ui.click("seg-hdmi");
     assert_eq!(controls_of(&mut ui).0, 3);
     assert_eq!(ui.saved().record_mode, recorder::settings::RecordMode::Device);
+    // the device dialog opened
+    ui.press("escape");
     ui.click("seg-audio");
     assert_eq!(controls_of(&mut ui).0, 5);
 }
