@@ -39,6 +39,8 @@ mod record;
 mod app_state;
 #[path = "tests_win.rs"]
 mod overlay_windows;
+#[path = "tests_wire.rs"]
+mod wiring;
 
 /// Tests never touch the folders of an installed app.
 pub(crate) fn app_names() {
@@ -72,6 +74,8 @@ fn fake_sys() -> Sys {
         clipboard: |_| Ok(()),
         play: |_| Ok(()),
         authorize: || Ok(()),
+        camera: |_| {},
+        preview: |_| {},
     }
 }
 

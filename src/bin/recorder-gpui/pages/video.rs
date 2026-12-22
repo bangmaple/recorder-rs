@@ -281,7 +281,7 @@ impl VideoPage {
             ))
     }
 
-    fn webcam(&self, s: &Controls, lock: Option<SharedString>, present: bool, t: &Tokens) -> Div {
+    fn webcam(&self, state: Entity<AppState>, s: &Controls, lock: Option<SharedString>, present: bool, t: &Tokens) -> Div {
         let can = lock.is_none() && present;
         let hint = lock.or_else(|| (!present).then(|| translated(tr("No camera found"))));
         let compact = |drop: Drop, id: &'static str, width: f32| {
@@ -312,13 +312,15 @@ impl VideoPage {
                 None,
                 |c, on| c.webcam_mirror = on,
             ))
-            // the preview window comes with the webcam step
             .child(
-                Button::new("webcam-preview")
-                    .outline()
-                    .h(px(36.))
-                    .disabled(!can)
-                    .child(translated(tr("Preview 10 s"))),
+                div().debug_selector(|| "webcam-preview".into()).child(
+                    Button::new("webcam-preview")
+                        .outline()
+                        .h(px(36.))
+                        .disabled(!can)
+                        .child(translated(tr("Preview 10 s")))
+                        .on_click(move |_, _, cx| state.update(cx, |s, cx| s.preview_camera(cx))),
+                ),
             )
             .child(note(
                 translated(tr(
@@ -434,7 +436,7 @@ impl Render for VideoPage {
             .child(row("Encoder", Drop::Encoder, "encoder"))
             .child(setting_row("Encoder in use", note(encoder_line, &t)))
             .child(self.mouse(&controls, mouse_lock, &t))
-            .child(self.webcam(&controls, webcam_lock, present, &t))
+            .child(self.webcam(self.state.clone(), &controls, webcam_lock, present, &t))
             .child(self.overlay(&controls, text_lock, typed, &t))
             .child(div().debug_selector(|| "page-bottom".into()).h(px(1.)).flex_none())
     }

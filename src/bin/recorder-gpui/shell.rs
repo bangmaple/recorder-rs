@@ -38,7 +38,7 @@ impl Shell {
             video,
             audio,
             editor,
-            home_focus: cx.focus_handle(),
+            home_focus: cx.focus_handle().tab_stop(true),
             _observe: observe,
         }
     }
@@ -59,7 +59,7 @@ impl Render for Shell {
             _ => "page-empty",
         };
         let bar = toolbar::toolbar(&self.state, s, &t);
-        let status = status::status_row(s, &family, window, &t);
+        let status = status::status_row(&self.state, s, &family, window, &t);
         let line = || div().w_full().h(px(1.)).flex_none().bg(t.border_hairline);
         div()
             .size_full()
@@ -147,7 +147,10 @@ pub fn open(state: Entity<AppState>, cx: &mut App) -> Task<gpui::Result<WindowHa
     cx.open_window(options, |window, cx| {
         window.set_window_title("recorder-rs");
         #[cfg(windows)]
-        crate::win::quit_with_main_window(window.window_handle().window_id(), |cx| cx.quit(), cx);
+        {
+            let app = state.clone();
+            crate::win::quit_with_main_window(window.window_handle().window_id(), move |cx| app.read(cx).tray, |cx| cx.quit(), cx);
+        }
         theme::follow(window, cx);
         let view = cx.new(|cx| Shell::new(state, window, cx));
         cx.new(|cx| Root::new(view, window, cx))

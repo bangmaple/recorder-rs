@@ -14,14 +14,18 @@ use recorder::app::{cli::Cmd, local_ctl::Reply};
 #[cfg(target_os = "linux")]
 use recorder::platform::linux::tray::TrayAction;
 use recorder::app::{
+    area_select::{self, Picked, Purpose},
     hotkey::HotAction,
-    record::{effective_after, tick, Ctx, Host, Job, Post},
+    indicator,
+    overlay::webcam::{self, CamHost, Fail},
+    session_hooks,
+    record::{effective_after, start_from, tick, Ctx, Host, Job, Origin, Post},
     screenshot::{ShotHost, ShotJob, ShotPost, ShotSys},
     source::{window_alive, window_start_note, SourceSys},
 };
-use recorder::capture::{area::Monitor, screenshot as shot};
+use recorder::capture::{area::Monitor, screenshot as shot, webcam::CAMERA_UNAVAILABLE, RectPx};
 use recorder::engine::CaptureSource;
-use recorder::i18n::tr;
+use recorder::i18n::{tr, trf};
 use recorder::platform::caps::Capability;
 use recorder::settings::{AfterRecord, AreaSel, Settings};
 use recorder::transcript::Busy;
@@ -36,6 +40,10 @@ pub enum Msg {
     PlayFailed(u64, String),
     /// A global shortcut or a tray menu entry.
     Hot(HotAction),
+    /// The area selector closed; with a context the recording it was opened for starts.
+    Area(Picked, Option<Ctx>),
+    /// A camera lookup or failure.
+    Camera(webcam::Job),
     /// What the shortcut portal bound, or why nothing is.
     ShortcutsText(String),
     /// A request on the command socket.
@@ -54,6 +62,10 @@ pub struct Sys {
     pub play: fn(&Path) -> Result<(), usize>,
     /// The desktop's "which screen" dialog; blocks until the user answers.
     pub authorize: fn() -> Result<(), String>,
+    /// Looks for a camera after a settings change that switched the webcam on.
+    pub camera: fn(&dyn CamHost),
+    /// The "Preview 10 s" button.
+    pub preview: fn(&dyn CamHost),
 }
 
 impl Sys {
@@ -73,22 +85,127 @@ impl Sys {
                 #[cfg(not(target_os = "linux"))]
                 Ok(())
             },
+            camera: webcam::on_settings,
+            preview: webcam::preview,
         }
     }
 }
 
-/// The area selector and the window picker are not built yet: nothing saved in them counts.
-struct NoPickers;
+/// The window picker and the device page are not built yet: nothing saved in them counts. `area`: this system has
+/// the area selector, so a saved area does.
+struct Pickers {
+    area: bool,
+}
 
-impl SourceSys for NoPickers {
-    fn area(&self, _: &AreaSel) -> Option<(u64, [u32; 4])> {
-        None
+impl SourceSys for Pickers {
+    fn area(&self, a: &AreaSel) -> Option<(u64, [u32; 4])> {
+        let saved = self.area.then(|| area_select::saved_rect(a)).flatten();
+        saved.map(|(h, mon, r)| (h, recorder::capture::area::crop_for(mon, r)))
     }
     fn window(&self, _: Option<&str>) -> Option<u64> {
         None
     }
     fn device_ok(&self, _: &str) -> bool {
         false
+    }
+}
+
+/// Opens the area selector; its answer comes back as `Msg::Area`. With `record` the recording starts afterwards,
+/// else the area is only saved (the Area tile and "Change area").
+pub fn pick_area(state: &AppState, record: Option<Ctx>) {
+    if !state.has_area() {
+        return;
+    }
+    let jobs = state.jobs.clone();
+    area_select::open(Purpose::Record, Box::new(move |sel| {
+        let _ = jobs.send(Msg::Area(sel, record));
+    }));
+}
+
+fn area_picked(h: &UiHost, picked: Picked, record: Option<Ctx>) {
+    let Some((monitor, _, r)) = picked else { return };
+    let size = area_select::monitors().iter().find(|m| m.name == monitor).map_or((0, 0), |m| (m.rect.w, m.rect.h));
+    h.0.borrow_mut().set_area(AreaSel { monitor, x: r.x, y: r.y, w: r.w, h: r.h, mon_w: size.0, mon_h: size.1 });
+    match record {
+        // the start saves the settings; a refusal is already on the status line
+        Some(c) => {
+            let _ = start_from(h, &c, Origin::User, None, None, None);
+        }
+        None => {
+            if let Err(e) = h.persist() {
+                h.set_status(e);
+            }
+        }
+    }
+}
+
+thread_local! {
+    /// The webcam preview's expiry check, run from the drain loop until it returns true.
+    static EXPIRE: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+}
+
+/// Drain turns between two expiry checks (about 250 ms).
+const EXPIRE_EVERY: u32 = 13;
+
+fn expire_preview() {
+    // taken out: the check may start a new timer
+    if let Some(expire) = EXPIRE.with(|e| e.borrow_mut().take()) {
+        if !expire() {
+            EXPIRE.with(|e| {
+                e.borrow_mut().get_or_insert(expire);
+            });
+        }
+    }
+}
+
+/// `UiHost` seen by the webcam preview and the camera lookup. Its own type: `CamHost` and `Host` share names.
+pub struct Cam<'a, 'b>(pub &'a UiHost<'b>);
+
+impl CamHost for Cam<'_, '_> {
+    fn recording(&self) -> bool {
+        self.0.recording()
+    }
+    fn settings(&self) -> Settings {
+        Host::settings(self.0)
+    }
+    fn webcam_on(&self) -> bool {
+        self.0.read(|s| s.controls.webcam)
+    }
+    fn set_status(&self, s: String) {
+        Host::set_status(self.0, s);
+    }
+    fn found_camera(&self, alt: String) {
+        self.0 .0.borrow_mut().found_camera(alt);
+    }
+    fn no_camera(&self, present: bool) {
+        let mut s = self.0 .0.borrow_mut();
+        s.controls.webcam = false;
+        s.camera_present = present;
+    }
+    fn save(&self) {
+        if let Err(e) = self.0.persist() {
+            Host::set_status(self.0, e);
+        }
+    }
+    fn fail(&self) -> Fail {
+        let jobs = Mutex::new(self.0.read(|s| s.jobs.clone()));
+        Arc::new(move |e: String| {
+            let line = trf(CAMERA_UNAVAILABLE, &[&e]);
+            let job: webcam::Job = Box::new(move |h| h.set_status(line));
+            let _ = jobs.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Camera(job));
+        })
+    }
+    fn post(&self) -> webcam::Post {
+        let jobs = Mutex::new(self.0.read(|s| s.jobs.clone()));
+        Arc::new(move |job: webcam::Job| {
+            jobs.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .send(Msg::Camera(job))
+                .is_ok()
+        })
+    }
+    fn every_250ms(&self, expire: Box<dyn Fn() -> bool>) {
+        EXPIRE.with(|e| *e.borrow_mut() = Some(expire));
     }
 }
 
@@ -185,7 +302,11 @@ impl Host for UiHost<'_> {
         self.0.borrow_mut().apply_overlay_draft();
     }
     fn source_sys(&self) -> &'static (dyn SourceSys + Sync) {
-        &NoPickers
+        if self.0.borrow().has_area() {
+            &Pickers { area: true }
+        } else {
+            &Pickers { area: false }
+        }
     }
     fn start_note(&self) -> fn(&CaptureSource) -> Option<String> {
         window_start_note
@@ -196,6 +317,33 @@ impl Host for UiHost<'_> {
     /// There is no updater in this app yet; whatever installs one sets `update_blocked`.
     fn start_blocked(&self) -> Option<&'static str> {
         self.0.borrow().update_blocked
+    }
+    fn open_area_selector(&self, ctx: &Ctx) {
+        pick_area(&self.0.borrow(), Some(ctx.clone()));
+    }
+    fn indicator_shown(&self) -> bool {
+        indicator::is_shown()
+    }
+    fn hide_indicator(&self) {
+        indicator::hide();
+    }
+    fn tick_indicator(&self, secs: u64, paused: bool) {
+        indicator::tick(secs, paused);
+    }
+    fn hook_started(&self, s: &Settings, origin: Origin) {
+        // Linux has no overlays, outline or camera bubble: nothing starts there
+        if self.0.borrow().has_area() {
+            session_hooks::started(s, origin, Cam(self).fail());
+        }
+    }
+    fn hook_paused(&self) {
+        session_hooks::paused();
+    }
+    fn hook_resumed(&self) {
+        session_hooks::resumed(Cam(self).fail());
+    }
+    fn hook_stopped(&self) {
+        session_hooks::stopped();
     }
     fn open_games(&self) {
         self.set_status(tr("Choose what to record first").into_owned());
@@ -244,6 +392,23 @@ impl ShotHost for UiHost<'_> {
     fn monitors(&self) -> Vec<Monitor> {
         (self.0.borrow().sys.monitors)()
     }
+    fn saved_area(&self, a: &AreaSel) -> Option<RectPx> {
+        let has_area = self.0.borrow().has_area();
+        has_area.then(|| area_select::saved_rect(a)).flatten().map(|(_, _, r)| r)
+    }
+    fn select_region(&self, done: Box<dyn FnOnce(Option<RectPx>) + Send>) {
+        if !self.0.borrow().has_area() {
+            self.set_status(tr("Screenshot failed").into_owned());
+            return done(None);
+        }
+        area_select::open(Purpose::Shot, Box::new(move |sel| {
+            // monitor-relative to desktop pixels
+            done(sel.and_then(|(name, _, r)| {
+                let m = area_select::monitors().into_iter().find(|m| m.name == name)?;
+                Some(RectPx { x: m.rect.x + r.x, y: m.rect.y + r.y, w: r.w, h: r.h })
+            }))
+        }));
+    }
     fn put_on_clipboard(&self, payload: &[u8]) -> Result<(), String> {
         (self.0.borrow().sys.clipboard)(payload)
     }
@@ -281,8 +446,13 @@ pub fn start_loops(state: Entity<AppState>, cx: &mut App) {
         return;
     };
     let weak = state.downgrade();
+    let mut turns = 0u32;
     cx.spawn(async move |cx| loop {
         cx.background_executor().timer(DRAIN).await;
+        turns = turns.wrapping_add(1);
+        if turns % EXPIRE_EVERY == 0 {
+            expire_preview();
+        }
         let Some(state) = weak.upgrade() else { break };
         while let Ok(msg) = inbox.try_recv() {
             cx.update(|cx| deliver(&state, msg, cx));
@@ -315,6 +485,8 @@ fn deliver(state: &Entity<AppState>, msg: Msg, cx: &mut App) {
         #[cfg(target_os = "linux")]
         Msg::Tray(_) => unreachable!("handled above"),
         Msg::Record(job) => job(h),
+        Msg::Area(picked, record) => area_picked(h, picked, record),
+        Msg::Camera(job) => job(&Cam(h)),
         Msg::Shot(job) => job(h),
         Msg::PlayFailed(at, line) => {
             let mut s = h.0.borrow_mut();

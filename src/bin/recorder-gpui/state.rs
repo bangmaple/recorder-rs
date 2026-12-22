@@ -24,12 +24,12 @@ use recorder::editor::{
 };
 use recorder::i18n::trf;
 use recorder::platform::caps::{Capability, Support};
-use recorder::settings::{LanguagePref, RecordMode, Settings};
+use recorder::settings::{AreaSel, LanguagePref, RecordMode, Settings};
 use recorder::transcript::Transcriber;
 
 use crate::{
     editor::model::EditorModel,
-    host::{self, Msg, Sys},
+    host::{self, Cam, Msg, Sys, UiHost},
     lang,
 };
 
@@ -107,6 +107,8 @@ pub struct AppState {
     pub window: Option<WindowHandle<Root>>,
     /// A window was asked for and has not appeared yet.
     pub opening: bool,
+    /// A tray keeps the app running without a window.
+    pub tray: bool,
     pub home_tab: usize,
     /// Why no recording may start now (an installing update).
     pub update_blocked: Option<&'static str>,
@@ -175,6 +177,7 @@ impl AppState {
             transcriber: Transcriber::new(Arc::new(recorder::transcript::Real)),
             window: None,
             opening: false,
+            tray: false,
             home_tab: 0,
             update_blocked: None,
             #[cfg(unix)]
@@ -209,6 +212,32 @@ impl AppState {
     /// Settings are locked while recording or working.
     pub fn locked(&self) -> bool {
         self.recording || self.busy
+    }
+
+    /// Whether this system records an area: the selector, the outline and the recording overlays.
+    pub fn has_area(&self) -> bool {
+        self.reasons.get(Capability::AreaCapture).is_empty()
+    }
+
+    /// The area the selector gave; the caller persists.
+    pub fn set_area(&mut self, area: AreaSel) {
+        self.store.stash.area = Some(area);
+        self.refresh_summary();
+    }
+
+    /// The camera the lookup found; the caller persists.
+    pub fn found_camera(&mut self, alt: String) {
+        self.store.stash.webcam_device = Some(alt);
+        self.camera_present = true;
+    }
+
+    /// The "Preview 10 s" button.
+    pub fn preview_camera(&mut self, cx: &mut Context<Self>) {
+        if self.reasons.get(Capability::WebcamBubble).is_empty() {
+            let preview = self.sys.preview;
+            preview(&Cam(&UiHost::new(self)));
+            cx.notify();
+        }
     }
 
     /// The transcript model the settings pick.
@@ -338,6 +367,9 @@ impl AppState {
             self.last_screen_mode = mode;
         }
         self.edit(cx, |c| c.record_mode = mode);
+        if mode == 0 {
+            host::pick_area(self, None);
+        }
         if mode == 4 {
             self.page = Page::Games;
             cx.notify();
@@ -472,6 +504,11 @@ impl AppState {
         if let Err(e) = self.persist() {
             self.put_status(e);
         }
+        // the webcam was just switched on with no camera known yet: look for one
+        if self.reasons.get(Capability::WebcamBubble).is_empty() {
+            let camera = self.sys.camera;
+            camera(&Cam(&UiHost::new(self)));
+        }
         if self.store.notice_due(&self.controls) {
             self.meeting_notice_open = true;
         }
@@ -488,6 +525,8 @@ impl AppState {
         self.last_pref = Some(pref);
         lang::apply(recorder::i18n::resolve(pref, &(self.os_langs)()), cx);
         self.reasons = Reasons::new(self.support);
+        // the meeting strip may be up
+        recorder::app::indicator::set_font(recorder::i18n::font_for(recorder::i18n::lang()));
     }
 
     fn refresh_summary(&mut self) {

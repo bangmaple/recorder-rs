@@ -36,7 +36,7 @@ fn closing_the_main_window_quits_with_a_hidden_window_open(cx: &mut TestAppConte
     // the test platform's quit does nothing, so the quit itself is injected
     let quits = Rc::new(Cell::new(0));
     let seen = quits.clone();
-    cx.update(|cx| win::quit_with_main_window(main.window_id(), move |_| seen.set(seen.get() + 1), cx));
+    cx.update(|cx| win::quit_with_main_window(main.window_id(), |_| false, move |_| seen.set(seen.get() + 1), cx));
     let others: Vec<_> = cx.windows().into_iter().filter(|w| w.window_id() != main.window_id()).collect();
     assert_eq!(others.len(), 1, "the hidden window is open");
     VisualTestContext::from_window(others[0], cx).update(|window, _| window.remove_window());
