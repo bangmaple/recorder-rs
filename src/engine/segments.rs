@@ -107,15 +107,25 @@ fn live_path(dir: &Path, stem: &str) -> PathBuf {
     dir.join(format!("{stem}{LIVE}"))
 }
 
+/// Unlocks on drop, not only on close: a child being spawned on another thread holds a copy of the descriptor until it
+/// execs, which would keep the lock a moment longer.
+struct Live(File);
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// None when the filesystem cannot lock: the recording goes on unprotected, and no file is left to claim otherwise.
-fn hold_live(base: &Path) -> Option<File> {
+fn hold_live(base: &Path) -> Option<Live> {
     let path = live_path(base.parent()?, &stem_ext(base).0);
     let f = File::options().write(true).create(true).truncate(false).open(&path).ok()?;
     if f.try_lock().is_err() {
         let _ = std::fs::remove_file(path);
         return None;
     }
-    Some(f)
+    Some(Live(f))
 }
 
 fn is_live(dir: &Path, stem: &str) -> bool {
@@ -257,7 +267,7 @@ pub struct Segmented {
     warning: Warning,
     probe: Probe,
     /// Held from the first resume (before it there is no part to protect) until the parts are joined.
-    live: Option<File>,
+    live: Option<Live>,
 }
 
 impl Segmented {
