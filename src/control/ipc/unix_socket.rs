@@ -1225,6 +1225,9 @@ mod tests {
             match nix::sys::socket::connect(st.as_raw_fd(), &UnixAddr::new(name.as_str()).unwrap()) {
                 Ok(()) => held.push(st),
                 Err(nix::errno::Errno::EAGAIN) => return (d, name, held, fd),
+                // macOS refuses a connect to a full backlog (ECONNREFUSED) instead of EAGAIN
+                #[cfg(target_os = "macos")]
+                Err(nix::errno::Errno::ECONNREFUSED) => return (d, name, held, fd),
                 Err(e) => panic!("{e}"),
             }
         }
@@ -1247,6 +1250,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    // macOS reports a full backlog as ECONNREFUSED, which connect() maps to NOT_RUNNING at once: no polling to cancel there
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_cancelled_call_stops_polling_a_full_backlog() {
         let (d, name, _held, _l) = jammed("cancel");

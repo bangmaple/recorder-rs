@@ -226,7 +226,10 @@ mod tests {
         #[cfg(windows)]
         assert_eq!(choose(EncoderPref::Nvenc, &|e| e != Nvenc), (Amf, Some(ENCODER_FALLBACK)));
         #[cfg(not(windows))]
-        assert_eq!(choose(EncoderPref::Nvenc, &|e| e != Nvenc), (if cfg!(target_os = "linux") { Vaapi } else { Software }, Some(ENCODER_FALLBACK)));
+        assert_eq!(
+            choose(EncoderPref::Nvenc, &|e| e != Nvenc),
+            (if cfg!(target_os = "linux") { Vaapi } else if cfg!(target_os = "macos") { Videotoolbox } else { Software }, Some(ENCODER_FALLBACK)),
+        );
         assert_eq!(choose(EncoderPref::Nvenc, &|e| e == Software), (Software, Some(ENCODER_FALLBACK)));
         assert_eq!(choose(EncoderPref::Amf, &|e| e == Amf), (Amf, None));
     }
