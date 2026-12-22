@@ -131,6 +131,15 @@ pub const DEFAULT_VAAPI_NODE: &str = "/dev/dri/renderD128";
 /// memory, then to a VA-API surface on the device named by `-vaapi_device`.
 pub const VAAPI_FILTER: &str = "format=nv12,hwupload";
 
+/// `VAAPI_FILTER` converts to NV12 on the CPU. For BGR input up to 1440p the GPU does it for about half the CPU time;
+/// above that the upload of full BGR frames is too slow on small GPUs.
+pub fn vaapi_filter(bgr: bool, size: Option<(u32, u32)>) -> &'static str {
+    match size {
+        Some((w, h)) if bgr && w <= 2560 && h <= 1440 => "hwupload,scale_vaapi=format=nv12",
+        _ => VAAPI_FILTER,
+    }
+}
+
 /// The `renderD*` nodes among the entries of `/dev/dri` (`read_dir` lists them), sorted by name so the order is stable.
 pub fn vaapi_nodes(read_dir: &dyn Fn() -> Vec<PathBuf>) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = read_dir().into_iter().filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("renderD"))).collect();
@@ -370,7 +379,7 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     }
     if vaapi {
         // x11grab, the raw pipe and device frames alike: to NV12, then up to the GPU (the encoder takes no system frames)
-        a.extend(["-vf", VAAPI_FILTER].map(String::from));
+        a.extend(["-vf".to_string(), vaapi_filter(!device, s.capture_size).to_string()]);
     } else if device {
         // RGB/YUYV device frames -> 4:2:0, which every player decodes
         a.extend(["-vf", "format=yuv420p"].map(String::from));
@@ -942,5 +951,19 @@ mod tests {
         assert!(!ba(&auto, Encoder::Nvenc, false).contains(&"-threads".to_string()), "a hardware encoder is left alone");
         let hevc = ba(&Settings::default(), Encoder::Software, false);
         assert!(in_order(&hevc, &["-c:v libx265", "-preset superfast"]), "{hevc:?}");
+    }
+
+    #[test]
+    fn vaapi_converts_on_the_gpu_up_to_1440p() {
+        let filter = |size| {
+            let s = Settings { codec: Codec::H264, capture_size: size, ..Settings::default() };
+            let pipe_in = crate::engine::video_input::pipe::args();
+            let a = build_args_with(false, None, &s, Encoder::Vaapi, false, Path::new("out.mp4"), &GFX, Some(pipe_in)).unwrap();
+            a[a.iter().position(|x| x == "-vf").unwrap() + 1].clone()
+        };
+        assert_eq!(filter(Some((1920, 1080))), "hwupload,scale_vaapi=format=nv12");
+        assert_eq!(filter(Some((2560, 1440))), "hwupload,scale_vaapi=format=nv12");
+        assert_eq!(filter(Some((3840, 2160))), VAAPI_FILTER, "the GPU path is slower there");
+        assert_eq!(filter(None), VAAPI_FILTER, "unknown size");
     }
 }

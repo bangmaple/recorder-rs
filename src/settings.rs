@@ -158,6 +158,9 @@ pub struct Settings {
     /// Set on the per-recording clone only, never saved: what this recording captures.
     #[serde(skip)]
     pub source: crate::engine::CaptureSource,
+    /// Size of the captured picture when it is known before ffmpeg starts. Set per recording like `source`, never saved.
+    #[serde(skip)]
+    pub capture_size: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -440,6 +443,7 @@ impl Default for Settings {
             transcript_model: crate::editor::subtitles::ModelChoice::TinyEn,
             transcript_language: "auto".into(),
             source: crate::engine::CaptureSource::Fullscreen,
+            capture_size: None,
         }
     }
 }
@@ -891,6 +895,7 @@ mod tests {
             transcript_model: crate::editor::subtitles::ModelChoice::TurboQ5,
             transcript_language: "fr".into(),
             source: crate::engine::CaptureSource::Fullscreen,
+            capture_size: None,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

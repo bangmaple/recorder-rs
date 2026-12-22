@@ -241,6 +241,7 @@ fn pump(frames: Box<dyn FrameSource>, first: Option<Frame>, size: (u32, u32), fp
 /// `ffmpeg::start_with_pipe` for a granted screen: the writer thread owns the pipe and the frame stream.
 pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path, cap: PortalCapture) -> Result<PortalRecorder, String> {
     let video_in = super::video_input::pipe::args();
+    let s = &Settings { capture_size: Some(cap.size), ..s.clone() };
     let (mut rec, writer) = ffmpeg::start_with_pipe(program, enc, s, out, video_in)?;
     if cap.token_rejected {
         rec.add_note(Some(&crate::i18n::tr(PORTAL_TOKEN_STALE)));
