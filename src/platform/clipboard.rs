@@ -1,6 +1,8 @@
 //! Text and images to the system clipboard. Windows: plain Win32 calls (CF_UNICODETEXT, CF_DIB), no crate; elsewhere
 //! `arboard`. Never run by any test (they would replace the user's clipboard); only the pure helpers are tested.
 
+use std::path::Path;
+
 /// The window that owns the clipboard while it is written. Windows: its `HWND` (a clipboard opened without an owner
 /// cannot be given data after `EmptyClipboard`); elsewhere the clipboard has no owner window and this is `()`.
 #[cfg(windows)]
@@ -40,6 +42,21 @@ pub fn dib_bytes(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
     v
 }
 
+/// CF_HDROP payload for `set_file`: a DROPFILES header (`pFiles` = 20, no drop point, not non-client, wide chars) and the
+/// UTF-16 path with its two NUL ends. Pure, so it is tested on every OS; only the Windows clipboard builds it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn dropfiles(path: &Path) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&20u32.to_le_bytes()); // pFiles
+    v.extend_from_slice(&[0u8; 8]); // pt: the drop point, unused
+    v.extend_from_slice(&[0u8; 4]); // fNC
+    v.extend_from_slice(&1u32.to_le_bytes()); // fWide
+    for u in path.to_string_lossy().encode_utf16().chain([0, 0]) {
+        v.extend_from_slice(&u.to_le_bytes());
+    }
+    v
+}
+
 /// Image payload for `set_image_payload`, built on a worker thread. Windows: a CF_DIB (`dib_bytes`). Elsewhere: width and
 /// height as little-endian `u32`, then the RGBA rows (`bgra` is swapped here).
 pub fn image_payload(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
@@ -61,13 +78,19 @@ pub fn set_text(owner: Option<Owner>, text: &str) -> Result<(), String> {
     imp::set_text(owner, text)
 }
 
+/// Puts the file at `path` on the clipboard, so a paste in Explorer, Finder or a file manager copies the file.
+pub fn set_file(owner: Option<Owner>, path: &Path) -> Result<(), String> {
+    imp::set_file(owner, path)
+}
+
 #[cfg(windows)]
 mod imp {
-    use super::{dib_bytes, retry, Owner};
+    use super::{dib_bytes, dropfiles, retry, Owner};
+    use std::path::Path;
     use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-    use windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
+    use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
 
     const OPEN_TRIES: usize = 5;
     const OPEN_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
@@ -77,7 +100,11 @@ mod imp {
     }
 
     pub fn set_image_payload(owner: Option<Owner>, data: &[u8]) -> Result<(), String> {
-        set_dib_data(owner, data)
+        set_bytes(owner, CF_DIB.0 as u32, data)
+    }
+
+    pub fn set_file(owner: Option<Owner>, path: &Path) -> Result<(), String> {
+        set_bytes(owner, CF_HDROP.0 as u32, &dropfiles(path))
     }
 
     /// Owned by the window `owner` (a clipboard opened without an owner cannot be given
@@ -112,9 +139,9 @@ mod imp {
     }
 
 
-    /// Puts a CF_DIB payload (`dib_bytes`, built on a worker) on the clipboard. Not run by any test (it would replace
-    /// the user's clipboard); only the clipboard calls run on the calling (owner) thread.
-    fn set_dib_data(owner: Option<Owner>, data: &[u8]) -> Result<(), String> {
+    /// Puts `data` on the clipboard as `format` (a CF_* value). Not run by any test (it would replace the user's
+    /// clipboard); only the clipboard calls run on the calling (owner) thread.
+    fn set_bytes(owner: Option<Owner>, format: u32, data: &[u8]) -> Result<(), String> {
         // SAFETY: as in `set_text`: a fresh movable block, owned by the system once SetClipboardData succeeds.
         unsafe {
             let mem: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, data.len()).map_err(|e| format!("clipboard: {e}"))?;
@@ -130,7 +157,7 @@ mod imp {
                 return Err(format!("clipboard is busy: {e}"));
             }
             let _ = EmptyClipboard();
-            let set = SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(mem.0)));
+            let set = SetClipboardData(format, Some(HANDLE(mem.0)));
             let _ = CloseClipboard();
             if let Err(e) = set {
                 let _ = GlobalFree(Some(mem));
@@ -145,6 +172,7 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::Owner;
+    use std::path::Path;
 
     pub fn image_payload(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
         let mut v = Vec::with_capacity(8 + bgra.len());
@@ -172,6 +200,10 @@ mod imp {
         arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).map_err(|e| format!("clipboard: {e}"))
     }
 
+    pub fn set_file(_: Option<Owner>, path: &Path) -> Result<(), String> {
+        arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&[path])).map_err(|e| format!("clipboard: {e}"))
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -196,7 +228,18 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    use super::{dib_bytes, retry};
+    use super::{dib_bytes, dropfiles, retry};
+    use std::path::Path;
+
+    #[test]
+    fn dropfiles_payload() {
+        let p = dropfiles(Path::new(r"C:\a b\é.mp4"));
+        assert_eq!(u32::from_le_bytes(p[0..4].try_into().unwrap()), 20, "pFiles: the paths start after the header");
+        assert_eq!(&p[4..16], &[0u8; 12], "no drop point, not non-client");
+        assert_eq!(u32::from_le_bytes(p[16..20].try_into().unwrap()), 1, "fWide: UTF-16 paths");
+        let wide: Vec<u16> = p[20..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        assert_eq!(wide, r"C:\a b\é.mp4".encode_utf16().chain([0, 0]).collect::<Vec<u16>>());
+    }
 
     #[test]
     fn dib_bytes_layout() {
