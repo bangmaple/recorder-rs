@@ -451,6 +451,31 @@ fn encoder_for(s: &Settings) -> Choice {
     pick_forced(ffmpeg_program(), s, PROBE_TIMEOUT, &FORCED_OK)
 }
 
+/// ffmpeg 9.1 refuses `-thread_queue_size` before an input (exit 234); 9.0 takes it, and its queue is only 8 packets
+/// without it. So the argument lists carry it and it is dropped for an ffmpeg that says no (asked once per program).
+pub(crate) fn fit_input_queue(program: &str, args: &mut Vec<String>) {
+    static ANSWERS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+    if !args.iter().any(|a| a == "-thread_queue_size") {
+        return;
+    }
+    let mut answers = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    let takes = match answers.iter().find(|(p, _)| p == program) {
+        Some((_, takes)) => *takes,
+        None => {
+            let trial = ["-v", "error", "-thread_queue_size", "8", "-f", "lavfi", "-i", "nullsrc=d=0.04", "-f", "null", "-"];
+            // a spawn failure is left for the real start to report, and not remembered
+            let Ok(takes) = run_trial(program, trial.map(String::from).to_vec(), PROBE_TIMEOUT) else { return };
+            answers.push((program.to_string(), takes));
+            takes
+        }
+    };
+    if !takes {
+        while let Some(i) = args.iter().position(|a| a == "-thread_queue_size") {
+            args.drain(i..(i + 2).min(args.len()));
+        }
+    }
+}
+
 pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
     let (s, enc, note) = choose_encoder(s)?;
     let mut r = start_with(ffmpeg_program(), enc, &s, out)?;
@@ -523,10 +548,11 @@ pub fn start_with_pipe(program: &str, enc: Encoder, s: &Settings, out: &Path, vi
 
 fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: Option<Vec<String>>) -> Result<(FfmpegRecorder, Option<std::fs::File>), String> {
     let with_audio = s.audio != AudioSource::None || s.source == CaptureSource::AudioOnly;
-    let args = match &video_in {
+    let mut args = match &video_in {
         Some(v) => build_args_piped(s, enc, with_audio, out, v.clone())?,
         None => build_args(s, enc, with_audio, out, &input_caps(s))?,
     };
+    fit_input_queue(program, &mut args);
     // a dshow device that carries its own sound needs no pipe
     let with_audio = with_audio && !matches!(s.source, CaptureSource::Device { audio: Some(_), .. });
     let mut cmd = command(program);

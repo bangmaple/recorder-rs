@@ -834,4 +834,66 @@ mod tests {
         let with = |n| with_software(n, || ba(&s, Encoder::Software, false));
         assert!(!with("libopenh264").iter().any(|x| x == "-preset"));
     }
+
+    /// A real argument list made runnable here: capture devices become generated sources, the input options stay.
+    fn on_generated_sources(args: &[String]) -> Vec<String> {
+        let mut a: Vec<String> = Vec::new();
+        let mut it = args.iter().cloned();
+        let mut dshow = false;
+        while let Some(x) = it.next() {
+            match x.as_str() {
+                "dshow" => {
+                    dshow = true;
+                    a.push("lavfi".into());
+                }
+                "-rtbufsize" | "-video_size" | "-framerate" | "-vcodec" if dshow => {
+                    it.next();
+                }
+                "-vf" => match it.next() {
+                    Some(v) if v.starts_with("hwdownload") => {}
+                    v => a.extend([x].into_iter().chain(v)),
+                },
+                "-i" => {
+                    let v = it.next().unwrap_or_default();
+                    let video = "testsrc2=size=320x240:rate=30";
+                    let v = match v {
+                        v if v.starts_with("video=") && v.contains(":audio=") => format!("{video}[out0];sine[out1]"),
+                        v if v.starts_with("video=") || v.starts_with("gfxcapture") || v.starts_with("ddagrab") => video.into(),
+                        v => v,
+                    };
+                    a.extend([x, v]);
+                    dshow = false;
+                }
+                _ => a.push(x),
+            }
+        }
+        let out = a.pop().unwrap_or_default();
+        a.extend(["-t".into(), "0.3".into(), out]);
+        a
+    }
+
+    /// `RECORDER_TEST_FFMPEG=/path/to/ffmpeg cargo test real_input_args` (run it with each ffmpeg version that ships).
+    #[test]
+    fn real_input_args_run_on_the_ffmpeg_under_test() {
+        use std::io::Write;
+        let Ok(program) = std::env::var("RECORDER_TEST_FFMPEG") else { return };
+        let dev = |audio: Option<&str>| Settings { codec: Codec::H264, source: CaptureSource::Device { video: "@v".into(), audio: audio.map(Into::into), fmt: None }, ..Settings::default() };
+        for (name, s) in [("game", game(true, None)), ("device with sound", dev(Some("@a"))), ("device with piped sound", dev(None))] {
+            let out = std::env::temp_dir().join(format!("input-args-{}-{name}.mp4", std::process::id()));
+            let mut args = on_generated_sources(&build_args_on(true, &s, Encoder::Software, true, &out, &InputCaps { gfxcapture: true, ..Default::default() }).unwrap());
+            crate::engine::ffmpeg::fit_input_queue(&program, &mut args);
+            let mut child = std::process::Command::new(&program)
+                .args(&args)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            // one second of silence; ffmpeg may stop reading first
+            let _ = child.stdin.take().unwrap().write_all(&vec![0; 48_000 * 8]);
+            let done = child.wait_with_output().unwrap();
+            let _ = std::fs::remove_file(&out);
+            assert!(done.status.success(), "{name}: {}\n{args:?}", String::from_utf8_lossy(&done.stderr));
+        }
+    }
 }
