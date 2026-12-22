@@ -10,7 +10,7 @@ use recorder::meeting::MeetingApp;
 use recorder::platform::caps::{Capability, Support};
 use recorder::settings::{AudioSource, Codec, Engine, LanguagePref, Settings};
 
-use super::{app_names, english_os, temp_settings, yes, LANG};
+use super::{app_names, english_os, temp_settings, test_ctx, yes, LANG};
 use crate::state::AppState;
 
 static RESOLVES: AtomicUsize = AtomicUsize::new(0);
@@ -23,7 +23,7 @@ fn japanese_os() -> Vec<String> {
 fn state(cx: &mut TestAppContext, path: PathBuf, os: fn() -> Vec<String>) -> Entity<AppState> {
     app_names();
     cx.update(gpui_component::init);
-    cx.new(|cx| AppState::new(path, Some((1920, 1080)), yes, os, cx))
+    cx.new(|cx| AppState::new(path, Some((1920, 1080)), yes, os, test_ctx(), cx))
 }
 
 fn saved(path: &std::path::Path) -> Settings {
@@ -171,6 +171,6 @@ fn an_unsupported_native_engine_is_not_left_selected(cx: &mut TestAppContext) {
     .save_if_changed(&path, &mut Settings::default())
     .unwrap();
     cx.update(gpui_component::init);
-    let state = cx.new(|cx| AppState::new(path, None, no, english_os, cx));
+    let state = cx.new(|cx| AppState::new(path, None, no, english_os, test_ctx(), cx));
     assert_eq!(state.read_with(cx, |s, _| s.controls.engine_index), 0);
 }

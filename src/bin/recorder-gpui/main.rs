@@ -1,6 +1,7 @@
 //! The GPUI front end of recorder-rs (feature `gpui-ui`); the Slint app stays the default binary.
 
 mod assets;
+mod host;
 mod lang;
 mod nav;
 mod pages;
@@ -29,10 +30,12 @@ fn main() {
                 recorder::platform::primary_size(),
                 recorder::platform::caps::support,
                 recorder::i18n::os_ui_languages,
+                recorder::app::record::Ctx::default(),
                 cx,
             )
         });
         state::save_on_quit(&state, cx);
+        host::start_loops(state.clone(), cx);
         state.update(cx, |s, cx| s.check_whisper(cx));
         let window = shell::open(state, cx);
         cx.spawn(async move |_| {

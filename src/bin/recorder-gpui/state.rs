@@ -2,7 +2,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, mpsc},
+    sync::{atomic::Ordering, mpsc, Arc},
     time::{Duration, Instant},
 };
 
@@ -13,7 +13,9 @@ use recorder::app::{
     dir_commit::DirCommit,
     errlog,
     models::{download_via, Downloader, Downloads, Finished, Start},
+    record::Ctx,
     settings::{language_repick, lock_text, pick, summary_text, Controls, Store, SummaryExtra, LANGUAGES},
+    status::StatusGen,
 };
 use recorder::editor::{
     output_ui::model_from_index,
@@ -21,9 +23,13 @@ use recorder::editor::{
 };
 use recorder::i18n::trf;
 use recorder::platform::caps::{Capability, Support};
-use recorder::settings::{LanguagePref, RecordMode};
+use recorder::settings::{LanguagePref, RecordMode, Settings};
+use recorder::transcript::Transcriber;
 
-use crate::lang;
+use crate::{
+    host::{self, Msg, Sys},
+    lang,
+};
 
 /// What the download worker reports.
 enum Download {
@@ -89,6 +95,24 @@ pub struct AppState {
     pub no_whisper: &'static str,
     /// Fetches a model from the network; tests put a fake here.
     pub downloader: Downloader,
+    /// The recording workflow's shared state.
+    pub rec: Ctx,
+    /// Workers report here; `host::start_loops` takes the other end.
+    pub jobs: mpsc::Sender<Msg>,
+    pub inbox: Option<mpsc::Receiver<Msg>>,
+    pub sys: Sys,
+    pub paused: bool,
+    pub elapsed: SharedString,
+    pub file_size: SharedString,
+    pub recording_name: SharedString,
+    /// Audio levels; None hides the meter.
+    pub meter: Option<(f32, f32)>,
+    pub status_gen: StatusGen,
+    /// Overlay text typed but not committed yet.
+    pub overlay_draft: Option<String>,
+    pub transcriber: Transcriber,
+    /// Why no recording may start now (an installing update).
+    pub update_blocked: Option<&'static str>,
     store: Store,
     path: PathBuf,
     display: Option<(u32, u32)>,
@@ -103,10 +127,12 @@ impl AppState {
         display: Option<(u32, u32)>,
         support: fn(Capability) -> Support,
         os_langs: fn() -> Vec<String>,
+        rec: Ctx,
         cx: &mut Context<Self>,
     ) -> AppState {
         let (store, mut controls, load_report) = Store::load(&path);
         controls.engine_index = correct_engine(controls.engine_index, support(Capability::NativeEngine));
+        let (jobs, inbox) = host::channel();
         let mut state = AppState {
             controls,
             recording: false,
@@ -131,6 +157,19 @@ impl AppState {
             model_folder: subtitles::model_dir(),
             no_whisper: "",
             downloader: subtitles::download_model,
+            rec,
+            jobs,
+            inbox: Some(inbox),
+            sys: Sys::real(),
+            paused: false,
+            elapsed: "00:00:00".into(),
+            file_size: "0.0".into(),
+            recording_name: SharedString::default(),
+            meter: None,
+            status_gen: StatusGen::default(),
+            overlay_draft: None,
+            transcriber: Transcriber::new(Arc::new(recorder::transcript::Real)),
+            update_blocked: None,
             store,
             path,
             display,
@@ -140,6 +179,7 @@ impl AppState {
         state.dir_commit.external(&state.controls.out_dir, false);
         state.apply_language(cx);
         state.refresh_summary();
+        state.apply_transcript_choice();
         state.downloads.recheck(&state.model_folder);
         state.meeting_notice_open = state.store.notice_due(&state.controls);
         let version = cx
@@ -190,8 +230,7 @@ impl AppState {
         let job = download_via(downloader, move |bytes| {
             let _ = progress.send(Download::Progress(bytes));
         });
-        // nothing blocks a download before there is an export or an updater
-        let blocked = None;
+        let blocked = self.update_blocked.map(Into::into);
         let choice = self.model();
         let started = self
             .downloads
@@ -351,6 +390,7 @@ impl AppState {
         if self.locked() {
             return; // the field is disabled, a late focus loss must not touch the saved file
         }
+        self.overlay_draft = None;
         let (clean, changed) = self.store.commit_overlay_text(raw);
         self.controls.overlay_text = clean;
         if changed {
@@ -361,13 +401,45 @@ impl AppState {
     }
 
     pub fn set_status(&mut self, status: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.status = status.into();
+        self.put_status(status);
         cx.notify();
+    }
+
+    /// `set_status` without the redraw, for callers that redraw themselves.
+    pub fn put_status(&mut self, status: impl Into<SharedString>) {
+        self.status_gen.bump();
+        self.status = status.into();
+    }
+
+    /// The live settings.
+    pub fn settings(&self) -> Settings {
+        self.store.read(&self.controls)
+    }
+
+    pub fn persist(&mut self) -> Result<bool, String> {
+        self.store.persist(&self.controls, &self.path)
+    }
+
+    /// Typed text that was never committed becomes the overlay text, unless the field is locked.
+    pub fn apply_overlay_draft(&mut self) {
+        if self.locked() {
+            return;
+        }
+        if let Some(raw) = self.overlay_draft.take() {
+            self.controls.overlay_text = self.store.commit_overlay_text(&raw).0;
+        }
+    }
+
+    /// The primary display changed or became known.
+    pub fn set_display(&mut self, display: Option<(u32, u32)>) {
+        self.display = display;
+        self.refresh_summary();
     }
 
     /// A typed output folder that was never committed (closed right after typing) is still saved.
     pub fn save_at_exit(&mut self) {
-        if let Err(e) = self.store.persist(&self.controls, &self.path) {
+        self.apply_overlay_draft();
+        if let Err(e) = self.persist() {
             eprintln!("{e}");
             errlog::record_exit_failure(&e);
         }
@@ -382,15 +454,19 @@ impl AppState {
         self.refresh_summary();
         // the picked model's file may have come or gone since it was last looked at
         self.downloads.recheck(&self.model_folder);
-        let s = self.store.read(&self.controls);
-        recorder::transcript::set_choice(s.transcript_model, &s.transcript_language);
-        if let Err(e) = self.store.persist(&self.controls, &self.path) {
-            self.status = e.into();
+        self.apply_transcript_choice();
+        if let Err(e) = self.persist() {
+            self.put_status(e);
         }
         if self.store.notice_due(&self.controls) {
             self.meeting_notice_open = true;
         }
         cx.notify();
+    }
+
+    fn apply_transcript_choice(&self) {
+        let s = self.settings();
+        recorder::transcript::set_choice(s.transcript_model, &s.transcript_language);
     }
 
     fn apply_language(&mut self, cx: &mut Context<Self>) {
