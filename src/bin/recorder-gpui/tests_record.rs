@@ -694,3 +694,31 @@ fn consent_and_meeting_prompts_activate_and_notify(cx: &mut TestAppContext) {
     assert!(active(ui));
     assert_eq!(notified(), [title, prompt_text(MeetingApp::Zoom)]);
 }
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn tray_quit_during_an_export_asks_first(cx: &mut TestAppContext) {
+    let (mut ui, _counts, _out) = rec_ui(cx, "tray-quit-export", Settings::default());
+    ui.set(|s, _| s.ed.export.view.exporting = true);
+    let state = ui.fx.state.clone();
+    ui.cx.update(|window, cx| {
+        let handle = window.window_handle();
+        state.update(cx, |s, _| s.window = handle.downcast());
+        crate::tray::apply(&state, recorder::platform::linux::tray::TrayAction::Quit, cx)
+    });
+    ui.cx.run_until_parked();
+    assert!(ui.cx.has_pending_prompt(), "quit must ask while an export runs");
+    ui.cx.simulate_prompt_answer("Keep exporting");
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn tray_quit_with_the_window_closed_opens_one_to_ask(cx: &mut TestAppContext) {
+    let (mut ui, _counts, _out) = rec_ui(cx, "tray-quit-hidden", Settings::default());
+    ui.set(|s, _| (s.ed.export.view.exporting, s.window) = (true, None));
+    let state = ui.fx.state.clone();
+    ui.cx.update(|_, cx| crate::tray::apply(&state, recorder::platform::linux::tray::TrayAction::Quit, cx));
+    ui.cx.run_until_parked();
+    assert!(ui.cx.has_pending_prompt(), "quit must ask while an export runs");
+    assert!(ui.get(|s| s.window.is_some() && !s.quit_asked));
+}

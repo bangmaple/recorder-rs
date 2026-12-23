@@ -125,6 +125,8 @@ pub struct AppState {
     pub window: Option<WindowHandle<Root>>,
     /// The window is not being presented (minimised, or covered where the platform reports it).
     pub window_hidden: bool,
+    /// Quit was asked for with no window to confirm it in.
+    pub quit_asked: bool,
     /// The full layout is up although the saved mode is Simple.
     pub peek: bool,
     /// There was no settings file at start (a damaged one is not a first run).
@@ -242,6 +244,7 @@ impl AppState {
             transcriber: Transcriber::new(Arc::new(recorder::transcript::Real)),
             window: None,
             window_hidden: false,
+            quit_asked: false,
             peek: false,
             first_run,
             gear_open: false,
@@ -780,10 +783,10 @@ impl AppState {
         let extra = SummaryExtra {
             device_name: self.devices.picker.name.clone(),
             hevc_on_cpu: self.codec_caps.software_only || s.encoder == EncoderPref::Software,
+            // until the trial encodes answer, the picked codec stands
+            av1_unavailable: s.encoder == EncoderPref::Software || (self.codec_caps.probed && !self.codec_caps.av1_record),
             ..SummaryExtra::default()
         };
         self.summary = summary_text(&s, self.display, &extra);
-            // until the trial encodes answer, the picked codec stands
-            av1_unavailable: s.encoder == EncoderPref::Software || (self.codec_caps.probed && !self.codec_caps.av1_record),
     }
 }
