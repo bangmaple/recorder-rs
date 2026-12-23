@@ -3232,3 +3232,15 @@ msgstr "Quay lại chế độ đơn giản"
 msgctxt "rs"
 msgid "The old layout is under Advanced mode."
 msgstr "Bố cục cũ nằm trong Chế độ nâng cao."
+
+msgctxt "rs"
+msgid "Advanced mode"
+msgstr "Chế độ nâng cao"
+
+msgctxt "rs"
+msgid "Settings"
+msgstr "Cài đặt"
+
+msgctxt "rs"
+msgid "Settings: an update is available"
+msgstr "Cài đặt: có bản cập nhật"

@@ -3232,3 +3232,15 @@ msgstr "返回简洁模式"
 msgctxt "rs"
 msgid "The old layout is under Advanced mode."
 msgstr "旧版布局位于高级模式中。"
+
+msgctxt "rs"
+msgid "Advanced mode"
+msgstr "高级模式"
+
+msgctxt "rs"
+msgid "Settings"
+msgstr "设置"
+
+msgctxt "rs"
+msgid "Settings: an update is available"
+msgstr "设置：有可用更新"

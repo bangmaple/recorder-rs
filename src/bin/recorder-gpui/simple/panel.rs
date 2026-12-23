@@ -5,6 +5,7 @@ use recorder::i18n::tr;
 
 use crate::{
     modal::{act, button, Look},
+    simple::gear,
     state::AppState,
     theme::Tokens,
 };
@@ -28,8 +29,9 @@ pub fn panel(state: &Entity<AppState>, s: &AppState, t: &Tokens, _window: &mut W
         .size_full()
         .flex()
         .flex_col()
-        .justify_end()
         .p(px(16.))
+        .child(div().flex().justify_end().child(gear::button(state, s, t)))
+        .child(div().flex_1())
         .children(hint)
         .into_any_element()
 }
