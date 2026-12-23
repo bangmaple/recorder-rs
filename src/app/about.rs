@@ -46,11 +46,10 @@ pub fn has_notices() -> bool {
     !EMBEDDED_NOTICES.is_empty() || notices_file(exe_dir().as_deref(), "", None).is_some()
 }
 
-/// Opens the licence notices in the desktop's default app. `Err` is a message for the status line.
-pub fn open_notices() -> Result<(), String> {
-    let file = notices_file(exe_dir().as_deref(), EMBEDDED_NOTICES, crate::platform::paths::data_dir().as_deref())
-        .ok_or_else(|| tr("cannot write the licence file"))?;
-    crate::platform::open::open_path(&file)
+/// The licence notices as a file to open, written first if need be. `Err` is a message for the status line.
+pub fn notices_path() -> Result<PathBuf, String> {
+    notices_file(exe_dir().as_deref(), EMBEDDED_NOTICES, crate::platform::paths::data_dir().as_deref())
+        .ok_or_else(|| tr("cannot write the licence file").into_owned())
 }
 
 #[cfg(test)]

@@ -1,7 +1,14 @@
 //! Open a file, folder or URL with the desktop's default handler.
 use std::path::Path;
 
-/// Opens a file with its default app, or a folder in the file manager. `Err` is a message for the status line.
+/// Runs a shell call on a thread of its own and does not wait for it. `ShellExecuteW` pumps window messages: on a UI
+/// thread that re-enters the event loop inside the handler that called it (gpui aborts, "RefCell already borrowed").
+#[cfg_attr(not(windows), allow(dead_code))] // only the Windows opener needs it; the test runs everywhere
+fn off_thread(job: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    std::thread::Builder::new().name("shell-open".into()).spawn(job).map(drop).map_err(|e| format!("cannot start the opener thread: {e}"))
+}
+
+/// Opens a file with its default app, or a folder in the file manager. Safe on a UI thread. `Err` is a message for the status line.
 pub fn open_path(p: &Path) -> Result<(), String> {
     if p.as_os_str().is_empty() || p.to_string_lossy().contains('\0') {
         return Err("cannot open an empty or malformed path".into());
@@ -47,6 +54,7 @@ pub fn open_url(u: &str) -> Result<(), String> {
 mod imp {
     use std::path::Path;
     use windows::core::{w, PCWSTR};
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -58,16 +66,26 @@ mod imp {
         shell_open(u)
     }
 
-    /// `ShellExecuteW(open)`; as in `ui/videos.rs` `shell_open` the code above 32 is success, the `Err` carries the code.
+    /// `ShellExecuteW(open)` on its own thread, with COM initialised there. As on Unix, only a failure to start is
+    /// returned; a refused open (a code of 32 or less) is printed.
     fn shell_open(target: &str) -> Result<(), String> {
         let file: Vec<u16> = target.encode_utf16().chain([0]).collect();
-        // ShellExecuteW returns a value > 32 on success.
-        let r = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(file.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
-        if r.0 as usize > 32 {
-            Ok(())
-        } else {
-            Err(format!("ShellExecute code {}", r.0 as usize))
-        }
+        super::off_thread(move || {
+            let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
+            // ShellExecuteW returns a value > 32 on success.
+            let r = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(file.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+            let ok = r.0 as usize > 32;
+            if !ok {
+                eprintln!("Could not open: ShellExecute code {}", r.0 as usize);
+            }
+            if com {
+                // the verb handler may still run on this thread and is cut off by CoUninitialize
+                if ok {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                unsafe { CoUninitialize() };
+            }
+        })
     }
 }
 
@@ -244,6 +262,20 @@ mod tests {
         for bad in ["file:///etc/passwd", "mailto:x", "a:b.mp4", "ftp://a"] {
             assert!(open_url(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_shell_call_runs_on_another_thread_and_the_caller_does_not_wait_for_it() {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (ran, done) = std::sync::mpsc::channel();
+        off_thread(move || {
+            // blocks until the caller has already returned from off_thread
+            let _ = wait.recv();
+            let _ = ran.send(std::thread::current().id());
+        })
+        .unwrap();
+        go.send(()).unwrap();
+        assert_ne!(done.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), std::thread::current().id());
     }
 
     #[test]
