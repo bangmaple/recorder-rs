@@ -783,5 +783,7 @@ impl AppState {
             ..SummaryExtra::default()
         };
         self.summary = summary_text(&s, self.display, &extra);
+            // until the trial encodes answer, the picked codec stands
+            av1_unavailable: s.encoder == EncoderPref::Software || (self.codec_caps.probed && !self.codec_caps.av1_record),
     }
 }
