@@ -3529,3 +3529,43 @@ msgstr "无法写入文件。请检查保存文件夹"
 msgctxt "rs"
 msgid "the video encoder stopped unexpectedly"
 msgstr "视频编码器意外停止"
+
+msgctxt "rs"
+msgid "Screen recording is not allowed: turn it on in System Settings > Privacy & Security > Screen & System Audio Recording, then start the app again"
+msgstr "未允许录屏：请在“系统设置 > 隐私与安全性 > 录屏与系统录音”中开启，然后重新启动应用"
+
+msgctxt "rs"
+msgid "Microphone access is off: allow it in System Settings > Privacy & Security > Microphone"
+msgstr "麦克风访问权限已关闭：请在“系统设置 > 隐私与安全性 > 麦克风”中允许"
+
+msgctxt "rs"
+msgid "The window is no longer there; choose it again"
+msgstr "该窗口已不存在，请重新选择"
+
+msgctxt "rs"
+msgid "ScreenCaptureKit did not answer"
+msgstr "ScreenCaptureKit 没有响应"
+
+msgctxt "rs"
+msgid "Screen capture failed: {0}"
+msgstr "屏幕捕获失败：{0}"
+
+msgctxt "rs"
+msgid "Cannot open the microphone (CoreAudio error {0})"
+msgstr "无法打开麦克风（CoreAudio 错误 {0}）"
+
+msgctxt "rs"
+msgid "Allow screen recording"
+msgstr "允许录屏"
+
+msgctxt "rs"
+msgid "Allow microphone"
+msgstr "允许使用麦克风"
+
+msgctxt "rs"
+msgid "After allowing screen recording, quit the app and open it again"
+msgstr "允许录屏后，请退出应用并重新打开"
+
+msgctxt "rs"
+msgid "Screen recording is allowed: quit the app and open it again to use it"
+msgstr "已允许录屏：请退出应用并重新打开后使用"

@@ -10,6 +10,8 @@ pub mod display;
 pub(crate) mod audio;
 #[cfg(target_os = "macos")]
 pub(crate) mod sck;
+#[cfg(target_os = "macos")]
+pub mod windows;
 
 /// What this process may capture now: (the screen and system sound, the microphone's `AVAuthorizationStatus`: 3 is
 /// allowed). Reading it never prompts.
@@ -18,8 +20,49 @@ pub fn permissions() -> (bool, i64) {
     (objc2_core_graphics::CGPreflightScreenCaptureAccess(), audio::mic_status())
 }
 
-/// The reason shown on macOS when `c` is unavailable (msgids: translated at display with `tr`; no catalog entry yet,
-/// so they show in English until M1.x decides what macOS really supports).
+/// The marker that the screen prompt was already asked for: macOS shows it once and has no call that says so.
+#[cfg(target_os = "macos")]
+fn asked_marker() -> std::path::PathBuf {
+    crate::platform::paths::config_file("screen-asked")
+}
+
+/// Shows the system's Screen Recording prompt, if it was never answered; true: already allowed.
+#[cfg(target_os = "macos")]
+pub(crate) fn request_screen() -> bool {
+    let marker = asked_marker();
+    if let Some(dir) = marker.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(marker, []);
+    objc2_core_graphics::CGRequestScreenCaptureAccess()
+}
+
+/// What the permission buttons show now; `screen_at_start`: what the first call of this run answered.
+#[cfg(target_os = "macos")]
+pub fn grants(screen_at_start: Option<bool>) -> pure::Grants {
+    let (screen, mic) = permissions();
+    pure::Grants { screen, screen_at_start: screen_at_start.unwrap_or(screen), screen_asked: asked_marker().exists(), mic }
+}
+
+/// A permission button was clicked: the system's prompt, or the matching System Settings pane.
+#[cfg(target_os = "macos")]
+pub fn ask(a: pure::Ask) {
+    let pane = match a {
+        pure::Ask::ScreenPrompt => {
+            request_screen();
+            return;
+        }
+        pure::Ask::MicPrompt => return audio::request_mic(),
+        pure::Ask::ScreenSettings => "Privacy_ScreenCapture",
+        pure::Ask::MicSettings => "Privacy_Microphone",
+    };
+    let url = format!("x-apple.systempreferences:com.apple.preference.security?{pane}");
+    if let Err(e) = std::process::Command::new("/usr/bin/open").arg(url).stdin(std::process::Stdio::null()).status() {
+        eprintln!("cannot open System Settings: {e}");
+    }
+}
+
+/// The reason shown on macOS when `c` is unavailable (msgids: translated at display with `tr`).
 pub fn caps_reason(c: Capability) -> &'static str {
     match c {
         Capability::NativeEngine => "The native engine is not available on macOS", // tr

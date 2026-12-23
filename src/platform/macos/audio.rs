@@ -2,7 +2,8 @@
 //! System sound comes from ScreenCaptureKit (`sck`).
 use super::pure::{mic_access, stereo};
 use crate::audio::capture::{Device, Opener, Stream};
-use objc2::runtime::AnyObject;
+use block2::RcBlock;
+use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -10,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 const NO_PER_APP: &str = "per-app audio capture is not available on macOS";
+const MIC_FAILED: &str = "Cannot open the microphone (CoreAudio error {0})"; // tr
 /// 10 ms of 48 kHz mono float.
 const BUFFER_BYTES: u32 = 480 * 4;
 const BUFFERS: usize = 8;
@@ -68,6 +70,14 @@ pub(crate) fn mic_status() -> i64 {
     status as i64
 }
 
+/// Shows the system's microphone prompt, if it was never answered.
+pub(crate) fn request_mic() {
+    let done = RcBlock::new(|_granted: Bool| {});
+    // SAFETY: a class method of AVCaptureDevice taking the media type constant and a `void (^)(BOOL)` block, which the
+    // system copies.
+    let _: () = unsafe { msg_send![class!(AVCaptureDevice), requestAccessForMediaType: AVMediaTypeAudio, completionHandler: &*done] };
+}
+
 /// Runs on the queue's own thread.
 unsafe extern "C" fn filled(user: *mut c_void, queue: Queue, buffer: *mut Buffer, _time: *const c_void, _packets: u32, _desc: *const c_void) {
     // SAFETY: `user` is the boxed sender, freed only after the queue is disposed; `buffer` is one of the queue's.
@@ -110,7 +120,7 @@ impl Stream for Mic {
 }
 
 fn check(status: i32) -> Result<(), String> {
-    if status == 0 { Ok(()) } else { Err(format!("cannot open the microphone (CoreAudio error {status})")) }
+    if status == 0 { Ok(()) } else { Err(crate::i18n::trf(MIC_FAILED, &[&status])) }
 }
 
 /// `uid`: a CoreAudio device UID (`InputDevice::id`); `None`: the default input.
