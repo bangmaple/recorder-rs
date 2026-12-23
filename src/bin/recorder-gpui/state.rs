@@ -131,6 +131,8 @@ pub struct AppState {
     pub minimized_for_record: bool,
     /// A recording just started: `with_host` minimises the window.
     pub minimize_request: bool,
+    /// Bytes free on the disk of the save folder, as the Simple panel last read it.
+    pub simple_free: Option<u64>,
     /// A window was asked for and has not appeared yet.
     pub opening: bool,
     /// A tray keeps the app running without a window.
@@ -167,7 +169,7 @@ pub struct AppState {
     last_pref: Option<LanguagePref>,
     os_langs: fn() -> Vec<String>,
     /// Asked again whenever the language changes: a reason is translated when it is built.
-    support: fn(Capability) -> Support,
+    pub(crate) support: fn(Capability) -> Support,
 }
 
 impl AppState {
@@ -235,6 +237,7 @@ impl AppState {
             gear_open: false,
             minimized_for_record: false,
             minimize_request: false,
+            simple_free: None,
             opening: false,
             tray: false,
             home_tab: 0,
@@ -350,6 +353,9 @@ impl AppState {
         simple::apply(&mut controls, s.simple_mode, toggles, target);
         controls
     }
+
+    /// The finished card of the newest recording; nothing until that card is built for Simple.
+    pub fn open_last(&mut self, _cx: &mut Context<Self>) {}
 
     /// The line about the old layout was read.
     pub fn dismiss_advanced_hint(&mut self, cx: &mut Context<Self>) {

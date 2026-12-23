@@ -1,9 +1,12 @@
 //! Simple and Advanced: which layout the shell draws, the window's size, and what each switch writes.
 
+use std::time::Duration;
+
 use gpui::{px, size, TestAppContext, WindowBounds};
+use recorder::platform::caps::{Capability, Support};
 use recorder::meeting::MeetingApp;
 use recorder::app::settings::{pick, AUDIOS, RECORD_MODES};
-use recorder::settings::{AudioSource, RecordMode, Settings, SimpleMode, Toggles, UiMode};
+use recorder::settings::{AudioSource, LanguagePref, RecordMode, Settings, SimpleMode, Toggles, UiMode};
 
 use super::Ui;
 use crate::{
@@ -162,4 +165,135 @@ fn existing_user_sees_the_line_once(cx: &mut TestAppContext) {
 fn a_new_user_does_not_see_the_line(cx: &mut TestAppContext) {
     let mut ui = simple(cx, "simple-new", None);
     assert!(!drawn(&mut ui, "simple-advanced-line"));
+}
+
+#[gpui::test]
+fn toggles_are_per_mode_and_copied_to_settings(cx: &mut TestAppContext) {
+    let mut ui = simple(cx, "panel-toggles", Some(Settings::default()));
+    assert!(drawn(&mut ui, "simple-mic-on") && ui.hover_shows("simple-mic", "hint"));
+    ui.click("simple-mic");
+    assert_eq!(live(&mut ui).1, AudioSource::System);
+    assert!(!ui.saved().simple_toggles[0].mic);
+    assert!(drawn(&mut ui, "simple-mic-off") && ui.hover_shows("simple-mic", "hint"));
+    ui.click("simple-mode-meeting");
+    assert_eq!(ui.saved().simple_mode, SimpleMode::Meeting);
+    assert_eq!(live(&mut ui).1, AudioSource::Both, "Meeting keeps its own toggles");
+    assert!(drawn(&mut ui, "simple-mic-on"));
+    ui.click("simple-webcam");
+    assert!(live(&mut ui).2 && ui.saved().simple_toggles[1].webcam && !ui.saved().simple_toggles[0].webcam);
+    ui.click("simple-sound");
+    assert_eq!(live(&mut ui).1, AudioSource::Mic);
+    ui.click("simple-gear");
+    assert!(ui.get(|s| s.gear_open));
+}
+
+#[gpui::test]
+fn audio_hides_webcam_and_target(cx: &mut TestAppContext) {
+    let mut ui = simple(cx, "panel-audio", Some(Settings::default()));
+    assert!(drawn(&mut ui, "simple-webcam") && drawn(&mut ui, "simple-target"));
+    ui.click("simple-mode-audio");
+    assert_eq!(live(&mut ui).0, RecordMode::Audio);
+    assert!(!drawn(&mut ui, "simple-webcam") && !drawn(&mut ui, "simple-target"));
+}
+
+fn fullscreen_only(_: Capability) -> Support {
+    Support::No("not on this system")
+}
+
+#[gpui::test]
+fn target_chip_lists_only_supported(cx: &mut TestAppContext) {
+    let mut ui = simple(cx, "panel-target", Some(Settings::default()));
+    // mic, sound, webcam, gear, then the chip: the keyboard opens it too
+    for _ in 0..5 {
+        ui.cx.simulate_keystrokes("tab");
+    }
+    ui.press("enter");
+    assert!(drawn(&mut ui, "simple-target-Window"), "Enter opens the menu");
+    ui.press("escape");
+    assert!(!drawn(&mut ui, "simple-target-Window"));
+    ui.click("simple-target");
+    assert!(drawn(&mut ui, "simple-target-Fullscreen") && drawn(&mut ui, "simple-target-Area"));
+    ui.click("simple-target-Window");
+    assert_eq!(ui.saved().simple_target, RecordMode::Window);
+    assert_eq!(live(&mut ui).0, RecordMode::Window);
+    ui.set(|s, _| (s.devices.windows.open, s.support) = (false, fullscreen_only));
+    ui.click("simple-target");
+    assert!(!drawn(&mut ui, "simple-target-Fullscreen"), "one entry is a plain label");
+}
+
+#[gpui::test]
+fn rec_is_disabled_with_a_reason_when_audio_has_no_source(cx: &mut TestAppContext) {
+    let off = Toggles { mic: false, sound: false, webcam: false };
+    let silent = Settings { simple_toggles: [off.clone(), off.clone(), off], ..Settings::default() };
+    let mut ui = simple(cx, "panel-silent", Some(silent));
+    assert!(!drawn(&mut ui, "simple-refusal"), "Test records silent video");
+    ui.click("simple-mode-audio");
+    assert!(drawn(&mut ui, "simple-refusal"));
+    let before = ui.get(|s| s.status.clone());
+    ui.click("simple-rec");
+    assert!(ui.get(|s| !s.busy && !s.recording && s.status == before));
+}
+
+#[gpui::test]
+fn status_line_shows_free_space_then_time_and_size(cx: &mut TestAppContext) {
+    let out = super::temp_settings("panel-out").parent().unwrap().to_path_buf();
+    let mut ui = simple(cx, "panel-status", Some(Settings { output_dir: out, ..Settings::default() }));
+    assert!(ui.get(|s| s.simple_free.is_some_and(|b| b > 0)));
+    assert!(drawn(&mut ui, "simple-status-free") && drawn(&mut ui, "simple-last"));
+    assert!(!drawn(&mut ui, "simple-pause") && !drawn(&mut ui, "simple-status-time"));
+    ui.set(|s, _| (s.recording, s.elapsed, s.file_size) = (true, "00:01:05".into(), "3.2".into()));
+    assert!(drawn(&mut ui, "simple-status-time") && !drawn(&mut ui, "simple-status-free"));
+    assert!(drawn(&mut ui, "simple-pause") && !drawn(&mut ui, "simple-last"));
+    ui.set(|s, _| s.simple_free = None);
+    ui.cx.executor().advance_clock(Duration::from_secs(31));
+    ui.cx.run_until_parked();
+    assert_eq!(ui.get(|s| s.simple_free), None, "no disk reads while recording");
+    ui.set(|s, _| s.recording = false);
+    assert!(ui.get(|s| s.simple_free.is_some()), "read again after the stop");
+    ui.set(|s, _| s.simple_free = None);
+    ui.cx.executor().advance_clock(Duration::from_secs(31));
+    ui.cx.run_until_parked();
+    assert!(ui.get(|s| s.simple_free.is_some()), "read every 30 s");
+}
+
+#[gpui::test]
+fn custom_chip_appears_with_overlays_on(cx: &mut TestAppContext) {
+    let mut ui = simple(cx, "panel-custom", Some(Settings::default()));
+    assert!(!drawn(&mut ui, "simple-custom"));
+    ui.set(|s, cx| s.edit(cx, |c| c.clicks = true));
+    assert!(drawn(&mut ui, "simple-custom"));
+}
+
+#[gpui::test]
+fn mode_words_move_with_arrow_keys_and_tab_reaches_everything(cx: &mut TestAppContext) {
+    let mut ui = simple(cx, "panel-keys", Some(Settings { advanced_hint_seen: true, ..Settings::default() }));
+    ui.click("simple-mode-test");
+    ui.press("right");
+    assert_eq!(ui.saved().simple_mode, SimpleMode::Meeting);
+    ui.press("left left");
+    assert_eq!(ui.saved().simple_mode, SimpleMode::Audio, "arrows wrap");
+    ui.press("right");
+    // mic, sound, webcam, gear, target, mode words, last, REC, screenshot
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        ui.cx.simulate_keystrokes("tab");
+        ui.cx.run_until_parked();
+        let at = ui.cx.update(|window, cx| window.focused(cx));
+        if at.is_some() && !seen.contains(&at) {
+            seen.push(at);
+        }
+    }
+    assert_eq!(seen.len(), 9);
+}
+
+#[gpui::test]
+fn fits_at_320_by_400_with_long_strings(cx: &mut TestAppContext) {
+    let saved = Settings { language: LanguagePref::Fr, clicks: true, ..Settings::default() };
+    let mut ui = simple(cx, "panel-small", Some(saved));
+    ui.set(|s, _| s.status = "A very long failure message about a folder name. ".repeat(20).into());
+    resize(&mut ui, 320., 400.);
+    for selector in ["simple-rec", "simple-shot", "simple-mode-audio", "simple-hint", "simple-note", "simple-advanced-line"] {
+        let b = ui.at(selector);
+        assert!(b.left() >= px(0.) && b.right() <= px(320.) && b.bottom() <= px(400.), "{selector} {b:?}");
+    }
 }

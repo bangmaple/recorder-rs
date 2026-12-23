@@ -208,7 +208,7 @@ impl Render for Shell {
         let gear = simple::gear::overlay(&state, window, cx, &t);
         let setup = simple::setup::view(&state, window, cx, &t);
         let body = if self.state.read(cx).simple_shown() {
-            let panel = simple::panel::panel(&state, self.state.read(cx), &t, window, cx);
+            let panel = simple::panel::panel(&state, &t, window, cx);
             vec![
                 div().w_full().flex_none().children(banner).into_any_element(),
                 div().flex_1().min_h_0().child(panel).into_any_element(),

@@ -3232,3 +3232,31 @@ msgstr "シンプルモードに戻る"
 msgctxt "rs"
 msgid "The old layout is under Advanced mode."
 msgstr "以前のレイアウトは詳細モードにあります。"
+
+msgctxt "rs"
+msgid "Custom settings"
+msgstr "カスタム設定"
+
+msgctxt "rs"
+msgid "Last recording"
+msgstr "直前の録画"
+
+msgctxt "rs"
+msgid "Meeting"
+msgstr "会議"
+
+msgctxt "rs"
+msgid "Resume"
+msgstr "再開"
+
+msgctxt "rs"
+msgid "Settings"
+msgstr "設定"
+
+msgctxt "rs"
+msgid "Test"
+msgstr "テスト"
+
+msgctxt "rs"
+msgid "{0} GB free"
+msgstr "空き容量 {0} GB"
