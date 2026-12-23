@@ -294,7 +294,7 @@ pub fn options(simple: bool, cx: &mut App) -> WindowOptions {
         titlebar: Some(TitleBar::title_bar_options()),
         window_decorations: Some(WindowDecorations::Client),
         app_owns_titlebar_drag: true,
-        app_id: Some(recorder::platform::paths::app_name().into()),
+        app_id: Some(recorder::platform::notify::APP_ID.into()),
         ..Default::default()
     }
 }

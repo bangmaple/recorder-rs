@@ -262,7 +262,6 @@ impl WorkflowViews {
             }
             StepEntry::Known(Step::TitleCaptions { intro, captions }) => {
                 let (intro, captions) = (*intro, *captions);
-                let card = if intro { tr("Intro card") } else { tr("No intro card") };
                 let (words, next) = match captions {
                     Captions::Off => (tr("No captions"), Captions::Burned),
                     Captions::Burned => (tr("Burned-in captions"), Captions::Selectable),
@@ -270,7 +269,7 @@ impl WorkflowViews {
                 };
                 Some(
                     row()
-                        .child(self.on(format!("step-intro-{i}"), card.into_owned(), false, t, move |s, cx| {
+                        .child(self.on(format!("step-intro-{i}"), tr("Intro card").into_owned(), intro, t, move |s, cx| {
                             s.set_step(i, Step::TitleCaptions { intro: !intro, captions }, cx)
                         }))
                         .child(self.on(format!("step-captions-{i}"), words.into_owned(), false, t, move |s, cx| {

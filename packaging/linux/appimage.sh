@@ -60,7 +60,7 @@ for n in NotoSans-Regular.ttf NotoSansThai-Regular.ttf NotoSansCJK-Regular.ttc O
   install -m644 "$FONTS_DIR/$n" "$fonts/$n"
   verify_sum "$here/SHA256SUMS" "$fonts/$n" "$n"
 done
-sed "s/^Exec=.*/Exec=$name/" "$here/recorder-rs.desktop" > "$dir/recorder-rs.desktop"
+sed "s/^Exec=.*/Exec=$name/" "$here/rs.recorder.Gpui.desktop" > "$dir/rs.recorder.Gpui.desktop"
 cat > "$dir/AppRun" <<RUN
 #!/bin/sh
 d=\$(dirname "\$(readlink -f "\$0")")

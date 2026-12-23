@@ -3161,11 +3161,6 @@ msgstr "无字幕"
 
 #: src/bin/recorder-gpui/workflow_edit.rs
 msgctxt "rs"
-msgid "No intro card"
-msgstr "无片头卡片"
-
-#: src/bin/recorder-gpui/workflow_edit.rs
-msgctxt "rs"
 msgid "Selectable captions"
 msgstr "可选字幕"
 

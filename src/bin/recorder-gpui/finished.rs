@@ -375,7 +375,8 @@ fn is_audio(path: &Path) -> bool {
 }
 
 fn line(text: impl Into<SharedString>, color: Rgba) -> Div {
-    div().text_size(px(12.)).text_color(color).child(text.into())
+    // min_w_0 and max_w_full: a long message wraps inside the card instead of being cut at the window edge
+    div().min_w_0().max_w_full().text_size(px(12.)).text_color(color).child(text.into())
 }
 
 fn row() -> Div {

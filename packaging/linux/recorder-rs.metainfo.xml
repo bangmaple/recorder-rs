@@ -9,7 +9,7 @@
     <p>recorder-rs records the screen, a window, system and microphone audio and a webcam, then edits and exports the result with ffmpeg.</p>
     <p>On Linux it records through X11 (ffmpeg x11grab) and on Wayland through the xdg-desktop-portal ScreenCast interface.</p>
   </description>
-  <launchable type="desktop-id">recorder-rs.desktop</launchable>
+  <launchable type="desktop-id">rs.recorder.Gpui.desktop</launchable>
   <categories>
     <category>AudioVideo</category>
     <category>Video</category>

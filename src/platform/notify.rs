@@ -1,6 +1,10 @@
 //! The desktop notification after a recording, one `notify` on every OS. Fire-and-forget on its own thread; a failure (no
-//! portal, no toast support, no osascript) is dropped because the window and the tray already show the state. No click
+//! notification service, no toast support, no osascript) is dropped because the window and the tray already show the state. No click
 //! handler: opening the app shows the finished card.
+
+/// The app's id on Linux: the window's `app_id`, the notification's `desktop-entry` and the name of the packaged
+/// `.desktop` file. It needs a dot.
+pub const APP_ID: &str = "rs.recorder.Gpui";
 
 /// Shows a notification with `title` and `body`. Never blocks and never panics.
 pub fn notify(title: &str, body: &str) {
@@ -43,14 +47,37 @@ pub(crate) fn mac_args(title: &str, body: &str) -> Vec<String> {
     .to_vec()
 }
 
+/// `org.freedesktop.Notifications.Notify` arguments: app name, replaces id, icon, summary, body, actions, hints, timeout.
+#[cfg(target_os = "linux")]
+type Message<'a> = (&'a str, u32, &'a str, &'a str, &'a str, Vec<&'a str>, std::collections::HashMap<&'a str, ashpd::zbus::Variant<'a>>, i32);
+
+#[cfg(target_os = "linux")]
+fn message<'a>(title: &'a str, body: &'a str) -> Message<'a> {
+    let hints = std::collections::HashMap::from([("desktop-entry", APP_ID.into())]);
+    ("recorder-rs", 0, "recorder-rs", title, body, Vec::new(), hints, -1)
+}
+
+/// The process's one session-bus connection, never closed: GNOME destroys an app's notifications the moment their
+/// sender leaves the bus (notificationDaemon.js `_onNameVanished`).
+#[cfg(target_os = "linux")]
+fn bus() -> Result<&'static ashpd::zbus::Connection, ashpd::zbus::Error> {
+    static BUS: std::sync::OnceLock<ashpd::zbus::Connection> = std::sync::OnceLock::new();
+    if let Some(bus) = BUS.get() {
+        return Ok(bus);
+    }
+    let new = pollster::block_on(ashpd::zbus::Connection::session())?;
+    Ok(BUS.get_or_init(|| new))
+}
+
+/// The freedesktop service, not the portal: the portal takes the app id from how the process was started (an AppImage or
+/// a plain binary has none), and GNOME then drops the notification without telling the sender.
 #[cfg(target_os = "linux")]
 fn show(title: &str, body: &str) -> Result<(), String> {
-    use crate::platform::paths::app_name;
-    pollster::block_on(async {
-        use ashpd::desktop::notification::{Notification, NotificationProxy};
-        let p = NotificationProxy::new().await.map_err(|e| e.to_string())?;
-        p.add_notification(app_name(), Notification::new(title).body(body)).await.map_err(|e| e.to_string())
-    })
+    let name = "org.freedesktop.Notifications";
+    bus()
+        .and_then(|bus| pollster::block_on(bus.call_method(Some(name), "/org/freedesktop/Notifications", Some(name), "Notify", &message(title, body))))
+        .map(drop)
+        .map_err(|e| format!("notification: {e}"))
 }
 
 #[cfg(windows)]
@@ -134,6 +161,35 @@ mod tests {
         let x = toast_xml("a<b", "c&\"d");
         assert!(x.contains("a&lt;b"), "{x}");
         assert!(x.contains("c&amp;&quot;d"), "{x}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_notification_names_the_dotted_app_id() {
+        use ashpd::zbus::Variant;
+        let (app, _, _, summary, body, _, hints, _) = message("T", "B");
+        assert_eq!((app, summary, body), ("recorder-rs", "T", "B"));
+        assert_eq!(hints.get("desktop-entry"), Some(&Variant::from(APP_ID)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_sender_stays_on_the_bus() {
+        // no session bus (CI): nothing to check. Connecting shows no notification.
+        let Ok(first) = bus() else { return };
+        assert_eq!(first.unique_name(), bus().unwrap().unique_name());
+    }
+
+    #[test]
+    fn the_packaged_desktop_file_is_named_after_the_app_id() {
+        // GNOME refuses an id without a dot (Gio.Application.id_is_valid)
+        assert!(APP_ID.contains('.'), "{APP_ID}");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/linux");
+        assert!(root.join(format!("{APP_ID}.desktop")).is_file());
+        for f in ["appimage.sh", "recorder-rs.spec", "recorder-rs.metainfo.xml"] {
+            let text = std::fs::read_to_string(root.join(f)).unwrap();
+            assert!(text.contains(&format!("{APP_ID}.desktop")), "{f}");
+        }
     }
 
     #[test]
