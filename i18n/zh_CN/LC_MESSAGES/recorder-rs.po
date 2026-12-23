@@ -3529,3 +3529,7 @@ msgstr "无法写入文件。请检查保存文件夹"
 msgctxt "rs"
 msgid "the video encoder stopped unexpectedly"
 msgstr "视频编码器意外停止"
+
+msgctxt "rs"
+msgid "Global shortcuts are off. Put a {0} file in ~/.local/share/applications whose Exec line starts this app, then restart it."
+msgstr "全局快捷键已停用。请在 ~/.local/share/applications 中放入一个 {0} 文件（其 Exec 行用于启动本应用），然后重新启动应用。"

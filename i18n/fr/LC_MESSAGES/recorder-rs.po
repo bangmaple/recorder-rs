@@ -3529,3 +3529,7 @@ msgstr "le fichier n’a pas pu être écrit. Vérifiez le dossier d’enregistr
 msgctxt "rs"
 msgid "the video encoder stopped unexpectedly"
 msgstr "l’encodeur vidéo s’est arrêté de façon inattendue"
+
+msgctxt "rs"
+msgid "Global shortcuts are off. Put a {0} file in ~/.local/share/applications whose Exec line starts this app, then restart it."
+msgstr "Les raccourcis globaux sont désactivés. Placez dans ~/.local/share/applications un fichier {0} dont la ligne Exec lance cette application, puis redémarrez-la."

@@ -38,6 +38,16 @@ pub fn wire(state: &Entity<AppState>, cx: &mut App) {
 }
 
 #[cfg(target_os = "linux")]
+fn explain(text: String) -> String {
+    // the portal refuses an app it cannot name, and a bare AppImage installs no desktop file
+    if !text.contains("NotAllowed") {
+        return text;
+    }
+    let file = format!("{}.desktop", recorder::platform::notify::APP_ID);
+    recorder::i18n::trf("Global shortcuts are off. Put a {0} file in ~/.local/share/applications whose Exec line starts this app, then restart it.", &[&file])
+}
+
+#[cfg(target_os = "linux")]
 fn wire_portal(state: &Entity<AppState>, cx: &mut App) {
     use crate::host::Msg;
     use recorder::app::hotkey::{pick_backend, spawn_portal};
@@ -55,7 +65,7 @@ fn wire_portal(state: &Entity<AppState>, cx: &mut App) {
                 Box::new(PortalShortcuts::new(Box::new(AshpdShortcuts::new())))
             })
         },
-        move |t| text.send(Msg::ShortcutsText(t)).is_ok(),
+        move |t| text.send(Msg::ShortcutsText(explain(t))).is_ok(),
         move |a| jobs.send(Msg::Hot(a)).is_ok(),
     );
     if let Err(e) = spawned {
@@ -84,4 +94,18 @@ fn wire_keys(state: Entity<AppState>, cx: &mut App) {
         }
     })
     .detach();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::explain;
+
+    #[test]
+    fn a_refused_bind_says_which_file_to_install() {
+        let _lang = crate::tests::lang_lock();
+        let told = explain("Portal request failed: org.freedesktop.portal.Error.NotAllowed: An app id is required".into());
+        assert!(told.contains("rs.recorder.Gpui.desktop") && told.contains("~/.local/share/applications"), "{told}");
+        let other = "Record: F12".to_string();
+        assert_eq!(explain(other.clone()), other);
+    }
 }

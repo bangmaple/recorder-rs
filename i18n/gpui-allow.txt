@@ -91,3 +91,5 @@ No space left
 Access is denied
 Permission denied
 Read-only file system
+# the portal error matched in shortcuts.rs
+NotAllowed
