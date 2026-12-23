@@ -127,6 +127,8 @@ pub struct AppState {
     /// There was no settings file at start (a damaged one is not a first run).
     pub first_run: bool,
     pub gear_open: bool,
+    /// Bytes free on the disk of the save folder, as the Simple panel last read it.
+    pub simple_free: Option<u64>,
     /// A window was asked for and has not appeared yet.
     pub opening: bool,
     /// A tray keeps the app running without a window.
@@ -163,7 +165,7 @@ pub struct AppState {
     last_pref: Option<LanguagePref>,
     os_langs: fn() -> Vec<String>,
     /// Asked again whenever the language changes: a reason is translated when it is built.
-    support: fn(Capability) -> Support,
+    pub(crate) support: fn(Capability) -> Support,
 }
 
 impl AppState {
@@ -229,6 +231,7 @@ impl AppState {
             peek: false,
             first_run,
             gear_open: false,
+            simple_free: None,
             opening: false,
             tray: false,
             home_tab: 0,
@@ -344,6 +347,9 @@ impl AppState {
         simple::apply(&mut controls, s.simple_mode, toggles, target);
         controls
     }
+
+    /// The finished card of the newest recording; nothing until that card is built for Simple.
+    pub fn open_last(&mut self, _cx: &mut Context<Self>) {}
 
     /// The line about the old layout was read.
     pub fn dismiss_advanced_hint(&mut self, cx: &mut Context<Self>) {

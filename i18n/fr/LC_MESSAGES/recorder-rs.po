@@ -3232,3 +3232,31 @@ msgstr "Retour au mode simple"
 msgctxt "rs"
 msgid "The old layout is under Advanced mode."
 msgstr "L’ancienne disposition se trouve dans le mode avancé."
+
+msgctxt "rs"
+msgid "Custom settings"
+msgstr "Réglages personnalisés"
+
+msgctxt "rs"
+msgid "Last recording"
+msgstr "Dernier enregistrement"
+
+msgctxt "rs"
+msgid "Meeting"
+msgstr "Réunion"
+
+msgctxt "rs"
+msgid "Resume"
+msgstr "Reprendre"
+
+msgctxt "rs"
+msgid "Settings"
+msgstr "Paramètres"
+
+msgctxt "rs"
+msgid "Test"
+msgstr "Test"
+
+msgctxt "rs"
+msgid "{0} GB free"
+msgstr "{0} Go libres"

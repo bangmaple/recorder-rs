@@ -3232,3 +3232,31 @@ msgstr "Quay lại chế độ đơn giản"
 msgctxt "rs"
 msgid "The old layout is under Advanced mode."
 msgstr "Bố cục cũ nằm trong Chế độ nâng cao."
+
+msgctxt "rs"
+msgid "Custom settings"
+msgstr "Cài đặt tùy chỉnh"
+
+msgctxt "rs"
+msgid "Last recording"
+msgstr "Bản ghi gần nhất"
+
+msgctxt "rs"
+msgid "Meeting"
+msgstr "Cuộc họp"
+
+msgctxt "rs"
+msgid "Resume"
+msgstr "Tiếp tục"
+
+msgctxt "rs"
+msgid "Settings"
+msgstr "Cài đặt"
+
+msgctxt "rs"
+msgid "Test"
+msgstr "Kiểm thử"
+
+msgctxt "rs"
+msgid "{0} GB free"
+msgstr "Còn trống {0} GB"

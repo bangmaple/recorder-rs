@@ -3232,3 +3232,31 @@ msgstr "返回简洁模式"
 msgctxt "rs"
 msgid "The old layout is under Advanced mode."
 msgstr "旧版布局位于高级模式中。"
+
+msgctxt "rs"
+msgid "Custom settings"
+msgstr "自定义设置"
+
+msgctxt "rs"
+msgid "Last recording"
+msgstr "上次录制"
+
+msgctxt "rs"
+msgid "Meeting"
+msgstr "会议"
+
+msgctxt "rs"
+msgid "Resume"
+msgstr "继续"
+
+msgctxt "rs"
+msgid "Settings"
+msgstr "设置"
+
+msgctxt "rs"
+msgid "Test"
+msgstr "测试"
+
+msgctxt "rs"
+msgid "{0} GB free"
+msgstr "可用 {0} GB"

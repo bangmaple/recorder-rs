@@ -1,5 +1,4 @@
 //! The record button of the simple view: a ring with a red disc that turns into a rounded square while recording.
-#![allow(dead_code)] // the simple view that draws it is not built yet
 
 use std::time::Duration;
 
