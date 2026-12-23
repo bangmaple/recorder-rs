@@ -173,6 +173,7 @@ mod imp {
 mod imp {
     use super::Owner;
     use std::path::Path;
+    use std::sync::Mutex;
 
     pub fn image_payload(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
         let mut v = Vec::with_capacity(8 + bgra.len());
@@ -190,18 +191,39 @@ mod imp {
         (w > 0 && h > 0 && w.checked_mul(h)?.checked_mul(4)? == px.len()).then_some((w, h, px))
     }
 
+    /// Runs `f` on the handle in `slot`, opening it first if needed, and keeps it there: on X11 (XWayland under GNOME,
+    /// which has no data-control protocol) and data-control the owner serves every paste, so dropping the last handle
+    /// empties the clipboard although `set` returned `Ok`. A failed call drops it, so the next one reconnects.
+    fn kept<T, E>(slot: &Mutex<Option<T>>, open: impl FnOnce() -> Result<T, E>, f: impl FnOnce(&mut T) -> Result<(), E>) -> Result<(), E> {
+        let mut slot = slot.lock().unwrap_or_else(|p| p.into_inner());
+        let mut handle = match slot.take() {
+            Some(h) => h,
+            None => open()?,
+        };
+        f(&mut handle)?;
+        *slot = Some(handle);
+        Ok(())
+    }
+
+    /// The process's one handle. A static is never dropped: what was copied is gone when the app quits.
+    static CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
+
+    fn with_clipboard(f: impl FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error>) -> Result<(), String> {
+        kept(&CLIPBOARD, arboard::Clipboard::new, f).map_err(|e| format!("clipboard: {e}"))
+    }
+
     pub fn set_image_payload(_: Option<Owner>, payload: &[u8]) -> Result<(), String> {
         let (width, height, px) = split_payload(payload).ok_or("clipboard: malformed image")?;
         let img = arboard::ImageData { width, height, bytes: px.into() };
-        arboard::Clipboard::new().and_then(|mut c| c.set_image(img)).map_err(|e| format!("clipboard: {e}"))
+        with_clipboard(|c| c.set_image(img))
     }
 
     pub fn set_text(_: Option<Owner>, text: &str) -> Result<(), String> {
-        arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).map_err(|e| format!("clipboard: {e}"))
+        with_clipboard(|c| c.set_text(text))
     }
 
     pub fn set_file(_: Option<Owner>, path: &Path) -> Result<(), String> {
-        arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&[path])).map_err(|e| format!("clipboard: {e}"))
+        with_clipboard(|c| c.set().file_list(&[path]))
     }
 
     #[cfg(test)]
@@ -214,6 +236,28 @@ mod imp {
             assert_eq!(&p[..8], &[2, 0, 0, 0, 1, 0, 0, 0]);
             assert_eq!(&p[8..], &[3, 2, 1, 4, 7, 6, 5, 8]);
             assert_eq!(split_payload(&p), Some((2, 1, &p[8..])));
+        }
+
+        #[test]
+        fn the_handle_outlives_the_call_and_is_reused_until_a_call_fails() {
+            struct Handle<'a>(&'a std::cell::Cell<u32>);
+            impl Drop for Handle<'_> {
+                fn drop(&mut self) {
+                    self.0.set(self.0.get() + 1);
+                }
+            }
+            let (made, dropped) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+            let slot = Mutex::new(None);
+            let open = || {
+                made.set(made.get() + 1);
+                Ok::<_, &str>(Handle(&dropped))
+            };
+            assert_eq!(kept(&slot, open, |_| Ok(())), Ok(()));
+            assert_eq!(kept(&slot, open, |_| Ok(())), Ok(()));
+            assert_eq!((made.get(), dropped.get()), (1, 0), "dropping the handle empties the clipboard");
+            assert_eq!(kept(&slot, open, |_| Err("lost")), Err("lost"));
+            assert_eq!(dropped.get(), 1, "a broken handle is reopened next time");
+            assert_eq!(kept(&slot, || Err::<Handle, _>("no display"), |_| Ok(())), Err("no display"), "no handle, no success");
         }
 
         #[test]
