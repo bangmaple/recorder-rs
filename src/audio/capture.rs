@@ -6,6 +6,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(10);
+/// Sound queued for a reader that is not reading: one minute (23 MB); beyond it the mixer waits, as without a queue.
+const QUEUE: usize = 6000;
 pub const FALLBACK_NOTE: &str = "app audio: all system sound (app-only capture unavailable)";
 // wasapi waits on the activation callback with no timeout of its own.
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -88,7 +90,7 @@ impl AudioPipeline {
         // The sink (ffmpeg's pipe) blocks while ffmpeg reads in bursts: an encoder holding frames back on a slow capture
         // stalls it for seconds. The mixer keeps its pace and queues, so the capture buffers never overflow; the writer
         // empties the queue, at stop too. A wedged ffmpeg is killed by the stop watchdog, which fails the pending write.
-        let (tx, rx) = mpsc::channel::<[f32; super::mixer::TICK_SAMPLES]>();
+        let (tx, rx) = mpsc::sync_channel::<[f32; super::mixer::TICK_SAMPLES]>(QUEUE);
         let (stop, stopped_at) = (pipeline.stop.clone(), pipeline.stopped_at.clone());
         let handle = thread::Builder::new()
             .name("audio-mixer".into())
