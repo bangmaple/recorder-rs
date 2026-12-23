@@ -60,7 +60,8 @@ async fn bring_up(done: Done, cx: &mut AsyncApp) {
         let shared = session.clone();
         let open = cx.update(|cx| {
             let display = DisplayId::new(m.handle);
-            #[allow(unused_mut, reason = "changed on macOS only")]
+            // changed on macOS only
+            #[allow(unused_mut)]
             let mut options = super::options(Some(display));
             // no Win32 calls place and show the window there: gpui does both
             #[cfg(target_os = "macos")]
