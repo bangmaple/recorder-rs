@@ -1351,6 +1351,10 @@ msgid "Version"
 msgstr "版本"
 
 msgctxt "rs"
+msgid "Licences"
+msgstr "许可证"
+
+msgctxt "rs"
 msgid "Clean-room recorder; contains no third-party recorder code."
 msgstr "净室实现的录制器；不含任何第三方录制器代码。"
 

@@ -4,6 +4,7 @@ use gpui::{div, px, Entity, FontWeight, InteractiveElement, IntoElement, ParentE
 use recorder::i18n::tr;
 
 use crate::{
+    modal::{act, button, Look},
     state::AppState,
     theme::Tokens,
     widgets::{page_title, setting_row},
@@ -42,6 +43,15 @@ pub fn about(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> impl IntoEle
                 .text_color(t.muted_foreground),
         ))
         .children(crate::ffmpeg_card::ffmpeg_card(state, s, t))
+        .children(recorder::app::about::has_notices().then(|| {
+            let state = state.clone();
+            let click = act(move |_, cx| {
+                if let Err(e) = recorder::app::about::open_notices() {
+                    state.update(cx, |s, cx| s.set_status(e, cx));
+                }
+            });
+            div().flex().child(button("licences", tr("Licences").into_owned(), Look::Outline, true, None, t, click))
+        }))
         .child(
             div()
                 .text_size(px(13.))
