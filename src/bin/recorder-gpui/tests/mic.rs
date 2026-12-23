@@ -57,8 +57,13 @@ pub(super) fn inert() -> MicDeps {
     }
 }
 
+/// Every preview from now on reports `e`.
+pub(super) fn fail_previews(e: &str) {
+    ERROR.set(Some(e.into()));
+}
+
 /// Previews opened and dropped so far.
-fn previews() -> (usize, usize) {
+pub(super) fn previews() -> (usize, usize) {
     (OPENED.with_borrow(Vec::len), DROPPED.get())
 }
 

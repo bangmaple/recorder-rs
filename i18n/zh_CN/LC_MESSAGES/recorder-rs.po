@@ -3232,3 +3232,19 @@ msgstr "返回简洁模式"
 msgctxt "rs"
 msgid "The old layout is under Advanced mode."
 msgstr "旧版布局位于高级模式中。"
+
+msgctxt "rs"
+msgid "Back"
+msgstr "返回"
+
+msgctxt "rs"
+msgid "Next"
+msgstr "下一步"
+
+msgctxt "rs"
+msgid "Skip"
+msgstr "跳过"
+
+msgctxt "rs"
+msgid "Finish"
+msgstr "完成"

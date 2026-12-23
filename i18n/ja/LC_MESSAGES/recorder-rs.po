@@ -3232,3 +3232,19 @@ msgstr "シンプルモードに戻る"
 msgctxt "rs"
 msgid "The old layout is under Advanced mode."
 msgstr "以前のレイアウトは詳細モードにあります。"
+
+msgctxt "rs"
+msgid "Back"
+msgstr "戻る"
+
+msgctxt "rs"
+msgid "Next"
+msgstr "次へ"
+
+msgctxt "rs"
+msgid "Skip"
+msgstr "スキップ"
+
+msgctxt "rs"
+msgid "Finish"
+msgstr "完了"
