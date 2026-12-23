@@ -48,8 +48,7 @@ pub fn prepare(cx: &mut App) {
             return eprintln!("area outline: no native window");
         };
         super::run(hwnd, Call::Frame);
-        super::run(hwnd, Call::ExOutline);
-        super::run(hwnd, Call::Opaque);
+        // not layered yet: see `open`
         let excluded = super::run(hwnd, Call::Exclude);
         let exec = cx.foreground_executor().clone();
         PREPARED.with(|p| *p.borrow_mut() = Some(Prepared { hwnd, excluded, exec }));
@@ -75,6 +74,10 @@ pub fn open(r: RectPx) -> Option<(Box<dyn Any>, bool)> {
     if p.excluded {
         let (hwnd, around) = (p.hwnd, RectPx { x: r.x - BAND, y: r.y - BAND, w: r.w + 2 * BAND, h: r.h + 2 * BAND });
         super::defer(&p.exec, move || {
+            // only now: a layered window that was never shown gets WM_PAINT without end (a whole core at idle);
+            // once it has been shown it stays quiet when hidden again
+            super::run(hwnd, Call::ExOutline);
+            super::run(hwnd, Call::Opaque);
             super::run(hwnd, Call::Place(around));
             super::run(hwnd, Call::ShowNoActivate);
         });
