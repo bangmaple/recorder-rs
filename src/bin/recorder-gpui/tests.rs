@@ -89,6 +89,7 @@ fn fake_sys() -> Sys {
         clipboard: |_| Ok(()),
         play: |_| Ok(()),
         notify: |_, _| {},
+        minimize: |_| {},
         copy_file: |_| Ok(()),
         copy_text: |_| Ok(()),
         authorize: || Ok(()),

@@ -10,15 +10,17 @@ use gpui::{px, size, Modifiers, TestAppContext};
 use recorder::app::{
     cli::Cmd,
     hotkey::HotAction,
+    meeting::{prompt_text, MeetingHost},
     record::{
-        start_from, testkit, toggle, Ctx, Origin, StartFn,
+        start_from, testkit, toggle, Ctx, Host as _, Origin, StartFn,
         testkit::{Counts, TempDir},
     },
 };
 use recorder::engine::Recorder;
 use recorder::i18n::Lang;
+use recorder::meeting::MeetingApp;
 use recorder::platform::caps::{Capability, Support};
-use recorder::settings::{AfterRecord, AudioSource, RecordMode, Settings};
+use recorder::settings::{AfterRecord, AudioSource, RecordMode, Settings, UiMode};
 
 use super::Ui;
 use crate::{
@@ -531,4 +533,164 @@ fn the_quit_key_closes_the_app_but_not_over_an_export(cx: &mut TestAppContext) {
     ui.cx.simulate_keystrokes("cmd-q");
     ui.cx.run_until_parked();
     assert!(ui.cx.has_pending_prompt(), "asks before quitting over an export");
+}
+
+thread_local! {
+    static MINIMISED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static NOTIFIED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn minimised() -> usize {
+    MINIMISED.with(std::cell::Cell::get)
+}
+
+/// The Simple panel in a window the app knows, counting minimise calls (the test window cannot minimise).
+fn simple_rec<'a>(cx: &'a mut TestAppContext, tag: &str, settings: Settings) -> (Ui<'a>, Counts, TempDir) {
+    // the fake recorder writes no file for the editor to open
+    let settings = Settings { after_record: AfterRecord::Nothing, ..settings };
+    let (mut ui, counts, out) = rec_ui(cx, tag, settings);
+    watch_window(&mut ui);
+    ui.set(|s, _| s.store.stash.ui_mode = UiMode::Simple);
+    (ui, counts, out)
+}
+
+fn watch_window(ui: &mut Ui) {
+    MINIMISED.with(|m| m.set(0));
+    NOTIFIED.with(|n| n.borrow_mut().clear());
+    let window = ui.cx.update(|window, _| window.window_handle().downcast());
+    ui.set(|s, _| {
+        s.window = window;
+        s.sys.minimize = |_| MINIMISED.with(|m| m.set(m.get() + 1));
+        s.sys.notify = |title, _| NOTIFIED.with(|n| n.borrow_mut().push(title.into()));
+    });
+}
+
+fn active(ui: &mut Ui) -> bool {
+    ui.cx.update(|window, _| window.is_window_active())
+}
+
+/// What the REC shortcut and the tray do: a start by the user, or a stop.
+fn user_toggle(ui: &mut Ui) {
+    let state = ui.fx.state.clone();
+    ui.cx.update(|_, cx| with_host(&state, cx, |h, c| toggle(h, c)));
+    ui.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_user_start_minimises_the_simple_panel(cx: &mut TestAppContext) {
+    let (mut ui, _counts, _out) = simple_rec(cx, "mini-start", Settings::default());
+    user_toggle(&mut ui);
+    pump(&mut ui, "start", |s| settled(s) && s.recording);
+    assert_eq!(minimised(), 1);
+    assert!(ui.get(|s| s.minimized_for_record));
+}
+
+#[gpui::test]
+fn stop_brings_the_panel_back_with_the_card(cx: &mut TestAppContext) {
+    let (mut ui, _counts, out) = simple_rec(cx, "mini-stop", Settings::default());
+    ui.cx.deactivate_window();
+    user_toggle(&mut ui);
+    pump(&mut ui, "start", |s| settled(s) && s.recording);
+    assert!(!active(&mut ui));
+    // a card is shown only for a file that exists
+    let name = ui.get(|s| s.recording_name.to_string());
+    std::fs::write(out.0.join(name), b"video").unwrap();
+    user_toggle(&mut ui);
+    pump(&mut ui, "stop", |s| settled(s) && !s.recording && s.finished.is_some());
+    assert!(active(&mut ui));
+    assert!(!ui.get(|s| s.minimized_for_record));
+    assert_eq!(minimised(), 1);
+}
+
+#[gpui::test]
+fn a_capture_that_dies_also_brings_it_back(cx: &mut TestAppContext) {
+    let (mut ui, _counts, _out) = simple_rec(cx, "mini-dead", Settings::default());
+    let dead: StartFn = Arc::new(|_, _| Ok(Box::new(Dead) as Box<dyn Recorder>));
+    ui.set(|s, _| s.rec = Ctx::with_engine(dead, testkit::no_persist));
+    ui.cx.deactivate_window();
+    user_toggle(&mut ui);
+    pump(&mut ui, "dead", |s| settled(s) && !s.recording && s.status.starts_with("Saved"));
+    assert_eq!(minimised(), 1);
+    assert!(active(&mut ui) && !ui.get(|s| s.minimized_for_record));
+}
+
+#[gpui::test]
+fn no_minimise_for_advanced_peek_or_automatic_starts(cx: &mut TestAppContext) {
+    let (mut ui, _counts, _out) = simple_rec(cx, "mini-no", Settings::default());
+    let state = ui.fx.state.clone();
+    let started = |ui: &mut Ui, origin| {
+        ui.cx.update(|_, cx| with_host(&state, cx, |h, _| h.hook_started(&Settings::default(), origin)));
+        ui.cx.run_until_parked();
+        minimised()
+    };
+    for origin in [Origin::Meeting, Origin::Agent, Origin::Game] {
+        assert_eq!(started(&mut ui, origin), 0, "{origin:?}");
+    }
+    ui.set(|s, _| s.peek = true);
+    assert_eq!(started(&mut ui, Origin::User), 0, "peek");
+    ui.set(|s, _| (s.peek, s.store.stash.ui_mode) = (false, UiMode::Advanced));
+    assert_eq!(started(&mut ui, Origin::User), 0, "advanced");
+}
+
+#[gpui::test]
+fn no_minimise_for_a_failed_start(cx: &mut TestAppContext) {
+    let (mut ui, _counts, _out) = simple_rec(cx, "mini-fail", Settings::default());
+    let fail: StartFn = Arc::new(|_, _| Err("no encoder".into()));
+    ui.set(|s, _| s.rec = Ctx::with_engine(fail, testkit::no_persist));
+    user_toggle(&mut ui);
+    pump(&mut ui, "failed", |s| settled(s) && s.status.contains("no encoder"));
+    assert_eq!(minimised(), 0);
+}
+
+#[gpui::test]
+fn no_minimise_while_the_window_picker_is_open(cx: &mut TestAppContext) {
+    let settings = Settings { record_mode: RecordMode::Window, ..Settings::default() };
+    let (mut ui, counts, _out) = simple_rec(cx, "mini-picker", settings);
+    user_toggle(&mut ui);
+    assert!(ui.get(|s| !s.recording && !s.busy));
+    assert_eq!((counts.starts(), minimised()), (0, 0));
+}
+
+#[gpui::test]
+fn no_minimise_while_the_share_prompt_is_open(cx: &mut TestAppContext) {
+    let (mut ui, _counts, _out) = simple_rec(cx, "mini-share", Settings::default());
+    // the start worker sits in the desktop's dialog until the user answers
+    let (answer, asked) = std::sync::mpsc::channel::<()>();
+    let asked = std::sync::Mutex::new(asked);
+    let (start, _) = testkit::engine();
+    let shared: StartFn = Arc::new(move |s, c| {
+        let _ = asked.lock().unwrap().recv();
+        start(s, c)
+    });
+    ui.set(|s, _| s.rec = Ctx::with_engine(shared, testkit::no_persist));
+    user_toggle(&mut ui);
+    assert!(ui.get(|s| s.busy));
+    assert_eq!(minimised(), 0);
+    answer.send(()).unwrap();
+    pump(&mut ui, "shared", |s| settled(s) && s.recording);
+    assert_eq!(minimised(), 1);
+}
+
+#[gpui::test]
+fn consent_and_meeting_prompts_activate_and_notify(cx: &mut TestAppContext) {
+    let mut a = super::agents::agent(cx, "mini-prompts", false);
+    watch_window(&mut a.ui);
+    let notified = || NOTIFIED.with(|n| n.borrow().clone());
+    a.ui.cx.deactivate_window();
+    let _reply = a.ask(super::agents::start());
+    assert!(active(&mut a.ui));
+    let ui = &mut a.ui;
+    let title = ui.get(|s| s.agents.consent.texts.borrow().as_ref().map(|t| t.title.clone())).expect("asked");
+    let state = ui.fx.state.clone();
+    ui.cx.update(|_, cx| with_host(&state, cx, |_, _| {}));
+    assert_eq!(notified(), [title.clone()]);
+    ui.click("consent-deny");
+
+    ui.cx.deactivate_window();
+    for _ in 0..2 {
+        ui.cx.update(|_, cx| with_host(&state, cx, |h, _| h.set_prompt(Some(MeetingApp::Zoom))));
+        ui.cx.run_until_parked();
+    }
+    assert!(active(ui));
+    assert_eq!(notified(), [title, prompt_text(MeetingApp::Zoom)]);
 }

@@ -127,6 +127,10 @@ pub struct AppState {
     /// There was no settings file at start (a damaged one is not a first run).
     pub first_run: bool,
     pub gear_open: bool,
+    /// The window went away for a recording and comes back when it stops.
+    pub minimized_for_record: bool,
+    /// A recording just started: `with_host` minimises the window.
+    pub minimize_request: bool,
     /// A window was asked for and has not appeared yet.
     pub opening: bool,
     /// A tray keeps the app running without a window.
@@ -229,6 +233,8 @@ impl AppState {
             peek: false,
             first_run,
             gear_open: false,
+            minimized_for_record: false,
+            minimize_request: false,
             opening: false,
             tray: false,
             home_tab: 0,
