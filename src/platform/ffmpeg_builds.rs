@@ -4,6 +4,7 @@
 //! each is verified again, and again before this process first runs it. Any failure leaves the bundled or system
 //! ffmpeg in use and is reported. Nothing here starts a download by itself.
 use super::embed::{is_link, open_plain, private_dir, remove_strangers, Payload};
+use crate::i18n::{tr, trf};
 use crate::update::verify::{host_allowed, sha256_reader};
 use crate::update::{CurlDownloader, Downloader};
 use std::ffi::OsString;
@@ -143,7 +144,7 @@ impl Store {
     pub fn install(&self, build: &Build, fetch: &dyn Downloader, cancel: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Result<(), String> {
         self.make("")?;
         if matches!(&*CURRENT.lock().unwrap_or_else(|e| e.into_inner()), Some(Ok(Some(a))) if a.dir == self.root().join(build.id)) {
-            return Err("this build is in use; restart recorder-rs on another one before downloading it again".into());
+            return Err(tr("this build is in use; restart recorder-rs on another one before downloading it again").into_owned());
         }
         let work = self.make(&format!("{}.tmp", build.id))?;
         remove_strangers(&work, &[])?;
@@ -161,33 +162,33 @@ impl Store {
             let dest = work.join(format!("archive{i}"));
             let last = fetch
                 .fetch(part.url, part.size, &dest, cancel, &|n| progress(before + n))
-                .map_err(|e| format!("download failed: {e:?}"))?;
+                .map_err(|e| trf("download failed: {0}", &[&format!("{e:?}")]))?;
             if !host_allowed(&last, HOSTS) {
-                return Err("the download was redirected to an unknown host".into());
+                return Err(tr("the download was redirected to an unknown host").into_owned());
             }
             let archive = crate::update::source::part_path(&dest);
-            check(&archive, part.size, part.sha256).map_err(|e| format!("the downloaded archive {e}"))?;
+            check(&archive, part.size, part.sha256).map_err(|e| trf("the downloaded archive {0}", &[&e]))?;
             archives.push(archive);
             before += part.size;
         }
         for p in build.programs {
-            let archive = archives.get(p.part).ok_or("bad build entry")?;
+            let archive = archives.get(p.part).ok_or(tr("bad build entry"))?;
             let out = work.join(file_name(p.name));
             unpack(archive, p, &out, cancel)?;
             check(&out, p.size, p.sha256).map_err(|e| format!("{} {e}", p.name))?;
         }
         for a in archives {
-            std::fs::remove_file(a).map_err(|e| format!("cannot remove the archive: {e}"))?;
+            std::fs::remove_file(a).map_err(|e| trf("cannot remove the archive: {0}", &[&e]))?;
         }
         // again: whatever appeared here during the download would be beside the program when it first runs
         remove_strangers(work, &keep(build.programs.iter().map(|p| p.name)))?;
         probe(&work.join(FFMPEG), cancel, PROBE_LIMIT)?;
         if cancel.load(Ordering::SeqCst) {
-            return Err("cancelled".into());
+            return Err(tr("cancelled").into_owned());
         }
         let dir = self.make(build.id)?;
         remove_strangers(&dir, &[])?;
-        std::fs::remove_dir(&dir).and_then(|()| std::fs::rename(work, &dir)).map_err(|e| format!("cannot put the build in place: {e}"))?;
+        std::fs::remove_dir(&dir).and_then(|()| std::fs::rename(work, &dir)).map_err(|e| trf("cannot put the build in place: {0}", &[&e]))?;
         let (part, active) = (self.root().join("active.part"), self.root().join("active"));
         let _ = std::fs::remove_file(&part);
         File::options()
@@ -196,14 +197,14 @@ impl Store {
             .open(&part)
             .and_then(|mut f| f.write_all(build.id.as_bytes()))
             .and_then(|()| std::fs::rename(&part, &active))
-            .map_err(|e| format!("cannot select the build: {e}"))
+            .map_err(|e| trf("cannot select the build: {0}", &[&e]))
     }
 
     /// Deselects and deletes every downloaded build.
     pub fn remove(&self) -> Result<(), String> {
         self.make("")?; // refuses a linked parent folder before anything behind it is deleted
         match std::fs::remove_file(self.root().join("active")) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("cannot remove the selection: {e}")),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(trf("cannot remove the selection: {0}", &[&e])),
             _ => {}
         }
         for b in self.builds {
@@ -228,10 +229,10 @@ impl Store {
         let _ = self.delete_others(Some(build.id));
         let mut held = Vec::new();
         for p in build.programs {
-            let mut file = open_plain(&dir.join(file_name(p.name))).ok_or_else(|| format!("{}: {} is missing", build.name, p.name))?;
+            let mut file = open_plain(&dir.join(file_name(p.name))).ok_or_else(|| trf("{0}: {1} is missing", &[&build.name, &p.name]))?;
             let meta = file.metadata().map_err(|e| e.to_string())?;
             if meta.len() != p.size || sha256_reader(&mut file).map_err(|e| format!("{e:?}"))? != p.sha256 {
-                return Err(format!("{}: {} was changed after it was installed", build.name, p.name));
+                return Err(trf("{0}: {1} was changed after it was installed", &[&build.name, &p.name]));
             }
             held.push((p.name, file, stamp(&meta)));
         }
@@ -245,15 +246,15 @@ impl Active {
         if !self.held.iter().any(|(n, ..)| *n == name) {
             return Ok(None);
         }
-        let meta = std::fs::symlink_metadata(&self.dir).map_err(|_| "the downloaded build is gone".to_string())?;
+        let meta = std::fs::symlink_metadata(&self.dir).map_err(|_| tr("the downloaded build is gone").into_owned())?;
         if !meta.is_dir() || is_link(&meta) {
-            return Err("the folder of the downloaded build was replaced".into());
+            return Err(tr("the folder of the downloaded build was replaced").into_owned());
         }
         remove_strangers(&self.dir, &keep(self.held.iter().map(|(n, ..)| *n)))?;
         for (n, _, seen) in &self.held {
-            let now = std::fs::symlink_metadata(self.dir.join(file_name(n))).map_err(|_| format!("the downloaded {n} is gone"))?;
+            let now = std::fs::symlink_metadata(self.dir.join(file_name(n))).map_err(|_| trf("the downloaded {0} is gone", &[&n]))?;
             if !now.is_file() || stamp(&now) != *seen {
-                return Err(format!("the downloaded {n} was changed"));
+                return Err(trf("the downloaded {0} was changed", &[&n]));
             }
         }
         Ok(Some(self.dir.join(file_name(name))))
@@ -264,7 +265,7 @@ impl Active {
 fn delete_folder(dir: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() && !is_link(&meta) => {
-            std::fs::remove_dir_all(dir).map_err(|e| format!("cannot delete {} (still running?): {e}", dir.display()))
+            std::fs::remove_dir_all(dir).map_err(|e| trf("cannot delete {0} (still running?): {1}", &[&dir.display(), &e]))
         }
         _ => Ok(()),
     }
@@ -272,12 +273,12 @@ fn delete_folder(dir: &Path) -> Result<(), String> {
 
 /// `path` is a plain file of exactly `size` bytes with that SHA-256.
 fn check(path: &Path, size: u64, sha256: &str) -> Result<(), String> {
-    let mut f = open_plain(path).ok_or("is missing or not a plain file")?;
+    let mut f = open_plain(path).ok_or(tr("is missing or not a plain file"))?;
     if f.metadata().map_err(|e| e.to_string())?.len() != size {
-        return Err("has the wrong size".into());
+        return Err(tr("has the wrong size").into_owned());
     }
     if sha256_reader(&mut f).map_err(|e| format!("{e:?}"))? != sha256 {
-        return Err("does not match its SHA-256".into());
+        return Err(tr("does not match its SHA-256").into_owned());
     }
     Ok(())
 }
@@ -315,23 +316,23 @@ fn unpack(archive: &Path, p: &Program, out: &Path, cancel: &AtomicBool) -> Resul
     o.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o700);
-    let mut file = o.open(out).map_err(|e| format!("cannot write {}: {e}", p.name))?;
+    let mut file = o.open(out).map_err(|e| trf("cannot write {0}: {1}", &[&p.name, &e]))?;
     let mut cmd = tar_command(archive, p.member);
-    let mut child = super::process::no_window(&mut cmd).spawn().map_err(|e| format!("cannot start tar: {e}"))?;
-    let mut pipe = child.stdout.take().ok_or("cannot read from tar")?.take(p.size + 1);
+    let mut child = super::process::no_window(&mut cmd).spawn().map_err(|e| trf("cannot start tar: {0}", &[&e]))?;
+    let mut pipe = child.stdout.take().ok_or(tr("cannot read from tar"))?.take(p.size + 1);
     let mut buf = vec![0u8; 64 * 1024];
     let copied = loop {
         if cancel.load(Ordering::SeqCst) {
-            break Err("cancelled".to_string());
+            break Err(tr("cancelled").into_owned());
         }
         match pipe.read(&mut buf) {
             Ok(0) => break Ok(()),
             Ok(n) => {
                 if let Err(e) = file.write_all(&buf[..n]) {
-                    break Err(format!("cannot write {}: {e}", p.name));
+                    break Err(trf("cannot write {0}: {1}", &[&p.name, &e]));
                 }
             }
-            Err(e) => break Err(format!("cannot unpack {}: {e}", p.name)),
+            Err(e) => break Err(trf("cannot unpack {0}: {1}", &[&p.name, &e])),
         }
     };
     let over = pipe.limit() == 0;
@@ -342,10 +343,10 @@ fn unpack(archive: &Path, p: &Program, out: &Path, cancel: &AtomicBool) -> Resul
     let status = child.wait().map_err(|e| e.to_string())?;
     copied?;
     if over {
-        return Err(format!("{} has the wrong size", p.name));
+        return Err(trf("{0} has the wrong size", &[&p.name]));
     }
     if !status.success() {
-        return Err(format!("cannot unpack {}: the archive does not hold it", p.name));
+        return Err(trf("cannot unpack {0}: the archive does not hold it", &[&p.name]));
     }
     Ok(())
 }
@@ -363,11 +364,11 @@ fn probe(ffmpeg: &Path, cancel: &AtomicBool, limit: Duration) -> Result<(), Stri
                 tries += 1;
                 std::thread::sleep(Duration::from_millis(50));
             }
-            done => break done.map_err(|e| format!("the new ffmpeg does not start: {e}"))?,
+            done => break done.map_err(|e| trf("the new ffmpeg does not start: {0}", &[&e]))?,
         }
     };
     // read on a thread: a full pipe must not stall the child, and a grandchild holding it must not stall us
-    let pipe = child.stdout.take().ok_or("cannot read from the new ffmpeg")?;
+    let pipe = child.stdout.take().ok_or(tr("cannot read from the new ffmpeg"))?;
     let (send, out) = mpsc::channel();
     std::thread::spawn(move || {
         let mut list = Vec::new();
@@ -377,9 +378,9 @@ fn probe(ffmpeg: &Path, cancel: &AtomicBool, limit: Duration) -> Result<(), Stri
     let start = Instant::now();
     let status = loop {
         let why = if cancel.load(Ordering::SeqCst) {
-            "cancelled"
+            tr("cancelled")
         } else if start.elapsed() > limit {
-            "the new ffmpeg did not answer in time"
+            tr("the new ffmpeg did not answer in time")
         } else {
             match child.try_wait().map_err(|e| e.to_string())? {
                 Some(status) => break status,
@@ -395,7 +396,7 @@ fn probe(ffmpeg: &Path, cancel: &AtomicBool, limit: Duration) -> Result<(), Stri
     let list = String::from_utf8_lossy(&list);
     let has = |name: &str| list.split_whitespace().any(|w| w == name);
     if !status.success() || !has("aac") || !(has("libx264") || has("libopenh264")) {
-        return Err("the new ffmpeg does not run or lacks the AAC or H.264 encoder".into());
+        return Err(tr("the new ffmpeg does not run or lacks the AAC or H.264 encoder").into_owned());
     }
     Ok(())
 }
@@ -446,7 +447,7 @@ pub const BUILDS: &[Build] = &[
         id: "gyan-essentials-9.1",
         name: "gyan.dev 9.1 essentials",
         licence: "GPL v3",
-        contents: "Smaller than the full build; no transcription (whisper)",
+        contents: "Smaller than the full build; no transcription (whisper)", // tr
         parts: &[
             // https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip.sha256
             //   b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
@@ -461,7 +462,7 @@ pub const BUILDS: &[Build] = &[
         id: "btbn-lgpl-9.1",
         name: "BtbN 9.1 LGPL",
         licence: "LGPL v3",
-        contents: "No x264 or x265: without a GPU encoder only H.264 (OpenH264) records",
+        contents: "No x264 or x265: without a GPU encoder only H.264 (OpenH264) records", // tr
         parts: &[
             // https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/checksums.sha256
             //   b6542fbb6d391bab3c52f77210e2403b3804b90241c3099f8497d8f4ca772536
@@ -479,7 +480,7 @@ pub const BUILDS: &[Build] = &[
         id: "btbn-gpl-9.1",
         name: "BtbN 9.1 GPL",
         licence: "GPL v3",
-        contents: "x264, x265, SVT-AV1 and GPU encoders; no transcription (whisper)",
+        contents: "x264, x265, SVT-AV1 and GPU encoders; no transcription (whisper)", // tr
         parts: &[
             // https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/checksums.sha256
             //   1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173
@@ -494,7 +495,7 @@ pub const BUILDS: &[Build] = &[
         id: "btbn-lgpl-9.1",
         name: "BtbN 9.1 LGPL",
         licence: "LGPL v3",
-        contents: "No x264 or x265: without a GPU encoder only H.264 (OpenH264) records",
+        contents: "No x264 or x265: without a GPU encoder only H.264 (OpenH264) records", // tr
         parts: &[
             // https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/checksums.sha256
             //   bf268ec74d429d326b1aabcce78012d463f383ada0a2d1c438f9343a753cb1d6
@@ -512,7 +513,7 @@ pub const BUILDS: &[Build] = &[
         id: "martin-riedl-9.1",
         name: "martin-riedl.de 9.1",
         licence: "GPL v3",
-        contents: "x264, x265, SVT-AV1 and VideoToolbox; no transcription (whisper)",
+        contents: "x264, x265, SVT-AV1 and VideoToolbox; no transcription (whisper)", // tr
         parts: &[
             // https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffmpeg.zip.sha256
             //   35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e
@@ -533,7 +534,7 @@ pub const BUILDS: &[Build] = &[
         id: "martin-riedl-9.1",
         name: "martin-riedl.de 9.1",
         licence: "GPL v3",
-        contents: "x264, x265, SVT-AV1 and VideoToolbox; no transcription (whisper)",
+        contents: "x264, x265, SVT-AV1 and VideoToolbox; no transcription (whisper)", // tr
         parts: &[
             // https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip.sha256
             //   1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1

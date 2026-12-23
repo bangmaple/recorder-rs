@@ -3296,3 +3296,139 @@ msgstr "Plus"
 msgctxt "rs"
 msgid "Get started"
 msgstr "Démarrer"
+
+msgctxt "rs"
+msgid "this build is in use; restart recorder-rs on another one before downloading it again"
+msgstr "ce build est en cours d'utilisation ; redémarrez recorder-rs sur un autre avant de le télécharger à nouveau"
+
+msgctxt "rs"
+msgid "download failed: {0}"
+msgstr "échec du téléchargement : {0}"
+
+msgctxt "rs"
+msgid "the download was redirected to an unknown host"
+msgstr "le téléchargement a été redirigé vers un hôte inconnu"
+
+msgctxt "rs"
+msgid "the downloaded archive {0}"
+msgstr "l'archive téléchargée {0}"
+
+msgctxt "rs"
+msgid "bad build entry"
+msgstr "entrée de build invalide"
+
+msgctxt "rs"
+msgid "cannot remove the archive: {0}"
+msgstr "impossible de supprimer l'archive : {0}"
+
+msgctxt "rs"
+msgid "cancelled"
+msgstr "annulé"
+
+msgctxt "rs"
+msgid "cannot put the build in place: {0}"
+msgstr "impossible de mettre le build en place : {0}"
+
+msgctxt "rs"
+msgid "cannot select the build: {0}"
+msgstr "impossible de sélectionner le build : {0}"
+
+msgctxt "rs"
+msgid "cannot remove the selection: {0}"
+msgstr "impossible de supprimer la sélection : {0}"
+
+msgctxt "rs"
+msgid "{0}: {1} is missing"
+msgstr "{0} : {1} est absent"
+
+msgctxt "rs"
+msgid "{0}: {1} was changed after it was installed"
+msgstr "{0} : {1} a été modifié après son installation"
+
+msgctxt "rs"
+msgid "the downloaded build is gone"
+msgstr "le build téléchargé a disparu"
+
+msgctxt "rs"
+msgid "the folder of the downloaded build was replaced"
+msgstr "le dossier du build téléchargé a été remplacé"
+
+msgctxt "rs"
+msgid "cannot delete {0} (still running?): {1}"
+msgstr "impossible de supprimer {0} (encore en cours d'exécution ?) : {1}"
+
+msgctxt "rs"
+msgid "the downloaded {0} is gone"
+msgstr "le {0} téléchargé a disparu"
+
+msgctxt "rs"
+msgid "the downloaded {0} was changed"
+msgstr "le {0} téléchargé a été modifié"
+
+msgctxt "rs"
+msgid "is missing or not a plain file"
+msgstr "est absent ou n'est pas un fichier ordinaire"
+
+msgctxt "rs"
+msgid "has the wrong size"
+msgstr "a une taille incorrecte"
+
+msgctxt "rs"
+msgid "does not match its SHA-256"
+msgstr "ne correspond pas à son SHA-256"
+
+msgctxt "rs"
+msgid "cannot write {0}: {1}"
+msgstr "impossible d'écrire {0} : {1}"
+
+msgctxt "rs"
+msgid "cannot unpack {0}: {1}"
+msgstr "impossible de décompresser {0} : {1}"
+
+msgctxt "rs"
+msgid "cannot start tar: {0}"
+msgstr "impossible de lancer tar : {0}"
+
+msgctxt "rs"
+msgid "{0} has the wrong size"
+msgstr "{0} a une taille incorrecte"
+
+msgctxt "rs"
+msgid "cannot unpack {0}: the archive does not hold it"
+msgstr "impossible de décompresser {0} : l'archive ne le contient pas"
+
+msgctxt "rs"
+msgid "the new ffmpeg does not start: {0}"
+msgstr "le nouveau ffmpeg ne démarre pas : {0}"
+
+msgctxt "rs"
+msgid "cannot read from tar"
+msgstr "impossible de lire la sortie de tar"
+
+msgctxt "rs"
+msgid "cannot read from the new ffmpeg"
+msgstr "impossible de lire la sortie du nouveau ffmpeg"
+
+msgctxt "rs"
+msgid "the new ffmpeg did not answer in time"
+msgstr "le nouveau ffmpeg n'a pas répondu à temps"
+
+msgctxt "rs"
+msgid "the new ffmpeg does not run or lacks the AAC or H.264 encoder"
+msgstr "le nouveau ffmpeg ne s'exécute pas ou n'a pas l'encodeur AAC ou H.264"
+
+msgctxt "rs"
+msgid "Smaller than the full build; no transcription (whisper)"
+msgstr "plus petit que le build complet ; pas de transcription (whisper)"
+
+msgctxt "rs"
+msgid "No x264 or x265: without a GPU encoder only H.264 (OpenH264) records"
+msgstr "pas de x264 ni x265 : sans encodeur GPU, seul H.264 (OpenH264) enregistre"
+
+msgctxt "rs"
+msgid "x264, x265, SVT-AV1 and GPU encoders; no transcription (whisper)"
+msgstr "encodeurs x264, x265, SVT-AV1 et GPU ; pas de transcription (whisper)"
+
+msgctxt "rs"
+msgid "x264, x265, SVT-AV1 and VideoToolbox; no transcription (whisper)"
+msgstr "encodeurs x264, x265, SVT-AV1 et VideoToolbox ; pas de transcription (whisper)"

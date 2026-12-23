@@ -3296,3 +3296,139 @@ msgstr "その他"
 msgctxt "rs"
 msgid "Get started"
 msgstr "はじめに"
+
+msgctxt "rs"
+msgid "this build is in use; restart recorder-rs on another one before downloading it again"
+msgstr "このビルドは使用中です。再ダウンロードする前に、別のビルドで recorder-rs を再起動してください"
+
+msgctxt "rs"
+msgid "download failed: {0}"
+msgstr "ダウンロードに失敗しました: {0}"
+
+msgctxt "rs"
+msgid "the download was redirected to an unknown host"
+msgstr "ダウンロードが不明なホストにリダイレクトされました"
+
+msgctxt "rs"
+msgid "the downloaded archive {0}"
+msgstr "ダウンロードしたアーカイブ{0}"
+
+msgctxt "rs"
+msgid "bad build entry"
+msgstr "ビルドの項目が不正です"
+
+msgctxt "rs"
+msgid "cannot remove the archive: {0}"
+msgstr "アーカイブを削除できません: {0}"
+
+msgctxt "rs"
+msgid "cancelled"
+msgstr "キャンセルされました"
+
+msgctxt "rs"
+msgid "cannot put the build in place: {0}"
+msgstr "ビルドを配置できません: {0}"
+
+msgctxt "rs"
+msgid "cannot select the build: {0}"
+msgstr "ビルドを選択できません: {0}"
+
+msgctxt "rs"
+msgid "cannot remove the selection: {0}"
+msgstr "選択を削除できません: {0}"
+
+msgctxt "rs"
+msgid "{0}: {1} is missing"
+msgstr "{0}: {1} がありません"
+
+msgctxt "rs"
+msgid "{0}: {1} was changed after it was installed"
+msgstr "{0}: {1} はインストール後に変更されました"
+
+msgctxt "rs"
+msgid "the downloaded build is gone"
+msgstr "ダウンロードしたビルドがありません"
+
+msgctxt "rs"
+msgid "the folder of the downloaded build was replaced"
+msgstr "ダウンロードしたビルドのフォルダーが置き換えられました"
+
+msgctxt "rs"
+msgid "cannot delete {0} (still running?): {1}"
+msgstr "{0} を削除できません（実行中ですか？）: {1}"
+
+msgctxt "rs"
+msgid "the downloaded {0} is gone"
+msgstr "ダウンロードした {0} がありません"
+
+msgctxt "rs"
+msgid "the downloaded {0} was changed"
+msgstr "ダウンロードした {0} が変更されました"
+
+msgctxt "rs"
+msgid "is missing or not a plain file"
+msgstr "が見つからないか、通常のファイルではありません"
+
+msgctxt "rs"
+msgid "has the wrong size"
+msgstr "のサイズが正しくありません"
+
+msgctxt "rs"
+msgid "does not match its SHA-256"
+msgstr "のSHA-256が一致しません"
+
+msgctxt "rs"
+msgid "cannot write {0}: {1}"
+msgstr "{0} を書き込めません: {1}"
+
+msgctxt "rs"
+msgid "cannot unpack {0}: {1}"
+msgstr "{0} を展開できません: {1}"
+
+msgctxt "rs"
+msgid "cannot start tar: {0}"
+msgstr "tar を起動できません: {0}"
+
+msgctxt "rs"
+msgid "{0} has the wrong size"
+msgstr "{0} のサイズが正しくありません"
+
+msgctxt "rs"
+msgid "cannot unpack {0}: the archive does not hold it"
+msgstr "{0} を展開できません: アーカイブに含まれていません"
+
+msgctxt "rs"
+msgid "the new ffmpeg does not start: {0}"
+msgstr "新しい ffmpeg が起動しません: {0}"
+
+msgctxt "rs"
+msgid "cannot read from tar"
+msgstr "tar から読み取れません"
+
+msgctxt "rs"
+msgid "cannot read from the new ffmpeg"
+msgstr "新しい ffmpeg から読み取れません"
+
+msgctxt "rs"
+msgid "the new ffmpeg did not answer in time"
+msgstr "新しい ffmpeg が時間内に応答しませんでした"
+
+msgctxt "rs"
+msgid "the new ffmpeg does not run or lacks the AAC or H.264 encoder"
+msgstr "新しい ffmpeg が動かないか、AAC または H.264 エンコーダーがありません"
+
+msgctxt "rs"
+msgid "Smaller than the full build; no transcription (whisper)"
+msgstr "完全版より小さい。文字起こし（whisper）なし"
+
+msgctxt "rs"
+msgid "No x264 or x265: without a GPU encoder only H.264 (OpenH264) records"
+msgstr "x264 と x265 はありません。GPU エンコーダーがなければ H.264（OpenH264）のみで録画します"
+
+msgctxt "rs"
+msgid "x264, x265, SVT-AV1 and GPU encoders; no transcription (whisper)"
+msgstr "x264、x265、SVT-AV1 および GPU エンコーダー。文字起こし（whisper）なし"
+
+msgctxt "rs"
+msgid "x264, x265, SVT-AV1 and VideoToolbox; no transcription (whisper)"
+msgstr "x264、x265、SVT-AV1 および VideoToolbox。文字起こし（whisper）なし"

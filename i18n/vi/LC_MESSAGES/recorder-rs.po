@@ -3296,3 +3296,139 @@ msgstr "Thêm"
 msgctxt "rs"
 msgid "Get started"
 msgstr "Bắt đầu"
+
+msgctxt "rs"
+msgid "this build is in use; restart recorder-rs on another one before downloading it again"
+msgstr "bản dựng này đang được dùng; hãy khởi động lại recorder-rs bằng bản dựng khác trước khi tải lại"
+
+msgctxt "rs"
+msgid "download failed: {0}"
+msgstr "tải xuống thất bại: {0}"
+
+msgctxt "rs"
+msgid "the download was redirected to an unknown host"
+msgstr "việc tải xuống đã được chuyển hướng tới một máy chủ không xác định"
+
+msgctxt "rs"
+msgid "the downloaded archive {0}"
+msgstr "tệp nén đã tải về {0}"
+
+msgctxt "rs"
+msgid "bad build entry"
+msgstr "mục bản dựng không hợp lệ"
+
+msgctxt "rs"
+msgid "cannot remove the archive: {0}"
+msgstr "không thể xóa tệp nén: {0}"
+
+msgctxt "rs"
+msgid "cancelled"
+msgstr "đã hủy"
+
+msgctxt "rs"
+msgid "cannot put the build in place: {0}"
+msgstr "không thể đặt bản dựng vào vị trí: {0}"
+
+msgctxt "rs"
+msgid "cannot select the build: {0}"
+msgstr "không thể chọn bản dựng: {0}"
+
+msgctxt "rs"
+msgid "cannot remove the selection: {0}"
+msgstr "không thể xóa lựa chọn: {0}"
+
+msgctxt "rs"
+msgid "{0}: {1} is missing"
+msgstr "{0}: thiếu {1}"
+
+msgctxt "rs"
+msgid "{0}: {1} was changed after it was installed"
+msgstr "{0}: {1} đã bị thay đổi sau khi cài đặt"
+
+msgctxt "rs"
+msgid "the downloaded build is gone"
+msgstr "bản dựng đã tải về không còn nữa"
+
+msgctxt "rs"
+msgid "the folder of the downloaded build was replaced"
+msgstr "thư mục của bản dựng đã tải về đã bị thay thế"
+
+msgctxt "rs"
+msgid "cannot delete {0} (still running?): {1}"
+msgstr "không thể xóa {0} (có thể vẫn đang chạy?): {1}"
+
+msgctxt "rs"
+msgid "the downloaded {0} is gone"
+msgstr "{0} đã tải về không còn nữa"
+
+msgctxt "rs"
+msgid "the downloaded {0} was changed"
+msgstr "{0} đã tải về đã bị thay đổi"
+
+msgctxt "rs"
+msgid "is missing or not a plain file"
+msgstr "bị thiếu hoặc không phải là tệp thường"
+
+msgctxt "rs"
+msgid "has the wrong size"
+msgstr "có kích thước không đúng"
+
+msgctxt "rs"
+msgid "does not match its SHA-256"
+msgstr "không khớp với SHA-256 của tệp"
+
+msgctxt "rs"
+msgid "cannot write {0}: {1}"
+msgstr "không thể ghi {0}: {1}"
+
+msgctxt "rs"
+msgid "cannot unpack {0}: {1}"
+msgstr "không thể giải nén {0}: {1}"
+
+msgctxt "rs"
+msgid "cannot start tar: {0}"
+msgstr "không thể chạy tar: {0}"
+
+msgctxt "rs"
+msgid "{0} has the wrong size"
+msgstr "{0} có kích thước không đúng"
+
+msgctxt "rs"
+msgid "cannot unpack {0}: the archive does not hold it"
+msgstr "không thể giải nén {0}: tệp nén không chứa tệp này"
+
+msgctxt "rs"
+msgid "the new ffmpeg does not start: {0}"
+msgstr "ffmpeg mới không khởi động: {0}"
+
+msgctxt "rs"
+msgid "cannot read from tar"
+msgstr "không thể đọc từ tar"
+
+msgctxt "rs"
+msgid "cannot read from the new ffmpeg"
+msgstr "không thể đọc từ ffmpeg mới"
+
+msgctxt "rs"
+msgid "the new ffmpeg did not answer in time"
+msgstr "ffmpeg mới không phản hồi kịp thời"
+
+msgctxt "rs"
+msgid "the new ffmpeg does not run or lacks the AAC or H.264 encoder"
+msgstr "ffmpeg mới không chạy hoặc thiếu bộ mã hóa AAC hoặc H.264"
+
+msgctxt "rs"
+msgid "Smaller than the full build; no transcription (whisper)"
+msgstr "nhỏ hơn bản đầy đủ; không có phiên âm (whisper)"
+
+msgctxt "rs"
+msgid "No x264 or x265: without a GPU encoder only H.264 (OpenH264) records"
+msgstr "không có x264 hoặc x265: không có bộ mã hóa GPU thì chỉ ghi được H.264 (OpenH264)"
+
+msgctxt "rs"
+msgid "x264, x265, SVT-AV1 and GPU encoders; no transcription (whisper)"
+msgstr "bộ mã hóa x264, x265, SVT-AV1 và GPU; không có phiên âm (whisper)"
+
+msgctxt "rs"
+msgid "x264, x265, SVT-AV1 and VideoToolbox; no transcription (whisper)"
+msgstr "bộ mã hóa x264, x265, SVT-AV1 và VideoToolbox; không có phiên âm (whisper)"
