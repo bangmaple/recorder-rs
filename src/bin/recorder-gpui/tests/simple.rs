@@ -433,3 +433,15 @@ fn the_summary_follows_a_resolution_change_when_the_window_is_used_again(cx: &mu
     ui.cx.run_until_parked();
     assert!(ui.get(|s| s.summary.contains("1735×949")), "{}", ui.get(|s| s.summary.clone()));
 }
+
+#[gpui::test]
+fn a_failure_message_goes_away_with_the_mode_that_raised_it(cx: &mut TestAppContext) {
+    let mut ui = simple(cx, "simple-mode-status", Some(Settings::default()));
+    ui.set(|s, _| s.status = "No screen capture backend on this system".into());
+    ui.cx.run_until_parked();
+    // the mode that is already on changes nothing
+    ui.click("simple-mode-test");
+    assert!(drawn(&mut ui, "simple-note"));
+    ui.click("simple-mode-audio");
+    assert!(!drawn(&mut ui, "simple-note"), "{}", ui.get(|s| s.status.clone()));
+}
