@@ -425,6 +425,9 @@ pub fn panel(state: &Entity<AppState>, t: &Tokens, window: &mut Window, cx: &mut
             .text_center()
             .text_size(px(13.))
             .text_color(t.muted_foreground)
+            // room for two lines whatever the text, so the mode words above do not move under the pointer
+            .line_height(px(18.))
+            .min_h(px(36.))
             .child(div().line_clamp(3).text_ellipsis().child(text.clone())),
         text,
     );

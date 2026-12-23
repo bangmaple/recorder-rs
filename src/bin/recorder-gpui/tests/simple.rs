@@ -404,3 +404,14 @@ fn gear_is_badged_by_an_available_update(cx: &mut TestAppContext) {
     });
     assert!(drawn(&mut ui, "simple-gear-badge"));
 }
+
+#[gpui::test]
+fn mode_words_stay_put_however_the_description_wraps(cx: &mut TestAppContext) {
+    let mut ui = simple(cx, "panel-tabs", Some(Settings { advanced_hint_seen: true, ..Settings::default() }));
+    let top = |ui: &mut Ui, width: f32| {
+        resize(ui, width, 440.);
+        ui.at("simple-modes").top()
+    };
+    // one line in a wide window, two in the normal one
+    assert_eq!(top(&mut ui, 900.), top(&mut ui, 360.));
+}
