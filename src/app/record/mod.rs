@@ -815,7 +815,7 @@ fn finish_stop(post: Post, c: Ctx, res: Result<(), String>, next: Option<GameSta
             h.enqueue_transcript(path.clone());
         }
         // also after a capture that ended badly: a file the user can use is never silent
-        if next.is_none() && origin != Some(Origin::Agent) && len.is_some_and(|n| n > 0) {
+        if next.is_none() && !matches!(origin, Some(Origin::Agent | Origin::Remote)) && len.is_some_and(|n| n > 0) {
             let kind = match origin {
                 Some(Origin::Meeting) => FinishedKind::Meeting,
                 Some(Origin::Game) => FinishedKind::Game,
@@ -926,7 +926,8 @@ pub fn stop_status(res: &Result<(), String>, path: &std::path::Path, file_len: O
 /// Which setting rules a finished recording: an agent's own, or the user's `after_record` for REC, F12, meetings.
 pub fn after_action(origin: Option<Origin>, s: &Settings) -> AfterRecord {
     match origin {
-        Some(Origin::Agent) => s.after_record_agent,
+        // nobody sits at the PC for these two: the finished card and the user's action would open things there
+        Some(Origin::Agent | Origin::Remote) => s.after_record_agent,
         _ => s.after_record,
     }
 }
@@ -990,7 +991,7 @@ mod tests {
         for user in all {
             for agent in all {
                 let s = Settings { after_record: user, after_record_agent: agent, ..Settings::default() };
-                for (origin, want) in [(Some(Origin::User), user), (Some(Origin::Meeting), user), (Some(Origin::Game), user), (None, user), (Some(Origin::Agent), agent)] {
+                for (origin, want) in [(Some(Origin::User), user), (Some(Origin::Meeting), user), (Some(Origin::Game), user), (None, user), (Some(Origin::Agent), agent), (Some(Origin::Remote), agent)] {
                     assert_eq!(after_action(origin, &s), want, "{origin:?} user={user:?} agent={agent:?}");
                 }
             }
@@ -1226,6 +1227,7 @@ pub(crate) mod host_tests {
         assert_eq!(report(&h, Origin::User, &a, Err("boom".into()), None, None), one(&a, FinishedKind::Screen, Some("boom")));
         assert_eq!(report(&h, Origin::User, &a, Ok(()), None, Some("parts")), one(&a, FinishedKind::Screen, Some("parts")));
         assert_eq!(report(&h, Origin::Agent, &a, Ok(()), None, None), []);
+        assert_eq!(report(&h, Origin::Remote, &a, Ok(()), None, None), [], "a phone recording opens nothing on the PC");
         let next = GameStart { key: "k".into(), title: "t".into(), pid: 0, pids: Vec::new(), hwnd: 0, part: 2 };
         assert_eq!(report(&h, Origin::Game, &a, Ok(()), Some(next), None), []);
         assert_eq!(report(&h, Origin::User, &file("empty.mp4", b""), Ok(()), None, None), []);

@@ -3573,3 +3573,19 @@ msgstr "Après avoir autorisé l'enregistrement de l'écran, quittez l'applicati
 msgctxt "rs"
 msgid "Screen recording is allowed: quit the app and open it again to use it"
 msgstr "L'enregistrement de l'écran est autorisé : quittez l'application et rouvrez-la pour l'utiliser"
+
+msgctxt "rs"
+msgid "An agent wants to change the recording settings"
+msgstr "Un agent veut modifier les réglages d’enregistrement"
+
+msgctxt "rs"
+msgid "Turn on: {0}. Later recordings will include it."
+msgstr "Activer : {0}. Les prochains enregistrements l’incluront."
+
+msgctxt "rs"
+msgid "Microphone and webcam"
+msgstr "Microphone et webcam"
+
+msgctxt "rs"
+msgid "The recording changed while you were asked; nothing was deleted"
+msgstr "L’enregistrement a changé pendant que la question vous était posée ; rien n’a été supprimé"

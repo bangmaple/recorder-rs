@@ -13,9 +13,10 @@ use gpui::{div, px, AnyElement, App, Entity, FontWeight, InteractiveElement, Int
 use recorder::app::{
     agent::{show_if_current, AgentHost, AgentPost, Dispatcher, EditorState, Mcp, RETRY_STEP},
     record::{Ctx, Host},
-    settings::Controls,
+    settings::{apply_patch, Controls},
 };
-use recorder::control::{activity::ActivityLog, names, pipe, wire};
+use recorder::audio::devices::InputDevice;
+use recorder::control::{activity::ActivityLog, names, pipe, settings_patch::SettingsPatch, wire};
 
 use crate::{
     consent::{self, Asker, ConsentUi},
@@ -93,6 +94,14 @@ impl AgentHost for UiHost<'_> {
         done: Box<dyn FnOnce(Result<(), String>) + Send>,
     ) {
         self.0.borrow_mut().agents.trash.push((name, path, trash, done));
+    }
+    fn apply_patch(&self, p: &SettingsPatch, mics: &[InputDevice]) -> Result<(), String> {
+        let mut state = self.0.borrow_mut();
+        let state = &mut **state;
+        apply_patch(p, &mut state.controls, &mut state.store.stash, mics)?;
+        // `with_host` saves it and brings the page up to date, as after the user's own change
+        state.patched = true;
+        Ok(())
     }
     fn set_agent_state(&self, line: &str) {
         self.0.borrow_mut().agents.state_line = line.into();

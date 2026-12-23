@@ -96,3 +96,7 @@ Error opening output
 Error writing
 # the portal error matched in shortcuts.rs
 NotAllowed
+# refusals of a settings change, sent to the remote client (the web page is English)
+fps must be 30 or 60
+record_mode must be fullscreen
+unknown microphone

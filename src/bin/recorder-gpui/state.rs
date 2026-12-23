@@ -102,6 +102,8 @@ pub struct AppState {
     pub edit_next: Option<Vec<std::path::PathBuf>>,
     /// An agent's open, already allowed where the user had to be asked.
     pub agent_open: Option<Vec<std::path::PathBuf>>,
+    /// A remote client changed the settings.
+    pub patched: bool,
     /// A later launch (or `--show`) asked for the window.
     pub show_requested: bool,
     /// The recording workflow's shared state.
@@ -235,6 +237,7 @@ impl AppState {
             ed: EditorModel::default(),
             edit_next: None,
             agent_open: None,
+            patched: false,
             show_requested: false,
             rec,
             jobs,

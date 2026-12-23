@@ -3573,3 +3573,19 @@ msgstr "Sau khi cho phép ghi màn hình, hãy thoát ứng dụng rồi mở l�
 msgctxt "rs"
 msgid "Screen recording is allowed: quit the app and open it again to use it"
 msgstr "Đã được phép ghi màn hình: hãy thoát ứng dụng rồi mở lại để dùng"
+
+msgctxt "rs"
+msgid "An agent wants to change the recording settings"
+msgstr "Một tác nhân muốn thay đổi cài đặt ghi"
+
+msgctxt "rs"
+msgid "Turn on: {0}. Later recordings will include it."
+msgstr "Bật: {0}. Các bản ghi sau sẽ bao gồm mục này."
+
+msgctxt "rs"
+msgid "Microphone and webcam"
+msgstr "Micrô và webcam"
+
+msgctxt "rs"
+msgid "The recording changed while you were asked; nothing was deleted"
+msgstr "Bản ghi đã thay đổi trong khi bạn được hỏi; không có gì bị xóa"

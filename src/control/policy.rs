@@ -1,6 +1,7 @@
 //! Pure request policy: who may do what in which GUI state. No I/O, no clock reads.
 
-use super::{Request, BAD_MAX_SECONDS, BUSY, JOB_BUSY, MAX_SECONDS, NOT_AGENTS};
+use super::{Caller, Request, BAD_MAX_SECONDS, BUSY, JOB_BUSY, MAX_SECONDS, NOT_AGENTS};
+use crate::settings::{AudioSource, Settings};
 use std::time::{Duration, Instant};
 
 pub const NEEDS_CONFIRM: &str = "confirm must be true";
@@ -16,6 +17,8 @@ pub enum Origin {
     Meeting,
     /// Started from the Games page; agents treat it like a user recording.
     Game,
+    /// Started from a paired phone; agents treat it like a user recording.
+    Remote,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -57,13 +60,15 @@ pub fn is_mutating(req: &Request) -> bool {
         Request::Status
         | Request::ListRecordings { .. }
         | Request::GetRecordingInfo { .. }
-        | Request::JobStatus { .. } => false,
+        | Request::JobStatus { .. }
+        | Request::GetSettings => false,
         Request::StartRecording { .. }
         | Request::StopRecording
         | Request::OpenInEditor { .. }
         | Request::ExportVideo(_)
         | Request::TranscribeToSrt { .. }
-        | Request::DeleteRecording { .. } => true,
+        | Request::DeleteRecording { .. }
+        | Request::SetSettings(_) => true,
     }
 }
 
@@ -76,11 +81,51 @@ pub fn can_pause(origin: Origin) -> Result<(), &'static str> {
     match origin {
         Origin::Agent => Err(AGENT_NO_PAUSE),
         Origin::Game => Err(GAME_NO_PAUSE),
-        Origin::User | Origin::Meeting => Ok(()),
+        Origin::User | Origin::Meeting | Origin::Remote => Ok(()),
     }
 }
 
+pub const REMOTE_NO_START: &str = "This phone may not start recording; allow it on the PC";
+pub const NOT_REMOTE: &str = "Not available from a phone";
+
+/// What `caller` may do with `req`. `now` is the live settings (what a settings change is compared with).
+pub fn decide_for(c: &Caller, req: &Request, s: &GuiState, now: &Settings) -> Decision {
+    match c {
+        Caller::Agent => agent(req, s, now),
+        Caller::Remote { may_start, .. } => remote(*may_start, req, s, now),
+    }
+}
+
+/// The agent's case without the settings at hand: any change that captures counts as new, so it is asked about.
 pub fn decide(req: &Request, s: &GuiState) -> Decision {
+    agent(req, s, &Settings { audio: AudioSource::None, webcam: false, ..Settings::default() })
+}
+
+/// The paired phone is the owner's own: no dialog, but starting (and turning capture on) needs the right given at the
+/// PC, and nothing that reads, opens, exports or deletes a file is offered.
+fn remote(may_start: bool, req: &Request, s: &GuiState, now: &Settings) -> Decision {
+    let locked = s.recording || s.busy;
+    match req {
+        Request::Status | Request::ListRecordings { .. } | Request::GetSettings => Decision::Run,
+        Request::StopRecording if s.busy => Decision::Refuse(BUSY),
+        Request::StopRecording => Decision::Run,
+        Request::StartRecording { .. } if !may_start => Decision::Refuse(REMOTE_NO_START),
+        Request::StartRecording { max_seconds: Some(n), .. } if *n == 0 || *n > MAX_SECONDS => Decision::Refuse(BAD_MAX_SECONDS),
+        Request::StartRecording { .. } if locked || s.exporting || s.agent_job => Decision::Refuse(BUSY),
+        Request::StartRecording { .. } => Decision::Run,
+        Request::SetSettings(_) if locked || s.exporting => Decision::Refuse(BUSY),
+        Request::SetSettings(p) if p.enables_capture(now) && !may_start => Decision::Refuse(REMOTE_NO_START),
+        Request::SetSettings(_) => Decision::Run,
+        Request::GetRecordingInfo { .. }
+        | Request::OpenInEditor { .. }
+        | Request::ExportVideo(_)
+        | Request::TranscribeToSrt { .. }
+        | Request::JobStatus { .. }
+        | Request::DeleteRecording { .. } => Decision::Refuse(NOT_REMOTE),
+    }
+}
+
+fn agent(req: &Request, s: &GuiState, now: &Settings) -> Decision {
     let locked = s.recording || s.busy;
     match req {
         Request::Status
@@ -114,6 +159,10 @@ pub fn decide(req: &Request, s: &GuiState) -> Decision {
             Decision::Refuse(BUSY)
         }
         Request::ExportVideo(_) | Request::TranscribeToSrt { .. } => Decision::Run,
+        Request::GetSettings => Decision::Run,
+        Request::SetSettings(_) if locked || s.exporting => Decision::Refuse(BUSY),
+        Request::SetSettings(p) if p.enables_capture(now) => Decision::AskConsent,
+        Request::SetSettings(_) => Decision::Run,
         Request::DeleteRecording { confirm: false, .. } => Decision::Refuse(NEEDS_CONFIRM),
         Request::DeleteRecording { name, .. } => {
             let same = |o: &Option<String>| o.as_deref().is_some_and(|a| same_file_name(a, name));
@@ -515,7 +564,9 @@ mod tests {
                     Request::Status
                     | Request::ListRecordings { .. }
                     | Request::GetRecordingInfo { .. }
-                    | Request::JobStatus { .. } => assert_eq!(d, Decision::Run, "{r:?} {s:?}"),
+                    | Request::JobStatus { .. }
+                    | Request::GetSettings => assert_eq!(d, Decision::Run, "{r:?} {s:?}"),
+                    Request::SetSettings(_) => {}
                     // start/stop/open: hand-written *_expected_table tests
                     Request::StartRecording { .. }
                     | Request::StopRecording
@@ -627,5 +678,70 @@ mod tests {
         let (mut a, mut b) = (RateLimit::default(), RateLimit::default());
         assert!(a.allow(t));
         assert!(b.allow(t));
+    }
+
+    fn patch(v: serde_json::Value) -> Request {
+        Request::SetSettings(serde_json::from_value(v).unwrap())
+    }
+
+    fn quiet() -> Settings {
+        Settings { audio: AudioSource::System, webcam: false, ..Settings::default() }
+    }
+
+    /// Every request, against every state, for an agent and for a phone with and without the right to start.
+    #[test]
+    fn decide_for_table() {
+        use Decision::{AskConsent as Ask, Refuse as No, Run};
+        let states = [
+            ("idle", GuiState::default()),
+            ("recording", GuiState { recording: true, current_origin: Some(Origin::User), ..GuiState::default() }),
+            ("busy", GuiState { busy: true, ..GuiState::default() }),
+            ("exporting", GuiState { exporting: true, ..GuiState::default() }),
+        ];
+        let (nr, ns) = (No(NOT_REMOTE), No(REMOTE_NO_START));
+        let (b, run4) = (No(BUSY), [Run; 4]);
+        // request, then per state: agent, phone that may start, phone that may not
+        let rows: Vec<(Request, [Decision; 4], [Decision; 4], [Decision; 4])> = vec![
+            (Request::Status, run4, run4, run4),
+            (Request::ListRecordings { limit: None }, run4, run4, run4),
+            (Request::GetSettings, run4, run4, run4),
+            (Request::GetRecordingInfo { name: "a.mp4".into() }, run4, [nr; 4], [nr; 4]),
+            (Request::JobStatus { id: 1 }, run4, [nr; 4], [nr; 4]),
+            (start(), [Ask, b, b, b], [Run, b, b, b], [ns; 4]),
+            (Request::StopRecording, [Run, No(NOT_AGENTS), b, Run], [Run, Run, b, Run], [Run, Run, b, Run]),
+            (open(), [Run, b, b, b], [nr; 4], [nr; 4]),
+            (export(), [Run, b, b, b], [nr; 4], [nr; 4]),
+            (transcribe(), [Run, b, b, b], [nr; 4], [nr; 4]),
+            (del("a.mp4", true), [Ask, b, b, b], [nr; 4], [nr; 4]),
+            (patch(serde_json::json!({"fps": 30})), [Run, b, b, b], [Run, b, b, b], [Run, b, b, b]),
+            (patch(serde_json::json!({"webcam": true})), [Ask, b, b, b], [Run, b, b, b], [ns, b, b, b]),
+            (patch(serde_json::json!({"audio": "both"})), [Ask, b, b, b], [Run, b, b, b], [ns, b, b, b]),
+        ];
+        let phone = |may_start| Caller::Remote { device: "Pixel".into(), may_start };
+        for (req, agent, may, may_not) in rows {
+            for (i, (what, s)) in states.iter().enumerate() {
+                assert_eq!(decide_for(&Caller::Agent, &req, s, &quiet()), agent[i], "agent {req:?} {what}");
+                assert_eq!(decide_for(&phone(true), &req, s, &quiet()), may[i], "phone {req:?} {what}");
+                assert_eq!(decide_for(&phone(false), &req, s, &quiet()), may_not[i], "phone without start {req:?} {what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_phone_stops_any_recording_and_a_running_job_blocks_its_start() {
+        let phone = Caller::Remote { device: "Pixel".into(), may_start: false };
+        for o in [None, Some(Origin::User), Some(Origin::Agent), Some(Origin::Meeting), Some(Origin::Game), Some(Origin::Remote)] {
+            let s = GuiState { recording: true, current_origin: o, ..GuiState::default() };
+            assert_eq!(decide_for(&phone, &Request::StopRecording, &s, &quiet()), Decision::Run, "{o:?}");
+        }
+        let may = Caller::Remote { device: "Pixel".into(), may_start: true };
+        let job = GuiState { agent_job: true, ..GuiState::default() };
+        assert_eq!(decide_for(&may, &start(), &job, &quiet()), Decision::Refuse(BUSY));
+        // an agent cannot stop a phone's recording unless the user allowed it
+        let s = GuiState { recording: true, current_origin: Some(Origin::Remote), ..GuiState::default() };
+        assert_eq!(decide(&Request::StopRecording, &s), Decision::Refuse(NOT_AGENTS));
+        assert_eq!(can_pause(Origin::Remote), Ok(()));
+        // without the settings at hand, anything that captures is treated as new
+        assert_eq!(decide(&patch(serde_json::json!({"audio": "mic"})), &idle()), Decision::AskConsent);
     }
 }

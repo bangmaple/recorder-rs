@@ -3573,3 +3573,19 @@ msgstr "画面収録を許可したら、アプリを終了してもう一度開
 msgctxt "rs"
 msgid "Screen recording is allowed: quit the app and open it again to use it"
 msgstr "画面収録が許可されました。使うにはアプリを終了してもう一度開いてください"
+
+msgctxt "rs"
+msgid "An agent wants to change the recording settings"
+msgstr "エージェントが録画の設定を変更しようとしています"
+
+msgctxt "rs"
+msgid "Turn on: {0}. Later recordings will include it."
+msgstr "有効にする項目: {0}。今後の録画に含まれます。"
+
+msgctxt "rs"
+msgid "Microphone and webcam"
+msgstr "マイクと Web カメラ"
+
+msgctxt "rs"
+msgid "The recording changed while you were asked; nothing was deleted"
+msgstr "確認中に録画ファイルが変更されたため、何も削除していません"

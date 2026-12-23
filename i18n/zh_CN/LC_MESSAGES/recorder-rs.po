@@ -3573,3 +3573,19 @@ msgstr "允许录屏后，请退出应用并重新打开"
 msgctxt "rs"
 msgid "Screen recording is allowed: quit the app and open it again to use it"
 msgstr "已允许录屏：请退出应用并重新打开后使用"
+
+msgctxt "rs"
+msgid "An agent wants to change the recording settings"
+msgstr "代理想要更改录制设置"
+
+msgctxt "rs"
+msgid "Turn on: {0}. Later recordings will include it."
+msgstr "开启：{0}。之后的录制将包含它。"
+
+msgctxt "rs"
+msgid "Microphone and webcam"
+msgstr "麦克风和摄像头"
+
+msgctxt "rs"
+msgid "The recording changed while you were asked; nothing was deleted"
+msgstr "询问期间录制文件已更改，未删除任何内容"

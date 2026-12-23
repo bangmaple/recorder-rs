@@ -159,7 +159,7 @@ async fn tools_and_schemas_match_the_wire_contract() {
         let d = scratch("stdio-tools");
         let (c, h) = connect(offline(&d)).await;
         let t = tool_schemas(&c).await;
-        assert_eq!(t.keys().map(String::as_str).collect::<Vec<_>>(), ["delete_recording", "export_video", "get_recording_info", "job_status", "list_recordings", "open_in_editor", "start_recording", "status", "stop_recording", "transcribe_to_srt"]);
+        assert_eq!(t.keys().map(String::as_str).collect::<Vec<_>>(), ["delete_recording", "export_video", "get_recording_info", "get_settings", "job_status", "list_recordings", "open_in_editor", "set_settings", "start_recording", "status", "stop_recording", "transcribe_to_srt"]);
         for (name, (schema, desc)) in &t {
             assert_eq!(schema["type"], "object", "{name}");
             assert!(!desc.is_empty(), "{name}");
@@ -168,10 +168,13 @@ async fn tools_and_schemas_match_the_wire_contract() {
         assert_eq!(bounds(&t["start_recording"].0, "max_seconds"), (Some(1), Some(recorder::control::MAX_SECONDS as u64)));
         assert_eq!(t["get_recording_info"].0["required"], json!(["name"]));
         assert_eq!(t["get_recording_info"].0["properties"]["name"]["type"], "string");
-        for n in ["get_recording_info", "list_recordings", "start_recording"] {
+        // the closed list of settings, and nothing else gets through
+        assert_eq!(t["set_settings"].0["properties"].as_object().unwrap().len(), 15);
+        assert!(t["set_settings"].0["properties"].get("output_dir").is_none());
+        for n in ["get_recording_info", "list_recordings", "start_recording", "set_settings"] {
             assert_eq!(t[n].0["additionalProperties"], json!(false), "{n} must refuse unknown arguments like control::Request");
         }
-        for n in ["status", "stop_recording"] {
+        for n in ["status", "stop_recording", "get_settings"] {
             assert_eq!(t[n].0["properties"], json!({}), "{n}");
         }
         // the audio enum is exactly what control::AudioArg accepts on the wire

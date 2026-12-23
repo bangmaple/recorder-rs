@@ -4,14 +4,21 @@
 //! Threads: the pipe thread applies the rate limit, posts the request to the UI thread, waits for the reply and
 //! writes the activity log. The UI thread decides and acts in one step; disk and ffprobe reads go to a worker.
 
+use crate::app::consent::showable;
 use crate::app::record::{self, Ctx, Host, Origin};
 use crate::app::settings::effective_dir;
 use crate::app::update::UPDATING;
-use crate::control::activity::{entry, ActivityLog};
+use crate::control::activity::{entry_for, ActivityLog};
 use crate::control::jobs::{self, JobKind, JobState, Jobs, MODEL_MISSING, NO_JOB};
 use crate::control::pipe::{self, Config, Server};
 use crate::control::volume;
-use crate::control::policy::{decide, is_mutating, Decision, GuiState, RateLimit, EDITOR_DIRTY};
+use crate::control::policy::{decide_for, is_mutating, Decision, GuiState, RateLimit, EDITOR_DIRTY};
+use crate::control::settings_patch::readable;
+use crate::control::settings_patch::SettingsPatch;
+use crate::control::Caller;
+#[cfg(feature = "remote")]
+use crate::control::Gate;
+use crate::audio::devices::InputDevice;
 use crate::control::{names, wire, RecInfo, Reply, Request, Response, Status, BAD_NAME, BUSY, DENIED, NOT_RUNNING, RATE, TIMED_OUT};
 use crate::editor::flow::{Real, Steps};
 use crate::editor::output_ui::model_present_in;
@@ -54,6 +61,10 @@ pub trait AgentHost: Host {
     fn trash(&self, name: String, path: PathBuf, trash: Box<dyn FnOnce(&Path) -> Result<(), String> + Send>, done: Box<dyn FnOnce(Result<(), String>) + Send>);
     /// Why access does not work, on the Agents page (empty: fine).
     fn set_agent_state(&self, s: &str);
+    /// A remote change of settings: applied as the user's own would be, so the page and `settings.json` follow.
+    fn apply_patch(&self, _p: &SettingsPatch, _mics: &[InputDevice]) -> Result<(), String> {
+        Err("Changing settings is not supported here".into())
+    }
     /// Newest first, at most 50.
     fn set_agent_activity(&self, lines: Vec<String>);
     fn copy_text(&self, s: &str) -> Result<(), String>;
@@ -66,7 +77,7 @@ pub const TRASH_FAILED: &str = "Could not move the recording to the Trash";
 /// What an agent is told when a start or stop fails: the app's own message holds folder paths and engine text.
 pub const RECORD_FAILED: &str = "Recording failed; see the app";
 pub use crate::videos::NO_BIN;
-pub const CHANGED: &str = "The recording changed while you were asked; nothing was deleted";
+pub const CHANGED: &str = "The recording changed while you were asked; nothing was deleted"; // tr
 pub const ANOTHER: &str = "Another recorder window serves agents";
 pub const STILL_STOPPING: &str = "Agent access is still stopping; turn it on again in a few seconds";
 /// Activity lines the Agents page shows, newest first.
@@ -154,6 +165,8 @@ pub struct Dispatcher {
     pub list: Lister,
     pub info: Prober,
     pub poll: Poller,
+    /// The input devices; blocking, called on a worker.
+    pub mics: fn() -> Result<Vec<InputDevice>, String>,
 }
 
 impl Dispatcher {
@@ -173,6 +186,7 @@ impl Dispatcher {
             list,
             info,
             poll: Jobs::state,
+            mics: crate::audio::devices::list_inputs,
         }
     }
 }
@@ -198,6 +212,11 @@ pub fn gui_state(h: &dyn AgentHost, d: &Dispatcher) -> GuiState {
 /// UI thread: decide and act in one step. After consent the state is read and decided again, so a change while
 /// the dialog was open (a user recording started, the editor became dirty) refuses instead of acting.
 pub fn dispatch(h: &dyn AgentHost, req: Request, rt: ReplyTx) {
+    dispatch_as(h, &Caller::Agent, req, rt)
+}
+
+/// `dispatch` for any caller. Only an agent is ever asked about (`decide_for` never asks for a phone).
+pub fn dispatch_as(h: &dyn AgentHost, caller: &Caller, req: Request, rt: ReplyTx) {
     let Some(d) = h.dispatcher() else { return rt.send(Err(NOT_RUNNING.into())) };
     if rt.dead() {
         return;
@@ -211,9 +230,9 @@ pub fn dispatch(h: &dyn AgentHost, req: Request, rt: ReplyTx) {
     if bad_name {
         return rt.send(Err(BAD_NAME.into()));
     }
-    match decide(&req, &gui_state(h, &d)) {
+    match decide_for(caller, &req, &gui_state(h, &d), &h.settings()) {
         Decision::Refuse(e) => rt.send(Err(e.into())),
-        Decision::Run => act(h, &d, req, rt, false, None),
+        Decision::Run => act_as(h, &d, caller, req, rt, false, None),
         // a delete that `resolve` will refuse (a link, a missing file) is refused before the user is asked
         Decision::AskConsent => match &req {
             Request::DeleteRecording { name, confirm } => {
@@ -226,7 +245,7 @@ pub fn dispatch(h: &dyn AgentHost, req: Request, rt: ReplyTx) {
                         let req = Request::DeleteRecording { name: bare_name(&path), confirm };
                         match seen(&path) {
                             // gone since `resolve`: its constant error
-                            None => rt.send(names::resolve(&dir, "").map(|_| Response::Deleted)),
+                            None => rt.send(Err(names::not_found())),
                             seen => {
                                 let _ = post(Box::new(move |h| ask_consent(h, req, rt, seen)));
                             }
@@ -246,8 +265,11 @@ fn ask_consent(h: &dyn AgentHost, req: Request, rt: ReplyTx, seen: Option<Seen>)
         return;
     }
     // the state may have changed while the worker looked at the disk
-    if let Decision::Refuse(e) = decide(&req, &gui_state(h, &d)) {
+    if let Decision::Refuse(e) = decide_for(&Caller::Agent, &req, &gui_state(h, &d), &h.settings()) {
         return rt.send(Err(e.into()));
+    }
+    if matches!(&req, Request::DeleteRecording { name, .. } | Request::OpenInEditor { name } if !showable(name)) {
+        return rt.send(Err(BAD_NAME.into()));
     }
     let again = d.clone();
     let r = req.clone();
@@ -259,7 +281,7 @@ fn ask_consent(h: &dyn AgentHost, req: Request, rt: ReplyTx, seen: Option<Seen>)
             if rt.dead() {
                 return;
             }
-            match answer.map(|()| decide(&r, &gui_state(h, &again))) {
+            match answer.map(|()| decide_for(&Caller::Agent, &r, &gui_state(h, &again), &h.settings())) {
                 Err(e) | Ok(Decision::Refuse(e)) => rt.send(Err(e.into())),
                 Ok(Decision::AskConsent | Decision::Run) => act(h, &again, r, rt, true, seen),
             }
@@ -292,7 +314,7 @@ fn bare_name(p: &Path) -> String {
 /// The last UI-thread step of open/delete: the request again, with the canonical name, against the state of this
 /// moment. `Run` and (after consent) `AskConsent` go on; an `AskConsent` nobody was asked about is refused.
 fn final_check(h: &dyn AgentHost, d: &Dispatcher, req: &Request, consented: bool) -> Result<(), &'static str> {
-    match decide(req, &gui_state(h, d)) {
+    match decide_for(&Caller::Agent, req, &gui_state(h, d), &h.settings()) {
         Decision::Refuse(e) => Err(e),
         Decision::Run => Ok(()),
         Decision::AskConsent if consented => Ok(()),
@@ -369,6 +391,10 @@ fn scrub(r: Reply) -> Reply {
 
 /// `consented`: the user answered Allow to this very request (it is the second run of `act` after the dialog).
 pub fn act(h: &dyn AgentHost, d: &Dispatcher, req: Request, rt: ReplyTx, consented: bool, seen: Option<Seen>) {
+    act_as(h, d, &Caller::Agent, req, rt, consented, seen)
+}
+
+fn act_as(h: &dyn AgentHost, d: &Dispatcher, caller: &Caller, req: Request, rt: ReplyTx, consented: bool, seen: Option<Seen>) {
     let dir = || effective_dir(h.settings().output_dir);
     match req {
         Request::Status => {
@@ -394,7 +420,12 @@ pub fn act(h: &dyn AgentHost, d: &Dispatcher, req: Request, rt: ReplyTx, consent
             off_ui(rt, move || info(&dir, &name).map(Response::Info));
         }
         Request::StartRecording { audio, max_seconds } => {
-            match record::start_from(h, &d.ctx, Origin::Agent, audio.map(Into::into), max_seconds, None) {
+            // a phone records what the PC's settings say
+            let (origin, audio) = match caller {
+                Caller::Agent => (Origin::Agent, audio.map(Into::into)),
+                Caller::Remote { .. } => (Origin::Remote, None),
+            };
+            match record::start_from(h, &d.ctx, origin, audio, max_seconds, None) {
                 Ok(()) => d.ctx.set_reply(Box::new(move |r| rt.send(scrub(r)))),
                 Err(e) => rt.send(scrub(Err(e))),
             }
@@ -427,6 +458,11 @@ pub fn act(h: &dyn AgentHost, d: &Dispatcher, req: Request, rt: ReplyTx, consent
             });
         }
         Request::OpenInEditor { name } => resolve_then(h, dir(), name, rt, consented, finish_open),
+        Request::GetSettings => {
+            let (settings, mics) = (readable(&h.settings()), d.mics);
+            off_ui(rt, move || Ok(settings_reply(settings, &mics().unwrap_or_default())));
+        }
+        Request::SetSettings(p) => set_settings(h, d, caller.clone(), p, rt, consented),
         Request::DeleteRecording { name, .. } if !jobs::is_mp4(&name) => rt.send(Err(BAD_NAME.into())),
         Request::DeleteRecording { name, .. } => {
             resolve_then(h, dir(), name, rt, consented, move |h, path, rt, consented| finish_delete(h, path, rt, consented, seen))
@@ -434,8 +470,38 @@ pub fn act(h: &dyn AgentHost, d: &Dispatcher, req: Request, rt: ReplyTx, consent
     }
 }
 
-/// Pipe thread: post to the UI thread and wait, polling `closing` so shutdown never waits on the UI thread.
-fn ask_ui(post: &AgentPost, closing: &Arc<AtomicBool>, req: Request) -> Reply {
+fn settings_reply(settings: serde_json::Value, mics: &[InputDevice]) -> Response {
+    let mics: Vec<_> = mics.iter().map(|m| serde_json::json!({ "id": m.id, "name": m.name })).collect();
+    Response::Settings(serde_json::json!({ "settings": settings, "mics": mics }))
+}
+
+/// The microphones are listed on a worker; the change is then decided again against the state of that moment.
+fn set_settings(h: &dyn AgentHost, d: &Dispatcher, caller: Caller, patch: SettingsPatch, rt: ReplyTx, consented: bool) {
+    let (post, mics) = (h.agent_post(), d.mics);
+    let _ = std::thread::Builder::new().name("mcp-devices".into()).spawn(move || {
+        let mics = mics().unwrap_or_default();
+        let _ = post(Box::new(move |h| {
+            let Some(d) = h.dispatcher() else { return rt.send(Err(NOT_RUNNING.into())) };
+            if rt.dead() {
+                return;
+            }
+            let req = Request::SetSettings(patch.clone());
+            let refused = match decide_for(&caller, &req, &gui_state(h, &d), &h.settings()) {
+                Decision::Refuse(e) => Some(e),
+                Decision::AskConsent if !consented => Some(DENIED),
+                Decision::AskConsent | Decision::Run => None,
+            };
+            rt.send(match refused {
+                Some(e) => Err(e.into()),
+                None => h.apply_patch(&patch, &mics).map(|()| settings_reply(readable(&h.settings()), &mics)),
+            });
+        }));
+    });
+}
+
+/// Server thread: post to the UI thread and wait, polling `closing` so shutdown never waits on the UI thread. `gone` is
+/// what a late consent looks at: it turns true when the client left and, at the latest, when this returns.
+fn ask_ui(post: &AgentPost, closing: &Arc<AtomicBool>, gone: Arc<AtomicBool>, left: fn() -> bool, caller: &Caller, req: Request) -> Reply {
     struct Gone(Arc<AtomicBool>);
     impl Drop for Gone {
         fn drop(&mut self) {
@@ -443,15 +509,16 @@ fn ask_ui(post: &AgentPost, closing: &Arc<AtomicBool>, req: Request) -> Reply {
         }
     }
     let (tx, rx) = channel();
-    let gone = Gone(Arc::new(AtomicBool::new(false)));
+    let gone = Gone(gone);
     let rt = ReplyTx { tx, gone: gone.0.clone(), closing: closing.clone() };
-    if !post(Box::new(move |h| dispatch(h, req, rt))) {
+    let caller = caller.clone();
+    if !post(Box::new(move |h| dispatch_as(h, &caller, req, rt))) {
         return Err(NOT_RUNNING.into());
     }
     let end = Instant::now() + WAIT;
     loop {
-        // the agent left (closed its end of the pipe): nobody is waiting for an answer, so nothing may be done for it
-        if closing.load(SeqCst) || pipe::client_gone() {
+        // the client left: nobody is waiting for an answer, so nothing may be done for it
+        if closing.load(SeqCst) || gone.0.load(SeqCst) || left() {
             return Err(NOT_RUNNING.into());
         }
         match rx.recv_timeout(TICK) {
@@ -463,25 +530,93 @@ fn ask_ui(post: &AgentPost, closing: &Arc<AtomicBool>, req: Request) -> Reply {
     }
 }
 
-/// One limiter for every connection and every server start: rate check, then the UI step, then the log line.
-fn handler(post: AgentPost, rate: Arc<Mutex<RateLimit>>, log: Arc<ActivityLog>, gen: Arc<AtomicU64>, closing: Arc<AtomicBool>) -> pipe::Handler {
-    Arc::new(move |req: Request| {
-        let reply = if is_mutating(&req) && !lock(&rate).allow(Instant::now()) {
+/// What every transport shares: the log, the Agents page and the way to the UI thread.
+#[derive(Clone)]
+struct Line {
+    post: AgentPost,
+    log: Arc<ActivityLog>,
+    gen: Arc<AtomicU64>,
+    closing: Arc<AtomicBool>,
+}
+
+impl Line {
+    /// Rate check, then the UI step, then the log line. A phone's Stop is never limited, and its reads are not logged
+    /// (the page polls them).
+    fn serve(&self, rate: &Mutex<RateLimit>, caller: &Caller, req: Request, gone: Arc<AtomicBool>, left: fn() -> bool) -> Reply {
+        let phone = matches!(caller, Caller::Remote { .. });
+        let limited = is_mutating(&req) && !(phone && req == Request::StopRecording);
+        let reply = if limited && !lock(rate).allow(Instant::now()) {
             Err(RATE.into())
         } else {
-            ask_ui(&post, &closing, req.clone())
+            ask_ui(&self.post, &self.closing, gone, left, caller, req.clone())
         };
         // a poll that finds the job still running is not worth a line: agents poll every few seconds
         let polling = matches!((&req, &reply), (Request::JobStatus { .. }, Ok(Response::JobState { done: false, .. })));
-        if !polling {
-            let g0 = gen.load(SeqCst);
-            let _ = log.append(&entry(chrono::Local::now(), &req, &reply)); // best-effort
-            let lines = log.lines();
-            let gen = gen.clone();
-            let _ = post(Box::new(move |h| show_if_current(h, &gen, g0, lines)));
+        let phone_read = phone && matches!(req, Request::Status | Request::ListRecordings { .. } | Request::GetSettings);
+        if !polling && !phone_read {
+            let g0 = self.gen.load(SeqCst);
+            let _ = self.log.append(&entry_for(chrono::Local::now(), caller, &req, &reply)); // best-effort
+            let lines = self.log.lines();
+            let gen = self.gen.clone();
+            let _ = (self.post)(Box::new(move |h| show_if_current(h, &gen, g0, lines)));
         }
         reply
-    })
+    }
+}
+
+/// One limiter for every connection and every server start.
+fn handler(line: Line, rate: Arc<Mutex<RateLimit>>) -> pipe::Handler {
+    // the pipe closed by the agent is how it leaves
+    Arc::new(move |req: Request| line.serve(&rate, &Caller::Agent, req, Default::default(), pipe::client_gone))
+}
+
+/// The way in for the in-process server (`/mcp`, `/api`). Make one per `serve` and `shutdown` it with the server:
+/// shutting down is final.
+#[cfg(feature = "remote")]
+pub struct UiGate {
+    line: Line,
+    /// Apart, so an agent cannot use up the phone's one change a second, nor the other way round.
+    agents: Mutex<RateLimit>,
+    phones: Mutex<RateLimit>,
+    settings_file: PathBuf,
+}
+
+#[cfg(feature = "remote")]
+impl UiGate {
+    /// `log` and `gen` are the Agents page's own (`Mcp::log`, `Mcp::gen`); `settings_file` is the app's `settings.json`.
+    pub fn new(post: AgentPost, log: Arc<ActivityLog>, gen: Arc<AtomicU64>, settings_file: PathBuf) -> Self {
+        UiGate { line: Line { post, log, gen, closing: Default::default() }, agents: Default::default(), phones: Default::default(), settings_file }
+    }
+
+    /// Calls in flight answer `NOT_RUNNING` and an open question is taken down; never waits for the UI thread.
+    pub fn shutdown(&self) {
+        self.line.closing.store(true, SeqCst);
+    }
+
+    /// The file, not the UI thread: the server's thread must not wait for it.
+    fn saved(&self) -> crate::settings::Settings {
+        crate::settings::Settings::peek(&self.settings_file)
+    }
+}
+
+#[cfg(feature = "remote")]
+impl Gate for UiGate {
+    fn call(&self, caller: &Caller, req: Request, gone: &Arc<AtomicBool>) -> Reply {
+        if self.line.closing.load(SeqCst) {
+            return Err(NOT_RUNNING.into());
+        }
+        let rate = match caller {
+            Caller::Agent => &self.agents,
+            Caller::Remote { .. } => &self.phones,
+        };
+        self.line.serve(rate, caller, req, gone.clone(), || false)
+    }
+    fn videos_dir(&self) -> PathBuf {
+        effective_dir(self.saved().output_dir)
+    }
+    fn settings_json(&self) -> serde_json::Value {
+        crate::mcp_tools::public_settings(&self.saved())
+    }
 }
 
 /// The server's side of agent access. The front end owns the retry timer (`RETRY_STEP`, while `retry_from` is set).
@@ -599,7 +734,8 @@ impl Mcp {
         }
         *lock(&self.token) = token.clone();
         let closing = Arc::new(AtomicBool::new(false));
-        let handler = handler(self.post.clone(), self.rate.clone(), self.log.clone(), self.gen.clone(), closing.clone());
+        let line = Line { post: self.post.clone(), log: self.log.clone(), gen: self.gen.clone(), closing: closing.clone() };
+        let handler = handler(line, self.rate.clone());
         match pipe::serve_with(&name, self.token.clone(), handler, Config::default(), closing.clone()) {
             // the token file only after the pipe is ours: a second window must not overwrite the first's token
             Ok(s) => match wire::write_token(&self.token_file, &token) {
@@ -675,9 +811,13 @@ impl Mcp {
 mod tests {
     use super::*;
     use crate::app::record::host_tests::Mem;
+    use crate::app::record::testkit;
+    use crate::control::policy::REMOTE_NO_START;
     use std::cell::{Cell, RefCell};
 
     thread_local! {
+        static POST: RefCell<Option<AgentPost>> = const { RefCell::new(None) };
+        static APPLIED: RefCell<Vec<(SettingsPatch, usize)>> = const { RefCell::new(Vec::new()) };
         static HELD: RefCell<Vec<Answer>> = const { RefCell::new(Vec::new()) };
         static DISPATCHER: RefCell<Option<Rc<Dispatcher>>> = const { RefCell::new(None) };
         static OPENS: Cell<u32> = const { Cell::new(0) };
@@ -695,7 +835,7 @@ mod tests {
             DISPATCHER.with(|d| d.borrow().clone())
         }
         fn agent_post(&self) -> AgentPost {
-            Arc::new(|_| false)
+            POST.with(|p| p.borrow().clone()).unwrap_or_else(|| Arc::new(|_| false))
         }
         fn exporting(&self) -> bool {
             false
@@ -712,6 +852,10 @@ mod tests {
         }
         fn trash(&self, _: String, _: PathBuf, _: Box<dyn FnOnce(&Path) -> Result<(), String> + Send>, _: Box<dyn FnOnce(Result<(), String>) + Send>) {
             panic!("no test here deletes");
+        }
+        fn apply_patch(&self, p: &SettingsPatch, mics: &[InputDevice]) -> Result<(), String> {
+            APPLIED.with(|a| a.borrow_mut().push((p.clone(), mics.len())));
+            Ok(())
         }
         fn set_agent_state(&self, _: &str) {}
         fn set_agent_activity(&self, _: Vec<String>) {}
@@ -769,6 +913,188 @@ mod tests {
         finish_open(&h, PathBuf::from("a.mp4"), rt, true);
         assert_eq!(rx.try_recv(), Ok(Err("The editor is not available yet".into())));
         assert_eq!(OPENS.with(Cell::get), 1);
+    }
+
+    fn phone(may_start: bool) -> Caller {
+        Caller::Remote { device: "Pixel".into(), may_start }
+    }
+
+    fn mics() -> Result<Vec<InputDevice>, String> {
+        Ok(vec![InputDevice { id: "usb".into(), name: "USB Mic".into(), is_default: false }])
+    }
+
+    fn patch(v: serde_json::Value) -> Request {
+        Request::SetSettings(serde_json::from_value(v).unwrap())
+    }
+
+    /// The phone's world: a fake recorder, a gate, and this thread as the UI thread.
+    struct World {
+        h: Mem,
+        counts: testkit::Counts,
+        gate: Arc<UiGate>,
+        log: Arc<ActivityLog>,
+        jobs: std::sync::mpsc::Receiver<AgentJob>,
+        dir: testkit::TempDir,
+    }
+
+    fn world() -> World {
+        HELD.with(|h| h.borrow_mut().clear());
+        APPLIED.with(|a| a.borrow_mut().clear());
+        let (start, counts) = testkit::engine();
+        let mut d = Dispatcher::new(Ctx::with_engine(start, testkit::no_persist), Box::new(Hold), names::list, names::info);
+        d.mics = mics;
+        DISPATCHER.with(|x| *x.borrow_mut() = Some(Rc::new(d)));
+        let dir = testkit::TempDir::new("gate");
+        let log = Arc::new(ActivityLog::new(dir.0.join("a.log"), 100));
+        let (tx, jobs) = channel::<AgentJob>();
+        let tx = Mutex::new(tx);
+        let post: AgentPost = Arc::new(move |job| lock(&tx).send(job).is_ok());
+        POST.with(|p| *p.borrow_mut() = Some(post.clone()));
+        let gate = Arc::new(UiGate::new(post, log.clone(), Default::default(), dir.0.join("settings.json")));
+        World { h: Mem::new(), counts, gate, log, jobs, dir }
+    }
+
+    impl World {
+        /// One request on a server thread while this one runs what it posts.
+        fn call(&self, caller: Caller, req: Request) -> Reply {
+            let gate = self.gate.clone();
+            let t = std::thread::spawn(move || gate.call(&caller, req, &Default::default()));
+            while !t.is_finished() {
+                if let Ok(job) = self.jobs.recv_timeout(Duration::from_millis(2)) {
+                    job(&self.h);
+                }
+                self.h.pump(|s| !s.busy);
+            }
+            t.join().unwrap()
+        }
+
+        /// Lines of the log, once what was posted has run.
+        fn lines(&self) -> Vec<String> {
+            self.log.lines()
+        }
+    }
+
+    #[test]
+    fn a_phone_without_the_right_starts_nothing() {
+        let w = world();
+        assert_eq!(w.call(phone(false), start()), Err(REMOTE_NO_START.into()));
+        assert_eq!(w.counts.starts(), 0);
+        assert!(!w.h.st.borrow().recording && !w.h.st.borrow().busy);
+        assert!(HELD.with(|x| x.borrow().is_empty()), "nobody is asked");
+        assert!(w.lines()[0].contains("  remote:Pixel  start_recording  "), "{:?}", w.lines());
+    }
+
+    #[test]
+    fn a_phone_with_the_right_starts_without_a_question_and_stops_at_once() {
+        let w = world();
+        let Ok(Response::Started { name }) = w.call(phone(true), start()) else { panic!("not started") };
+        assert!(HELD.with(|x| x.borrow().is_empty()), "no dialog for the owner's phone");
+        assert_eq!(w.counts.starts(), 1);
+        // a second tap inside a second: not a second recording
+        assert_eq!(w.call(phone(true), start()), Err(RATE.into()));
+        std::thread::sleep(Duration::from_millis(1100));
+        assert_eq!(w.call(phone(true), start()), Err(BUSY.into()));
+        // Stop right after that change: never rate limited
+        assert_eq!(w.call(phone(false), Request::StopRecording), Ok(Response::Stopped { name }));
+        assert_eq!((w.counts.starts(), w.counts.stops()), (1, 1));
+    }
+
+    #[test]
+    fn a_phones_reads_are_not_logged() {
+        let w = world();
+        for _ in 0..3 {
+            assert!(matches!(w.call(phone(false), Request::Status), Ok(Response::Status(_))));
+            assert!(matches!(w.call(phone(false), Request::ListRecordings { limit: None }), Ok(Response::Recordings(_))));
+            let Ok(Response::Settings(v)) = w.call(phone(false), Request::GetSettings) else { panic!("no settings") };
+            assert_eq!(v["mics"], serde_json::json!([{"id": "usb", "name": "USB Mic"}]));
+            assert_eq!(v["settings"].as_object().unwrap().len(), 15);
+        }
+        assert_eq!(w.lines(), Vec::<String>::new());
+        // the same from an agent is on the list, as before
+        w.call(Caller::Agent, Request::Status).unwrap();
+        assert!(w.lines()[0].contains("  status  "), "{:?}", w.lines());
+    }
+
+    #[test]
+    fn settings_from_a_phone_are_applied_and_logged() {
+        let w = world();
+        let r = w.call(phone(false), patch(serde_json::json!({"fps": 30})));
+        assert!(matches!(r, Ok(Response::Settings(_))), "{r:?}");
+        assert_eq!(APPLIED.with(|a| a.borrow().len()), 1);
+        assert!(w.lines()[0].contains("  remote:Pixel  set_settings  {\"fps\":30}  ok"), "{:?}", w.lines());
+        std::thread::sleep(Duration::from_millis(1100));
+        assert_eq!(w.call(phone(false), patch(serde_json::json!({"webcam": true}))), Err(REMOTE_NO_START.into()));
+        assert_eq!(APPLIED.with(|a| a.borrow().len()), 1);
+    }
+
+    #[test]
+    fn an_agent_is_asked_before_capture_is_turned_on() {
+        let h = fake();
+        APPLIED.with(|a| a.borrow_mut().clear());
+        let (rt, rx) = reply_tx(false);
+        dispatch(&h, patch(serde_json::json!({"webcam": true})), rt);
+        assert!(rx.try_recv().is_err(), "waits for the user");
+        HELD.with(|x| x.borrow_mut().pop()).expect("asked")(&h, Err(DENIED));
+        assert_eq!(rx.try_recv(), Ok(Err(DENIED.into())));
+        assert!(APPLIED.with(|a| a.borrow().is_empty()));
+    }
+
+    /// The microphones are listed on a worker: a recording started meanwhile still locks the settings.
+    #[test]
+    fn a_patch_is_decided_again_after_the_worker() {
+        let w = world();
+        let gate = w.gate.clone();
+        let t = std::thread::spawn(move || gate.call(&phone(false), patch(serde_json::json!({"fps": 30})), &Default::default()));
+        w.jobs.recv_timeout(Duration::from_secs(5)).expect("dispatch")(&w.h);
+        let apply = w.jobs.recv_timeout(Duration::from_secs(5)).expect("apply");
+        w.h.st.borrow_mut().recording = true;
+        apply(&w.h);
+        assert_eq!(t.join().unwrap(), Err(BUSY.into()));
+        assert!(APPLIED.with(|a| a.borrow().is_empty()));
+    }
+
+    #[test]
+    fn a_client_that_left_and_a_shut_down_gate_do_nothing() {
+        let w = world();
+        let gone: Arc<AtomicBool> = Default::default();
+        let (gate, g) = (w.gate.clone(), gone.clone());
+        let t = std::thread::spawn(move || gate.call(&phone(true), start(), &g));
+        let job = w.jobs.recv_timeout(Duration::from_secs(5)).expect("posted");
+        gone.store(true, SeqCst);
+        job(&w.h);
+        assert!(t.join().unwrap().is_err());
+        assert_eq!(w.counts.starts(), 0);
+        w.gate.shutdown();
+        assert_eq!(w.call(Caller::Agent, start()), Err(NOT_RUNNING.into()));
+        assert_eq!(w.counts.starts(), 0);
+    }
+
+    #[test]
+    fn the_gate_reads_the_videos_folder_and_the_agents_settings_from_the_file() {
+        let w = world();
+        let file = w.dir.0.join("settings.json");
+        let s = crate::settings::Settings { output_dir: w.dir.0.clone(), ..Default::default() };
+        s.save(&file).unwrap();
+        assert_eq!(w.gate.videos_dir(), w.dir.0);
+        let v = w.gate.settings_json();
+        assert_eq!(v, crate::mcp_tools::public_settings(&s));
+        assert!(v.get("output_dir").is_none());
+    }
+
+    /// A name the dialog cannot show must not be allowable: the user would not know what they delete.
+    #[test]
+    fn a_name_the_question_cannot_show_is_refused_without_asking() {
+        let h = fake();
+        let dir = effective_dir(h.settings().output_dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = "keep\u{201d} to the Recycle Bin.mp4";
+        std::fs::write(dir.join(name), b"x").unwrap();
+        for req in [Request::DeleteRecording { name: name.into(), confirm: true }, Request::OpenInEditor { name: name.into() }] {
+            let (rt, rx) = reply_tx(false);
+            ask_consent(&h, req, rt, None);
+            assert_eq!(rx.try_recv(), Ok(Err(BAD_NAME.into())));
+        }
+        assert!(HELD.with(|x| x.borrow().is_empty()), "nobody is asked");
     }
 
     /// Runs the copied command's argument through a real shell: it must come back as exactly the path, with no
