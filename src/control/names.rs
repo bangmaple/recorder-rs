@@ -10,7 +10,7 @@ const RESERVED: [&str; 28] = [
     "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "COM\u{b9}", "COM\u{b2}", "COM\u{b3}", "CLOCK$",
 ];
 
-fn not_found() -> String {
+pub(crate) fn not_found() -> String {
     format!("{BAD_NAME}: not found")
 }
 

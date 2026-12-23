@@ -104,6 +104,11 @@ pub fn apply_origin_rules(s: &mut Settings, origin: Origin) {
             s.text_overlay = false;
             s.webcam = false;
         }
+        // the owner's phone: the saved audio and camera, but never a part of the screen picked at the PC
+        Origin::Remote => {
+            s.record_mode = RecordMode::Fullscreen;
+            s.source = CaptureSource::Fullscreen;
+        }
         Origin::User => {}
     }
 }
@@ -192,5 +197,12 @@ mod tests {
         let mut s = busy();
         apply_origin_rules(&mut s, Origin::Game);
         assert!(!s.clicks && !s.text_overlay && !s.webcam);
+    }
+
+    #[test]
+    fn a_phone_recording_is_fullscreen_with_the_saved_audio_and_webcam() {
+        let mut s = Settings { record_mode: RecordMode::Window, webcam: true, audio: AudioSource::Both, ..Settings::default() };
+        apply_origin_rules(&mut s, Origin::Remote);
+        assert_eq!((s.record_mode, s.source, s.webcam, s.audio), (RecordMode::Fullscreen, CaptureSource::Fullscreen, true, AudioSource::Both));
     }
 }

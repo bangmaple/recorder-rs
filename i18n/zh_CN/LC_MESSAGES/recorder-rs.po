@@ -3533,3 +3533,19 @@ msgstr "视频编码器意外停止"
 msgctxt "rs"
 msgid "Global shortcuts are off. Put a {0} file in ~/.local/share/applications whose Exec line starts this app, then restart it."
 msgstr "全局快捷键已停用。请在 ~/.local/share/applications 中放入一个 {0} 文件（其 Exec 行用于启动本应用），然后重新启动应用。"
+
+msgctxt "rs"
+msgid "An agent wants to change the recording settings"
+msgstr "代理想要更改录制设置"
+
+msgctxt "rs"
+msgid "Turn on: {0}. Later recordings will include it."
+msgstr "开启：{0}。之后的录制将包含它。"
+
+msgctxt "rs"
+msgid "Microphone and webcam"
+msgstr "麦克风和摄像头"
+
+msgctxt "rs"
+msgid "The recording changed while you were asked; nothing was deleted"
+msgstr "询问期间录制文件已更改，未删除任何内容"

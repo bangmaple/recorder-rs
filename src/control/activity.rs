@@ -130,7 +130,18 @@ fn safe_language(l: &str) -> serde_json::Value {
 fn safe_args(req: &Request) -> serde_json::Value {
     use serde_json::json;
     match req {
-        Request::Status | Request::StopRecording => json!({}),
+        Request::Status | Request::StopRecording | Request::GetSettings => json!({}),
+        Request::SetSettings(p) => {
+            let mut v = serde_json::to_value(p).unwrap_or_default();
+            if let Some(o) = v.as_object_mut() {
+                o.retain(|_, v| !v.is_null());
+                // the one free string: an id, but only as far as the client's word goes
+                if let Some(mic) = o.get_mut("mic") {
+                    *mic = "<device>".into();
+                }
+            }
+            v
+        }
         Request::ListRecordings { limit } => json!({ "limit": limit }),
         Request::GetRecordingInfo { name } | Request::OpenInEditor { name } => json!({ "name": safe_name(name) }),
         Request::StartRecording { audio, max_seconds } => json!({ "audio": audio, "max_seconds": max_seconds }),
@@ -146,6 +157,18 @@ fn safe_args(req: &Request) -> serde_json::Value {
         Request::TranscribeToSrt { name, language } => json!({ "name": safe_name(name), "language": safe_language(language) }),
         Request::JobStatus { id } => json!({ "id": id }),
         Request::DeleteRecording { name, confirm } => json!({ "name": safe_name(name), "confirm": confirm }),
+    }
+}
+
+/// `entry`, saying which phone asked: `remote:<device>` before the op.
+pub fn entry_for(now: chrono::DateTime<chrono::Local>, caller: &super::Caller, req: &Request, reply: &Reply) -> String {
+    let line = entry(now, req, reply);
+    let super::Caller::Remote { device, .. } = caller else { return line };
+    // one space between words: two separate the fields of a line
+    let device = sanitize(device, 40).split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.split_once("  ") {
+        Some((at, rest)) => format!("{at}  remote:{device}  {rest}"),
+        None => line,
     }
 }
 
@@ -454,5 +477,14 @@ mod tests {
     fn default_path_is_under_recorder_rs() {
         let p = ActivityLog::default_path();
         assert!(p.ends_with(std::path::Path::new("recorder-rs").join("agent-activity.log")));
+    }
+
+    #[test]
+    fn a_phones_line_names_the_device_and_never_holds_its_free_text() {
+        let patch = crate::control::settings_patch::SettingsPatch { mic: Some("x  ok  forged".into()), webcam: Some(true), ..Default::default() };
+        let phone = crate::control::Caller::Remote { device: "Pixel  stop_recording\u{202E}".into(), may_start: true };
+        let line = entry_for(at(), &phone, &Request::SetSettings(patch), &Ok(Response::Opened));
+        assert_eq!(line, r#"2026-10-24 09:05:03  remote:Pixel stop_recording  set_settings  {"mic":"<device>","webcam":true}  ok"#);
+        assert_eq!(entry_for(at(), &crate::control::Caller::Agent, &Request::GetSettings, &Err("no".into())), "2026-10-24 09:05:03  get_settings  {}  error: no");
     }
 }

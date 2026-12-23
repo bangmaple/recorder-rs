@@ -4,7 +4,7 @@
 
 use crate::i18n::{tr, trf};
 use crate::control::activity::sanitize;
-use crate::control::{names, policy::same_file_name, Request, DENIED, TIMED_OUT};
+use crate::control::{names, policy::same_file_name, AudioArg, Request, DENIED, TIMED_OUT};
 use crate::settings::AudioSource;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -47,7 +47,13 @@ pub fn max_label(secs: Option<u32>) -> String {
 /// placeholder. Shown in full (`name_ok` caps it at 255 characters and the dialog wraps it): a cut name could hide
 /// the part that tells two recordings apart.
 pub fn shown_name(name: &str) -> String {
-    if names::name_ok(name) && !name.contains(|c| QUOTES.contains(c)) { sanitize(name, 255) } else { tr("<invalid name>").into_owned() }
+    if showable(name) { sanitize(name, 255) } else { tr("<invalid name>").into_owned() }
+}
+
+/// Whether a question can name the file. A request about one that cannot must not be allowable (the caller refuses
+/// it): the user would not know what they act on.
+pub fn showable(name: &str) -> bool {
+    names::name_ok(name) && !name.contains(|c| QUOTES.contains(c))
 }
 
 /// What the dialog says for `req`. `current_audio` is what a start without `audio` records with; `editor_name` is the
@@ -70,13 +76,24 @@ pub fn texts(req: &Request, current_audio: AudioSource, editor_name: Option<&str
             trf("Open \"{0}\" and replace the current edit? Your cuts and changes will be lost.", &[&shown_name(name)]),
             "",
         ),
+        // asked only when the patch turns a microphone or camera on (`policy::decide_for`)
+        Request::SetSettings(p) => {
+            let mic = matches!(p.audio, Some(AudioArg::Mic | AudioArg::Both));
+            let what = match (mic, p.webcam == Some(true)) {
+                (true, true) => tr("Microphone and webcam"),
+                (false, true) => tr("Webcam"),
+                _ => tr("Microphone"),
+            };
+            t(&tr("An agent wants to change the recording settings"), trf("Turn on: {0}. Later recordings will include it.", &[&what]), "")
+        }
         Request::Status
         | Request::ListRecordings { .. }
         | Request::GetRecordingInfo { .. }
         | Request::StopRecording
         | Request::ExportVideo(_)
         | Request::TranscribeToSrt { .. }
-        | Request::JobStatus { .. } => t(&tr("An agent needs your answer"), tr("Allow this request?").into_owned(), ""),
+        | Request::JobStatus { .. }
+        | Request::GetSettings => t(&tr("An agent needs your answer"), tr("Allow this request?").into_owned(), ""),
     }
 }
 
@@ -160,7 +177,7 @@ impl<A> ConsentCore<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control::{AudioArg, ExportArgs};
+    use crate::control::ExportArgs;
 
     fn delete(name: &str) -> Request {
         Request::DeleteRecording { name: name.into(), confirm: true }
@@ -252,5 +269,15 @@ mod tests {
         assert!(t.detail.contains("\"a.mp4\"") && t.detail.contains("will be lost"), "{}", t.detail);
         let a = ExportArgs { name: "a.mp4".into(), cuts: vec![], join: vec![], fps: None, height: None, subtitles: None, out_name: None };
         assert_eq!(texts(&Request::ExportVideo(a), AudioSource::None, None).title, "An agent needs your answer");
+    }
+
+    #[test]
+    fn an_agent_turning_on_capture_is_asked_in_words_that_say_so() {
+        let t = |v: serde_json::Value| texts(&Request::SetSettings(serde_json::from_value(v).unwrap()), AudioSource::None, None);
+        let x = t(serde_json::json!({"audio": "both"}));
+        assert_eq!(x.title, "An agent wants to change the recording settings");
+        assert_eq!(x.detail, "Turn on: Microphone. Later recordings will include it.");
+        assert_eq!(t(serde_json::json!({"webcam": true})).detail, "Turn on: Webcam. Later recordings will include it.");
+        assert_eq!(t(serde_json::json!({"webcam": true, "audio": "mic"})).detail, "Turn on: Microphone and webcam. Later recordings will include it.");
     }
 }

@@ -3533,3 +3533,19 @@ msgstr "l’encodeur vidéo s’est arrêté de façon inattendue"
 msgctxt "rs"
 msgid "Global shortcuts are off. Put a {0} file in ~/.local/share/applications whose Exec line starts this app, then restart it."
 msgstr "Les raccourcis globaux sont désactivés. Placez dans ~/.local/share/applications un fichier {0} dont la ligne Exec lance cette application, puis redémarrez-la."
+
+msgctxt "rs"
+msgid "An agent wants to change the recording settings"
+msgstr "Un agent veut modifier les réglages d’enregistrement"
+
+msgctxt "rs"
+msgid "Turn on: {0}. Later recordings will include it."
+msgstr "Activer : {0}. Les prochains enregistrements l’incluront."
+
+msgctxt "rs"
+msgid "Microphone and webcam"
+msgstr "Microphone et webcam"
+
+msgctxt "rs"
+msgid "The recording changed while you were asked; nothing was deleted"
+msgstr "L’enregistrement a changé pendant que la question vous était posée ; rien n’a été supprimé"

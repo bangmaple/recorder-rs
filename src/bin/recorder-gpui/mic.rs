@@ -74,6 +74,8 @@ pub struct MicPicker {
     devices: Option<Result<Vec<InputDevice>, String>>,
     live: bool,
     preview: Option<Box<dyn Level>>,
+    /// The microphone id the preview listens to.
+    listening: Option<String>,
     heard: Heard,
     /// Dropped with `live`, which ends them.
     listing: Option<Task<()>>,
@@ -86,7 +88,13 @@ impl MicPicker {
         let saved = state.read(cx).store.stash.mic.clone();
         let choice = Choice::new(labels(&[], saved.as_ref(), false), index_of(&[], saved.as_ref()), window, cx);
         let subscriptions = vec![
-            cx.observe(&state, |_, _, cx| cx.notify()),
+            // a remote client can change the saved microphone under the picker
+            cx.observe(&state, |this: &mut Self, state, cx| {
+                if this.live && state.read(cx).store.stash.mic.as_ref().map(|m| &m.id) != this.listening.as_ref() {
+                    this.listen(cx);
+                }
+                cx.notify()
+            }),
             cx.subscribe_in(&choice.state, window, |this, _, event, _, cx| {
                 if let SelectEvent::<SearchableVec<Opt>>::Confirm(Some(index)) = event {
                     this.pick(*index, cx);
@@ -100,6 +108,7 @@ impl MicPicker {
             devices: None,
             live: false,
             preview: None,
+            listening: None,
             heard: Heard::default(),
             listing: None,
             ticking: None,
@@ -140,6 +149,7 @@ impl MicPicker {
     /// A preview of the saved microphone, in place of the current one.
     fn listen(&mut self, cx: &mut Context<Self>) {
         let id = self.state.read(cx).store.stash.mic.as_ref().map(|m| m.id.clone());
+        self.listening = id.clone();
         // the old capture ends before the new one starts
         self.preview = None;
         self.preview = Some((self.deps.preview)(id));

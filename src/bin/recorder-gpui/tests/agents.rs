@@ -443,3 +443,23 @@ fn a_file_changed_while_the_delete_question_was_open_is_kept(cx: &mut TestAppCon
     assert_eq!(got, Some(Err(recorder::app::agent::CHANGED.to_string())));
     assert!(a.videos.join("a.mp4").exists());
 }
+
+/// A change from an agent goes the same way as the user's own: the page and settings.json follow, and turning the
+/// webcam on waits for the click.
+#[gpui::test]
+fn an_agents_settings_change_is_saved_and_capture_waits_for_the_click(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "set-settings", false);
+    let patch = |v: serde_json::Value| Request::SetSettings(serde_json::from_value(v).unwrap());
+    let rx = a.ask(patch(serde_json::json!({"fps": 30, "clicks": true})));
+    a.pump(|_| !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    let saved = Settings::load(&a.ui.fx.path);
+    assert_eq!((saved.fps, saved.clicks), (30, true));
+
+    let rx = a.ask(patch(serde_json::json!({"webcam": true})));
+    assert!(a.open(), "asked first");
+    assert!(!a.ui.get(|s| s.settings().webcam));
+    a.arm();
+    a.ui.press("escape");
+    assert_eq!(rx.try_recv(), Ok(Err(DENIED.into())));
+    assert!(!a.ui.get(|s| s.settings().webcam));
+}
