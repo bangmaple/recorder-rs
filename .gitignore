@@ -3,3 +3,5 @@ target/
 
 target-size/
 dist/
+!web/dist/
+web/node_modules/
