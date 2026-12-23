@@ -354,11 +354,14 @@ pub struct CodecCaps {
     pub av1_record: bool,
     /// libsvtav1 works (editor export).
     pub av1_export: bool,
+    /// The trial encodes ran: a false above is an answer, not a blank.
+    pub probed: bool,
 }
 
 /// Runs the trial encodes: call off the UI thread.
 pub fn codec_caps() -> CodecCaps {
     CodecCaps {
+        probed: true,
         software_only: matches!(probe_encoder(Codec::Hevc), Ok(Encoder::Software)),
         av1_record: matches!(probe_encoder(Codec::Av1), Ok(e) if e != Encoder::Software),
         av1_export: software_encoder(Codec::Av1).is_ok(),

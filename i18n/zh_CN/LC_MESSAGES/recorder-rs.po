@@ -2319,8 +2319,8 @@ msgid "Trash"
 msgstr "废纸篓"
 
 msgctxt "rs"
-msgid "This volume has no Recycle Bin; the recording was not deleted"
-msgstr "此卷没有回收站；录制文件未删除"
+msgid "The Recycle Bin is missing, off or too small for this file; the recording was not deleted"
+msgstr "回收站不存在、已关闭或容量不足以容纳此文件；录制内容未删除"
 
 msgctxt "rs"
 msgid "This volume has no Trash; the recording was not deleted"

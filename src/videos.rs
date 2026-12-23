@@ -186,7 +186,7 @@ pub fn format_date(t: SystemTime) -> String {
 pub const BIN: &str = if cfg!(windows) { "Recycle Bin" } else { "Trash" }; // tr
 
 #[cfg(windows)]
-pub const NO_BIN: &str = "This volume has no Recycle Bin; the recording was not deleted"; // tr
+pub const NO_BIN: &str = "The Recycle Bin is missing, off or too small for this file; the recording was not deleted"; // tr
 #[cfg(not(windows))]
 pub const NO_BIN: &str = "This volume has no Trash; the recording was not deleted"; // tr
 

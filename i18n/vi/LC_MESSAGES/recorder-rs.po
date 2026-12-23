@@ -2319,8 +2319,8 @@ msgid "Trash"
 msgstr "Thùng rác"
 
 msgctxt "rs"
-msgid "This volume has no Recycle Bin; the recording was not deleted"
-msgstr "Ổ này không có Thùng rác; bản ghi chưa bị xóa"
+msgid "The Recycle Bin is missing, off or too small for this file; the recording was not deleted"
+msgstr "Thùng rác không có, đang tắt hoặc quá nhỏ cho tệp này; bản ghi chưa bị xóa"
 
 msgctxt "rs"
 msgid "This volume has no Trash; the recording was not deleted"

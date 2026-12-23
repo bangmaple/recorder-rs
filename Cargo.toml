@@ -142,6 +142,8 @@ pollster = "0.4"
 ksni = { version = "0.3.7", default-features = false, features = ["blocking", "async-io"] }
 # PipeWire frame reader for portal ScreenCast streams (needs libpipewire-devel + clang for bindgen).
 pipewire = "0.10"
+# The displays' current modes (already in the graph through gpui and the clipboard)
+wayland-client = "0.31"
 
 [build-dependencies]
 slint-build = "1"
