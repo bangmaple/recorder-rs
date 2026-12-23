@@ -1,6 +1,9 @@
 //! The finished card: what was just saved and what to do with it next.
 
-use std::path::{Path, PathBuf};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+};
 
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, ClipboardItem, Context, Div, Entity, FontWeight,
@@ -13,7 +16,7 @@ use recorder::app::{
 };
 use recorder::editor::probe::probe_lenient;
 use recorder::app::simple::workflow_kind;
-use recorder::i18n::{tr, trf};
+use recorder::i18n::{lang, tr, trf, Lang};
 use recorder::settings::{AfterRecord, SimpleMode};
 use recorder::videos::{scan_kind, MediaKind, VideoEntry};
 use recorder::workflow::{
@@ -34,6 +37,8 @@ pub struct Fields {
     build: Entity<InputState>,
     note: Entity<InputState>,
     limit: Entity<InputState>,
+    /// The language of the placeholders.
+    lang: Cell<Lang>,
 }
 
 impl Fields {
@@ -44,11 +49,23 @@ impl Fields {
             build: input(tr("Build").into_owned().into()),
             note: input(tr("Note").into_owned().into()),
             limit: input(tr("MB").into_owned().into()),
+            lang: Cell::new(lang()),
         }
     }
 }
 
 impl Fields {
+    /// The fields outlive a language change: their placeholders follow it.
+    pub fn follow_language<T>(&self, window: &mut Window, cx: &mut Context<T>) {
+        if self.lang.replace(lang()) == lang() {
+            return;
+        }
+        let fields = [(&self.ticket, "Ticket"), (&self.build, "Build"), (&self.note, "Note"), (&self.limit, "MB")]; // tr
+        for (field, hint) in fields {
+            field.update(cx, |f, cx| f.set_placeholder(tr(hint).into_owned(), window, cx));
+        }
+    }
+
     pub fn note(&self) -> &Entity<InputState> {
         &self.note
     }
@@ -172,8 +189,11 @@ impl AppState {
     /// The run gets what is typed so far: a step that has not started reads it.
     fn push_meta(&mut self) {
         let Some(card) = self.finished.as_ref() else { return };
-        if let Some(id) = card.run {
-            self.runner.set_meta(id, card.meta.clone());
+        let Some(id) = card.run else { return };
+        self.runner.set_meta(id, card.meta.clone());
+        // a Copy step that already ran left the old text on the clipboard
+        if let Some(Err(e)) = self.runner.copy_text(id).map(|text| (self.sys.copy_text)(&text)) {
+            self.put_status(e);
         }
     }
 

@@ -188,13 +188,20 @@ fn banner_is_dismissed_by_keyboard_and_stays_away(cx: &mut TestAppContext) {
         s.meetings.warning = Some("Teams may be blocking screen capture".into());
         cx.notify();
     });
-    ui.at("capture-banner");
+    // Dismiss' own handle, from a press that is never released
+    let dismiss = ui.at("capture-dismiss").center();
+    ui.cx.simulate_mouse_down(dismiss, gpui::MouseButton::Left, gpui::Modifiers::default());
+    let dismiss = ui.cx.update(|window, cx| window.focused(cx));
+    ui.cx.simulate_mouse_up(gpui::point(gpui::px(1.), gpui::px(1.)), gpui::MouseButton::Left, gpui::Modifiers::default());
+    ui.cx.update(|window, cx| window.blur(cx));
+    ui.cx.run_until_parked();
+    // Enter only there: on the way are the toolbar's buttons, which record and open dialogs
     for _ in 0..30 {
-        if ui.get(|s| s.meetings.warning.is_none()) {
+        ui.press("tab");
+        if ui.cx.update(|window, cx| window.focused(cx)) == dismiss {
+            ui.press("enter");
             break;
         }
-        ui.press("tab");
-        ui.press("enter");
     }
     assert!(ui.cx.debug_bounds("capture-banner").is_none());
 }

@@ -31,7 +31,7 @@ fn segment(
 ) -> impl IntoElement {
     let usable = reason.is_empty();
     let color = if selected { t.background } else { t.muted_foreground };
-    let (on, hover) = (t.foreground, t.surface_2);
+    let (on, hover, ring) = (t.foreground, t.surface_2, t.ring);
     let state = state.clone();
     let cell = div()
         .id(id)
@@ -39,14 +39,19 @@ fn segment(
         .justify_center()
         .items_center()
         .gap(px(8.))
-        .px(px(14.))
+        // 12 and the 2 px focus ring: the four segments must fit their 262 px
+        .px(px(12.))
         .h(px(36.))
         .w_full()
         .rounded(theme::RADIUS_MD)
+        .border_2()
+        .border_color(gpui::transparent_black())
         .when(selected, |d| d.bg(on))
         .when(!usable, |d| d.opacity(0.4))
         .when(usable, |d| {
             d.cursor_pointer()
+                .tab_index(0)
+                .focus_visible(move |d| d.border_color(ring))
                 .when(!selected, |d| d.hover(move |d| d.bg(hover)))
                 .on_click(move |_, _, cx| state.update(cx, |s, cx| s.pick_mode(mode.unwrap_or(s.last_screen_mode), cx)))
         })
@@ -78,7 +83,7 @@ fn icon_toggle(
 ) -> impl IntoElement {
     let enabled = hint.is_none();
     let color = if on { t.foreground } else { t.muted_foreground };
-    let (bg, hover) = (t.surface_3, t.surface_1);
+    let (bg, hover, ring) = (t.surface_3, t.surface_1, t.ring);
     let state = state.clone();
     let button = square(40.)
         .id(id)
@@ -88,6 +93,8 @@ fn icon_toggle(
         .when(!enabled, |d| d.opacity(0.4))
         .when(enabled, |d| {
             d.cursor_pointer()
+                .tab_index(0)
+                .focus_visible(move |d| d.border_color(ring))
                 .when(!on, |d| d.hover(move |d| d.bg(hover)))
                 .on_click(move |_, _, cx| state.update(cx, |s, cx| s.edit(cx, flip)))
         })
@@ -113,18 +120,26 @@ fn ghost(
     t: &Tokens,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let hover = t.surface_1;
+    let (hover, ring) = (t.surface_1, t.ring);
     square(36.)
         .id(id)
         .debug_selector(move || id.into())
+        .border_2()
+        .border_color(gpui::transparent_black())
         .when(!enabled, |d| d.opacity(0.4))
-        .when(enabled, |d| d.cursor_pointer().hover(move |d| d.bg(hover)).on_click(click))
+        .when(enabled, |d| {
+            d.cursor_pointer()
+                .tab_index(0)
+                .focus_visible(move |d| d.border_color(ring))
+                .hover(move |d| d.bg(hover))
+                .on_click(click)
+        })
         .child(svg().path(icon.path()).size(px(18.)).text_color(t.muted_foreground))
 }
 
 /// The round record button, the same red in both themes.
 fn record_button(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> impl IntoElement {
-    let rec = t.rec;
+    let (rec, ring) = (t.rec, t.ring);
     let mut darker = Hsla::from(rec);
     darker.l *= 0.9;
     let state = state.clone();
@@ -134,9 +149,13 @@ fn record_button(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> impl Int
         .debug_selector(|| "rec".into())
         .rounded(px(24.))
         .bg(rec)
+        .border_2()
+        .border_color(rec)
         .when(busy, |d| d.opacity(0.5))
         .when(!busy, |d| {
             d.cursor_pointer()
+                .tab_index(0)
+                .focus_visible(move |d| d.border_color(ring))
                 .hover(move |d| d.bg(darker))
                 .on_click(move |_, _, cx| with_host(&state, cx, |h, c| toggle(h, c)))
         })

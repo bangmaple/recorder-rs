@@ -3292,3 +3292,8 @@ msgstr "Xong"
 msgctxt "rs"
 msgid "More"
 msgstr "Thêm"
+
+# recorder-gpui: sentence case
+msgctxt "rs"
+msgid "Get started"
+msgstr "Bắt đầu"

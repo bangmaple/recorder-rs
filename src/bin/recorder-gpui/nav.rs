@@ -36,7 +36,7 @@ pub fn nav(state: &Entity<AppState>, page: Page, busy: bool, t: &Tokens) -> impl
         .children(NAV.map(|(label, icon, to, badge)| {
             let selected = page == to;
             let color = if selected { t.foreground } else { t.muted_foreground };
-            let (hover, on) = (t.surface_1, t.surface_2);
+            let (hover, on, ring) = (t.surface_1, t.surface_2, t.ring);
             let state = state.clone();
             div()
                 .id(label)
@@ -45,14 +45,18 @@ pub fn nav(state: &Entity<AppState>, page: Page, busy: bool, t: &Tokens) -> impl
                 .flex_none()
                 .items_center()
                 .gap(px(10.))
-                .h(px(32.))
-                .pl(px(12.))
-                .pr(px(10.))
+                .min_h(px(32.))
+                .pl(px(10.))
+                .pr(px(8.))
                 .rounded(theme::RADIUS_MD)
+                .border_2()
+                .border_color(gpui::transparent_black())
+                // a badge leaves the name less room
+                .when(badge.is_some(), |d| d.gap(px(6.)).pr(px(4.)))
                 .when(selected, |d| d.bg(on).font_weight(FontWeight::SEMIBOLD))
                 .when(!selected && !busy, |d| d.hover(move |d| d.bg(hover)))
                 .when(!busy, |d| {
-                    d.cursor_pointer().on_click(move |_, _, cx| {
+                    d.cursor_pointer().tab_index(0).focus_visible(move |d| d.border_color(ring)).on_click(move |_, _, cx| {
                         state.update(cx, |s, cx| {
                             s.page = to;
                             cx.notify();
@@ -60,14 +64,16 @@ pub fn nav(state: &Entity<AppState>, page: Page, busy: bool, t: &Tokens) -> impl
                     })
                 })
                 .child(svg().path(icon.path()).size(px(16.)).flex_none().text_color(color))
-                .child(div().text_size(px(14.)).text_color(color).child(tr(label).into_owned()))
+                // "Trình chỉnh sửa" and its badge are wider than the column: the name takes a second line
+                .child(div().min_w_0().line_height(px(14.)).text_size(px(14.)).text_color(color).child(tr(label).into_owned()))
                 .when_some(badge, |d, badge| {
                     d.child(
                         div()
                             .flex()
+                            .flex_none()
                             .items_center()
                             .h(px(16.))
-                            .px(px(6.))
+                            .px(px(4.))
                             .rounded(px(8.))
                             .bg(t.info)
                             .text_color(t.on_accent)

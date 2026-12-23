@@ -520,7 +520,8 @@ fn test_card_keeps_pass_fail_and_note(cx: &mut TestAppContext) {
     // the details form shares the pick and the note
     ui.click("finished-ticket");
     ui.cx.simulate_input("AB-1");
-    seen();
+    let before = seen();
+    assert!(!before.iter().any(|l| l.starts_with("text ")), "nothing is copied before the step ran: {before:?}");
     ui.click("finished-continue");
     pump(&mut ui, "done", |s| run_state(s) == Some(RunState::Done));
     ui.cx.run_until_parked();
@@ -528,9 +529,11 @@ fn test_card_keeps_pass_fail_and_note(cx: &mut TestAppContext) {
     assert_eq!(ui.get(meta), want);
     let lines = seen();
     assert!(lines.iter().any(|l| l.starts_with("text **AB-1**") && l.contains("slow")), "{lines:?}");
-    // a later pick still reaches the run
+    // a later pick still reaches the run, and the text already on the clipboard
     ui.click("finished-pass");
     assert_eq!(ui.get(meta).verdict, Some(Verdict::Pass));
+    let lines = seen();
+    assert!(lines.iter().any(|l| l.starts_with("text **AB-1**") && l.contains("Pass") && !l.contains("Fail")), "{lines:?}");
 }
 
 #[gpui::test]

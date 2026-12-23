@@ -14,7 +14,7 @@ use crate::{
     theme::{self, Tokens},
 };
 
-const TABS: [&str; 4] = ["Get Started", "Videos", "Images", "Audios"]; // tr
+const TABS: [&str; 4] = ["Get started", "Videos", "Images", "Audios"]; // tr
 
 /// Label, icon and the capability the mode needs, in the order of the mode numbers.
 const TILES: [(&str, Icon, Option<Capability>); 6] = [
@@ -101,7 +101,7 @@ fn tile(state: &Entity<AppState>, s: &AppState, mode: usize, t: &Tokens) -> impl
     let reason: SharedString = needs.map_or("", |c| s.reasons.get(c)).to_owned().into();
     let usable = reason.is_empty();
     let active = s.controls.record_mode == mode as i32;
-    let hover = t.surface_1;
+    let (hover, ring) = (t.surface_1, t.ring);
     let state = state.clone();
     div()
         .id(("tile", mode))
@@ -109,6 +109,8 @@ fn tile(state: &Entity<AppState>, s: &AppState, mode: usize, t: &Tokens) -> impl
         .relative()
         .flex()
         .flex_1()
+        // a long translation wraps instead of pushing the last tile out of the window
+        .min_w_0()
         .flex_col()
         .items_center()
         .justify_center()
@@ -126,11 +128,13 @@ fn tile(state: &Entity<AppState>, s: &AppState, mode: usize, t: &Tokens) -> impl
         })
         .when(usable, |d| {
             d.cursor_pointer()
+                .tab_index(0)
+                .focus_visible(move |d| d.border_2().border_color(ring))
                 .hover(move |d| d.bg(hover))
                 .on_click(move |_, _, cx| state.update(cx, |s, cx| s.pick_mode(mode as i32, cx)))
         })
         .child(svg().path(icon.path()).size(px(28.)).flex_none().text_color(t.foreground))
-        .child(div().text_size(px(13.)).text_color(t.muted_foreground).child(tr(label).into_owned()))
+        .child(div().max_w_full().px(px(4.)).text_center().text_size(px(13.)).text_color(t.muted_foreground).child(tr(label).into_owned()))
         .child(
             div()
                 .absolute()

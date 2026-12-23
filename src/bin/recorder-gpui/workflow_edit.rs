@@ -357,6 +357,10 @@ impl Render for WorkflowViews {
         }
         let t = theme::current(cx);
         let shown = self.state.read(cx).edited().cloned();
+        // opening: the language may have changed since the field was made
+        if self.shape.is_none() {
+            self.name.update(cx, |name, cx| name.set_placeholder(tr("Name").into_owned(), window, cx));
+        }
         self.sync(shown.as_ref(), window, cx);
         let store = self.state.read(cx).workflows.clone();
         let close = {

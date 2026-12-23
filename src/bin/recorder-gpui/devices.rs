@@ -224,6 +224,8 @@ impl DeviceViews {
     fn picker(&mut self, window: &mut Window, cx: &mut Context<Self>, t: &Tokens) -> AnyElement {
         if !self.picker_open {
             self.search.update(cx, |s, cx| {
+                // the language may have changed since the field was made
+                s.set_placeholder(tr("Search windows").into_owned(), window, cx);
                 s.set_value("", window, cx);
                 s.focus(window, cx);
             });

@@ -97,11 +97,15 @@ pub fn status_row(state: &Entity<AppState>, s: &AppState, family: &SharedString,
                 .whitespace_nowrap()
                 .text_color(t.primary)
                 .children(link.map(|l| {
-                    let state = state.clone();
+                    let (state, ring) = (state.clone(), t.ring);
                     div()
                         .id("change-area")
                         .debug_selector(|| "change-area".into())
                         .cursor_pointer()
+                        .tab_index(0)
+                        .border_b_1()
+                        .border_color(gpui::transparent_black())
+                        .focus_visible(move |d| d.border_color(ring))
                         .on_click(move |_, _, cx| crate::host::pick_area(state.read(cx), None))
                         .child(l)
                 })),

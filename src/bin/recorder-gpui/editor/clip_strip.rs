@@ -3,6 +3,7 @@
 
 use recorder::i18n::{tr};
 use gpui::{
+    prelude::FluentBuilder as _,
     div, px, svg, Context, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
@@ -36,6 +37,7 @@ impl ClipStrip {
         let t = theme::current(cx);
         let state = self.state.clone();
         let enabled = edit.is_some();
+        let ring = t.ring;
         div()
             .id(SharedString::from(format!("clip-{i}-{what}")))
             .debug_selector(move || format!("clip-{i}-{what}"))
@@ -44,6 +46,9 @@ impl ClipStrip {
             .items_center()
             .justify_center()
             .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when(enabled, |d| d.tab_index(0).focus_visible(move |d| d.border_color(ring)))
             .opacity(if enabled { 1.0 } else { 0.3 })
             .hover(|s| if enabled { s.bg(t.surface_3).cursor_pointer() } else { s.cursor_default() })
             .on_click(move |_, _, cx| {
@@ -74,6 +79,7 @@ impl Render for ClipStrip {
             // Slint places the buttons from the card's outer edge, gpui from inside the border
             let (edge, inner) = (px(6. - border), px(32. - border));
             let card = if chosen { div().border_2() } else { div().border_1() };
+            let ring = t.ring;
             card
                 .id(ElementId::NamedInteger("clip".into(), i as u64))
                 .debug_selector(move || format!("clip-{i}"))
@@ -83,6 +89,8 @@ impl Render for ClipStrip {
                 .h(px(52.))
                 .rounded(theme::RADIUS_MD)
                 .cursor_pointer()
+                .tab_index(0)
+                .focus_visible(move |d| d.border_color(ring))
                 .border_color(if chosen { t.info } else { t.border_hairline })
                 .bg(if chosen { t.surface_3 } else { t.card })
                 .hover(|s| if chosen { s } else { s.bg(t.surface_2) })

@@ -207,6 +207,20 @@ fn shell_window_sized(width: f32, height: f32) -> (HeadlessAppContext, AnyWindow
     )
 }
 
+/// No test opens a real dialog, touches the network or looks at the real model folder.
+fn inert(s: &mut AppState, path: &std::path::Path) {
+    s.sys = fake_sys();
+    s.opener = |_| None;
+    s.downloader = |_, _, _| Err("no network in tests".into());
+    s.model_folder = path.with_file_name("models");
+    s.ffmpeg.store = None; // never the real per-user folder
+    s.ffmpeg.fetch = std::sync::Arc::new(NoNetwork);
+    s.downloads.recheck(&s.model_folder);
+    device_pages::inert(s);
+    s.mic_deps = mic::inert();
+    s.games.deps = Some(games_page::inert(&path.with_file_name("games")));
+}
+
 /// The shell in a test window that takes input.
 struct Ui<'a> {
     cx: &'a mut VisualTestContext,
@@ -229,20 +243,7 @@ impl<'a> Ui<'a> {
             settings.save(&path).expect("settings");
         }
         let state = cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, english_os, test_ctx(), cx));
-        // no test opens a real dialog, touches the network or looks at the real model folder
-        let models = path.with_file_name("models");
-        state.update(cx, |s, _| {
-            s.sys = fake_sys();
-            s.opener = |_| None;
-            s.downloader = |_, _, _| Err("no network in tests".into());
-            s.model_folder = models;
-            s.ffmpeg.store = None; // never the real per-user folder
-            s.ffmpeg.fetch = std::sync::Arc::new(NoNetwork);
-            s.downloads.recheck(&s.model_folder);
-            device_pages::inert(s);
-            s.mic_deps = mic::inert();
-            s.games.deps = Some(games_page::inert(&path.with_file_name("games")));
-        });
+        state.update(cx, |s, _| inert(s, &path));
         let shown = state.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| Shell::new(shown, window, cx));
