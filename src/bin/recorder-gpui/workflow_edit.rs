@@ -371,9 +371,8 @@ impl Render for WorkflowViews {
             .flex_col()
             .min_h_0()
             .gap(px(12.))
-            .child(modal::title(tr("Workflows").into_owned()))
-            .child(div().id("workflow-body").min_h_0().overflow_y_scroll().child(self.body(&store, shown.as_ref(), &t)))
-            .child(modal::buttons().child(button(
+            // Close sits by the title: a row of its own left the smallest window little room for the steps
+            .child(div().flex().items_center().justify_between().child(modal::title(tr("Workflows").into_owned())).child(button(
                 "workflow-close",
                 tr("Close").into_owned(),
                 Look::Primary,
@@ -381,7 +380,8 @@ impl Render for WorkflowViews {
                 Some(&self.close),
                 &t,
                 close.clone(),
-            )));
+            )))
+            .child(div().id("workflow-body").debug_selector(|| "workflow-body".into()).min_h_0().overflow_y_scroll().child(self.body(&store, shown.as_ref(), &t)));
         let element: AnyElement = modal::modal("workflow-dialog", &self.dialog, card, close, &t);
         if !self.state.read(cx).agents.consent.is_open() {
             modal::keep_focus(&self.dialog, &self.close, window, cx);
