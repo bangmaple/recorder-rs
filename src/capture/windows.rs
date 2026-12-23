@@ -149,8 +149,32 @@ mod real {
     }
 }
 
-// Off Windows there is no window enumeration (Wayland offers none; the portal picker replaces the in-app list).
-#[cfg(not(windows))]
+// On Linux there is no window enumeration (Wayland offers none; the portal picker replaces the in-app list).
+#[cfg(target_os = "macos")]
+mod real {
+    use super::{RawWin, WindowSource};
+    use crate::platform::macos::windows as os;
+
+    /// Nothing on macOS tells that a window will come out black.
+    pub fn blocks_capture(_hwnd: u64) -> Option<bool> {
+        None
+    }
+
+    /// The window still exists (`hwnd` is its `CGWindowID`).
+    pub fn is_window(hwnd: u64) -> bool {
+        u32::try_from(hwnd).is_ok_and(os::exists)
+    }
+
+    pub struct RealWindows;
+
+    impl WindowSource for RealWindows {
+        fn list(&self) -> Vec<RawWin> {
+            os::list()
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod real {
     use super::{RawWin, WindowSource};
 

@@ -3533,3 +3533,43 @@ msgstr "ビデオエンコーダーが予期せず停止しました"
 msgctxt "rs"
 msgid "Global shortcuts are off. Put a {0} file in ~/.local/share/applications whose Exec line starts this app, then restart it."
 msgstr "グローバルショートカットは無効です。このアプリを起動する Exec 行を持つ {0} ファイルを ~/.local/share/applications に置いてから、アプリを再起動してください。"
+
+msgctxt "rs"
+msgid "Screen recording is not allowed: turn it on in System Settings > Privacy & Security > Screen & System Audio Recording, then start the app again"
+msgstr "画面収録が許可されていません。システム設定 > プライバシーとセキュリティ > 画面収録とシステムオーディオ録音 でオンにしてから、アプリを再起動してください"
+
+msgctxt "rs"
+msgid "Microphone access is off: allow it in System Settings > Privacy & Security > Microphone"
+msgstr "マイクへのアクセスがオフです。システム設定 > プライバシーとセキュリティ > マイク で許可してください"
+
+msgctxt "rs"
+msgid "The window is no longer there; choose it again"
+msgstr "ウィンドウがなくなりました。もう一度選択してください"
+
+msgctxt "rs"
+msgid "ScreenCaptureKit did not answer"
+msgstr "ScreenCaptureKit が応答しませんでした"
+
+msgctxt "rs"
+msgid "Screen capture failed: {0}"
+msgstr "画面キャプチャに失敗しました: {0}"
+
+msgctxt "rs"
+msgid "Cannot open the microphone (CoreAudio error {0})"
+msgstr "マイクを開けません (CoreAudio エラー {0})"
+
+msgctxt "rs"
+msgid "Allow screen recording"
+msgstr "画面収録を許可"
+
+msgctxt "rs"
+msgid "Allow microphone"
+msgstr "マイクを許可"
+
+msgctxt "rs"
+msgid "After allowing screen recording, quit the app and open it again"
+msgstr "画面収録を許可したら、アプリを終了してもう一度開いてください"
+
+msgctxt "rs"
+msgid "Screen recording is allowed: quit the app and open it again to use it"
+msgstr "画面収録が許可されました。使うにはアプリを終了してもう一度開いてください"

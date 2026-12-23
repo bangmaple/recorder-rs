@@ -87,9 +87,10 @@ pub fn support(c: Capability) -> Support {
     }
 }
 
-/// macOS records an area with the GPUI selector; the Slint app has none there, so only a build with that UI says so.
+/// macOS records one window and, with the GPUI selector, an area; the Slint app has no selector there and was never
+/// tried with either, so only a build with the GPUI UI says so.
 fn mac_has(c: Capability) -> bool {
-    cfg!(all(target_os = "macos", feature = "gpui-ui")) && c == Capability::AreaCapture
+    cfg!(all(target_os = "macos", feature = "gpui-ui")) && matches!(c, Capability::AreaCapture | Capability::WindowCapture)
 }
 
 #[cfg(test)]

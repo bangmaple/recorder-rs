@@ -8,6 +8,7 @@ use std::{
 
 use gpui::{Context, SharedString, Window, WindowHandle};
 use gpui_component::Root;
+use recorder::platform::macos::pure::{Ask, Grants};
 use recorder::settings::EncoderPref;
 use recorder::engine::ffmpeg::{self, CodecCaps};
 use recorder::app::{
@@ -111,6 +112,10 @@ pub struct AppState {
     pub sys: Sys,
     /// What the microphone picker lists and listens with.
     pub mic_deps: crate::mic::MicDeps,
+    /// macOS: what the permission buttons show; `None` elsewhere.
+    pub access: Option<Grants>,
+    /// What a permission button does; tests put a fake here.
+    pub asker: fn(Ask),
     pub paused: bool,
     pub elapsed: SharedString,
     pub file_size: SharedString,
@@ -236,6 +241,8 @@ impl AppState {
             inbox: Some(inbox),
             sys: Sys::real(),
             mic_deps: crate::mic::MicDeps::real(),
+            access: None,
+            asker: |_| {},
             paused: false,
             elapsed: "00:00:00".into(),
             file_size: "0.0".into(),
@@ -294,6 +301,8 @@ impl AppState {
         state.apply_transcript_choice();
         state.downloads.recheck(&state.model_folder);
         state.meeting_notice_open = state.store.notice_due(&state.controls);
+        #[cfg(target_os = "macos")]
+        state.watch_access(cx);
         let version = cx
             .background_executor()
             .spawn(async { recorder::app::about::ffmpeg_version() });
@@ -306,6 +315,37 @@ impl AppState {
         })
         .detach();
         state
+    }
+
+    /// Reads the permissions once a second: the user changes them in another app.
+    #[cfg(target_os = "macos")]
+    fn watch_access(&mut self, cx: &mut Context<Self>) {
+        use recorder::platform::macos;
+        self.access = Some(macos::grants(None));
+        self.asker = macos::ask;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let looked = this.update(cx, |this, cx| {
+                let now = macos::grants(this.access.map(|g| g.screen_at_start));
+                if this.access != Some(now) {
+                    this.access = Some(now);
+                    cx.notify();
+                }
+            });
+            if looked.is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// A permission button was clicked.
+    pub fn ask_access(&mut self, ask: Ask, cx: &mut Context<Self>) {
+        (self.asker)(ask);
+        if let (Ask::ScreenPrompt, Some(g)) = (ask, self.access.as_mut()) {
+            g.screen_asked = true;
+        }
+        cx.notify();
     }
 
     /// The Simple panel is what the window draws.

@@ -233,6 +233,8 @@ impl Render for Shell {
             self.finished.show_note(&note, window, cx);
         }
         let simple = self.state.read(cx).simple_shown();
+        // macOS: above whatever is shown, in both layouts
+        let access = crate::access::strip(&self.state, self.state.read(cx), &t);
         let body = if simple && self.state.read(cx).card_shown() {
             let s = self.state.read(cx);
             // the card has the window; "Done" brings the panel back
@@ -273,6 +275,7 @@ impl Render for Shell {
                     .bg(t.background)
                     .border_color(t.border_hairline),
             )
+            .children(access)
             .children(body)
             .children(crate::finished::waiting(&self.state, s, &t))
             .children((!simple).then(|| crate::finished::card(&self.state, s, &self.finished, &t)).flatten())

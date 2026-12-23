@@ -27,10 +27,13 @@ mod tests {
     #[test]
     fn stub_window_list_is_empty_on_non_windows() {
         use super::windows::{blocks_capture, find, is_window, pickable, RealWindows, WindowSource};
-        assert!(RealWindows.list().is_empty());
-        assert!(pickable(RealWindows.list(), None).is_empty());
-        assert_eq!(find(&RealWindows, "any.exe"), None);
-        assert!(!is_window(0) && !is_window(1) && !is_window(u64::MAX), "no handle names a window here");
+        // the Mac does list its windows (tests/macos_capture.rs)
+        if !cfg!(target_os = "macos") {
+            assert!(RealWindows.list().is_empty());
+            assert!(pickable(RealWindows.list(), None).is_empty());
+            assert_eq!(find(&RealWindows, "any.exe"), None);
+            assert!(!is_window(0) && !is_window(1) && !is_window(u64::MAX), "no handle names a window here");
+        }
         assert_eq!(blocks_capture(1), None);
         // the Mac lists its displays while they are awake, so nothing is asserted there
         assert!(cfg!(target_os = "macos") || super::area::monitors().is_empty());

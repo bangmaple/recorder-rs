@@ -1,4 +1,5 @@
 //! The arithmetic of the macOS capture adapters, compiled on every OS so that the Linux and Windows gates test it.
+use crate::capture::windows::RawWin;
 use crate::capture::RectPx;
 
 pub const MIC_DENIED: &str = "Microphone access is off: allow it in System Settings > Privacy & Security > Microphone"; // tr
@@ -47,6 +48,120 @@ pub fn mic_access(status: i64) -> Result<(), &'static str> {
     if matches!(status, 1 | 2) { Err(MIC_DENIED) } else { Ok(()) }
 }
 
+/// One entry of the macOS window list (`CGWindowListCopyWindowInfo`), already out of its dictionary.
+#[derive(Clone, Debug, Default)]
+pub struct CgWindow {
+    pub number: u32,
+    pub pid: u32,
+    /// The owning app's name.
+    pub owner: String,
+    /// The title; empty without Screen Recording permission, and for many windows with it.
+    pub name: String,
+    /// 0 is an ordinary window; the Dock, the menu bar and overlays sit on other layers.
+    pub layer: i64,
+    pub alpha: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// The picker's row of `c`. There is no executable name here: the app's name stands in for it, made acceptable to
+/// `settings::bad_exe` (it is saved as the last chosen app). A window without a title shows the app's name.
+pub fn window_row(c: CgWindow, own_pid: u32) -> RawWin {
+    // room left under `bad_exe`'s limit; a reserved Windows device name gets a prefix
+    let app: String = c.owner.chars().map(|ch| if matches!(ch, '/' | '\\' | ':') || ch.is_control() { '-' } else { ch }).take(60).collect();
+    let mut exe = app.trim_end_matches(['.', ' ']).to_string();
+    if !exe.is_empty() && crate::settings::bad_exe(&exe) {
+        exe.insert(0, '_');
+    }
+    RawWin {
+        hwnd: u64::from(c.number),
+        pid: c.pid,
+        title: if c.name.trim().is_empty() { c.owner } else { c.name },
+        exe,
+        visible: true,
+        cloaked: false,
+        tool: c.layer != 0 || c.alpha <= 0.0,
+        minimized: false,
+        w: c.w as i32,
+        h: c.h as i32,
+        own: c.pid == own_pid,
+    }
+}
+
+/// The video size of a window of `size` points on a display of `scale` pixels per point; `None` under 2x2.
+pub fn window_video(size: (f64, f64), scale: f64) -> Option<(u32, u32)> {
+    let side = |v: f64| Some((v * scale) as u32 & !1).filter(|&v| v >= 2);
+    Some((side(size.0)?, side(size.1)?))
+}
+
+/// The outline window's thickness, in points.
+pub const OUTLINE_BAND: f64 = 2.0;
+
+/// Where the outline window of the area `r` (desktop pixels) goes, as an AppKit frame (points, origin at the bottom
+/// left of the main display): around the area, on whole points, so that its border never reaches a recorded pixel.
+/// `displays` are (rect in pixels, pixels per point); `None` when no display holds the area.
+pub fn outline_frame(r: RectPx, displays: &[(RectPx, f64)], main_height_pt: f64) -> Option<(f64, f64, f64, f64)> {
+    let inside = |d: &RectPx| (d.x..d.x + d.w).contains(&r.x) && (d.y..d.y + d.h).contains(&r.y);
+    let &(_, scale) = displays.iter().find(|(d, _)| inside(d))?;
+    let pt = |v: i32| f64::from(v) / scale;
+    let (left, top) = (pt(r.x).floor() - OUTLINE_BAND, pt(r.y).floor() - OUTLINE_BAND);
+    let (right, bottom) = (pt(r.x + r.w).ceil() + OUTLINE_BAND, pt(r.y + r.h).ceil() + OUTLINE_BAND);
+    Some((left, main_height_pt - bottom, right - left, bottom - top))
+}
+
+pub const AFTER_ALLOWING: &str = "After allowing screen recording, quit the app and open it again"; // tr
+pub const ALLOWED_RESTART: &str = "Screen recording is allowed: quit the app and open it again to use it"; // tr
+
+/// What this process may do, as the permission buttons see it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grants {
+    pub screen: bool,
+    /// `screen` when the app started: a later grant only counts after a restart.
+    pub screen_at_start: bool,
+    /// The system was asked before (now or in an earlier run): it shows its prompt only once.
+    pub screen_asked: bool,
+    /// `AVAuthorizationStatus`: 0 not asked yet, 1 restricted, 2 denied, 3 allowed.
+    pub mic: i64,
+}
+
+/// What a click on a permission button does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ask {
+    ScreenPrompt,
+    ScreenSettings,
+    MicPrompt,
+    MicSettings,
+}
+
+/// The buttons to draw and the lines under them (msgids).
+#[derive(Debug, Default, PartialEq)]
+pub struct Access {
+    pub screen: Option<Ask>,
+    pub mic: Option<Ask>,
+    pub notes: Vec<&'static str>,
+}
+
+pub fn access(g: Grants) -> Access {
+    let mut a = Access::default();
+    if !g.screen {
+        a.screen = Some(if g.screen_asked { Ask::ScreenSettings } else { Ask::ScreenPrompt });
+        if g.screen_asked {
+            a.notes.push(AFTER_ALLOWING);
+        }
+    } else if !g.screen_at_start {
+        a.notes.push(ALLOWED_RESTART);
+    }
+    match g.mic {
+        0 => a.mic = Some(Ask::MicPrompt),
+        1 | 2 => {
+            a.mic = Some(Ask::MicSettings);
+            a.notes.push(MIC_DENIED);
+        }
+        _ => {}
+    }
+    a
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +208,71 @@ mod tests {
         assert_eq!(mic_access(3), Ok(()));
         assert_eq!(mic_access(1), Err(MIC_DENIED));
         assert_eq!(mic_access(2), Err(MIC_DENIED));
+    }
+
+    fn cg(owner: &str, name: &str) -> CgWindow {
+        CgWindow { number: 7, pid: 40, owner: owner.into(), name: name.into(), layer: 0, alpha: 1.0, w: 800.0, h: 600.0 }
+    }
+
+    #[test]
+    fn a_window_list_entry_becomes_a_picker_row() {
+        let r = window_row(cg("Safari", "Apple"), 1);
+        assert_eq!((r.hwnd, r.pid, r.title.as_str(), r.exe.as_str(), r.w, r.h), (7, 40, "Apple", "Safari", 800, 600));
+        assert!(r.visible && !r.tool && !r.own && !r.minimized && !r.cloaked);
+        assert_eq!(window_row(cg("Safari", ""), 1).title, "Safari", "untitled shows the app");
+        assert!(window_row(CgWindow { layer: 25, ..cg("Dock", "") }, 1).tool, "not an ordinary window");
+        assert!(window_row(CgWindow { alpha: 0.0, ..cg("a", "") }, 1).tool, "invisible");
+        assert!(window_row(cg("recorder", ""), 40).own);
+    }
+
+    #[test]
+    fn every_app_name_can_be_saved_as_the_last_choice() {
+        let long = "x".repeat(200);
+        for name in ["AC/DC: Live", "Sketch ", "Dot.", "CON", "a\\b", "tab\tname", long.as_str()] {
+            let exe = window_row(cg(name, "t"), 1).exe;
+            assert!(!crate::settings::bad_exe(&exe), "{name:?} -> {exe:?}");
+        }
+        assert_eq!(window_row(cg("AC/DC: Live", "t"), 1).exe, "AC-DC- Live");
+        assert!(window_row(cg("", "t"), 1).exe.is_empty(), "no owner: not listed");
+    }
+
+    #[test]
+    fn a_window_video_is_even_and_in_pixels() {
+        assert_eq!(window_video((800.0, 600.5), 2.0), Some((1600, 1200)));
+        assert_eq!(window_video((301.0, 201.0), 1.0), Some((300, 200)));
+        assert_eq!(window_video((1.0, 100.0), 1.0), None);
+    }
+
+    #[test]
+    fn the_outline_surrounds_the_area_without_touching_it() {
+        let main = (RectPx { x: 0, y: 0, w: 3840, h: 2400 }, 2.0);
+        // odd pixels: rounded outwards to whole points
+        let f = outline_frame(RectPx { x: 201, y: 101, w: 640, h: 360 }, &[main], 1200.0).unwrap();
+        // points: x 100.5..420.5, y from the top 50.5..230.5
+        assert_eq!(f, (98.0, 1200.0 - 233.0, 325.0, 185.0));
+        // a second display right of it, 1:1
+        let second = (RectPx { x: 1920, y: 0, w: 1280, h: 720 }, 1.0);
+        let f = outline_frame(RectPx { x: 2000, y: 10, w: 100, h: 50 }, &[(RectPx { w: 1920, h: 1200, ..main.0 }, 1.0), second], 1200.0);
+        assert_eq!(f, Some((1998.0, 1138.0, 104.0, 54.0)));
+        assert_eq!(outline_frame(RectPx { x: 9000, y: 0, w: 10, h: 10 }, &[main], 1200.0), None);
+    }
+
+    #[test]
+    fn a_missing_permission_has_a_button_that_asks_or_opens_settings() {
+        let all = Grants { screen: true, screen_at_start: true, screen_asked: false, mic: 3 };
+        assert_eq!(access(all), Access::default(), "nothing missing, nothing shown");
+        let none = Grants { screen: false, screen_at_start: false, screen_asked: false, mic: 0 };
+        assert_eq!(access(none), Access { screen: Some(Ask::ScreenPrompt), mic: Some(Ask::MicPrompt), notes: vec![] });
+        // the system asks only once: after that the button opens the pane, and the restart is announced
+        assert_eq!(access(Grants { screen_asked: true, mic: 3, ..none }), Access { screen: Some(Ask::ScreenSettings), mic: None, notes: vec![AFTER_ALLOWING] });
+        for mic in [1, 2] {
+            assert_eq!(access(Grants { mic, ..all }), Access { screen: None, mic: Some(Ask::MicSettings), notes: vec![MIC_DENIED] });
+        }
+    }
+
+    #[test]
+    fn a_screen_grant_made_while_running_asks_for_a_restart() {
+        let g = Grants { screen: true, screen_at_start: false, screen_asked: true, mic: 3 };
+        assert_eq!(access(g), Access { screen: None, mic: None, notes: vec![ALLOWED_RESTART] });
     }
 }
