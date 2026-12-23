@@ -116,6 +116,8 @@ pub struct AppState {
     /// Audio levels; None hides the meter.
     pub meter: Option<(f32, f32)>,
     pub status_gen: StatusGen,
+    /// The generation of the finished card's last "copied" message.
+    pub(crate) card_said: Option<u64>,
     /// Overlay text typed but not committed yet.
     pub overlay_draft: Option<String>,
     pub transcriber: Transcriber,
@@ -235,6 +237,7 @@ impl AppState {
             recording_name: SharedString::default(),
             meter: None,
             status_gen: StatusGen::default(),
+            card_said: None,
             overlay_draft: None,
             transcriber: Transcriber::new(Arc::new(recorder::transcript::Real)),
             window: None,
@@ -687,6 +690,11 @@ impl AppState {
         self.status_gen.bump();
         // consts and engine notes arrive in English
         self.status = recorder::i18n::tr_parts(&status.into()).into();
+    }
+
+    /// Drops a message that no longer applies.
+    pub fn put_ready(&mut self) {
+        self.put_status(errlog::startup_status(None, None));
     }
 
     /// The live settings.
