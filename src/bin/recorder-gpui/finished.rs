@@ -10,6 +10,7 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Rgba, SharedString, Styled, Window,
 };
 use gpui_component::input::{Input, InputState};
+use recorder::app::shell_open::open_failed;
 use recorder::app::{
     record::{file_name_of, FinishedKind, FinishedRec},
     settings::{index_of, AFTER_RECORDS},
@@ -321,7 +322,7 @@ impl AppState {
 
     fn play_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.open_outside(
-            move |play| play(&path).map_err(|code| trf("cannot open {0} (ShellExecute code {1})", &[&path.display(), &code])),
+            move |play| play(&path).map_err(|code| open_failed(&path.display().to_string(), code)),
             cx,
         );
     }

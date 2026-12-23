@@ -9,6 +9,16 @@ pub fn open_path(p: &Path) -> Result<(), String> {
     imp::open_path(p)
 }
 
+/// `open_path` for a worker thread: it waits for the opener, so a file type no app handles is reported. `Err` is the
+/// opener's exit code (0: none).
+#[cfg(unix)]
+pub fn open_path_checked(p: &Path) -> Result<(), i32> {
+    if p.as_os_str().is_empty() || p.to_string_lossy().contains('\0') {
+        return Err(0);
+    }
+    imp::open_path_checked(p)
+}
+
 /// The schemes `open_url` accepts: web pages and the two game launchers (`steam://`, `com.epicgames.launcher://`).
 pub const URL_SCHEMES: &[&str] = &["http", "https", "steam", "com.epicgames.launcher"];
 
@@ -65,7 +75,8 @@ mod imp {
 mod imp {
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
 
     const OPENER: &str = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
 
@@ -87,9 +98,20 @@ mod imp {
         Ok(abs)
     }
 
-    pub fn open_path(p: &Path) -> Result<(), String> {
+    fn target(p: &Path) -> Result<PathBuf, String> {
         let base = std::env::current_dir().map_err(|e| format!("cannot resolve {}: {e}", p.display()))?;
-        spawn_detached(OPENER, &[path_arg(p, &base)?.as_os_str()])
+        path_arg(p, &base)
+    }
+
+    pub fn open_path(p: &Path) -> Result<(), String> {
+        spawn_detached(OPENER, &[target(p)?.as_os_str()])
+    }
+
+    /// How long `open_path_checked` waits for the opener to say that it failed.
+    const OPENER_WAIT: Duration = Duration::from_secs(10);
+
+    pub fn open_path_checked(p: &Path) -> Result<(), i32> {
+        wait_opener(OPENER, &[target(p).map_err(|_| 0)?.as_os_str()], OPENER_WAIT)
     }
 
     pub fn open_url(u: &str) -> Result<(), String> {
@@ -99,18 +121,36 @@ mod imp {
     /// Starts `program` with no stdio and reaps it on a helper thread (no zombie, no waiting on a handler that stays
     /// in the foreground). Only a failure to start is reported: the opener's own exit status is not awaited.
     pub(super) fn spawn_detached(program: &str, args: &[&OsStr]) -> Result<(), String> {
-        let mut child = Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("cannot start {program}: {e}"))?;
+        reap(start(program, args).map_err(|e| format!("cannot start {program}: {e}"))?);
+        Ok(())
+    }
+
+    /// Starts `program` and waits up to `wait` for it: `Err` carries a failing exit code (0: it did not start, or a
+    /// signal ended it). One still running then has a handler in its foreground, which counts as opened.
+    pub(super) fn wait_opener(program: &str, args: &[&OsStr], wait: Duration) -> Result<(), i32> {
+        let mut child = start(program, args).map_err(|_| 0)?;
+        let end = Instant::now() + wait;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(status)) => return Err(status.code().unwrap_or(0)),
+                Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+                _ => break,
+            }
+        }
+        reap(child);
+        Ok(())
+    }
+
+    fn start(program: &str, args: &[&OsStr]) -> std::io::Result<Child> {
+        Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    }
+
+    fn reap(mut child: Child) {
         // if the helper thread cannot be created the child is reaped when this process exits
         let _ = std::thread::Builder::new().name("opener-reaper".into()).spawn(move || {
             let _ = child.wait();
         });
-        Ok(())
     }
 }
 
@@ -125,6 +165,17 @@ mod tests {
         assert_eq!(imp::spawn_detached("true", &[OsStr::new("x")]), Ok(()));
         let e = imp::spawn_detached("definitely-not-a-program-rs", &[]).unwrap_err();
         assert!(e.contains("definitely-not-a-program-rs"), "{e}");
+    }
+
+    #[test]
+    fn an_opener_that_fails_reports_its_exit_code_and_one_that_stays_open_is_fine() {
+        let sh = |script: &str, wait: u64| imp::wait_opener("sh", &[OsStr::new("-c"), OsStr::new(script)], std::time::Duration::from_millis(wait));
+        assert_eq!(sh("exit 0", 10_000), Ok(()));
+        // xdg-open: 4 is "the action failed", which is what no handler for the type gives
+        assert_eq!(sh("exit 4", 10_000), Err(4));
+        // a handler that runs in the foreground of the opener
+        assert_eq!(sh("sleep 1", 50), Ok(()));
+        assert_eq!(imp::wait_opener("definitely-not-a-program-rs", &[], std::time::Duration::ZERO), Err(0));
     }
 
     #[test]

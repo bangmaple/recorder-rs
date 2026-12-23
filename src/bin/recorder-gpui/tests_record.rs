@@ -246,7 +246,7 @@ fn after_record_play_reports_a_player_that_did_not_start(cx: &mut TestAppContext
     ui.set(|s, _| s.sys.play = play_fails);
     press_rec(&mut ui, true);
     press_rec(&mut ui, false);
-    pump(&mut ui, "play", |s| s.status.ends_with("auto-play failed (ShellExecute code 31)"));
+    pump(&mut ui, "play", |s| s.status.ends_with("auto-play failed: no app could open it"));
 }
 
 #[gpui::test]

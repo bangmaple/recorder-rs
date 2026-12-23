@@ -3300,3 +3300,11 @@ msgstr "はじめに"
 msgctxt "rs"
 msgid "Direct3D screen capture is not available: recording with GDI capture. Title bars and menus of some apps can be black"
 msgstr "Direct3D の画面キャプチャが使えないため、GDI キャプチャで録画します。一部のアプリのタイトルバーとメニューは黒くなることがあります"
+
+msgctxt "rs"
+msgid "cannot open {0}: no app could open it"
+msgstr "{0} を開けません: 開けるアプリがありません"
+
+msgctxt "rs"
+msgid "{0}; auto-play failed: no app could open it"
+msgstr "{0}。自動再生に失敗しました: 開けるアプリがありません"

@@ -3300,3 +3300,11 @@ msgstr "开始使用"
 msgctxt "rs"
 msgid "Direct3D screen capture is not available: recording with GDI capture. Title bars and menus of some apps can be black"
 msgstr "Direct3D 屏幕捕获不可用：使用 GDI 捕获录制。部分应用的标题栏和菜单可能为黑色"
+
+msgctxt "rs"
+msgid "cannot open {0}: no app could open it"
+msgstr "无法打开 {0}：没有应用能打开它"
+
+msgctxt "rs"
+msgid "{0}; auto-play failed: no app could open it"
+msgstr "{0}；自动播放失败：没有应用能打开它"

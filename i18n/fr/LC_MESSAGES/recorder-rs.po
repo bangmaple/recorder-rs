@@ -3300,3 +3300,11 @@ msgstr "Démarrer"
 msgctxt "rs"
 msgid "Direct3D screen capture is not available: recording with GDI capture. Title bars and menus of some apps can be black"
 msgstr "La capture d’écran Direct3D n’est pas disponible : enregistrement par capture GDI. Les barres de titre et les menus de certaines applications peuvent apparaître en noir"
+
+msgctxt "rs"
+msgid "cannot open {0}: no app could open it"
+msgstr "impossible d’ouvrir {0} : aucune application n’a pu l’ouvrir"
+
+msgctxt "rs"
+msgid "{0}; auto-play failed: no app could open it"
+msgstr "{0} ; échec de la lecture automatique : aucune application n’a pu l’ouvrir"
