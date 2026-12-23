@@ -3208,3 +3208,15 @@ msgstr "giây giữ lại"
 msgctxt "rs"
 msgid "{0} is waiting for details"
 msgstr "{0} đang chờ thông tin"
+
+msgctxt "rs"
+msgid "System default"
+msgstr "Mặc định của hệ thống"
+
+msgctxt "rs"
+msgid "{0} (not connected)"
+msgstr "{0} (chưa kết nối)"
+
+msgctxt "rs"
+msgid "This microphone is not connected. The system default is used."
+msgstr "Micrô này chưa được kết nối. Đang dùng micrô mặc định của hệ thống."

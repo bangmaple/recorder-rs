@@ -105,6 +105,8 @@ pub struct AppState {
     pub jobs: mpsc::Sender<Msg>,
     pub inbox: Option<mpsc::Receiver<Msg>>,
     pub sys: Sys,
+    /// What the microphone picker lists and listens with.
+    pub mic_deps: crate::mic::MicDeps,
     pub paused: bool,
     pub elapsed: SharedString,
     pub file_size: SharedString,
@@ -206,6 +208,7 @@ impl AppState {
             jobs,
             inbox: Some(inbox),
             sys: Sys::real(),
+            mic_deps: crate::mic::MicDeps::real(),
             paused: false,
             elapsed: "00:00:00".into(),
             file_size: "0.0".into(),

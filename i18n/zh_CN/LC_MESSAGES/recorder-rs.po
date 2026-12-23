@@ -3208,3 +3208,15 @@ msgstr "保留秒数"
 msgctxt "rs"
 msgid "{0} is waiting for details"
 msgstr "{0} 正在等待填写详情"
+
+msgctxt "rs"
+msgid "System default"
+msgstr "系统默认"
+
+msgctxt "rs"
+msgid "{0} (not connected)"
+msgstr "{0}（未连接）"
+
+msgctxt "rs"
+msgid "This microphone is not connected. The system default is used."
+msgstr "此麦克风未连接。正在使用系统默认麦克风。"

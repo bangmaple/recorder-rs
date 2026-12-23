@@ -3208,3 +3208,15 @@ msgstr "秒を残す"
 msgctxt "rs"
 msgid "{0} is waiting for details"
 msgstr "{0} は詳細の入力待ちです"
+
+msgctxt "rs"
+msgid "System default"
+msgstr "システムの既定"
+
+msgctxt "rs"
+msgid "{0} (not connected)"
+msgstr "{0}（未接続）"
+
+msgctxt "rs"
+msgid "This microphone is not connected. The system default is used."
+msgstr "このマイクは接続されていません。システムの既定を使用します。"

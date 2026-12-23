@@ -234,6 +234,7 @@ impl<'a> Ui<'a> {
             s.ffmpeg.fetch = std::sync::Arc::new(NoNetwork);
             s.downloads.recheck(&s.model_folder);
             device_pages::inert(s);
+            s.mic_deps = mic::inert();
             s.games.deps = Some(games_page::inert(&path.with_file_name("games")));
         });
         let shown = state.clone();
@@ -926,6 +927,7 @@ mod audio_about;
 mod finished;
 mod workflow_edit;
 mod general;
+mod mic;
 mod sweep;
 mod transcript_model;
 mod video;
