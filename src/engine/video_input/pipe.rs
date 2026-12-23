@@ -1,10 +1,87 @@
 //! The video input of ffmpeg for frame sources that are not an ffmpeg device (PipeWire): BGRA pictures with their times
-//! (`capture::mkv`) on fd 3. `args` is a pure string builder (every OS); the fd 3 plumbing is Unix only.
+//! (`capture::mkv`) on fd 3 (a named pipe on Windows). `args` is a pure string builder (every OS).
 
 /// Input argv for the stream on file descriptor 3. The probe limits make ffmpeg start on the first picture instead of
 /// waiting for more (the writer holds the rest until ffmpeg has started).
 pub fn args() -> Vec<String> {
-    ["-probesize", "32", "-analyzeduration", "0", "-fpsprobesize", "0", "-f", "matroska", "-i", "pipe:3"].map(String::from).to_vec()
+    ["-probesize", "32", "-analyzeduration", "0", "-fpsprobesize", "0", "-f", "matroska", "-i", FD3].map(String::from).to_vec()
+}
+
+/// The input url in `args`. Windows has no fd 3: `ffmpeg::start_with_pipe` puts its named pipe there.
+pub const FD3: &str = "pipe:3";
+
+/// The writing end of the video input.
+#[cfg(unix)]
+pub type VideoWriter = std::fs::File;
+#[cfg(windows)]
+pub type VideoWriter = NamedPipeWriter;
+
+#[cfg(windows)]
+pub use feed::NamedPipeWriter;
+#[cfg(windows)]
+mod feed {
+    use std::io::{Error, ErrorKind, Write};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, HANDLE};
+    use windows::Win32::System::Pipes::{ConnectNamedPipe, SetNamedPipeHandleState, PIPE_READMODE_BYTE, PIPE_WAIT};
+
+    /// How long ffmpeg may take to open its video input.
+    const CONNECT_WAIT: Duration = Duration::from_secs(15);
+
+    /// A one-reader named pipe only the current user can open. The first write waits for ffmpeg; closing it ends the
+    /// video input.
+    pub struct NamedPipeWriter {
+        pipe: std::fs::File,
+        connected: bool,
+        alive: Box<dyn FnMut() -> bool + Send>,
+    }
+
+    impl NamedPipeWriter {
+        /// The writer and the path ffmpeg opens. `alive` ends the wait for a reader that will never come.
+        pub fn create(alive: Box<dyn FnMut() -> bool + Send>) -> Result<(NamedPipeWriter, String), String> {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let name = format!(r"\\.\pipe\{}-video-{}-{}", crate::platform::paths::app_name(), std::process::id(), NEXT.fetch_add(1, SeqCst));
+            let h = crate::control::create_feed_pipe(&name)?;
+            // SAFETY: a fresh handle this `File` now owns
+            let pipe = unsafe { std::fs::File::from_raw_handle(h.into_raw_handle()) };
+            Ok((NamedPipeWriter { pipe, connected: false, alive }, name))
+        }
+
+        fn connect(&mut self) -> std::io::Result<()> {
+            let h = HANDLE(self.pipe.as_raw_handle() as _);
+            let until = Instant::now() + CONNECT_WAIT;
+            loop {
+                // non-blocking mode: success means "listening", a connected reader shows as ERROR_PIPE_CONNECTED
+                match unsafe { ConnectNamedPipe(h, None) } {
+                    Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => break,
+                    Err(e) if e.code() != ERROR_PIPE_LISTENING.to_hresult() => return Err(e.into()),
+                    _ => {}
+                }
+                if !(self.alive)() || Instant::now() >= until {
+                    return Err(Error::new(ErrorKind::BrokenPipe, "ffmpeg did not open the video pipe"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let mode = PIPE_READMODE_BYTE | PIPE_WAIT;
+            unsafe { SetNamedPipeHandleState(h, Some(&mode), None, None) }?;
+            self.connected = true;
+            Ok(())
+        }
+    }
+
+    impl Write for NamedPipeWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if !self.connected {
+                self.connect()?;
+            }
+            self.pipe.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(()) // nothing is held here; `FlushFileBuffers` would wait for the reader
+        }
+    }
 }
 
 /// A pipe whose read end appears as fd 3 in the child. See `attach_fd3`.

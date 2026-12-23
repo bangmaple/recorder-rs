@@ -437,14 +437,16 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
     if s.game.is_some_and(|g| g.window) {
         a.extend(["-fps_mode", "cfr"].map(String::from));
     }
-    let zero_copy = windows && !device && enc == Encoder::Qsv && s.qsv_zero_copy && s.scale_to.is_none();
+    // pictures the app delivers itself are in system memory already
+    let gpu_frames = windows && !piped;
+    let zero_copy = gpu_frames && !device && enc == Encoder::Qsv && s.qsv_zero_copy && s.scale_to.is_none();
     if s.gdi.is_some() {
         // system-memory frames (nothing to download); a window may have odd sides, which 4:2:0 cannot take
         let scale = s.scale_to.map(|(w, h)| format!(",scale={w}:{h}")).unwrap_or_default();
         a.extend(["-vf".to_string(), format!("crop=trunc(iw/2)*2:trunc(ih/2)*2{scale}")]);
     } else if zero_copy {
         a.extend(["-vf", QSV_FILTER].map(String::from));
-    } else if let Some(f) = video_filter(windows, vaapi, device, enc, s.capture_size, s.scale_to) {
+    } else if let Some(f) = video_filter(gpu_frames, vaapi, device, enc, s.capture_size, s.scale_to) {
         a.extend(["-vf".to_string(), f]);
     }
     let mut codec = video_codec_args_sized(s.codec, s.quality, enc, (1920, 1080, s.fps));
@@ -1116,5 +1118,17 @@ mod tests {
         assert!(in_order(&plain, &["-vf hwdownload,format=bgra", "-pix_fmt nv12"]), "{plain:?}");
         let scaled = ba(&Settings { scale_to: Some((1920, 1080)), ..zero }, Encoder::Qsv, false);
         assert!(in_order(&scaled, &["-vf hwdownload,format=bgra,scale=1920:1080"]), "{scaled:?}");
+    }
+
+    /// Pictures the app delivers itself are in system memory on Windows too: no `hwdownload` (ffmpeg refuses it) and
+    /// no QSV chain that maps a D3D11 frame.
+    #[test]
+    fn piped_windows_frames_are_not_treated_as_gpu_frames() {
+        for enc in [Encoder::Software, Encoder::Qsv] {
+            let s = Settings { qsv_zero_copy: true, audio: AudioSource::None, ..Settings::default() };
+            let a = build_args_with(true, None, &s, enc, false, Path::new("o.mp4"), &InputCaps::default(), Some(vec!["-i".into(), "x".into()])).unwrap().join(" ");
+            assert!(!a.contains("hwdownload") && !a.contains("hwmap"), "{a}");
+            assert!(a.contains("-fps_mode cfr"), "{a}");
+        }
     }
 }

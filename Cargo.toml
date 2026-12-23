@@ -102,6 +102,10 @@ windows = { version = "0.62", features = [
     "Media_SpeechSynthesis",
     "Storage_Streams",
     "UI_Notifications",
+    "Graphics_Capture",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
 ] }
 
 # Non-Windows platform backends (src/platform): XDG folders, flock, statvfs, prctl. Never in the Windows graph.

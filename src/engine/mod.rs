@@ -1,6 +1,6 @@
 pub mod ffmpeg;
 pub mod ffmpeg_args;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod frame_capture;
 #[cfg(windows)]
 pub mod native;
@@ -8,6 +8,7 @@ pub mod native;
 pub mod portal_capture;
 pub mod segments;
 pub mod video_input;
+pub mod wgc_capture;
 
 use crate::settings::{Codec, DevFmt, Engine, EncoderPref, Settings};
 use ffmpeg_args::Encoder;
@@ -146,12 +147,15 @@ pub fn start(s: &Settings, out: &Path) -> Result<Box<dyn Recorder>, String> {
         Engine::Ffmpeg if matches!(s.source, CaptureSource::Portal { .. }) => start_portal(s, out, note),
         #[cfg(target_os = "macos")]
         Engine::Ffmpeg if matches!(s.source, CaptureSource::Fullscreen | CaptureSource::Area { .. }) && s.game.is_none() => start_screen(s, out, note),
-        Engine::Ffmpeg => ffmpeg::start(s, out).map(|mut r| {
-            r.add_note(note);
-            let s2 = s.clone();
-            let next: segments::StartPart = Box::new(move |p| ffmpeg::start(&s2, p).map(|r| Box::new(r) as Box<dyn Recorder>));
-            Box::new(segments::Segmented::new(Box::new(r), out, next, Box::new(ffmpeg::concat))) as Box<dyn Recorder>
-        }),
+        // no Direct3D capture in ffmpeg: our own window capture, and GDI (with its note) if that cannot start either
+        #[cfg(windows)]
+        Engine::Ffmpeg if wgc_capture::own_capture_window(s, &|| ffmpeg::d3d11_capture_works(ffmpeg::ffmpeg_program())).is_some() => {
+            start_frames(s, out, note, |s| wgc_capture::window_source(s)).or_else(|e| {
+                eprintln!("window capture: {e}; using GDI");
+                start_ffmpeg(s, out, note)
+            })
+        }
+        Engine::Ffmpeg => start_ffmpeg(s, out, note),
         #[cfg(windows)]
         Engine::Native => native::start_native(s, out).map(|r| Box::new(r) as Box<dyn Recorder>),
         // `route` never returns Native here; the arm only keeps the match exhaustive
@@ -163,6 +167,15 @@ pub fn start(s: &Settings, out: &Path) -> Result<Box<dyn Recorder>, String> {
         let _ = std::fs::remove_file(out);
     }
     r
+}
+
+fn start_ffmpeg(s: &Settings, out: &Path, note: Option<&'static str>) -> Result<Box<dyn Recorder>, String> {
+    ffmpeg::start(s, out).map(|mut r| {
+        r.add_note(note);
+        let s2 = s.clone();
+        let next: segments::StartPart = Box::new(move |p| ffmpeg::start(&s2, p).map(|r| Box::new(r) as Box<dyn Recorder>));
+        Box::new(segments::Segmented::new(Box::new(r), out, next, Box::new(ffmpeg::concat))) as Box<dyn Recorder>
+    })
 }
 
 /// The Wayland screen: encoder first (a missing ffmpeg must not cost the user a picker), then the portal, then ffmpeg.
@@ -179,7 +192,7 @@ fn start_screen(s: &Settings, out: &Path, note: Option<&'static str>) -> Result<
 }
 
 /// A recording of pictures the app delivers itself: the encoder is chosen, then `open` gets the source, then ffmpeg.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn start_frames(s: &Settings, out: &Path, note: Option<&'static str>, open: impl FnOnce(&Settings) -> Result<frame_capture::FrameCapture, String>) -> Result<Box<dyn Recorder>, String> {
     let (mut s, enc, enc_note) = ffmpeg::choose_encoder(s)?;
     let slow = ffmpeg::tune_software(&mut s, enc);

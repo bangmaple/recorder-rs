@@ -26,11 +26,11 @@ use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStr
 use windows::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, PIPE_ACCESS_OUTBOUND, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PeekNamedPipe, WaitNamedPipeW, NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PeekNamedPipe, WaitNamedPipeW, NAMED_PIPE_MODE, PIPE_NOWAIT, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION};
 
@@ -155,6 +155,23 @@ fn create_instance(name: &HSTRING, sd: &Sd, first: bool) -> windows::core::Resul
         return Err(windows::core::Error::from_thread());
     }
     Ok(unsafe { Owned::new(h) })
+}
+
+/// A one-instance, write-only byte pipe for feeding a child process, open to the current user only (the default DACL
+/// would let others read). It starts non-blocking so that waiting for the reader can be given up.
+pub(crate) fn create_feed_pipe(name: &str) -> Result<std::os::windows::io::OwnedHandle, String> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    let sd = Sd::for_current_user()?;
+    let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0 .0, bInheritHandle: false.into() };
+    let open = PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE;
+    let mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS;
+    // `sa` and the descriptor outlive this call, which is the only place they are read.
+    let h = unsafe { CreateNamedPipeW(&HSTRING::from(name), open, mode, 1, 1 << 20, 0, 0, Some(&sa)) };
+    if h.is_invalid() {
+        return Err(windows::core::Error::from_thread().to_string());
+    }
+    // SAFETY: `h` is a fresh, owned pipe handle
+    Ok(unsafe { OwnedHandle::from_raw_handle(h.0 as _) })
 }
 
 /// Overlapped byte stream over a pipe handle it does not own. `deadline` (None = unbounded) and `stop` end any wait.

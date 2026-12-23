@@ -12,6 +12,8 @@ mod windows_pipe;
 pub use windows_pipe::{call, call_cancellable, client_gone, current_sid, pipe_flags, pipe_name, qos_flags, sddl_for, serve, serve_with, Config, Handler, Server};
 #[cfg(windows)]
 pub(in crate::control) use windows_pipe::create_private_file;
+#[cfg(windows)]
+pub(crate) use windows_pipe::create_feed_pipe;
 
 #[cfg(unix)]
 mod unix_socket;
