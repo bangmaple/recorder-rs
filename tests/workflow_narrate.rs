@@ -95,6 +95,25 @@ mod real {
         String::from_utf8_lossy(&out.stdout).lines().count()
     }
 
+    /// (duration in seconds, default disposition) of every audio stream, in file order.
+    fn audio_tracks(p: &Path) -> Vec<(f64, bool)> {
+        let out = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "a", "-show_streams", "-of", "json"])
+            .arg(p)
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        json["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                let secs = s["duration"].as_str().unwrap().parse::<f64>().unwrap();
+                (secs, s["disposition"]["default"] == 1)
+            })
+            .collect()
+    }
+
     fn run(d: &Path, media: &Path, note: &str, voice: Voice, command: &str) -> Result<Run, String> {
         let run = Run {
             source: media.into(),
@@ -135,6 +154,11 @@ mod real {
         assert_eq!(made.media, d.join("it's a: test_narrated.mp4"));
         assert_eq!(std::fs::read_to_string(d.join("said")).unwrap(), note);
         assert_eq!(audio_streams(&made.media), 2, "a track of its own, never mixed");
+        // the narration (1 s tone) is the first audio track and the default; the recording (2 s) follows, not default
+        let tracks = audio_tracks(&made.media);
+        assert_eq!(tracks.len(), 2);
+        assert!((tracks[0].0 - 1.0).abs() < 0.2 && tracks[0].1, "narration first and default: {tracks:?}");
+        assert!((tracks[1].0 - 2.0).abs() < 0.2 && !tracks[1].1, "recording second, not default: {tracks:?}");
         assert_eq!(std::fs::read(&src).unwrap(), before, "the original was changed");
         let made = run(&d, &silent, "hello", Voice::Command, program).unwrap();
         assert_eq!(audio_streams(&made.media), 1);

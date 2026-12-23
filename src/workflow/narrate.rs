@@ -156,12 +156,15 @@ pub fn to_aac(wav: &Path, out: &Path, cancel: &AtomicBool) -> Result<(), String>
     run(c, None, cancel).map(drop)
 }
 
-/// The recording's streams as they are, plus the narration as a track of its own (the only one when it has no sound).
+/// The recording's streams as they are, with the narration as the first audio track and the default (players play it); the recorded audio follows, not default. Nothing is mixed.
 pub fn mux_args(source: &Path, narration: &Path, part: &Path) -> Vec<String> {
     let path = |p: &Path| p.to_string_lossy().into_owned();
     let mut args: Vec<String> = ["-n", "-hide_banner", "-i"].map(String::from).into();
     args.extend([path(source), "-i".into(), path(narration)]);
-    args.extend(["-map", "0", "-map", "1:a", "-c", "copy", "-movflags", "+faststart"].map(String::from));
+    args.extend(
+        ["-map", "0:v?", "-map", "1:a", "-map", "0:a?", "-map", "0:s?", "-c", "copy", "-disposition:a", "0", "-disposition:a:0", "default", "-movflags", "+faststart"]
+            .map(String::from),
+    );
     args.push(path(part));
     args
 }
