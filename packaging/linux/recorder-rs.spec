@@ -22,13 +22,13 @@ then edits and exports the result with ffmpeg.
 
 %install
 install -Dm0755 %{_sourcedir}/recorder-rs %{buildroot}%{_bindir}/recorder-rs
-install -Dm0644 %{_sourcedir}/recorder-rs.desktop %{buildroot}%{_datadir}/applications/recorder-rs.desktop
+install -Dm0644 %{_sourcedir}/rs.recorder.Gpui.desktop %{buildroot}%{_datadir}/applications/rs.recorder.Gpui.desktop
 install -Dm0644 %{_sourcedir}/recorder-rs.metainfo.xml %{buildroot}%{_metainfodir}/recorder-rs.metainfo.xml
 install -Dm0644 %{_sourcedir}/recorder-rs.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/recorder-rs.svg
 
 %files
 %{_bindir}/recorder-rs
-%{_datadir}/applications/recorder-rs.desktop
+%{_datadir}/applications/rs.recorder.Gpui.desktop
 %{_metainfodir}/recorder-rs.metainfo.xml
 %{_datadir}/icons/hicolor/scalable/apps/recorder-rs.svg
 

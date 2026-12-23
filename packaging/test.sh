@@ -29,7 +29,7 @@ test ! -e "$t/ldd.args"; rm "$t/ldd"
 RUNTIME="$t/runtime" PACTL="$t/pactl" "$here/linux/appimage.sh" "$t/recorder-gpui" "$t/ffmpeg" "$t/ffprobe" "$t/appimagetool" "$t/out.AppImage"
 for f in usr/bin/recorder-gpui usr/bin/ffmpeg usr/bin/ffprobe usr/bin/pactl usr/libexec/ffmpeg AppRun; do test -x "$t/AppDir/$f"; done
 for f in NotoSans-Regular.ttf NotoSansThai-Regular.ttf NotoSansCJK-Regular.ttc OFL.txt; do test -f "$t/AppDir/usr/share/recorder-rs/fonts/$f"; done
-test -f "$t/AppDir/recorder-rs.desktop"; test -f "$t/AppDir/recorder-rs.svg"; test -f "$t/out.AppImage"
+test -f "$t/AppDir/rs.recorder.Gpui.desktop"; test -f "$t/AppDir/recorder-rs.svg"; test -f "$t/out.AppImage"
 grep -q -- "--runtime-file $t/runtime" "$t/tool.args"
 [ "$("$t/AppDir/AppRun" --status)" = "recorder-gpui --status" ]
 [ "$("$t/AppDir/usr/bin/ffmpeg" -version)" = "ffmpeg -version" ]
