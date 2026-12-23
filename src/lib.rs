@@ -7,6 +7,8 @@ pub mod videos;
 pub mod editor;
 pub mod videos_state;
 pub mod control;
+#[cfg(any(feature = "mcp", feature = "remote"))]
+pub mod mcp_tools;
 pub mod meeting;
 pub mod update;
 pub mod transcript;
