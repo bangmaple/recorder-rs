@@ -6,6 +6,10 @@ use super::CaptureSource;
 use super::Recorder;
 #[cfg(unix)]
 use super::video_input::pipe::attach_fd3;
+#[cfg(windows)]
+use super::video_input::pipe::{NamedPipeWriter, FD3};
+#[cfg(any(unix, windows))]
+use super::video_input::pipe::VideoWriter;
 use crate::audio::capture::AudioPipeline;
 use crate::platform::process::{no_window, SpawnTied};
 use crate::settings::{AudioSource, Codec, Settings};
@@ -451,7 +455,7 @@ pub(crate) fn write_samples<W: Write>(pipe: &Mutex<Option<W>>, cuts: &Cuts, samp
 }
 
 pub struct FfmpegRecorder {
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // read by the portal recorder only
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))] // read by the frame pipe only
     cuts: Arc<Cuts>,
     child: Arc<Mutex<Child>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
@@ -459,7 +463,7 @@ pub struct FfmpegRecorder {
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     stderr_thread: Option<JoinHandle<()>>,
     /// When ffmpeg started pulling frames ("Stream mapping:"): time zero of sound and of timed video.
-    #[cfg_attr(not(unix), allow(dead_code))] // read by the frame pipe only
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))] // read by the frame pipe only
     gate: Arc<OnceLock<Instant>>,
     dropped: Arc<AtomicBool>,
     lagged: Arc<AtomicBool>,
@@ -753,7 +757,7 @@ fn d3d11_trial_args() -> Vec<String> {
 const D3D11_TRIAL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Only a success is remembered: a locked or switching desktop fails for a while, too.
-fn d3d11_capture_works(program: &str) -> bool {
+pub(crate) fn d3d11_capture_works(program: &str) -> bool {
     static OK: AtomicBool = AtomicBool::new(false);
     // a spawn failure is left for the real start to report
     let ok = OK.load(Ordering::SeqCst) || run_trial(program, d3d11_trial_args(), D3D11_TRIAL_TIMEOUT).unwrap_or(true);
@@ -827,12 +831,12 @@ fn known_size(s: &Settings) -> Option<(u32, u32)> {
 }
 
 impl FfmpegRecorder {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(crate) fn cuts(&self) -> Arc<Cuts> {
         self.cuts.clone()
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(crate) fn gate(&self) -> Arc<OnceLock<Instant>> {
         self.gate.clone()
     }
@@ -893,19 +897,37 @@ pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path) -> Resu
 /// `start_with` for a frame source that feeds ffmpeg itself: `video_in` (see `video_input::pipe::args`) replaces the
 /// capture input and reads fd 3. Returns the recorder and the write end of that pipe; the caller's writer thread owns
 /// it, and dropping it ends the video input (so a clean stop is: stop writing, drop the writer, `Recorder::stop`).
-#[cfg(unix)]
-pub fn start_with_pipe(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: Vec<String>) -> Result<(FfmpegRecorder, std::fs::File), String> {
+#[cfg(any(unix, windows))]
+pub fn start_with_pipe(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: Vec<String>) -> Result<(FfmpegRecorder, VideoWriter), String> {
     let (rec, writer) = start_inner(program, enc, s, out, Some(video_in))?;
     Ok((rec, writer.ok_or("the video pipe was not created")?))
 }
 
-fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: Option<Vec<String>>) -> Result<(FfmpegRecorder, Option<std::fs::File>), String> {
+fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: Option<Vec<String>>) -> Result<(FfmpegRecorder, Option<VideoWriter>), String> {
     let with_audio = s.audio != AudioSource::None || s.source == CaptureSource::AudioOnly;
     let mut args = match &video_in {
         Some(v) => build_args_piped(s, enc, with_audio, out, v.clone())?,
         None => build_args(s, enc, with_audio, out, &input_caps(s))?,
     };
     fit_input_queue(program, &mut args);
+    // Windows has no fd 3: a named pipe takes its place in the argv
+    #[cfg(windows)]
+    let mut feed = None;
+    #[cfg(windows)]
+    if video_in.is_some() {
+        let watch = Arc::new(OnceLock::<std::sync::Weak<Mutex<Child>>>::new());
+        let w = watch.clone();
+        let running = move || {
+            let c = w.get().and_then(std::sync::Weak::upgrade)?;
+            let mut c = c.lock().ok()?;
+            matches!(c.try_wait(), Ok(None)).then(|| c.id())
+        };
+        let (writer, name) = NamedPipeWriter::create(Box::new(running)).map_err(|e| format!("cannot create the video pipe: {e}"))?;
+        if let Some(a) = args.iter_mut().find(|a| *a == FD3) {
+            *a = name;
+        }
+        feed = Some((writer, watch));
+    }
     // a dshow device that carries its own sound needs no pipe
     let with_audio = with_audio && !matches!(s.source, CaptureSource::Device { audio: Some(_), .. });
     let mut cmd = command(program);
@@ -993,11 +1015,17 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     };
 
     let info = with_note(info_text(s.codec, enc, s.fps), audio.as_ref().and_then(AudioPipeline::note));
+    let child = Arc::new(Mutex::new(child));
     #[cfg(unix)]
     let writer = fd3.map(|p| p.writer);
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let writer = feed.map(|(writer, watch)| {
+        let _ = watch.set(Arc::downgrade(&child));
+        writer
+    });
+    #[cfg(not(any(unix, windows)))]
     let writer = None;
-    Ok((FfmpegRecorder { child: Arc::new(Mutex::new(child)), stdin, audio, stderr_tail, stderr_thread, gate, dropped, lagged, info, cuts }, writer))
+    Ok((FfmpegRecorder { child, stdin, audio, stderr_tail, stderr_thread, gate, dropped, lagged, info, cuts }, writer))
 }
 
 /// `concat -c copy` of the listed parts into `out` (runs on the stop worker; bounded like a stop).
@@ -1095,11 +1123,20 @@ impl Recorder for FfmpegRecorder {
         Some(self.lagged.clone())
     }
 
-    fn stop(mut self: Box<Self>) -> Result<(), String> {
+    fn stop(self: Box<Self>) -> Result<(), String> {
+        self.stop_after(|| {})
+    }
+}
+
+impl FfmpegRecorder {
+    /// `stop`, with `before` run under the same kill watchdog: a writer that feeds ffmpeg is joined there, so that an
+    /// ffmpeg that no longer reads is killed (which frees the writer) instead of hanging Stop.
+    pub(crate) fn stop_after(mut self: Box<Self>, before: impl FnOnce()) -> Result<(), String> {
         let had_audio = self.audio.is_some();
         let audio = self.audio.take();
         let stdin = self.stdin.clone();
         let status = finish(&self.child, STOP_TIMEOUT, move || {
+            before();
             if let Some(a) = audio {
                 a.stop();
             }

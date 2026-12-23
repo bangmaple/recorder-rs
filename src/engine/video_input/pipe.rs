@@ -1,10 +1,120 @@
 //! The video input of ffmpeg for frame sources that are not an ffmpeg device (PipeWire): BGRA pictures with their times
-//! (`capture::mkv`) on fd 3. `args` is a pure string builder (every OS); the fd 3 plumbing is Unix only.
+//! (`capture::mkv`) on fd 3 (a named pipe on Windows). `args` is a pure string builder (every OS).
+
+use std::time::{Duration, Instant};
 
 /// Input argv for the stream on file descriptor 3. The probe limits make ffmpeg start on the first picture instead of
 /// waiting for more (the writer holds the rest until ffmpeg has started).
 pub fn args() -> Vec<String> {
-    ["-probesize", "32", "-analyzeduration", "0", "-fpsprobesize", "0", "-f", "matroska", "-i", "pipe:3"].map(String::from).to_vec()
+    ["-probesize", "32", "-analyzeduration", "0", "-fpsprobesize", "0", "-f", "matroska", "-i", FD3].map(String::from).to_vec()
+}
+
+/// The input url in `args`. Windows has no fd 3: `ffmpeg::start_with_pipe` puts its named pipe there.
+pub const FD3: &str = "pipe:3";
+
+/// The writing end of the video input.
+#[cfg(unix)]
+pub type VideoWriter = std::fs::File;
+#[cfg(windows)]
+pub type VideoWriter = NamedPipeWriter;
+
+#[cfg(windows)]
+pub use feed::NamedPipeWriter;
+#[cfg(windows)]
+mod feed {
+    use std::collections::HashMap;
+    use std::io::{Error, ErrorKind, Write};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, HANDLE};
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    use windows::Win32::System::Pipes::{ConnectNamedPipe, GetNamedPipeClientProcessId, SetNamedPipeHandleState, PIPE_READMODE_BYTE, PIPE_WAIT};
+
+    /// How long ffmpeg may take to open its video input.
+    const CONNECT_WAIT: Duration = Duration::from_secs(15);
+
+    /// Every running process's parent.
+    fn parents() -> HashMap<u32, u32> {
+        let mut map = HashMap::new();
+        // SAFETY: the snapshot handle is owned and closed below; `e` is sized as the calls expect
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return map };
+            let snap = windows::core::Owned::new(snap);
+            let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut more = Process32FirstW(*snap, &mut e).is_ok();
+            while more {
+                map.insert(e.th32ProcessID, e.th32ParentProcessID);
+                more = Process32NextW(*snap, &mut e).is_ok();
+            }
+        }
+        map
+    }
+
+    /// A one-reader named pipe only the current user can open, and only ffmpeg (or what our ffmpeg started) is served.
+    /// The first write waits for it; closing the pipe ends the video input.
+    pub struct NamedPipeWriter {
+        pipe: std::fs::File,
+        connected: bool,
+        /// The id of our ffmpeg while it runs.
+        child: Box<dyn FnMut() -> Option<u32> + Send>,
+        stop: Option<Arc<AtomicBool>>,
+    }
+
+    impl NamedPipeWriter {
+        /// The writer and the path ffmpeg opens.
+        pub fn create(child: Box<dyn FnMut() -> Option<u32> + Send>) -> Result<(NamedPipeWriter, String), String> {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let name = format!(r"\\.\pipe\{}-video-{}-{}", crate::platform::paths::app_name(), std::process::id(), NEXT.fetch_add(1, SeqCst));
+            let h = crate::control::create_feed_pipe(&name)?;
+            // SAFETY: a fresh handle this `File` now owns
+            let pipe = unsafe { std::fs::File::from_raw_handle(h.into_raw_handle()) };
+            Ok((NamedPipeWriter { pipe, connected: false, child, stop: None }, name))
+        }
+
+        /// Setting `stop` ends a wait for a reader that has not come yet.
+        pub fn stop_on(&mut self, stop: Arc<AtomicBool>) {
+            self.stop = Some(stop);
+        }
+
+        fn connect(&mut self) -> std::io::Result<()> {
+            let h = HANDLE(self.pipe.as_raw_handle() as _);
+            let (child, stop) = (&mut self.child, &self.stop);
+            super::wait_for_reader(
+                // non-blocking mode: success means "listening", a connected reader shows as ERROR_PIPE_CONNECTED
+                &mut || match unsafe { ConnectNamedPipe(h, None) } {
+                    Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => Ok(true),
+                    Err(e) if e.code() != ERROR_PIPE_LISTENING.to_hresult() => Err(e.into()),
+                    _ => Ok(false),
+                },
+                &mut || stop.as_ref().is_some_and(|s| s.load(SeqCst)) || child().is_none(),
+                CONNECT_WAIT,
+            )?;
+            let mut reader = 0;
+            unsafe { GetNamedPipeClientProcessId(h, &mut reader) }?;
+            let map = parents();
+            if !child().is_some_and(|c| super::descends_from(reader, c, &|p| map.get(&p).copied())) {
+                return Err(Error::new(ErrorKind::PermissionDenied, "another process opened the video pipe"));
+            }
+            let mode = PIPE_READMODE_BYTE | PIPE_WAIT;
+            unsafe { SetNamedPipeHandleState(h, Some(&mode), None, None) }?;
+            self.connected = true;
+            Ok(())
+        }
+    }
+
+    impl Write for NamedPipeWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if !self.connected {
+                self.connect()?;
+            }
+            self.pipe.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(()) // nothing is held here; `FlushFileBuffers` would wait for the reader
+        }
+    }
 }
 
 /// A pipe whose read end appears as fd 3 in the child. See `attach_fd3`.
@@ -269,5 +379,52 @@ mod tests {
             let _keep = &pipe;
             assert!(n <= 5, "child inherited {n} fds");
         }
+    }
+}
+
+/// Waits until `connected` says the reader is there. `give_up` (the recording was stopped, ffmpeg is gone) and `wait`
+/// end it.
+#[cfg_attr(not(windows), allow(dead_code))] // the Windows feed pipe
+pub(crate) fn wait_for_reader(connected: &mut dyn FnMut() -> std::io::Result<bool>, give_up: &mut dyn FnMut() -> bool, wait: Duration) -> std::io::Result<()> {
+    let until = Instant::now() + wait;
+    loop {
+        if connected()? {
+            return Ok(());
+        }
+        if give_up() || Instant::now() >= until {
+            return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "ffmpeg did not open the video pipe"));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether process `pid` is `ancestor` or was started by it, directly or through launcher shims.
+#[cfg_attr(not(windows), allow(dead_code))] // the Windows feed pipe
+pub(crate) fn descends_from(pid: u32, ancestor: u32, parent: &dyn Fn(u32) -> Option<u32>) -> bool {
+    // parent ids can be reused and form a loop: a few levels are more than any shim needs
+    std::iter::successors(Some(pid), |p| parent(*p)).take(8).any(|p| p == ancestor)
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+
+    #[test]
+    fn stop_ends_the_wait_for_a_reader() {
+        let mut polls = 0;
+        let e = wait_for_reader(&mut || Ok(false), &mut || { polls += 1; polls > 2 }, Duration::from_secs(60)).unwrap_err();
+        assert_eq!((e.kind(), polls), (std::io::ErrorKind::BrokenPipe, 3));
+        assert!(wait_for_reader(&mut || Ok(true), &mut || true, Duration::ZERO).is_ok(), "a reader that is there wins");
+        assert!(wait_for_reader(&mut || Ok(false), &mut || false, Duration::ZERO).is_err());
+    }
+
+    #[test]
+    fn only_our_child_or_its_children_may_read() {
+        let parent = |p| match p { 30 => Some(20), 20 => Some(10), 10 => Some(1), 7 => Some(7), _ => None };
+        assert!(descends_from(10, 10, &parent));
+        assert!(descends_from(30, 10, &parent), "grandchild of a launcher");
+        assert!(!descends_from(99, 10, &parent));
+        assert!(!descends_from(1, 10, &parent));
+        assert!(!descends_from(7, 10, &parent), "a loop ends");
     }
 }

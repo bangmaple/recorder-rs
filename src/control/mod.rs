@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 pub mod activity;
 mod ipc;
+#[cfg(windows)]
+pub(crate) use ipc::create_feed_pipe;
 pub mod jobs;
 pub mod names;
 pub mod pipe;
