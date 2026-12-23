@@ -415,3 +415,11 @@ fn mode_words_stay_put_however_the_description_wraps(cx: &mut TestAppContext) {
     // one line in a wide window, two in the normal one
     assert_eq!(top(&mut ui, 900.), top(&mut ui, 360.));
 }
+
+#[gpui::test]
+fn the_summary_is_redrawn_when_the_trial_encodes_find_no_hardware_encoder(cx: &mut TestAppContext) {
+    let mut ui = simple(cx, "summary-cpu", Some(Settings::default()));
+    assert!(ui.get(|s| s.summary.ends_with("HEVC")), "{}", ui.get(|s| s.summary.clone()));
+    ui.set(|s, _| s.set_codec_caps(recorder::engine::ffmpeg::CodecCaps { software_only: true, ..Default::default() }));
+    assert!(ui.get(|s| s.summary.ends_with("H.264")), "{}", ui.get(|s| s.summary.clone()));
+}

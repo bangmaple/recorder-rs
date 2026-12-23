@@ -178,11 +178,15 @@ pub fn toggle_mic(audio_index: i32) -> i32 {
 pub struct SummaryExtra {
     pub area_display: Option<u32>,
     pub device_name: Option<String>,
+    /// HEVC would be encoded on the CPU, so an automatic codec records H.264.
+    pub hevc_on_cpu: bool,
 }
 
 /// Left status text, e.g. `Fullscreen · 3840×2160 · 60 fps · HEVC`; the size segment is dropped when unknown.
 pub fn summary_text(s: &Settings, size: Option<(u32, u32)>, extra: &SummaryExtra) -> String {
     let codec = match s.codec {
+        // what `engine::ffmpeg` records then
+        Codec::Hevc if s.codec_auto && extra.hevc_on_cpu => "H.264",
         Codec::Hevc => "HEVC",
         Codec::H264 => "H.264",
         Codec::Av1 => "AV1",
@@ -411,9 +415,21 @@ mod tests {
     }
 
     #[test]
+    fn summary_names_the_codec_that_records_without_a_hardware_encoder() {
+        let cpu = SummaryExtra { hevc_on_cpu: true, ..SummaryExtra::default() };
+        let mut s = Settings::default();
+        assert_eq!(summary_text(&s, None, &cpu), "Fullscreen · 60 fps · H.264");
+        s.record_mode = RecordMode::Game;
+        assert_eq!(summary_text(&s, None, &cpu), "Game · 60 fps · H.264");
+        // a picked HEVC records HEVC, on the CPU if need be
+        s.codec_auto = false;
+        assert_eq!(summary_text(&s, None, &cpu), "Game · 60 fps · HEVC");
+    }
+
+    #[test]
     fn summary_per_mode() {
         use crate::settings::AreaSel;
-        let x = SummaryExtra { area_display: Some(2), device_name: Some("Cam Link 4K".into()) };
+        let x = SummaryExtra { area_display: Some(2), device_name: Some("Cam Link 4K".into()), ..SummaryExtra::default() };
         let m = |record_mode, audio| Settings { record_mode, audio, codec: Codec::H264, ..Settings::default() };
         let mut a = m(RecordMode::Area, AudioSource::System);
         a.area = Some(AreaSel { monitor: "D2".into(), x: 0, y: 0, w: 1280, h: 720, mon_w: 0, mon_h: 0 });
