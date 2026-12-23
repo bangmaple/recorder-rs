@@ -426,3 +426,20 @@ fn the_consent_is_above_the_replace_question(cx: &mut TestAppContext) {
     assert_eq!(reply.try_recv().ok().and_then(Result::err).as_deref(), Some(DENIED));
     assert!(a.ui.get(|s| s.ed.replace_open));
 }
+
+#[gpui::test]
+fn a_file_changed_while_the_delete_question_was_open_is_kept(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "consent-changed", false);
+    let reply = a.ask(delete());
+    a.pump(|ui| ui.get(|s| s.agents.consent.is_open()));
+    std::fs::write(a.videos.join("a.mp4"), "another recording").unwrap();
+    a.arm();
+    a.ui.click("consent-allow");
+    let mut got = None;
+    a.pump(|_| {
+        got = got.take().or_else(|| reply.try_recv().ok());
+        got.is_some()
+    });
+    assert_eq!(got, Some(Err(recorder::app::agent::CHANGED.to_string())));
+    assert!(a.videos.join("a.mp4").exists());
+}

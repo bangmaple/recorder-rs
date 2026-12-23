@@ -1594,11 +1594,11 @@ mod tests {
         let f = put(&h.ui, "b.mp4");
         editor::with_session(|s| s.add_clip(PathBuf::from("D:/v/b.mp4"), media(10.0))).unwrap().unwrap();
         let (rt, rx) = reply_tx();
-        finish_delete(&h.ui, f.clone(), rt, true);
+        finish_delete(&h.ui, f.clone(), rt, true, None);
         assert_eq!(rx.try_recv(), Ok(Err(IN_EDITOR.into())));
         h.agent_job.store(true, SeqCst);
         let (rt, rx) = reply_tx();
-        finish_delete(&h.ui, f.clone(), rt, true);
+        finish_delete(&h.ui, f.clone(), rt, true, None);
         assert_eq!(rx.try_recv(), Ok(Err(BUSY.into())));
         assert!(f.exists() && TRASHED.lock().unwrap().is_empty());
         close_all();
@@ -1782,7 +1782,7 @@ mod tests {
         editor::with_session(|s| s.adjust.exposure = 40);
         let reply = |req: Request, consented: bool| {
             let (rt, rx) = reply_tx();
-            act(&h.ui, &d, req, rt, consented);
+            act(&h.ui, &d, req, rt, consented, None);
             let mut out = None;
             pump_until(|| {
                 out = rx.try_recv().ok();
@@ -1809,7 +1809,7 @@ mod tests {
         let d = DISP.with(|x| x.borrow().clone()).unwrap();
         editor::with_session(|s| s.adjust.exposure = 40); // after `decide` said Run, before the last UI step
         let (rt, rx) = reply_tx();
-        act(&h.ui, &d, open("x.mp4"), rt, false);
+        act(&h.ui, &d, open("x.mp4"), rt, false, None);
         let mut out = None;
         pump_until(|| {
             out = rx.try_recv().ok();
