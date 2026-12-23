@@ -86,3 +86,8 @@ finished-pass
 finished-retry
 finished-shrink-go
 # ids on a `// tr` line of finished.rs
+ffmpeg exited with
+No space left
+Access is denied
+Permission denied
+Read-only file system

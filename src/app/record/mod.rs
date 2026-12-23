@@ -886,12 +886,30 @@ pub fn sweep_dirs(configured: PathBuf) -> Vec<PathBuf> {
     d
 }
 
+/// An engine error in words for the status line. ffmpeg's error carries the tail of its log: that goes to stderr.
+fn plain_reason(e: &str) -> String {
+    use crate::i18n::tr;
+    if !e.starts_with("ffmpeg exited with") {
+        return e.to_string();
+    }
+    eprintln!("{e}");
+    let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
+    if has(&["No space left"]) {
+        tr("the disk is full").into_owned() // tr
+    } else if has(&["Permission denied", "Read-only file system", "Access is denied"]) {
+        tr("the file could not be written. Check the save folder").into_owned() // tr
+    } else {
+        tr("the video encoder stopped unexpectedly").into_owned() // tr
+    }
+}
+
 /// `file_len` is None when the file is missing. A failed stop with a non-empty file is still a usable recording.
 pub fn stop_status(res: &Result<(), String>, path: &std::path::Path, file_len: Option<u64>) -> String {
     let mb = file_len.unwrap_or(0) as f64 / 1e6;
     match (res, file_len) {
         (Ok(()), _) => crate::i18n::trf("Saved {0} ({1} MB)", &[&path.display(), &format!("{mb:.1}")]),
-        (Err(e), Some(n)) if n > 0 => crate::i18n::trf("Saved {0} (ended early: {1})", &[&path.display(), &e]),
+        (Err(e), Some(n)) if n > 0 => crate::i18n::trf("Saved {0} (ended early: {1})", &[&path.display(), &plain_reason(e)]),
+        (Err(e), _) if e.starts_with("ffmpeg exited with") => crate::i18n::trf("Recording failed: {0}", &[&plain_reason(e)]),
         (Err(e), _) => e.clone(),
     }
 }
@@ -974,10 +992,18 @@ mod tests {
     fn stop_status_cases() {
         let p = Path::new("a.mp4");
         assert_eq!(stop_status(&Ok(()), p, Some(2_000_000)), "Saved a.mp4 (2.0 MB)");
-        let err: Result<(), String> = Err("ffmpeg exited with 1".into());
-        assert_eq!(stop_status(&err, p, Some(10)), "Saved a.mp4 (ended early: ffmpeg exited with 1)");
-        assert_eq!(stop_status(&err, p, Some(0)), "ffmpeg exited with 1");
-        assert_eq!(stop_status(&err, p, None), "ffmpeg exited with 1");
+        // ffmpeg's own log is for the log, not for the status line
+        let failed = |tail: &str| -> Result<(), String> { Err(format!("ffmpeg exited with exit status: 243: {tail}")) };
+        let why = |tail: &str| stop_status(&failed(tail), p, None);
+        assert_eq!(why("  Duration: N/A\nError opening output files: Permission denied"), "Recording failed: the file could not be written. Check the save folder");
+        assert_eq!(why("Error opening output x.mp4: Read-only file system"), "Recording failed: the file could not be written. Check the save folder");
+        assert_eq!(why("av_interleaved_write_frame(): No space left on device"), "Recording failed: the disk is full");
+        assert_eq!(why("[libx264 @ 0x55] i8c dc,h,v,p: 1%"), "Recording failed: the video encoder stopped unexpectedly");
+        assert_eq!(stop_status(&failed("[libx264 @ 0x55] i8c"), p, Some(10)), "Saved a.mp4 (ended early: the video encoder stopped unexpectedly)");
+        // a message that is already plain stays
+        let err: Result<(), String> = Err("the window was closed".into());
+        assert_eq!(stop_status(&err, p, Some(10)), "Saved a.mp4 (ended early: the window was closed)");
+        assert_eq!(stop_status(&err, p, Some(0)), "the window was closed");
     }
 
     #[test]

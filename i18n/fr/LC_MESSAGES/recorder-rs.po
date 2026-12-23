@@ -3308,3 +3308,19 @@ msgstr "impossible d’ouvrir {0} : aucune application n’a pu l’ouvrir"
 msgctxt "rs"
 msgid "{0}; auto-play failed: no app could open it"
 msgstr "{0} ; échec de la lecture automatique : aucune application n’a pu l’ouvrir"
+
+msgctxt "rs"
+msgid "Recording failed: {0}"
+msgstr "Échec de l’enregistrement : {0}"
+
+msgctxt "rs"
+msgid "the disk is full"
+msgstr "le disque est plein"
+
+msgctxt "rs"
+msgid "the file could not be written. Check the save folder"
+msgstr "le fichier n’a pas pu être écrit. Vérifiez le dossier d’enregistrement"
+
+msgctxt "rs"
+msgid "the video encoder stopped unexpectedly"
+msgstr "l’encodeur vidéo s’est arrêté de façon inattendue"

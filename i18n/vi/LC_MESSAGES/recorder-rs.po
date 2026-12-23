@@ -3308,3 +3308,19 @@ msgstr "không mở được {0}: không ứng dụng nào mở được"
 msgctxt "rs"
 msgid "{0}; auto-play failed: no app could open it"
 msgstr "{0}; không tự phát được: không ứng dụng nào mở được"
+
+msgctxt "rs"
+msgid "Recording failed: {0}"
+msgstr "Quay thất bại: {0}"
+
+msgctxt "rs"
+msgid "the disk is full"
+msgstr "ổ đĩa đã đầy"
+
+msgctxt "rs"
+msgid "the file could not be written. Check the save folder"
+msgstr "không ghi được tệp. Hãy kiểm tra thư mục lưu"
+
+msgctxt "rs"
+msgid "the video encoder stopped unexpectedly"
+msgstr "bộ mã hoá video dừng đột ngột"

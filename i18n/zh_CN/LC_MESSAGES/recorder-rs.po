@@ -3308,3 +3308,19 @@ msgstr "无法打开 {0}：没有应用能打开它"
 msgctxt "rs"
 msgid "{0}; auto-play failed: no app could open it"
 msgstr "{0}；自动播放失败：没有应用能打开它"
+
+msgctxt "rs"
+msgid "Recording failed: {0}"
+msgstr "录制失败：{0}"
+
+msgctxt "rs"
+msgid "the disk is full"
+msgstr "磁盘已满"
+
+msgctxt "rs"
+msgid "the file could not be written. Check the save folder"
+msgstr "无法写入文件。请检查保存文件夹"
+
+msgctxt "rs"
+msgid "the video encoder stopped unexpectedly"
+msgstr "视频编码器意外停止"

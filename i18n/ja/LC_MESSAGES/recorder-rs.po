@@ -3308,3 +3308,19 @@ msgstr "{0} を開けません: 開けるアプリがありません"
 msgctxt "rs"
 msgid "{0}; auto-play failed: no app could open it"
 msgstr "{0}。自動再生に失敗しました: 開けるアプリがありません"
+
+msgctxt "rs"
+msgid "Recording failed: {0}"
+msgstr "録画に失敗しました: {0}"
+
+msgctxt "rs"
+msgid "the disk is full"
+msgstr "ディスクがいっぱいです"
+
+msgctxt "rs"
+msgid "the file could not be written. Check the save folder"
+msgstr "ファイルを書き込めませんでした。保存先フォルダーを確認してください"
+
+msgctxt "rs"
+msgid "the video encoder stopped unexpectedly"
+msgstr "ビデオエンコーダーが予期せず停止しました"
