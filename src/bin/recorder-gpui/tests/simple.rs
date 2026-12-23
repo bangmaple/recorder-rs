@@ -423,3 +423,13 @@ fn the_summary_is_redrawn_when_the_trial_encodes_find_no_hardware_encoder(cx: &m
     ui.set(|s, _| s.set_codec_caps(recorder::engine::ffmpeg::CodecCaps { software_only: true, ..Default::default() }));
     assert!(ui.get(|s| s.summary.ends_with("H.264")), "{}", ui.get(|s| s.summary.clone()));
 }
+
+#[gpui::test]
+fn the_summary_follows_a_resolution_change_when_the_window_is_used_again(cx: &mut TestAppContext) {
+    let mut ui = simple(cx, "display-change", Some(Settings::default()));
+    ui.set(|s, _| s.sys.display = || Some((1735, 949)));
+    ui.cx.deactivate_window();
+    ui.cx.update(|window, _| window.activate_window());
+    ui.cx.run_until_parked();
+    assert!(ui.get(|s| s.summary.contains("1735×949")), "{}", ui.get(|s| s.summary.clone()));
+}

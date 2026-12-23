@@ -72,6 +72,8 @@ pub enum Msg {
 pub struct Sys {
     pub shot: ShotSys,
     pub monitors: fn() -> Vec<Monitor>,
+    /// The primary display's pixel size.
+    pub display: fn() -> Option<(u32, u32)>,
     pub clipboard: fn(&[u8]) -> Result<(), String>,
     pub play: fn(&Path) -> Result<(), usize>,
     /// The system notification (title, body).
@@ -98,6 +100,7 @@ impl Sys {
                 portal: cfg!(target_os = "linux"),
             },
             monitors: recorder::capture::area::monitors,
+            display: recorder::platform::primary_size,
             clipboard: |payload| recorder::platform::clipboard::set_image_payload(None, payload),
             play: recorder::app::shell_open::shell_open_worker,
             notify: recorder::platform::notify::notify,
@@ -412,8 +415,7 @@ impl Host for UiHost<'_> {
         self.0.borrow_mut().games.recorded = Some(key);
     }
     fn refresh_display(&self) {
-        #[cfg(target_os = "linux")]
-        self.0.borrow_mut().set_display(recorder::platform::primary_size());
+        self.0.borrow_mut().read_display();
     }
     fn enqueue_transcript(&self, p: PathBuf) {
         self.0.borrow_mut().transcriber.enqueue(p);

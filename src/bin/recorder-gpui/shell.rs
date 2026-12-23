@@ -46,6 +46,7 @@ pub struct Shell {
     _observe: Subscription,
     _note: Subscription,
     _visibility: Subscription,
+    _activation: Subscription,
     _tab: Subscription,
 }
 
@@ -111,6 +112,15 @@ impl Shell {
             let state = state.clone();
             window.observe_window_visibility(move |v, _, cx| seen(&state, !v.is_visible(), cx))
         };
+        // the resolution is changed somewhere else; coming back is when the old size would be read
+        let activation = cx.observe_window_activation(window, |this: &mut Shell, window, cx| {
+            if window.is_window_active() {
+                this.state.update(cx, |s, cx| {
+                    s.read_display();
+                    cx.notify();
+                });
+            }
+        });
         let closing = state.clone();
         window.on_window_should_close(cx, move |window, cx| crate::lifecycle::may_close(&closing, false, window, cx));
         Shell {
@@ -136,6 +146,7 @@ impl Shell {
             _observe: observe,
             _note: note,
             _visibility: visibility,
+            _activation: activation,
             _tab: tab,
         }
     }
