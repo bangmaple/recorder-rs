@@ -510,6 +510,9 @@ pub fn with_host<R>(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&UiHo
         if let Some(paths) = s.edit_next.take() {
             s.open_editor(paths, cx);
         }
+        if let Some(paths) = s.agent_open.take() {
+            s.open_editor_allowed(paths, cx);
+        }
         for (name, path, trash, done) in std::mem::take(&mut s.agents.trash) {
             s.trash(name, path, trash, done, cx);
         }

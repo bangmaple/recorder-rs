@@ -74,6 +74,15 @@ pub fn button(
 
 /// A dimmed backdrop over the whole window. A click beside the card and Escape call `dismiss`; Tab stays inside.
 pub fn modal(id: &'static str, focus: &FocusHandle, card: impl IntoElement, dismiss: Act, t: &Tokens) -> AnyElement {
+    layered(0, id, focus, card, dismiss, t)
+}
+
+/// A `modal` above the component library's dialogs, popups and toasts: they paint at `usize::MAX / 2` and just over.
+pub fn top_modal(id: &'static str, focus: &FocusHandle, card: impl IntoElement, dismiss: Act, t: &Tokens) -> AnyElement {
+    layered(usize::MAX / 2 + 2, id, focus, card, dismiss, t)
+}
+
+fn layered(priority: usize, id: &'static str, focus: &FocusHandle, card: impl IntoElement, dismiss: Act, t: &Tokens) -> AnyElement {
     let outside = dismiss.clone();
     let inside = focus.clone();
     deferred(
@@ -127,6 +136,7 @@ pub fn modal(id: &'static str, focus: &FocusHandle, card: impl IntoElement, dism
                     .focus_trap(id, focus),
             ),
     )
+    .with_priority(priority)
     .into_any_element()
 }
 

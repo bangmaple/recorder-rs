@@ -3529,3 +3529,7 @@ msgstr "không ghi được tệp. Hãy kiểm tra thư mục lưu"
 msgctxt "rs"
 msgid "the video encoder stopped unexpectedly"
 msgstr "bộ mã hoá video dừng đột ngột"
+
+msgctxt "rs"
+msgid "Global shortcuts are off. Put a {0} file in ~/.local/share/applications whose Exec line starts this app, then restart it."
+msgstr "Phím tắt toàn cục đang tắt. Đặt tệp {0} có dòng Exec khởi chạy ứng dụng này vào ~/.local/share/applications, rồi khởi động lại ứng dụng."

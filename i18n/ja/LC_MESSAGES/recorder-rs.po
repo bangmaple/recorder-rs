@@ -3529,3 +3529,7 @@ msgstr "ファイルを書き込めませんでした。保存先フォルダー
 msgctxt "rs"
 msgid "the video encoder stopped unexpectedly"
 msgstr "ビデオエンコーダーが予期せず停止しました"
+
+msgctxt "rs"
+msgid "Global shortcuts are off. Put a {0} file in ~/.local/share/applications whose Exec line starts this app, then restart it."
+msgstr "グローバルショートカットは無効です。このアプリを起動する Exec 行を持つ {0} ファイルを ~/.local/share/applications に置いてから、アプリを再起動してください。"

@@ -193,5 +193,5 @@ pub fn overlay(
                 .child(button("consent-deny", tr("Deny").into_owned(), Look::Outline, true, Some(deny), t, refuse.clone()))
                 .child(allow),
         );
-    Some(modal::modal("consent-dialog", dialog, card, refuse, t))
+    Some(modal::top_modal("consent-dialog", dialog, card, refuse, t))
 }

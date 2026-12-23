@@ -44,6 +44,10 @@ pub fn resolve(dir: &Path, name: &str) -> Result<PathBuf, String> {
         return Err(not_found());
     }
     let dir = dir.canonicalize().map_err(|_| not_found())?;
+    // the name itself must be a file: a link, even to a file in this folder, would act on its target
+    if !dir.join(name).symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Err(not_found());
+    }
     let file = dir.join(name).canonicalize().map_err(|_| not_found())?;
     // A symlink or junction named like a recording resolves elsewhere and fails these checks.
     if file.parent() != Some(dir.as_path()) || !file.is_file() {
@@ -344,5 +348,15 @@ mod tests {
         if symlink_file(&t.0.join("secret.mp4"), &t.v().join("l.mp4")).is_ok() {
             assert_eq!(list(&t.v(), 10).len(), 1);
         }
+    }
+
+    #[test]
+    fn resolve_rejects_a_symlink_to_a_file_in_the_folder() {
+        let t = tmp("inlink", &["target.mp4"]);
+        let d = t.v();
+        if symlink_file(&d.join("target.mp4"), &d.join("link.mp4")).is_ok() {
+            assert!(resolve(&d, "link.mp4").is_err(), "approving link.mp4 would act on target.mp4");
+        }
+        assert!(resolve(&d, "target.mp4").is_ok());
     }
 }

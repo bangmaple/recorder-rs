@@ -408,9 +408,15 @@ fn rows(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> AnyElement {
                     .when(!selected, |d| d.hover(move |d| d.bg(hover)))
                     .when(lib.deleting.contains(&e.path), |d| d.opacity(0.4))
                     .cursor_pointer()
-                    .on_click(move |_, window, cx| {
+                    .on_click(move |e, window, cx| {
                         window.focus(&list, cx);
-                        state.update(cx, |s, cx| s.select_video(Some(i), cx));
+                        state.update(cx, |s, cx| {
+                            s.select_video(Some(i), cx);
+                            // a double click opens, like Enter
+                            if e.click_count() == 2 {
+                                s.play_video(cx);
+                            }
+                        });
                     })
                     .child(div().flex_1().min_w_0().text_size(px(14.)).text_ellipsis().overflow_hidden().whitespace_nowrap().child(name))
                     .child(div().w(px(70.)).flex_none().text_right().text_size(px(13.)).text_color(muted).child(size))

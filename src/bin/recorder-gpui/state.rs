@@ -99,6 +99,8 @@ pub struct AppState {
     pub ed: EditorModel,
     /// A recording waiting to open in the editor.
     pub edit_next: Option<Vec<std::path::PathBuf>>,
+    /// An agent's open, already allowed where the user had to be asked.
+    pub agent_open: Option<Vec<std::path::PathBuf>>,
     /// A later launch (or `--show`) asked for the window.
     pub show_requested: bool,
     /// The recording workflow's shared state.
@@ -227,6 +229,7 @@ impl AppState {
             downloader: subtitles::download_model,
             ed: EditorModel::default(),
             edit_next: None,
+            agent_open: None,
             show_requested: false,
             rec,
             jobs,

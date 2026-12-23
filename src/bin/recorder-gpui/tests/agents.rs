@@ -380,3 +380,66 @@ fn the_switch_goes_back_off_when_access_cannot_start(cx: &mut TestAppContext) {
     assert!(why.starts_with("Agent access is off: "), "{why}");
     assert!(!on, "the switch must not claim access that is off");
 }
+
+/// A dirty session on `other.mp4`.
+fn dirty_session(a: &mut Agent) {
+    a.ui.set(|s, cx| {
+        s.ed.deps = editor_fakes();
+        s.open_editor(vec!["/v/other.mp4".into()], cx);
+    });
+    a.ui.set(|s, _| s.ed.editor.session.as_mut().expect("session").smooth_fps = true);
+}
+
+/// "Opened" means opened: Allow was the answer to "replace the current edit?", so it is not asked again.
+#[gpui::test]
+fn an_allowed_open_replaces_without_a_second_question(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "agent-open-once", false);
+    dirty_session(&mut a);
+    let reply = a.ask(Request::OpenInEditor { name: "a.mp4".into() });
+    a.pump(|ui| ui.get(|s| s.agents.consent.is_open()));
+    a.arm();
+    a.ui.click("consent-allow");
+    a.pump(|_| matches!(reply.try_recv(), Ok(Ok(Response::Opened))));
+    a.ui.cx.run_until_parked();
+    assert!(!a.ui.get(|s| s.ed.replace_open));
+    let name = a.ui.get(|s| s.ed.editor.session.as_ref().and_then(|e| e.selected_path().file_name().map(|n| n.to_owned())));
+    assert_eq!(name.as_deref(), Some(std::ffi::OsStr::new("a.mp4")));
+}
+
+#[gpui::test]
+fn the_consent_is_above_the_replace_question(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "consent-above", false);
+    a.ui.click("nav-Editor");
+    dirty_session(&mut a);
+    a.ui.set(|s, cx| s.open_editor(vec!["/v/third.mp4".into()], cx));
+    a.wait(Duration::from_secs(1));
+    assert!(a.ui.cx.update(|window, cx| gpui_component::WindowExt::has_active_dialog(window, cx)));
+    let reply = a.ask(start());
+    a.wait(Duration::from_secs(1));
+    a.ui.click("consent-deny");
+    assert_eq!(reply.try_recv().ok().and_then(Result::err).as_deref(), Some(DENIED));
+    assert!(a.ui.get(|s| s.ed.replace_open), "the user's own question is still there");
+    // the keys are the consent's too
+    let reply = a.ask(start());
+    a.wait(Duration::from_secs(1));
+    a.ui.press("escape");
+    assert_eq!(reply.try_recv().ok().and_then(Result::err).as_deref(), Some(DENIED));
+    assert!(a.ui.get(|s| s.ed.replace_open));
+}
+
+#[gpui::test]
+fn a_file_changed_while_the_delete_question_was_open_is_kept(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "consent-changed", false);
+    let reply = a.ask(delete());
+    a.pump(|ui| ui.get(|s| s.agents.consent.is_open()));
+    std::fs::write(a.videos.join("a.mp4"), "another recording").unwrap();
+    a.arm();
+    a.ui.click("consent-allow");
+    let mut got = None;
+    a.pump(|_| {
+        got = got.take().or_else(|| reply.try_recv().ok());
+        got.is_some()
+    });
+    assert_eq!(got, Some(Err(recorder::app::agent::CHANGED.to_string())));
+    assert!(a.videos.join("a.mp4").exists());
+}

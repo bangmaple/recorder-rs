@@ -66,6 +66,7 @@ pub const TRASH_FAILED: &str = "Could not move the recording to the Trash";
 /// What an agent is told when a start or stop fails: the app's own message holds folder paths and engine text.
 pub const RECORD_FAILED: &str = "Recording failed; see the app";
 pub use crate::videos::NO_BIN;
+pub const CHANGED: &str = "The recording changed while you were asked; nothing was deleted";
 pub const ANOTHER: &str = "Another recorder window serves agents";
 pub const STILL_STOPPING: &str = "Agent access is still stopping; turn it on again in a few seconds";
 /// Activity lines the Agents page shows, newest first.
@@ -74,6 +75,20 @@ const SHOWN_LINES: usize = 50;
 const WAIT: Duration = Duration::from_secs(70);
 const TICK: Duration = Duration::from_millis(100);
 const DEFAULT_LIMIT: u32 = 50;
+
+/// The file a delete question is about: it must still be this one when the Allow arrives.
+#[derive(Debug, PartialEq)]
+pub struct Seen {
+    path: PathBuf,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// Disk: call it on a worker.
+fn seen(path: &Path) -> Option<Seen> {
+    let m = path.symlink_metadata().ok().filter(|m| m.is_file())?;
+    Some(Seen { path: path.to_path_buf(), len: m.len(), modified: m.modified().ok() })
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -198,25 +213,34 @@ pub fn dispatch(h: &dyn AgentHost, req: Request, rt: ReplyTx) {
     }
     match decide(&req, &gui_state(h, &d)) {
         Decision::Refuse(e) => rt.send(Err(e.into())),
-        Decision::Run => act(h, &d, req, rt, false),
+        Decision::Run => act(h, &d, req, rt, false, None),
         // a delete that `resolve` will refuse (a link, a missing file) is refused before the user is asked
         Decision::AskConsent => match &req {
-            Request::DeleteRecording { name, .. } => {
-                let (dir, name, post) = (effective_dir(h.settings().output_dir), name.clone(), h.agent_post());
+            Request::DeleteRecording { name, confirm } => {
+                let (dir, name, confirm, post) = (effective_dir(h.settings().output_dir), name.clone(), *confirm, h.agent_post());
                 let _ = std::thread::Builder::new().name("mcp-resolve".into()).spawn(move || match names::resolve(&dir, &name) {
                     Err(e) => rt.send(Err(e)),
-                    Ok(_) => {
-                        let _ = post(Box::new(move |h| ask_consent(h, req, rt)));
+                    Ok(path) => {
+                        let path = jobs::plain(path);
+                        // the question names the file as the folder spells it, not as the agent did
+                        let req = Request::DeleteRecording { name: bare_name(&path), confirm };
+                        match seen(&path) {
+                            // gone since `resolve`: its constant error
+                            None => rt.send(names::resolve(&dir, "").map(|_| Response::Deleted)),
+                            seen => {
+                                let _ = post(Box::new(move |h| ask_consent(h, req, rt, seen)));
+                            }
+                        }
                     }
                 });
             }
-            _ => ask_consent(h, req, rt),
+            _ => ask_consent(h, req, rt, None),
         },
     }
 }
 
 /// UI thread: asks the user, then reads the state and decides again.
-fn ask_consent(h: &dyn AgentHost, req: Request, rt: ReplyTx) {
+fn ask_consent(h: &dyn AgentHost, req: Request, rt: ReplyTx, seen: Option<Seen>) {
     let Some(d) = h.dispatcher() else { return rt.send(Err(NOT_RUNNING.into())) };
     if rt.dead() {
         return;
@@ -237,7 +261,7 @@ fn ask_consent(h: &dyn AgentHost, req: Request, rt: ReplyTx) {
             }
             match answer.map(|()| decide(&r, &gui_state(h, &again))) {
                 Err(e) | Ok(Decision::Refuse(e)) => rt.send(Err(e.into())),
-                Ok(Decision::AskConsent | Decision::Run) => act(h, &again, r, rt, true),
+                Ok(Decision::AskConsent | Decision::Run) => act(h, &again, r, rt, true, seen),
             }
         }),
         watch,
@@ -251,7 +275,7 @@ fn off_ui(rt: ReplyTx, f: impl FnOnce() -> Reply + Send + 'static) {
 
 /// `names::resolve` on a worker (it touches the disk), then `then` on the UI thread with the canonical path. A request
 /// that cannot be resolved is answered with `resolve`'s constant error; a worker that cannot start drops `rt`.
-fn resolve_then(h: &dyn AgentHost, dir: PathBuf, name: String, rt: ReplyTx, consented: bool, then: fn(&dyn AgentHost, PathBuf, ReplyTx, bool)) {
+fn resolve_then(h: &dyn AgentHost, dir: PathBuf, name: String, rt: ReplyTx, consented: bool, then: impl FnOnce(&dyn AgentHost, PathBuf, ReplyTx, bool) + Send + 'static) {
     let post = h.agent_post();
     let _ = std::thread::Builder::new().name("mcp-resolve".into()).spawn(move || match names::resolve(&dir, &name) {
         Err(e) => rt.send(Err(e)),
@@ -290,7 +314,8 @@ pub fn finish_open(h: &dyn AgentHost, path: PathBuf, rt: ReplyTx, consented: boo
     }
 }
 
-pub fn finish_delete(h: &dyn AgentHost, path: PathBuf, rt: ReplyTx, consented: bool) {
+/// `seen`: what the user was asked about; a file that differs from it is kept.
+pub fn finish_delete(h: &dyn AgentHost, path: PathBuf, rt: ReplyTx, consented: bool, seen: Option<Seen>) {
     let Some(d) = h.dispatcher() else { return rt.send(Err(NOT_RUNNING.into())) };
     if rt.dead() {
         return;
@@ -302,11 +327,19 @@ pub fn finish_delete(h: &dyn AgentHost, path: PathBuf, rt: ReplyTx, consented: b
         // the shell too, so it runs on the worker with the trash call, never on the UI thread
         Ok(()) => {
             let (trash, recycle) = (d.trash, d.recycle);
-            let guarded = move |p: &Path| if recycle(p) { trash(p) } else { Err(NO_BIN.to_string()) };
+            let guarded = move |p: &Path| {
+                if !recycle(p) {
+                    Err(NO_BIN.to_string())
+                } else if seen.is_some_and(|s| self::seen(p) != Some(s)) {
+                    Err(CHANGED.to_string())
+                } else {
+                    trash(p)
+                }
+            };
             h.trash(name, jobs::plain(path), Box::new(guarded), Box::new(move |r| {
                 rt.send(match r {
                     Ok(()) => Ok(Response::Deleted),
-                    Err(e) if e == NO_BIN => Err(NO_BIN.to_string()),
+                    Err(e) if e == NO_BIN || e == CHANGED => Err(e),
                     Err(_) => Err(TRASH_FAILED.to_string()),
                 })
             }))
@@ -335,7 +368,7 @@ fn scrub(r: Reply) -> Reply {
 }
 
 /// `consented`: the user answered Allow to this very request (it is the second run of `act` after the dialog).
-pub fn act(h: &dyn AgentHost, d: &Dispatcher, req: Request, rt: ReplyTx, consented: bool) {
+pub fn act(h: &dyn AgentHost, d: &Dispatcher, req: Request, rt: ReplyTx, consented: bool, seen: Option<Seen>) {
     let dir = || effective_dir(h.settings().output_dir);
     match req {
         Request::Status => {
@@ -395,7 +428,9 @@ pub fn act(h: &dyn AgentHost, d: &Dispatcher, req: Request, rt: ReplyTx, consent
         }
         Request::OpenInEditor { name } => resolve_then(h, dir(), name, rt, consented, finish_open),
         Request::DeleteRecording { name, .. } if !jobs::is_mp4(&name) => rt.send(Err(BAD_NAME.into())),
-        Request::DeleteRecording { name, .. } => resolve_then(h, dir(), name, rt, consented, finish_delete),
+        Request::DeleteRecording { name, .. } => {
+            resolve_then(h, dir(), name, rt, consented, move |h, path, rt, consented| finish_delete(h, path, rt, consented, seen))
+        }
     }
 }
 

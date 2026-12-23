@@ -117,22 +117,49 @@ fn on_reply<T: 'static>(
 impl AppState {
     /// Opens `paths` in the editor (Edit in Videos, after recording). The page switches when a clip is there.
     pub fn open_editor(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.open_editor_as(paths, false, cx);
+    }
+
+    /// An agent's open: the user's Allow already answered "Replace the current edit?", and the agent is told "Opened".
+    pub fn open_editor_allowed(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.open_editor_as(paths, true, cx);
+    }
+
+    fn open_editor_as(&mut self, paths: Vec<PathBuf>, allowed: bool, cx: &mut Context<Self>) {
         // behind the Simple panel nobody would see it
         self.peek_editor(cx);
+        if self.keeps_exported_session(cx) {
+            self.page = Page::Editor;
+            return;
+        }
         match self.ed.editor.open(paths) {
             OpenStep::Selected => {
                 self.editor_changed(false, cx);
                 self.page = Page::Editor;
             }
             OpenStep::Load(paths) => self.load_clips(paths, Mode::Replace, cx),
+            OpenStep::Ask if allowed => self.confirm_replace(cx),
             OpenStep::Ask => self.ed.replace_open = true,
         }
         cx.notify();
     }
 
+    /// An export in progress keeps its session: says so and returns true.
+    fn keeps_exported_session(&mut self, cx: &mut Context<Self>) -> bool {
+        let exporting = self.ed.export.view.exporting;
+        if exporting {
+            self.set_status(tr("Wait for the export to finish").into_owned(), cx);
+        }
+        exporting
+    }
+
     /// "Replace".
     pub fn confirm_replace(&mut self, cx: &mut Context<Self>) {
         self.ed.replace_open = false;
+        if self.keeps_exported_session(cx) {
+            self.ed.editor.cancel_replace();
+            return;
+        }
         if let Some(paths) = self.ed.editor.confirm_replace() {
             self.load_clips(paths, Mode::Confirmed, cx);
         }
@@ -174,6 +201,8 @@ impl AppState {
             return;
         }
         on_reply(reply, cx, move |this, results, cx| match results {
+            // the export began while this probe was out
+            Some(_) if mode != Mode::Add && this.keeps_exported_session(cx) => this.ed.editor.probe_failed(&probe),
             Some(results) => this.clips_landed(probe.ticket, results, cx),
             None => this.ed.editor.probe_failed(&probe),
         });

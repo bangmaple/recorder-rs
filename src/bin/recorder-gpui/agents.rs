@@ -79,7 +79,7 @@ impl AgentHost for UiHost<'_> {
         })
     }
     fn open_editor(&self, paths: Vec<PathBuf>) -> Result<(), String> {
-        self.0.borrow_mut().edit_next = Some(paths);
+        self.0.borrow_mut().agent_open = Some(paths);
         Ok(())
     }
     fn status_game(&self, ctx: &Ctx) -> Option<String> {

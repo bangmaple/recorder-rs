@@ -91,3 +91,8 @@ No space left
 Access is denied
 Permission denied
 Read-only file system
+# ffmpeg log lines matched in app::record
+Error opening output
+Error writing
+# the portal error matched in shortcuts.rs
+NotAllowed

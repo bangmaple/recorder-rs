@@ -246,6 +246,47 @@ fn enter_on_the_replace_question_keeps_the_edit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_export_in_progress_keeps_its_session(cx: &mut TestAppContext) {
+    let (state, cx, _lang) = editor(cx, "editor-exporting", 720., 520.);
+    open(&state, cx, "/v/a.mp4");
+    // clean, dirty, and a "Replace" answered after the export began
+    for dirty in [false, true] {
+        state.update(cx, |s, cx| {
+            if dirty {
+                s.edit_session(Edit::Seek(0.5), cx);
+                s.edit_session(Edit::Split, cx);
+            }
+            s.ed.export.view.exporting = true;
+        });
+        open(&state, cx, "/v/c.mp4");
+        state.read_with(cx, |s, _| {
+            assert!(!s.ed.replace_open, "{dirty}");
+            assert_eq!(s.ed.editor.session.as_ref().map(|e| e.selected_path().to_path_buf()), Some(PathBuf::from("/v/a.mp4")), "{dirty}");
+            assert_eq!(s.status, "Wait for the export to finish", "{dirty}");
+        });
+        state.update(cx, |s, _| s.ed.export.view.exporting = false);
+    }
+    open(&state, cx, "/v/c.mp4");
+    state.update(cx, |s, cx| {
+        assert!(s.ed.replace_open);
+        s.ed.export.view.exporting = true;
+        s.confirm_replace(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(parts(&state, cx), 2);
+    // a probe that was already out when the export began lands nowhere
+    state.update(cx, |s, cx| {
+        s.ed.export.view.exporting = false;
+        s.ed.editor.session = None;
+        s.open_editor(vec!["/v/c.mp4".into()], cx);
+        s.ed.export.view.exporting = true;
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(state.read_with(cx, |s, _| s.ed.editor.session.is_none()));
+}
+
+#[gpui::test]
 fn after_record_editor_opens_the_editor(cx: &mut TestAppContext) {
     let (state, cx, _lang) = editor(cx, "editor-after-record", 720., 520.);
     state.update(cx, |s, cx| {

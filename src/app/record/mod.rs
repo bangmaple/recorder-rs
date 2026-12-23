@@ -887,7 +887,7 @@ pub fn sweep_dirs(configured: PathBuf) -> Vec<PathBuf> {
 }
 
 /// An engine error in words for the status line. ffmpeg's error carries the tail of its log: that goes to stderr.
-fn plain_reason(e: &str) -> String {
+fn plain_reason(e: &str, path: &std::path::Path) -> String {
     use crate::i18n::tr;
     if !e.starts_with("ffmpeg exited with") {
         return e.to_string();
@@ -896,11 +896,20 @@ fn plain_reason(e: &str) -> String {
     let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
     if has(&["No space left"]) {
         tr("the disk is full").into_owned() // tr
-    } else if has(&["Permission denied", "Read-only file system", "Access is denied"]) {
+    } else if e.lines().any(|l| denied_output(l, path)) {
         tr("the file could not be written. Check the save folder").into_owned() // tr
     } else {
         tr("the video encoder stopped unexpectedly").into_owned() // tr
     }
+}
+
+/// A refusal to write the output. ffmpeg also reports denied devices and inputs, which the save folder cannot mend.
+fn denied_output(line: &str, path: &std::path::Path) -> bool {
+    let has = |words: &[&str]| words.iter().any(|w| line.contains(w));
+    let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
+    has(&["Permission denied", "Read-only file system", "Access is denied"])
+        && (has(&["Error opening output", "Error writing", "[out#"])
+            || folder.is_some_and(|d| line.contains(&format!("{}{}", d.display(), std::path::MAIN_SEPARATOR))))
 }
 
 /// `file_len` is None when the file is missing. A failed stop with a non-empty file is still a usable recording.
@@ -908,8 +917,8 @@ pub fn stop_status(res: &Result<(), String>, path: &std::path::Path, file_len: O
     let mb = file_len.unwrap_or(0) as f64 / 1e6;
     match (res, file_len) {
         (Ok(()), _) => crate::i18n::trf("Saved {0} ({1} MB)", &[&path.display(), &format!("{mb:.1}")]),
-        (Err(e), Some(n)) if n > 0 => crate::i18n::trf("Saved {0} (ended early: {1})", &[&path.display(), &plain_reason(e)]),
-        (Err(e), _) if e.starts_with("ffmpeg exited with") => crate::i18n::trf("Recording failed: {0}", &[&plain_reason(e)]),
+        (Err(e), Some(n)) if n > 0 => crate::i18n::trf("Saved {0} (ended early: {1})", &[&path.display(), &plain_reason(e, path)]),
+        (Err(e), _) if e.starts_with("ffmpeg exited with") => crate::i18n::trf("Recording failed: {0}", &[&plain_reason(e, path)]),
         (Err(e), _) => e.clone(),
     }
 }
@@ -997,6 +1006,10 @@ mod tests {
         let why = |tail: &str| stop_status(&failed(tail), p, None);
         assert_eq!(why("  Duration: N/A\nError opening output files: Permission denied"), "Recording failed: the file could not be written. Check the save folder");
         assert_eq!(why("Error opening output x.mp4: Read-only file system"), "Recording failed: the file could not be written. Check the save folder");
+        // only an error about the output file names the save folder
+        for device in ["[AVHWDeviceContext @ 0x1] Cannot open /dev/dri/renderD128: Permission denied", "Error opening input files: Permission denied"] {
+            assert_eq!(why(device), "Recording failed: the video encoder stopped unexpectedly", "{device}");
+        }
         assert_eq!(why("av_interleaved_write_frame(): No space left on device"), "Recording failed: the disk is full");
         assert_eq!(why("[libx264 @ 0x55] i8c dc,h,v,p: 1%"), "Recording failed: the video encoder stopped unexpectedly");
         assert_eq!(stop_status(&failed("[libx264 @ 0x55] i8c"), p, Some(10)), "Saved a.mp4 (ended early: the video encoder stopped unexpectedly)");
