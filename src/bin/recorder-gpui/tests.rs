@@ -911,6 +911,25 @@ fn gdi_fallback_status_is_shown_in_full(cx: &mut TestAppContext) {
     assert!(!ui.hover_shows("status", "status-hint"), "cut off: {:?}", ui.at("status"));
 }
 
+/// A layered window that was never shown gets WM_PAINT without end on Windows (a whole core at idle): the outline
+/// becomes click-through and layered only when it is first shown.
+#[gpui::test]
+fn the_hidden_area_outline_is_not_layered_before_it_is_shown(cx: &mut TestAppContext) {
+    use crate::win::{fake, outline, Call};
+    let mut ui = Ui::new(cx, "outline-idle", Settings::default());
+    fake::reset(false);
+    ui.cx.update(|_, cx| outline::prepare(cx));
+    ui.cx.run_until_parked();
+    let calls = || fake::log().into_iter().map(|(_, c)| c).collect::<Vec<_>>();
+    assert_eq!(calls(), [Call::Frame, Call::Exclude], "styled while hidden");
+    fake::reset(false);
+    let shown = outline::open(recorder::capture::RectPx { x: 10, y: 10, w: 100, h: 80 });
+    ui.cx.run_until_parked();
+    let got = calls();
+    assert!(matches!(got[..], [Call::ExOutline, Call::Opaque, Call::Place(_), Call::ShowNoActivate]), "{got:?}");
+    drop(shown);
+}
+
 #[gpui::test]
 fn change_area_shows_in_area_mode_unless_locked(cx: &mut TestAppContext) {
     let mut ui = Ui::new(cx, "area", Settings::default());
