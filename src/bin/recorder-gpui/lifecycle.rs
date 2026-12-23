@@ -126,6 +126,7 @@ pub fn on_quit(state: &Entity<AppState>, cx: &mut App) {
 
 gpui::actions!(recorder, [Quit]);
 
+        recorder::platform::clipboard::hand_over();
 /// Cmd+Q: there is no menu bar, so nothing quits the app without this binding.
 pub fn wire_quit_key(state: &Entity<AppState>, cx: &mut App) {
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
