@@ -209,3 +209,18 @@ fn the_smallest_window_leaves_the_steps_most_of_the_dialog(cx: &mut TestAppConte
     assert!(body.size.height >= px(300.), "{body:?}");
     assert!(close.bottom() <= body.top(), "{close:?} {body:?}");
 }
+
+#[gpui::test]
+fn the_smallest_window_has_a_scrollbar_that_reaches_the_last_step(cx: &mut TestAppContext) {
+    let steps = [Step::TrimIdle { keep_s: 3.0 }, Step::Shrink { limit_mb: 10 }, Step::Copy];
+    let mut ui = dialog(cx, "we-bar", one(entries(&steps)));
+    ui.cx.simulate_resize(size(px(320.), px(400.)));
+    ui.cx.run_until_parked();
+    let body = ui.at("workflow-body");
+    let before = ui.at("workflow-name").origin.y;
+    // the foot of the scrollbar's track
+    ui.cx.simulate_click(gpui::point(body.right() - px(6.), body.bottom() - px(4.)), Default::default());
+    ui.cx.run_until_parked();
+    let after = ui.at("workflow-name").origin.y;
+    assert!(after < before - px(100.), "{before:?} -> {after:?}");
+}
