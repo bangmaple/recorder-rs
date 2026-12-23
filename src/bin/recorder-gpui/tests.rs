@@ -916,7 +916,7 @@ fn gdi_fallback_status_is_shown_in_full(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_hidden_area_outline_is_not_layered_before_it_is_shown(cx: &mut TestAppContext) {
     use crate::win::{fake, outline, Call};
-    let mut ui = Ui::new(cx, "outline-idle", Settings::default());
+    let ui = Ui::new(cx, "outline-idle", Settings::default());
     fake::reset(false);
     ui.cx.update(|_, cx| outline::prepare(cx));
     ui.cx.run_until_parked();
