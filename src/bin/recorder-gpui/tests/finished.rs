@@ -646,3 +646,8 @@ fn the_copy_confirmation_leaves_with_the_card(cx: &mut TestAppContext) {
     ui.click("finished-dismiss");
     assert_ne!(ui.get(|s| s.status.to_string()), "File copied");
 }
+
+#[test]
+fn a_finished_workflow_names_the_file_it_made() {
+    assert_eq!(crate::finished::done_line(Path::new("/v/a_small.mp4")), "Workflow done: a_small.mp4");
+}

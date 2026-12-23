@@ -12,6 +12,7 @@ use gpui::{
     FontWeight, ImageSource, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, ParentElement, RenderImage,
     ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, StyledImage, UniformListScrollHandle, Window,
 };
+use recorder::app::shell_open::open_failed;
 use recorder::app::{
     settings::{effective_dir, pick},
     videos::{copy_payload, edit_refusal, Library, Selection, COPY_MAX_BYTES, SORTS},
@@ -214,7 +215,7 @@ impl AppState {
     pub fn play_video(&mut self, cx: &mut Context<Self>) {
         let Some((_, e)) = self.selected_video().filter(|_| !self.busy) else { return };
         self.open_outside(
-            move |play| play(&e.path).map_err(|code| trf("cannot open {0} (ShellExecute code {1})", &[&e.name, &code])),
+            move |play| play(&e.path).map_err(|code| open_failed(&e.name, code)),
             cx,
         );
     }
@@ -224,7 +225,7 @@ impl AppState {
         self.open_outside(
             move |play| {
                 ensure_output_dir(&dir).and_then(|_| {
-                    play(&dir).map_err(|code| trf("cannot open {0} (ShellExecute code {1})", &[&dir.display(), &code]))
+                    play(&dir).map_err(|code| open_failed(&dir.display().to_string(), code))
                 })
             },
             cx,

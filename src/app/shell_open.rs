@@ -39,18 +39,32 @@ pub fn shell_open_worker(path: &std::path::Path) -> Result<(), usize> {
     r
 }
 
-/// Opens a file with its default app, or a folder in the file manager, through `platform::open` (the opener process
-/// is started and not waited for, so no COM-style linger is needed). `Err(0)`: the reason is not a ShellExecute code;
-/// callers that print it say "code 0".
+/// Opens a file with its default app, or a folder in the file manager, through `platform::open`; waits for the
+/// opener to report a failure. `Err` is its exit code (0: none), which `open_failed` does not print.
 #[cfg(not(windows))]
 pub fn shell_open_worker(path: &std::path::Path) -> Result<(), usize> {
-    crate::platform::open::open_path(path).map_err(|_| 0)
+    crate::platform::open::open_path_checked(path).map_err(|code| code.unsigned_abs() as usize)
+}
+
+/// The status line for a failed `shell_open_worker`.
+pub fn open_failed(what: &str, code: usize) -> String {
+    if cfg!(windows) {
+        crate::i18n::trf("cannot open {0} (ShellExecute code {1})", &[&what, &code])
+    } else {
+        crate::i18n::trf("cannot open {0}: no app could open it", &[&what])
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_failed_open_says_that_no_app_opened_it() {
+        assert_eq!(open_failed("a.mp4", 4), "cannot open a.mp4: no app could open it");
+    }
 
     #[test]
     fn shell_worker_lingers_at_least_two_seconds_after_success_only() {

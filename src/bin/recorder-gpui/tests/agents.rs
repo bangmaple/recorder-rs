@@ -17,7 +17,7 @@ use recorder::app::{
     consent::{ARM_AFTER, TIMEOUT},
     update::UPDATING,
 };
-use recorder::control::{activity::ActivityLog, pipe, wire, Reply, Request, Response, DENIED, NOT_RUNNING, TIMED_OUT};
+use recorder::control::{activity::ActivityLog, pipe, wire, Reply, Request, Response, BAD_NAME, DENIED, NOT_RUNNING, TIMED_OUT};
 use recorder::settings::Settings;
 
 use super::Ui;
@@ -160,6 +160,25 @@ fn allow_is_ignored_until_armed_then_answers_once(cx: &mut TestAppContext) {
     a.pump(|_| matches!(reply.try_recv(), Ok(Ok(Response::Deleted))));
     assert!(!a.videos.join("a.mp4").exists());
     assert!(!a.open());
+}
+
+#[gpui::test]
+fn a_delete_that_would_be_refused_never_asks(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "consent-link", false);
+    let outside = a.videos.with_file_name("outside.mp4");
+    std::fs::write(&outside, "o").unwrap();
+    std::os::unix::fs::symlink(&outside, a.videos.join("link.mp4")).unwrap();
+    for name in ["link.mp4", "missing.mp4"] {
+        let reply = a.ask(Request::DeleteRecording { name: name.into(), confirm: true });
+        let mut got = None;
+        a.pump(|ui| {
+            assert!(!ui.get(|s| s.agents.consent.is_open()), "{name}: asked");
+            got = got.take().or_else(|| reply.try_recv().ok());
+            got.is_some()
+        });
+        assert_eq!(got, Some(Err(format!("{BAD_NAME}: not found"))), "{name}");
+    }
+    assert!(outside.exists() && a.videos.join("link.mp4").exists());
 }
 
 #[gpui::test]

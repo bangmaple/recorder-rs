@@ -3050,11 +3050,6 @@ msgstr "ステップ {0}/{1}: {2}%"
 
 #: src/bin/recorder-gpui/finished.rs
 msgctxt "rs"
-msgid "Workflow done"
-msgstr "ワークフローが完了しました"
-
-#: src/bin/recorder-gpui/finished.rs
-msgctxt "rs"
 msgid "Workflow cancelled"
 msgstr "ワークフローをキャンセルしました"
 
@@ -3501,3 +3496,36 @@ msgstr "プログラム: 標準入力からテキストを読み、引数で指�
 msgctxt "rs"
 msgid "cannot write the licence file"
 msgstr "ライセンスファイルを書き込めません"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Workflow done: {0}"
+msgstr "ワークフローが完了しました: {0}"
+
+msgctxt "rs"
+msgid "Direct3D screen capture is not available: recording with GDI capture. Title bars and menus of some apps can be black"
+msgstr "Direct3D の画面キャプチャが使えないため、GDI キャプチャで録画します。一部のアプリのタイトルバーとメニューは黒くなることがあります"
+
+msgctxt "rs"
+msgid "cannot open {0}: no app could open it"
+msgstr "{0} を開けません: 開けるアプリがありません"
+
+msgctxt "rs"
+msgid "{0}; auto-play failed: no app could open it"
+msgstr "{0}。自動再生に失敗しました: 開けるアプリがありません"
+
+msgctxt "rs"
+msgid "Recording failed: {0}"
+msgstr "録画に失敗しました: {0}"
+
+msgctxt "rs"
+msgid "the disk is full"
+msgstr "ディスクがいっぱいです"
+
+msgctxt "rs"
+msgid "the file could not be written. Check the save folder"
+msgstr "ファイルを書き込めませんでした。保存先フォルダーを確認してください"
+
+msgctxt "rs"
+msgid "the video encoder stopped unexpectedly"
+msgstr "ビデオエンコーダーが予期せず停止しました"

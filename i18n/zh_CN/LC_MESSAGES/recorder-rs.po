@@ -3050,11 +3050,6 @@ msgstr "第 {0}/{1} 步：{2}%"
 
 #: src/bin/recorder-gpui/finished.rs
 msgctxt "rs"
-msgid "Workflow done"
-msgstr "工作流已完成"
-
-#: src/bin/recorder-gpui/finished.rs
-msgctxt "rs"
 msgid "Workflow cancelled"
 msgstr "工作流已取消"
 
@@ -3501,3 +3496,36 @@ msgstr "程序：从标准输入读取文本，写入参数指定的 WAV 文件"
 msgctxt "rs"
 msgid "cannot write the licence file"
 msgstr "无法写入许可证文件"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Workflow done: {0}"
+msgstr "工作流已完成：{0}"
+
+msgctxt "rs"
+msgid "Direct3D screen capture is not available: recording with GDI capture. Title bars and menus of some apps can be black"
+msgstr "Direct3D 屏幕捕获不可用：使用 GDI 捕获录制。部分应用的标题栏和菜单可能为黑色"
+
+msgctxt "rs"
+msgid "cannot open {0}: no app could open it"
+msgstr "无法打开 {0}：没有应用能打开它"
+
+msgctxt "rs"
+msgid "{0}; auto-play failed: no app could open it"
+msgstr "{0}；自动播放失败：没有应用能打开它"
+
+msgctxt "rs"
+msgid "Recording failed: {0}"
+msgstr "录制失败：{0}"
+
+msgctxt "rs"
+msgid "the disk is full"
+msgstr "磁盘已满"
+
+msgctxt "rs"
+msgid "the file could not be written. Check the save folder"
+msgstr "无法写入文件。请检查保存文件夹"
+
+msgctxt "rs"
+msgid "the video encoder stopped unexpectedly"
+msgstr "视频编码器意外停止"

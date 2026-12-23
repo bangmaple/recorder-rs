@@ -3050,11 +3050,6 @@ msgstr "Bước {0}/{1}: {2}%"
 
 #: src/bin/recorder-gpui/finished.rs
 msgctxt "rs"
-msgid "Workflow done"
-msgstr "Quy trình đã xong"
-
-#: src/bin/recorder-gpui/finished.rs
-msgctxt "rs"
 msgid "Workflow cancelled"
 msgstr "Đã hủy quy trình"
 
@@ -3501,3 +3496,36 @@ msgstr "Chương trình: đọc văn bản từ stdin, ghi tệp WAV được tr
 msgctxt "rs"
 msgid "cannot write the licence file"
 msgstr "không ghi được tệp giấy phép"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Workflow done: {0}"
+msgstr "Quy trình đã xong: {0}"
+
+msgctxt "rs"
+msgid "Direct3D screen capture is not available: recording with GDI capture. Title bars and menus of some apps can be black"
+msgstr "Không dùng được chụp màn hình Direct3D: đang quay bằng GDI. Thanh tiêu đề và trình đơn của một số ứng dụng có thể bị đen"
+
+msgctxt "rs"
+msgid "cannot open {0}: no app could open it"
+msgstr "không mở được {0}: không ứng dụng nào mở được"
+
+msgctxt "rs"
+msgid "{0}; auto-play failed: no app could open it"
+msgstr "{0}; không tự phát được: không ứng dụng nào mở được"
+
+msgctxt "rs"
+msgid "Recording failed: {0}"
+msgstr "Quay thất bại: {0}"
+
+msgctxt "rs"
+msgid "the disk is full"
+msgstr "ổ đĩa đã đầy"
+
+msgctxt "rs"
+msgid "the file could not be written. Check the save folder"
+msgstr "không ghi được tệp. Hãy kiểm tra thư mục lưu"
+
+msgctxt "rs"
+msgid "the video encoder stopped unexpectedly"
+msgstr "bộ mã hoá video dừng đột ngột"

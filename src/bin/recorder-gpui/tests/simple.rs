@@ -445,3 +445,17 @@ fn a_failure_message_goes_away_with_the_mode_that_raised_it(cx: &mut TestAppCont
     ui.click("simple-mode-audio");
     assert!(!drawn(&mut ui, "simple-note"), "{}", ui.get(|s| s.status.clone()));
 }
+
+#[gpui::test]
+fn a_long_message_wraps_instead_of_being_cut(cx: &mut TestAppContext) {
+    let mut ui = simple(cx, "simple-long-note", Some(Settings { advanced_hint_seen: true, ..Settings::default() }));
+    let height = |ui: &mut Ui, text: &str| {
+        let text = text.to_string();
+        ui.set(move |s, _| s.status = text.into());
+        ui.cx.run_until_parked();
+        ui.at("simple-note").size.height
+    };
+    let one = height(&mut ui, "Saved");
+    let long = height(&mut ui, &"Saved the recording to a folder with a long name. ".repeat(3));
+    assert!(long >= one * 2., "{long:?} vs {one:?}");
+}

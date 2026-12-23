@@ -484,8 +484,12 @@ mod tests {
         h.ui.invoke_toggle_record();
         wait_idle(&h);
         let ui2 = super::super::editor::tests::app_with_session(); // session "a.mp4", clean
+        let videos = TempDir::new("mcp-videos");
+        ui2.set_out_dir(videos.0.to_string_lossy().as_ref().into());
+        put(&ui2, "x.mp4");
         let (rt, rx) = reply_tx();
         dispatch(&ui2, Request::DeleteRecording { name: "x.mp4".into(), confirm: true }, rt);
+        pump_until(|| !held.borrow().is_empty());
         editor::with_session(|s| s.add_clip(PathBuf::from("D:/v/x.mp4"), media(10.0))).unwrap().unwrap();
         let (_, answer) = held.borrow_mut().pop().unwrap();
         answer(&ui2, Ok(()));
@@ -797,6 +801,9 @@ mod tests {
     fn deny_refuses_start_and_delete_and_policy_still_gates_jobs() {
         let _g = pump_lock();
         let h = harness(Box::new(DenyAll));
+        let videos = TempDir::new("mcp-videos");
+        h.ui.set_out_dir(videos.0.to_string_lossy().as_ref().into());
+        put(&h.ui, "x.mp4");
         assert_eq!(direct(&h.ui, start()), Err(DENIED.into()));
         assert_eq!(direct(&h.ui, Request::DeleteRecording { name: "x.mp4".into(), confirm: true }), Err(DENIED.into()));
         assert_eq!(h.counts.starts(), 0);
@@ -1513,6 +1520,7 @@ mod tests {
             let d = x.borrow().clone().unwrap();
             let mut n = Disp::new(h.ctx.clone(), Box::new(Allow), names::list, names::info);
             n.trash = failing_trash;
+            n.recycle = |_| true;
             let _ = d;
             *x.borrow_mut() = Some(Rc::new(n));
         });
@@ -1568,6 +1576,7 @@ mod tests {
         // a file the editor does not hold is asked about, as before
         let (rt, rx) = reply_tx();
         dispatch(&h.ui, del("c.mp4"), rt);
+        pump_until(|| !held.borrow().is_empty());
         assert_eq!(held.borrow().len(), 1);
         let (_, answer) = held.borrow_mut().pop().unwrap();
         // the user clicks Allow; meanwhile the editor took c.mp4 as well: the last UI step decides again

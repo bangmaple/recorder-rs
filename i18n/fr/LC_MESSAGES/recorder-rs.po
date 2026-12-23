@@ -3050,11 +3050,6 @@ msgstr "Étape {0} sur {1} : {2} %"
 
 #: src/bin/recorder-gpui/finished.rs
 msgctxt "rs"
-msgid "Workflow done"
-msgstr "Flux de travail terminé"
-
-#: src/bin/recorder-gpui/finished.rs
-msgctxt "rs"
 msgid "Workflow cancelled"
 msgstr "Flux de travail annulé"
 
@@ -3501,3 +3496,36 @@ msgstr "Programme : lit le texte sur stdin et écrit le fichier WAV donné en ar
 msgctxt "rs"
 msgid "cannot write the licence file"
 msgstr "impossible d'écrire le fichier de licences"
+
+#: src/bin/recorder-gpui/finished.rs
+msgctxt "rs"
+msgid "Workflow done: {0}"
+msgstr "Flux de travail terminé : {0}"
+
+msgctxt "rs"
+msgid "Direct3D screen capture is not available: recording with GDI capture. Title bars and menus of some apps can be black"
+msgstr "La capture d’écran Direct3D n’est pas disponible : enregistrement par capture GDI. Les barres de titre et les menus de certaines applications peuvent apparaître en noir"
+
+msgctxt "rs"
+msgid "cannot open {0}: no app could open it"
+msgstr "impossible d’ouvrir {0} : aucune application n’a pu l’ouvrir"
+
+msgctxt "rs"
+msgid "{0}; auto-play failed: no app could open it"
+msgstr "{0} ; échec de la lecture automatique : aucune application n’a pu l’ouvrir"
+
+msgctxt "rs"
+msgid "Recording failed: {0}"
+msgstr "Échec de l’enregistrement : {0}"
+
+msgctxt "rs"
+msgid "the disk is full"
+msgstr "le disque est plein"
+
+msgctxt "rs"
+msgid "the file could not be written. Check the save folder"
+msgstr "le fichier n’a pas pu être écrit. Vérifiez le dossier d’enregistrement"
+
+msgctxt "rs"
+msgid "the video encoder stopped unexpectedly"
+msgstr "l’encodeur vidéo s’est arrêté de façon inattendue"

@@ -447,7 +447,11 @@ impl Host for UiHost<'_> {
         };
         std::thread::spawn(move || {
             if let Err(code) = play(&path) {
-                let line = trf("{0}; auto-play failed (ShellExecute code {1})", &[&saved, &code]);
+                let line = if cfg!(windows) {
+                    trf("{0}; auto-play failed (ShellExecute code {1})", &[&saved, &code])
+                } else {
+                    trf("{0}; auto-play failed: no app could open it", &[&saved])
+                };
                 let _ = jobs.send(Msg::PlayFailed(at, line));
             }
         });
