@@ -69,6 +69,11 @@ impl MeetingHost for UiHost<'_> {
         if s.meetings.prompt != app {
             s.meetings.prompt = app;
             s.meetings.armed = false;
+            // not to be missed while minimised
+            if let Some(app) = app {
+                (s.sys.notify)(&core::prompt_text(app), "");
+                s.devices.activate = true;
+            }
         }
     }
     /// The strip's Stop button is the same stop as REC. Without a strip the reason is reported and nothing starts.
@@ -166,7 +171,7 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
     .detach();
 }
 
-/// Taskbar flash until the window is in front, never taking the focus.
+/// Taskbar flash until the window is in front, for when the system refuses to bring it forward.
 #[cfg(windows)]
 fn flash(window: Option<gpui::WindowHandle<gpui_component::Root>>, on: bool, cx: &mut App) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};

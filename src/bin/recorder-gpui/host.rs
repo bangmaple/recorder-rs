@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use gpui::{App, Entity};
+use gpui::{Window, App, Entity};
 use recorder::app::cli::Cmd;
 #[cfg(target_os = "linux")]
 use recorder::platform::linux::tray::TrayAction;
@@ -76,6 +76,7 @@ pub struct Sys {
     pub play: fn(&Path) -> Result<(), usize>,
     /// The system notification (title, body).
     pub notify: fn(&str, &str),
+    pub minimize: fn(&mut Window),
     /// Puts the file itself on the clipboard.
     pub copy_file: fn(&Path) -> Result<(), String>,
     pub copy_text: fn(&str) -> Result<(), String>,
@@ -100,6 +101,7 @@ impl Sys {
             clipboard: |payload| recorder::platform::clipboard::set_image_payload(None, payload),
             play: recorder::app::shell_open::shell_open_worker,
             notify: recorder::platform::notify::notify,
+            minimize: |window| window.minimize_window(),
             copy_file: |p| recorder::platform::clipboard::set_file(None, p),
             copy_text: |t| recorder::platform::clipboard::set_text(None, t),
             authorize: || {
@@ -365,6 +367,11 @@ impl Host for UiHost<'_> {
         indicator::tick(secs, paused);
     }
     fn hook_started(&self, s: &Settings, origin: Origin) {
+        {
+            let mut state = self.0.borrow_mut();
+            // only the user's own start from the panel; agents, meetings and games leave the window alone
+            state.minimize_request = origin == Origin::User && state.simple_shown();
+        }
         // Linux has no overlays, outline or camera bubble: nothing starts there
         if self.0.borrow().has_area() {
             session_hooks::started(s, origin, Cam(self).fail());
@@ -378,6 +385,12 @@ impl Host for UiHost<'_> {
     }
     fn hook_stopped(&self) {
         session_hooks::stopped();
+        let mut s = self.0.borrow_mut();
+        s.minimize_request = false;
+        // GNOME Wayland may refuse: the "Recording saved" notification is the way back there
+        if std::mem::take(&mut s.minimized_for_record) {
+            s.devices.activate = true;
+        }
     }
     fn set_active_video(&self, p: Option<PathBuf>) {
         self.0.borrow_mut().videos.lib.active = p;
@@ -485,7 +498,7 @@ impl ShotHost for UiHost<'_> {
 
 /// Runs `f` with the state as its host, then redraws.
 pub fn with_host<R>(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&UiHost, &Ctx) -> R) -> R {
-    let (result, ask) = state.update(cx, |s, cx| {
+    let result = state.update(cx, |s, cx| {
         let ctx = s.rec.clone();
         let result = f(&UiHost::new(s), &ctx);
         if let Some(paths) = s.edit_next.take() {
@@ -494,11 +507,27 @@ pub fn with_host<R>(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&UiHo
         for (name, path, trash, done) in std::mem::take(&mut s.agents.trash) {
             s.trash(name, path, trash, done, cx);
         }
+        // a question from an agent brings an open window forward; a closed one is not reopened
+        if s.agents.consent.activate.take() {
+            if let Some(texts) = s.agents.consent.texts.borrow().as_ref() {
+                (s.sys.notify)(&texts.title, &texts.detail);
+            }
+            s.devices.activate = true;
+        }
         if std::mem::take(&mut s.devices.activate) {
             if let Some(window) = s.window {
                 cx.defer(move |cx| {
                     cx.activate(true);
                     let _ = window.update(cx, |_, window, _| window.activate_window());
+                });
+            }
+        }
+        if std::mem::take(&mut s.minimize_request) {
+            if let Some(window) = s.window {
+                s.minimized_for_record = true;
+                let minimize = s.sys.minimize;
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, _| minimize(window));
                 });
             }
         }
@@ -513,16 +542,11 @@ pub fn with_host<R>(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&UiHo
             s.list_videos(select, cx);
         }
         cx.notify();
-        (result, s.agents.consent.activate.take().then_some(s.window).flatten())
+        result
     });
     if state.update(cx, |s, _| std::mem::take(&mut s.show_requested)) {
         cx.activate(true);
         crate::lifecycle::show(state, cx);
-    }
-    // a question from an agent brings an open window forward; a closed one is not reopened
-    if let Some(window) = ask {
-        cx.activate(true);
-        let _ = window.update(cx, |_, window, _| window.activate_window());
     }
     result
 }
