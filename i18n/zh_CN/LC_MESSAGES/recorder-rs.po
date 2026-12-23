@@ -2988,3 +2988,15 @@ msgstr ""
 
 msgid "The microphone preview stopped"
 msgstr "麦克风预览已停止"
+
+msgctxt "rs"
+msgid "System default"
+msgstr "系统默认"
+
+msgctxt "rs"
+msgid "{0} (not connected)"
+msgstr "{0}（未连接）"
+
+msgctxt "rs"
+msgid "This microphone is not connected. The system default is used."
+msgstr "此麦克风未连接。正在使用系统默认麦克风。"

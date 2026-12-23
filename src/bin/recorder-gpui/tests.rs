@@ -216,6 +216,7 @@ impl<'a> Ui<'a> {
             s.model_folder = models;
             s.downloads.recheck(&s.model_folder);
             device_pages::inert(s);
+            s.mic_deps = mic::inert();
             s.games.deps = Some(games_page::inert(&path.with_file_name("games")));
         });
         let shown = state.clone();
@@ -907,6 +908,7 @@ mod agents;
 mod audio_about;
 mod finished;
 mod general;
+mod mic;
 mod sweep;
 mod transcript_model;
 mod video;

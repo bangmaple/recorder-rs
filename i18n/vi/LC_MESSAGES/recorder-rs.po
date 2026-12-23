@@ -2988,3 +2988,15 @@ msgstr ""
 
 msgid "The microphone preview stopped"
 msgstr "Bản xem trước micrô đã dừng"
+
+msgctxt "rs"
+msgid "System default"
+msgstr "Mặc định của hệ thống"
+
+msgctxt "rs"
+msgid "{0} (not connected)"
+msgstr "{0} (chưa kết nối)"
+
+msgctxt "rs"
+msgid "This microphone is not connected. The system default is used."
+msgstr "Micrô này chưa được kết nối. Đang dùng micrô mặc định của hệ thống."

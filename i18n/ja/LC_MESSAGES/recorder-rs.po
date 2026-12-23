@@ -2988,3 +2988,15 @@ msgstr ""
 
 msgid "The microphone preview stopped"
 msgstr "マイクのプレビューが停止しました"
+
+msgctxt "rs"
+msgid "System default"
+msgstr "システムの既定"
+
+msgctxt "rs"
+msgid "{0} (not connected)"
+msgstr "{0}（未接続）"
+
+msgctxt "rs"
+msgid "This microphone is not connected. The system default is used."
+msgstr "このマイクは接続されていません。システムの既定を使用します。"

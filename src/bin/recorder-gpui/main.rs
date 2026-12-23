@@ -11,6 +11,7 @@ mod finished;
 mod editor;
 mod games;
 mod meetings;
+mod mic;
 mod host;
 mod lang;
 mod lifecycle;
