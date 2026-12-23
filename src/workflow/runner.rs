@@ -68,10 +68,12 @@ struct Entry {
     step: usize,
     run: Run,
     state: RunState,
+    /// The Copy step ran: what it read about the file.
+    copied: Option<MediaInfo>,
 }
 
-/// The step's run, and the tracker text when the step was Copy.
-type Made = Result<(Run, Option<String>), String>;
+/// The step's run, and the file's facts when the step was Copy.
+type Made = Result<(Run, Option<MediaInfo>), String>;
 
 struct Running {
     id: u64,
@@ -96,7 +98,7 @@ impl Runner {
     pub fn enqueue(&mut self, jobs: Vec<Job>, source: PathBuf, meta: Meta) -> u64 {
         let run = Run { media: source.clone(), source, srt: None, meta, notes: Vec::new(), confirmed: false };
         let state = if self.closing { RunState::Cancelled } else { RunState::Queued };
-        self.entries.push(Entry { jobs, step: 0, run, state });
+        self.entries.push(Entry { jobs, step: 0, run, state, copied: None });
         self.entries.len() as u64
     }
 
@@ -114,6 +116,12 @@ impl Runner {
 
     pub fn run(&self, id: u64) -> Option<&Run> {
         self.entry(id).map(|e| &e.run)
+    }
+
+    /// The tracker text of what is typed now; none until the Copy step ran.
+    pub fn copy_text(&self, id: u64) -> Option<String> {
+        let e = self.entry(id)?;
+        Some(tracker_markdown(&e.run, e.copied.as_ref()?))
     }
 
     /// A step runs or will run without the user doing anything.
@@ -197,7 +205,10 @@ impl Runner {
                 e.run = run;
                 e.step += 1;
                 e.state = RunState::Queued;
-                events.extend(copied.map(Event::Copy));
+                if let Some(info) = copied {
+                    events.push(Event::Copy(tracker_markdown(&e.run, &info)));
+                    e.copied = Some(info);
+                }
                 if e.step == e.jobs.len() {
                     e.state = RunState::Done;
                     events.push(Event::Finished(id));
@@ -281,8 +292,8 @@ fn spawn(exec: Arc<dyn Exec>, id: u64, job: Job, run: Run) -> Result<Running, St
     let work = move || -> Made {
         crate::platform::thread::background_priority();
         if job == Job::Copy {
-            let text = tracker_markdown(&run, &exec.probe(&run.media)?);
-            return Ok((run, Some(text)));
+            let info = exec.probe(&run.media)?;
+            return Ok((run, Some(info)));
         }
         let mut report = |f: f64| *p.lock().unwrap_or_else(|e| e.into_inner()) = f;
         exec.exec(&job, run, &c, &mut report).map(|run| (run, None))

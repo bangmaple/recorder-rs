@@ -46,8 +46,11 @@ pub fn hinted(id: &'static str, hint: Option<SharedString>, child: impl IntoElem
     div()
         .id(id)
         .flex()
+        .min_w_0()
+        .max_w_full()
         .debug_selector(move || format!("{id}-box"))
-        .child(div().debug_selector(move || id.into()).child(child))
+        // a long switch label wraps instead of running out of the window
+        .child(div().min_w_0().debug_selector(move || id.into()).child(child))
         .when_some(hint, |this, hint| {
             this.tooltip(move |window, cx| {
                 let hint = hint.clone();

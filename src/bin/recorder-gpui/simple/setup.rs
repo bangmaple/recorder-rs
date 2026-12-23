@@ -97,7 +97,7 @@ impl Setup {
             .child(button("setup-browse", tr("Browse").into_owned(), Look::Outline, !s.locked(), None, t, browse))
             .children((!shortcuts.is_empty()).then(|| div().text_size(px(13.)).child(shortcuts.clone())))
             // no hotkey backend on macOS: promise no key there
-            .children((shortcuts.is_empty() && !cfg!(target_os = "macos")).then(|| hotkey_rows(t)).into_iter().flatten())
+            .children((shortcuts.is_empty() && !cfg!(target_os = "macos")).then(|| hotkey_rows(t)).into_iter().flatten().map(|row| row.w_full()))
             .into_any_element()
     }
 }

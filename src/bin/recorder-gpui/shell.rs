@@ -217,6 +217,7 @@ impl Render for Shell {
         let consent = crate::consent::overlay(&state, &self.consent_deny, &self.consent_dialog, window, cx, &t);
         let gear = simple::gear::overlay(&state, window, cx, &t);
         let setup = simple::setup::view(&state, window, cx, &t);
+        self.finished.follow_language(window, cx);
         if let Some(note) = self.state.read(cx).finished.as_ref().map(|c| c.meta.note.clone()) {
             self.finished.show_note(&note, window, cx);
         }

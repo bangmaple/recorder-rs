@@ -298,12 +298,13 @@ pub(crate) fn hotkey_rows(t: &Tokens) -> [gpui::Div; 2] {
             tr("Hotkey").into_owned(),
             div()
                 .flex()
+                .min_w_0()
                 .items_center()
                 .gap(px(8.))
                 .child(key)
-                .child(note(tr("starts and stops recording").into_owned(), t)),
+                .child(div().min_w_0().debug_selector(|| "hotkey-starts".into()).child(note(tr("starts and stops recording").into_owned(), t))),
         ),
-        setting_row("", note(translated(tr("Shift+F12 pauses and resumes")), t)),
+        setting_row("", div().min_w_0().debug_selector(|| "hotkey-pause".into()).child(note(translated(tr("Shift+F12 pauses and resumes")), t))),
     ]
 }
 
@@ -431,6 +432,7 @@ impl Render for GeneralPage {
             .child(setting_row(
                 translated(tr("Screenshots")),
                 div()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .items_start()

@@ -3292,3 +3292,8 @@ msgstr "完了"
 msgctxt "rs"
 msgid "More"
 msgstr "その他"
+
+# recorder-gpui: sentence case
+msgctxt "rs"
+msgid "Get started"
+msgstr "はじめに"

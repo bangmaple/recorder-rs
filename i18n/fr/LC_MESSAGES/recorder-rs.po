@@ -3292,3 +3292,8 @@ msgstr "Terminé"
 msgctxt "rs"
 msgid "More"
 msgstr "Plus"
+
+# recorder-gpui: sentence case
+msgctxt "rs"
+msgid "Get started"
+msgstr "Démarrer"
