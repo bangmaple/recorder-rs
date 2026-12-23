@@ -1,8 +1,10 @@
 //! `Settings` <-> control values, and the summary line. No toolkit: both front ends use this.
 
+use crate::audio::devices::InputDevice;
+use crate::control::settings_patch::SettingsPatch;
 use crate::i18n::{tr, trf};
 use crate::meeting::{should_show_notice, MeetingApp};
-use crate::settings::{AfterRecord, AudioSource, Codec, Corner, Engine, EncoderPref, GameDbChoice, LanguagePref, Quality, RecordMode, Settings};
+use crate::settings::{AfterRecord, AudioSource, Codec, Corner, Engine, EncoderPref, GameDbChoice, LanguagePref, MicChoice, Quality, RecordMode, Settings};
 use std::path::{Path, PathBuf};
 
 pub const CORNERS: [Corner; 4] = [Corner::Tl, Corner::Tr, Corner::Bl, Corner::Br];
@@ -146,6 +148,72 @@ pub fn controls_from(s: &Settings) -> Controls {
         mcp_can_stop_user: s.mcp_can_stop_user_recordings,
         auto_check_updates: s.auto_check_updates,
     }
+}
+
+/// Writes `p` into the controls and the stash (the microphone has no control). All or nothing: on `Err` neither changed.
+pub fn apply_patch(p: &SettingsPatch, c: &mut Controls, stash: &mut Settings, mics: &[InputDevice]) -> Result<(), String> {
+    // every check first, so a refused patch writes nothing
+    if p.fps.is_some_and(|f| f != 30 && f != 60) {
+        return Err("fps must be 30 or 60".into());
+    }
+    if p.record_mode.is_some_and(|m| m != RecordMode::Fullscreen) {
+        return Err("record_mode must be fullscreen".into());
+    }
+    let mic = match p.mic.as_deref() {
+        None => None,
+        Some("") => Some(None),
+        Some(id) => {
+            let d = mics.iter().find(|d| d.id == id).ok_or("unknown microphone")?;
+            Some(Some(MicChoice { id: d.id.clone(), name: d.name.clone() }))
+        }
+    };
+    if let Some(v) = mic {
+        stash.mic = v;
+    }
+    if let Some(v) = p.audio {
+        c.audio_index = index_of(&AUDIOS, &v.into());
+    }
+    if let Some(v) = p.codec {
+        c.codec_index = index_of(&CODECS, &v);
+    }
+    if let Some(v) = p.quality {
+        c.quality_index = index_of(&QUALITIES, &v);
+    }
+    if let Some(v) = p.fps {
+        c.fps_index = if v == 30 { 0 } else { 1 };
+        c.fps_picked = true;
+    }
+    if let Some(v) = p.record_mode {
+        c.record_mode = index_of(&RECORD_MODES, &v);
+    }
+    if let Some(v) = p.webcam {
+        c.webcam = v;
+    }
+    if let Some(v) = p.webcam_corner {
+        c.webcam_corner_index = index_of(&CORNERS, &v);
+    }
+    if let Some(v) = p.webcam_size {
+        c.webcam_size_index = index_of(&CAM_SIZES, &v);
+    }
+    if let Some(v) = p.webcam_shape {
+        c.webcam_shape_index = index_of(&CAM_SHAPES, &v);
+    }
+    if let Some(v) = p.webcam_mirror {
+        c.webcam_mirror = v;
+    }
+    if let Some(v) = p.clicks {
+        c.clicks = v;
+    }
+    if let Some(v) = p.click_highlight {
+        c.click_highlight = v;
+    }
+    if let Some(v) = p.auto_transcript {
+        c.auto_transcript = v;
+    }
+    if let Some(v) = p.language {
+        c.language_index = index_of(&LANGUAGES, &v);
+    }
+    Ok(())
 }
 
 /// The pick to apply when the language select differs from the one last applied.
