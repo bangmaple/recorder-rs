@@ -113,10 +113,19 @@ pub fn probe_lenient(path: &Path) -> Result<MediaInfo, String> {
     probe_with(path, parse_probe_json_lenient)
 }
 
+/// `probe` whose ffprobe is killed once `kill` turns true.
+pub fn probe_until(path: &Path, kill: &std::sync::atomic::AtomicBool) -> Result<MediaInfo, String> {
+    run_probe(path, parse_probe_json, Some(kill))
+}
+
 fn probe_with(path: &Path, parse: fn(&str) -> Result<MediaInfo, String>) -> Result<MediaInfo, String> {
+    run_probe(path, parse, None)
+}
+
+fn run_probe(path: &Path, parse: fn(&str) -> Result<MediaInfo, String>, kill: Option<&std::sync::atomic::AtomicBool>) -> Result<MediaInfo, String> {
     let mut c = cmd::command("ffprobe");
     c.args(["-v", "error", "-show_entries", SHOW_ENTRIES, "-of", "json"]).arg(path);
-    let (status, stdout, stderr) = cmd::run_captured(c, None, PROBE_TIMEOUT, "ffprobe timed out")?;
+    let (status, stdout, stderr) = cmd::run_limited(c, None, PROBE_TIMEOUT, "ffprobe timed out", &cmd::Limits { kill, ..Default::default() })?;
     if !status.success() {
         let stderr = String::from_utf8_lossy(&stderr);
         let first = stderr.lines().next().unwrap_or("").trim();

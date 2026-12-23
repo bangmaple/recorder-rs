@@ -47,7 +47,7 @@ const LOG_LINES: usize = 500;
 pub struct DenyAll;
 #[cfg(test)]
 impl Consent for DenyAll {
-    fn ask(&self, h: &dyn AgentHost, _: &Request, answer: Answer, _: Rc<dyn Fn() -> bool>) {
+    fn ask(&self, h: &dyn AgentHost, _: &Request, _: bool, answer: Answer, _: Rc<dyn Fn() -> bool>) {
         answer(h, Err(DENIED));
     }
 }
@@ -291,13 +291,13 @@ mod tests {
     type Held = Rc<RefCell<Vec<(Request, Answer)>>>;
     struct Hold(Held);
     impl Consent for Hold {
-        fn ask(&self, _: &dyn AgentHost, req: &Request, answer: Answer, _: Rc<dyn Fn() -> bool>) {
+        fn ask(&self, _: &dyn AgentHost, req: &Request, _: bool, answer: Answer, _: Rc<dyn Fn() -> bool>) {
             self.0.borrow_mut().push((req.clone(), answer));
         }
     }
     struct Allow;
     impl Consent for Allow {
-        fn ask(&self, h: &dyn AgentHost, _: &Request, answer: Answer, _: Rc<dyn Fn() -> bool>) {
+        fn ask(&self, h: &dyn AgentHost, _: &Request, _: bool, answer: Answer, _: Rc<dyn Fn() -> bool>) {
             answer(h, Ok(()));
         }
     }
@@ -351,7 +351,7 @@ mod tests {
 
     fn reply_tx() -> (ReplyTx, std::sync::mpsc::Receiver<Reply>) {
         let (tx, rx) = channel();
-        (ReplyTx { tx, gone: Default::default(), closing: Default::default() }, rx)
+        (ReplyTx { tx, gone: Default::default(), closing: Default::default(), network: false }, rx)
     }
     /// `dispatch` as the pipe thread would post it.
     fn direct(ui: &App, req: Request) -> Reply {
@@ -1933,7 +1933,7 @@ mod tests {
             let _g = pump_lock();
             let (h, d) = dialog_harness();
             let (tx, rx) = channel();
-            let rt = ReplyTx { tx, gone: Default::default(), closing: Default::default() };
+            let rt = ReplyTx { tx, gone: Default::default(), closing: Default::default(), network: false };
             let f = flag(&rt).clone();
             dispatch(&h.ui, start(), rt);
             assert!(h.ui.get_consent_open());
@@ -2163,7 +2163,7 @@ mod tests {
                 let (rt, rx) = reply_tx();
                 dispatch(&h.ui, del(name), rt);
                 assert_eq!((h.ui.get_consent_open(), rx.try_recv()), (false, Ok(Err(BAD_NAME.into()))));
-                d.ask(&h.ui, &del(name), Box::new(|_, _| {}), Rc::new(|| false));
+                d.ask(&h.ui, &del(name), false, Box::new(|_, _| {}), Rc::new(|| false));
                 assert!(h.ui.get_consent_open());
                 let shown = format!("{}\n{}", h.ui.get_consent_title(), h.ui.get_consent_detail());
                 assert!(is_inert(&shown.replace('\n', " ")), "{shown:?}");

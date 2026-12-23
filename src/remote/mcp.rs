@@ -1,7 +1,7 @@
 //! `/mcp`: the shared MCP tools over stateless Streamable HTTP, answered by the app behind `Gate`. Every request runs
 //! as `Caller::Agent`, so start and delete still need the click on the PC.
 
-use crate::control::{Caller, Gate, Reply, Request};
+use crate::control::{Gate, Reply, Request};
 use crate::mcp_tools::{Backend, RecorderMcp};
 use hyper::body::Bytes;
 use http_body_util::{combinators::BoxBody, Full};
@@ -11,11 +11,12 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-struct GateBackend(Arc<dyn Gate>);
+/// The gate, and the name of the token the request came with.
+struct GateBackend(Arc<dyn Gate>, String);
 
 impl Backend for GateBackend {
     fn call(&self, req: Request, cancel: Arc<AtomicBool>) -> Result<Reply, String> {
-        Ok(self.0.call(&Caller::Agent, req, &cancel))
+        Ok(self.0.call_network(&self.1, req, &cancel))
     }
     fn videos_dir(&self) -> PathBuf {
         self.0.videos_dir()
@@ -29,12 +30,13 @@ impl Backend for GateBackend {
 /// future (client gone, device removed, server stopping) cancels the tool call, which turns the gate's `gone` true.
 pub(super) async fn handle(
     gate: Arc<dyn Gate>,
+    token: String,
     req: hyper::Request<Full<Bytes>>,
     host: String,
     origin: String,
     max_body: usize,
 ) -> hyper::Response<BoxBody<Bytes, Infallible>> {
-    let backend: Arc<dyn Backend> = Arc::new(GateBackend(gate));
+    let backend: Arc<dyn Backend> = Arc::new(GateBackend(gate, token));
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)

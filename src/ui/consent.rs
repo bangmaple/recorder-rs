@@ -87,13 +87,13 @@ impl DialogConsent {
     }
 
     /// `withdrawn` is polled by the timer: true once nobody is waiting for the answer any more.
-    pub fn ask_at(&self, ui: &App, req: &Request, answer: Answer, withdrawn: Rc<dyn Fn() -> bool>, now: Instant) {
+    pub fn ask_at(&self, ui: &App, req: &Request, network: bool, answer: Answer, withdrawn: Rc<dyn Fn() -> bool>, now: Instant) {
         if self.is_open() {
             return answer(ui, Err(BUSY));
         }
         let editor_name = editor::with_session(|s| s.selected_path().file_name().map(|n| n.to_string_lossy().into_owned())).flatten();
         let audio = read_settings(ui).audio;
-        let asked = self.0.core.borrow_mut().ask(req, audio, editor_name.as_deref(), answer, withdrawn, now);
+        let asked = self.0.core.borrow_mut().ask(req, network, audio, editor_name.as_deref(), answer, withdrawn, now);
         let t = match asked {
             Ok(t) => t,
             Err(answer) => return answer(ui, Err(BUSY)),
@@ -118,10 +118,10 @@ impl DialogConsent {
 }
 
 impl Consent for DialogConsent {
-    fn ask(&self, h: &dyn AgentHost, req: &Request, answer: Answer, withdrawn: Rc<dyn Fn() -> bool>) {
+    fn ask(&self, h: &dyn AgentHost, req: &Request, network: bool, answer: Answer, withdrawn: Rc<dyn Fn() -> bool>) {
         // no window left to ask in: refused
         match self.0.weak.upgrade() {
-            Some(ui) => self.ask_at(&ui, req, answer, withdrawn, Instant::now()),
+            Some(ui) => self.ask_at(&ui, req, network, answer, withdrawn, Instant::now()),
             None => answer(h, Err(recorder::control::DENIED)),
         }
     }
@@ -175,7 +175,7 @@ mod tests {
     fn ask(c: &DialogConsent, ui: &App, req: &Request, now: Instant) -> Got {
         let got: Got = Default::default();
         let g = got.clone();
-        c.ask_at(ui, req, Box::new(move |_, r| g.borrow_mut().push(r)), Rc::new(|| false), now);
+        c.ask_at(ui, req, false, Box::new(move |_, r| g.borrow_mut().push(r)), Rc::new(|| false), now);
         got
     }
 

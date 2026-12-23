@@ -3589,3 +3589,7 @@ msgstr "マイクと Web カメラ"
 msgctxt "rs"
 msgid "The recording changed while you were asked; nothing was deleted"
 msgstr "確認中に録画ファイルが変更されたため、何も削除していません"
+
+msgctxt "rs"
+msgid "This request comes over the network."
+msgstr "このリクエストはネットワーク経由で届いています。"

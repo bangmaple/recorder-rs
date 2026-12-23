@@ -11,6 +11,9 @@
 use crate::control::settings_patch::SettingsPatch;
 use crate::control::{self, jobs, names, pipe, wire, Reply, Request, Response, NOT_RUNNING};
 use crate::settings::Settings;
+use std::future::Future;
+use std::pin::Pin;
+use tokio::sync::Semaphore;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{
@@ -302,9 +305,20 @@ impl RecorderMcp {
         let cancel = Arc::new(AtomicBool::new(false));
         let _on_drop = CancelOnDrop(cancel.clone());
         let c = cancel.clone();
-        let job = tokio::task::spawn_blocking(move || backend.call(req, c));
+        // Stop has a thread of its own: it must not queue behind other calls in the blocking pool
+        let job: Pin<Box<dyn Future<Output = Option<Result<control::Reply, String>>> + Send>> = if req == Request::StopRecording {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            std::thread::Builder::new()
+                .name("mcp-stop".into())
+                .spawn(move || tx.send(backend.call(req, c)))
+                .map_err(|_| "internal error".to_string())?;
+            Box::pin(async { rx.await.ok() })
+        } else {
+            let job = tokio::task::spawn_blocking(move || backend.call(req, c));
+            Box::pin(async { job.await.ok() })
+        };
         tokio::select! {
-            r = job => r.map_err(|_| "internal error".to_string())?,
+            r = job => r.ok_or_else(|| "internal error".to_string())?,
             _ = ctx.ct.cancelled() => {
                 cancel.store(true, Ordering::SeqCst);
                 Err("cancelled".into())
@@ -363,6 +377,33 @@ pub fn retry_once(
     r
 }
 
+/// ffprobe runs at once, over all clients. Later callers wait here, never in the blocking pool.
+static PROBES: Semaphore = Semaphore::const_new(2);
+
+/// A probe in a free slot. A caller that gives up (`cancelled`, or the future dropped) leaves the queue, and `f`'s flag
+/// turns true; the slot is free again when `f` has returned.
+async fn queued_probe<T: Send + 'static>(
+    slots: &'static Semaphore,
+    cancelled: impl Future<Output = ()>,
+    f: impl FnOnce(&AtomicBool) -> T + Send + 'static,
+) -> Result<T, String> {
+    let gone = Arc::new(AtomicBool::new(false));
+    let _on_drop = CancelOnDrop(gone.clone());
+    let run = async {
+        let slot = slots.acquire().await.map_err(|_| "internal error".to_string())?;
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            f(&gone)
+        })
+        .await
+        .map_err(|_| "internal error".to_string())
+    };
+    tokio::select! {
+        r = run => r,
+        _ = cancelled => Err("cancelled".into()),
+    }
+}
+
 #[tool_router]
 impl RecorderMcp {
     #[tool(
@@ -394,9 +435,9 @@ impl RecorderMcp {
     #[tool(
         description = "Technical facts about one recording (duration_s, width, height, fps, video_codec, audio_codec, size_bytes). `name` is a bare file name from list_recordings: a file inside the Videos folder, never a path. Works even when the Recorder app is closed. Read-only."
     )]
-    async fn get_recording_info(&self, Parameters(a): Parameters<InfoArgs>) -> Result<CallToolResult, String> {
+    async fn get_recording_info(&self, Parameters(a): Parameters<InfoArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, String> {
         let dir = self.backend().videos_dir();
-        let r = tokio::task::spawn_blocking(move || names::info(&dir, &a.name)).await.map_err(|_| "internal error".to_string())?;
+        let r = queued_probe(&PROBES, ctx.ct.cancelled(), move |gone| names::info_until(&dir, &a.name, gone)).await?;
         tool_ok(r?)
     }
 
@@ -551,6 +592,33 @@ impl ServerHandler for RecorderMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A caller that leaves while every slot is taken is never probed for; one that leaves while running is told.
+    #[tokio::test]
+    async fn a_probe_waits_outside_the_pool_and_ends_with_its_caller() {
+        static ONE: Semaphore = Semaphore::const_new(1);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let first = tokio::spawn(queued_probe(&ONE, std::future::pending(), move |_| held.recv().is_ok()));
+        while ONE.available_permits() != 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let ran = Arc::new(AtomicBool::new(false));
+        let r = ran.clone();
+        let second = queued_probe(&ONE, tokio::time::sleep(Duration::from_millis(50)), move |_| r.store(true, Ordering::SeqCst));
+        assert!(second.await.is_err());
+        release.send(()).unwrap();
+        assert_eq!(first.await.unwrap(), Ok(true));
+        assert!(!ran.load(Ordering::SeqCst));
+        let (told, gone) = std::sync::mpsc::channel();
+        let left = queued_probe(&ONE, tokio::time::sleep(Duration::from_millis(50)), move |kill| {
+            while !kill.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            told.send(()).unwrap();
+        });
+        assert!(left.await.is_err());
+        gone.recv_timeout(Duration::from_secs(5)).expect("the running probe is told to stop");
+    }
     use rmcp::ServiceExt;
 
     struct Fake;

@@ -76,7 +76,12 @@ pub fn list(dir: &Path, limit: u32) -> Vec<RecInfo> {
 
 /// Stream facts only; ffprobe tags (free text from the file) are never returned.
 pub fn info(dir: &Path, name: &str) -> Result<serde_json::Value, String> {
-    let m = crate::editor::probe::probe(&resolve(dir, name)?).map_err(|_| "could not read recording info".to_string())?;
+    info_until(dir, name, &Default::default())
+}
+
+/// `info` for a caller that may give up: `kill` ends the ffprobe.
+pub fn info_until(dir: &Path, name: &str, kill: &std::sync::atomic::AtomicBool) -> Result<serde_json::Value, String> {
+    let m = crate::editor::probe::probe_until(&resolve(dir, name)?, kill).map_err(|_| "could not read recording info".to_string())?;
     Ok(serde_json::json!({
         "duration_s": m.duration_s, "width": m.width, "height": m.height, "fps": m.fps,
         "video_codec": m.vcodec, "audio_codec": m.acodec, "size_bytes": m.size_bytes,

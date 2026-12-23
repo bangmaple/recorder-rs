@@ -1,5 +1,5 @@
 //! The loopback HTTP server: one thread (`remote-http`) with its own runtime. Order per request: Host allowlist ->
-//! Origin -> route and declared size -> Tailscale login and token -> rate limit -> body (64 KiB) -> handler.
+//! Origin -> route and declared size -> Tailscale login and token -> body (64 KiB) -> rate limit (not Stop) -> handler.
 //!
 //! Locks: the caller's store mutex is held only for a check or a save, never across a wait. Do not call `stop` (or drop
 //! `Running`) while holding it: the server thread may be waiting for it.
@@ -11,17 +11,21 @@ use crate::remote::store::{Kind, Pairing, Store};
 use hyper::body::Bytes;
 use http_body_util::{combinators::BoxBody, BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Body, Incoming};
-use hyper::header::{HeaderValue, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
+use hyper::header::{HeaderValue, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_TYPE};
 use hyper::{server::conn::http1, service::service_fn, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{oneshot, Semaphore};
 
 const MAX_BODY: usize = 64 * 1024;
@@ -31,6 +35,14 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a request in flight is checked against the switch and the device list.
 const REVOKE_CHECK: Duration = Duration::from_millis(100);
+/// A response no byte of which the client takes for this long ends the connection.
+const WRITE_STALL: Duration = Duration::from_secs(10);
+/// A connection closes after this long: the request in flight is finished, within `CLOSE_GRACE`.
+const LIFETIME: Duration = Duration::from_secs(120);
+/// Longer than the longest answer (a 60 s question on the PC).
+const CLOSE_GRACE: Duration = Duration::from_secs(90);
+/// At most one refusal of each status is reported in this time.
+const REPORT_EVERY: Duration = Duration::from_secs(30);
 /// `last_used_unix` goes to disk only when what is there is this old.
 const SAVE_AFTER_SECS: i64 = 3600;
 
@@ -51,6 +63,8 @@ struct Shared {
     limits: Mutex<Limits>,
     /// Device id -> the `last_used_unix` the file holds, as far as this server knows.
     saved: Mutex<HashMap<u64, i64>>,
+    /// For 401 and 403 each: when the last refusal was reported, and how many were left out since.
+    reported: Mutex<[(Option<Instant>, u64); 2]>,
     port: u16,
 }
 
@@ -100,7 +114,7 @@ pub fn serve(store: Arc<Mutex<Store>>, file: PathBuf, gate: Arc<dyn Gate>, pairi
     let addr = listener.local_addr().map_err(fail)?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(4).build().map_err(fail)?;
     let codes: Arc<Mutex<Pairing>> = Default::default();
-    let shared = Arc::new(Shared { store, file, gate, ui: pairing, pairing: codes.clone(), limits: Default::default(), saved: Default::default(), port: addr.port() });
+    let shared = Arc::new(Shared { store, file, gate, ui: pairing, pairing: codes.clone(), limits: Default::default(), saved: Default::default(), reported: Default::default(), port: addr.port() });
     let (stop, stopped) = oneshot::channel();
     let thread = std::thread::Builder::new()
         .name("remote-http".into())
@@ -138,7 +152,7 @@ async fn accept(listener: std::net::TcpListener, shared: Arc<Shared>, mut stoppe
                     Ok::<_, Infallible>(r)
                 }
             });
-            let _ = http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(HEADER_TIMEOUT).serve_connection(TokioIo::new(stream), service).await;
+            serve_one(stream, service, LIFETIME, CLOSE_GRACE, WRITE_STALL).await;
             drop(permit);
         });
     }
@@ -146,12 +160,96 @@ async fn accept(listener: std::net::TcpListener, shared: Arc<Shared>, mut stoppe
 
 type Reply = Response<BoxBody<Bytes, Infallible>>;
 
+/// One connection, never longer than `lifetime` plus `grace`, and dropped when its writes stall for `stall`.
+async fn serve_one<I, S>(io: I, service: S, lifetime: Duration, grace: Duration, stall: Duration)
+where
+    I: AsyncRead + AsyncWrite + Unpin,
+    S: hyper::service::HttpService<Incoming, ResBody = BoxBody<Bytes, Infallible>>,
+    S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let io = TokioIo::new(Stall { io, limit: stall, since: None });
+    let connection = http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(HEADER_TIMEOUT).serve_connection(io, service);
+    tokio::pin!(connection);
+    if tokio::time::timeout(lifetime, connection.as_mut()).await.is_err() {
+        connection.as_mut().graceful_shutdown();
+        let _ = tokio::time::timeout(grace, connection).await;
+    }
+}
+
+/// hyper has no write timeout: a write that stays pending for `limit` fails.
+struct Stall<I> {
+    io: I,
+    limit: Duration,
+    since: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<I> Stall<I> {
+    fn watch<T>(&mut self, cx: &mut Context<'_>, r: Poll<std::io::Result<T>>) -> Poll<std::io::Result<T>> {
+        if r.is_ready() {
+            self.since = None;
+            return r;
+        }
+        let limit = self.limit;
+        match self.since.get_or_insert_with(|| Box::pin(tokio::time::sleep(limit))).as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(Err(std::io::ErrorKind::TimedOut.into())),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl<I: AsyncRead + Unpin> AsyncRead for Stall<I> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl<I: AsyncWrite + Unpin> AsyncWrite for Stall<I> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        let r = Pin::new(&mut self.io).poll_write(cx, buf);
+        self.watch(cx, r)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let r = Pin::new(&mut self.io).poll_flush(cx);
+        self.watch(cx, r)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let r = Pin::new(&mut self.io).poll_shutdown(cx);
+        self.watch(cx, r)
+    }
+}
+
 fn refuse(status: StatusCode) -> Reply {
     let body = serde_json::json!({ "error": status.canonical_reason().unwrap_or("refused") }).to_string();
     let mut r = Response::new(Full::new(Bytes::from(body)).boxed());
     *r.status_mut() = status;
     r.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    // a refused client does not keep its connection slot
+    r.headers_mut().insert(CONNECTION, HeaderValue::from_static("close"));
     r
+}
+
+/// `refuse` for a 401 or 403, reported to the app at most once every `REPORT_EVERY` per status.
+fn deny(shared: &Shared, status: StatusCode, why: &'static str) -> Reply {
+    let unlogged = {
+        let mut reported = lock(&shared.reported);
+        let (last, left_out) = &mut reported[usize::from(status == StatusCode::FORBIDDEN)];
+        if last.is_some_and(|t| t.elapsed() < REPORT_EVERY) {
+            *left_out += 1;
+            None
+        } else {
+            *last = Some(Instant::now());
+            Some(std::mem::take(left_out))
+        }
+    };
+    if let Some(unlogged) = unlogged {
+        shared.gate.refused(status.as_u16(), why, unlogged);
+    }
+    refuse(status)
+}
+
+/// A `tools/call` of `stop_recording`: never refused for the request budget.
+fn is_stop(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| v["method"] == "tools/call" && v["params"]["name"] == "stop_recording")
 }
 
 /// The one `Authorization: Bearer` value.
@@ -165,14 +263,14 @@ fn bearer(map: &hyper::HeaderMap) -> Option<&str> {
 
 async fn answer(shared: Arc<Shared>, req: Request<Incoming>) -> Reply {
     let (mut parts, body) = req.into_parts();
-    let Some(Headers { host, origin, login, proxied }) = read_headers(&parts.headers) else { return refuse(StatusCode::FORBIDDEN) };
+    let Some(Headers { host, origin, login, proxied }) = read_headers(&parts.headers) else { return deny(&shared, StatusCode::FORBIDDEN, "bad headers") };
     let (public, mcp_on) = {
         let s = lock(&shared.store);
         (s.public_host.clone(), s.mcp_on)
     };
-    let Some(host) = host.filter(|h| host_ok(Some(h), public.as_deref(), shared.port)) else { return refuse(StatusCode::FORBIDDEN) };
+    let Some(host) = host.filter(|h| host_ok(Some(h), public.as_deref(), shared.port)) else { return deny(&shared, StatusCode::FORBIDDEN, "bad host") };
     if !origin_ok(origin, host) {
-        return refuse(StatusCode::FORBIDDEN);
+        return deny(&shared, StatusCode::FORBIDDEN, "foreign origin");
     }
     if parts.uri.path() != "/mcp" || !mcp_on {
         return refuse(StatusCode::NOT_FOUND);
@@ -180,8 +278,10 @@ async fn answer(shared: Arc<Shared>, req: Request<Incoming>) -> Reply {
     if body.size_hint().lower() > MAX_BODY as u64 {
         return refuse(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    let id = match authorize(&shared, host, proxied, login, bearer(&parts.headers)) {
-        Ok(id) => id,
+    let (id, token) = match authorize(&shared, host, proxied, login, bearer(&parts.headers)) {
+        Ok(found) => found,
+        Err(StatusCode::FORBIDDEN) => return deny(&shared, StatusCode::FORBIDDEN, "wrong Tailscale login"),
+        Err(StatusCode::UNAUTHORIZED) => return deny(&shared, StatusCode::UNAUTHORIZED, "no valid token"),
         Err(status) => return refuse(status),
     };
     // rmcp checks the pair again: give it the page's own origin for this host
@@ -196,9 +296,13 @@ async fn answer(shared: Arc<Shared>, req: Request<Incoming>) -> Reply {
         Ok(Err(_)) => return refuse(StatusCode::BAD_REQUEST),
         Ok(Ok(b)) => b.to_bytes(),
     };
+    // after the body, which says whether this is a Stop
+    if !is_stop(&body) && !lock(&shared.limits).request(Instant::now(), true) {
+        return refuse(StatusCode::TOO_MANY_REQUESTS);
+    }
     // the token goes no further
     parts.headers.remove(AUTHORIZATION);
-    let call = super::mcp::handle(shared.gate.clone(), Request::from_parts(parts, Full::new(body)), host, own, MAX_BODY);
+    let call = super::mcp::handle(shared.gate.clone(), token, Request::from_parts(parts, Full::new(body)), host, own, MAX_BODY);
     tokio::pin!(call);
     loop {
         tokio::select! {
@@ -214,8 +318,8 @@ async fn answer(shared: Arc<Shared>, req: Request<Incoming>) -> Reply {
     }
 }
 
-/// The device id of an MCP request, or the status to refuse it with. One lock for the whole check.
-fn authorize(shared: &Shared, host: &str, proxied: bool, login: Option<&str>, token: Option<&str>) -> Result<u64, StatusCode> {
+/// The device id and token name of an MCP request, or the status to refuse it with. One lock for the whole check.
+fn authorize(shared: &Shared, host: &str, proxied: bool, login: Option<&str>, token: Option<&str>) -> Result<(u64, String), StatusCode> {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let at = Instant::now();
     let mut store = lock(&shared.store);
@@ -231,9 +335,6 @@ fn authorize(shared: &Shared, host: &str, proxied: bool, login: Option<&str>, to
         limits.auth_failed(at);
         return Err(if blocked || !limits.request(at, false) { StatusCode::TOO_MANY_REQUESTS } else { StatusCode::UNAUTHORIZED });
     };
-    if !limits.request(at, true) {
-        return Err(StatusCode::TOO_MANY_REQUESTS);
-    }
     drop(limits);
     let mut saved = lock(&shared.saved);
     let on_disk = *saved.entry(device.id).or_insert_with(|| before.get(&device.id).copied().unwrap_or(0));
@@ -248,5 +349,36 @@ fn authorize(shared: &Shared, host: &str, proxied: bool, login: Option<&str>, to
             Err(e) => eprintln!("remote: cannot save the device list: {e}"),
         }
     }
-    Ok(device.id)
+    Ok((device.id, device.name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    /// A connection whose client sends `requests` and then does nothing more; how long the server keeps it.
+    async fn kept(requests: usize, lifetime: Duration, stall: Duration) -> Duration {
+        let (mut client, server) = tokio::io::duplex(256);
+        let service = service_fn(|_: Request<Incoming>| async { Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(vec![b'x'; 4096])).boxed())) });
+        let from = Instant::now();
+        let serving = tokio::spawn(serve_one(server, service, lifetime, Duration::from_millis(100), stall));
+        client.write_all("GET / HTTP/1.1\r\nHost: a\r\n\r\n".repeat(requests).as_bytes()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), serving).await.expect("the slot is still held").unwrap();
+        drop(client);
+        from.elapsed()
+    }
+
+    #[tokio::test]
+    async fn a_client_that_never_reads_is_dropped() {
+        let held = kept(3, Duration::from_secs(60), Duration::from_millis(200)).await;
+        assert!(held >= Duration::from_millis(200), "{held:?}");
+    }
+
+    #[tokio::test]
+    async fn no_connection_outlives_its_lifetime() {
+        // never stalls long enough, never finishes: only the lifetime ends it
+        let held = kept(1, Duration::from_millis(300), Duration::from_secs(60)).await;
+        assert!(held >= Duration::from_millis(300), "{held:?}");
+    }
 }

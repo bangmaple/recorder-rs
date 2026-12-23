@@ -42,6 +42,17 @@ pub enum AudioArg {
     None,
 }
 
+impl From<AudioSource> for AudioArg {
+    fn from(s: AudioSource) -> Self {
+        match s {
+            AudioSource::None => AudioArg::None,
+            AudioSource::System => AudioArg::System,
+            AudioSource::Mic => AudioArg::Mic,
+            AudioSource::Both => AudioArg::Both,
+        }
+    }
+}
+
 impl From<AudioArg> for AudioSource {
     fn from(a: AudioArg) -> Self {
         match a {
@@ -143,6 +154,13 @@ pub enum Caller {
 pub trait Gate: Send + Sync + 'static {
     /// Blocking. `gone` turns true when the client left.
     fn call(&self, caller: &Caller, req: Request, gone: &Arc<AtomicBool>) -> Reply;
+    /// `call` for an agent that came over the network with the token named `token`.
+    fn call_network(&self, _token: &str, req: Request, gone: &Arc<AtomicBool>) -> Reply {
+        self.call(&Caller::Agent, req, gone)
+    }
+    /// The server turned a request away (401/403). `why` is fixed text, never anything the client sent; `unlogged`
+    /// counts the refusals left out since the last one reported.
+    fn refused(&self, _status: u16, _why: &'static str, _unlogged: u64) {}
     fn videos_dir(&self) -> PathBuf;
     /// The `recorder://settings` resource (`mcp_tools::public_settings`); called on the server's thread, so keep it cheap.
     fn settings_json(&self) -> serde_json::Value;

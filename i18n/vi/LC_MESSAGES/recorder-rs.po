@@ -3589,3 +3589,7 @@ msgstr "Micrô và webcam"
 msgctxt "rs"
 msgid "The recording changed while you were asked; nothing was deleted"
 msgstr "Bản ghi đã thay đổi trong khi bạn được hỏi; không có gì bị xóa"
+
+msgctxt "rs"
+msgid "This request comes over the network."
+msgstr "Yêu cầu này đến qua mạng."

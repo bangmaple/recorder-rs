@@ -3589,3 +3589,7 @@ msgstr "Microphone et webcam"
 msgctxt "rs"
 msgid "The recording changed while you were asked; nothing was deleted"
 msgstr "L’enregistrement a changé pendant que la question vous était posée ; rien n’a été supprimé"
+
+msgctxt "rs"
+msgid "This request comes over the network."
+msgstr "Cette demande arrive par le réseau."

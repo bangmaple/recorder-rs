@@ -3589,3 +3589,7 @@ msgstr "麦克风和摄像头"
 msgctxt "rs"
 msgid "The recording changed while you were asked; nothing was deleted"
 msgstr "询问期间录制文件已更改，未删除任何内容"
+
+msgctxt "rs"
+msgid "This request comes over the network."
+msgstr "此请求来自网络。"
