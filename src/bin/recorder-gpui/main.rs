@@ -33,6 +33,7 @@ mod update_card;
 mod tray;
 mod videos;
 mod widgets;
+mod workflow_edit;
 #[cfg(any(windows, all(test, feature = "gpui-test", target_os = "linux")))]
 mod win;
 

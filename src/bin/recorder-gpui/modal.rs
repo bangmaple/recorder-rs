@@ -25,10 +25,11 @@ pub enum Look {
 }
 
 /// A button's face; the caller adds focus and click handling.
-pub fn face(id: &'static str, label: impl Into<SharedString>, look: Look, enabled: bool, t: &Tokens) -> Stateful<Div> {
+pub fn face(id: impl Into<SharedString>, label: impl Into<SharedString>, look: Look, enabled: bool, t: &Tokens) -> Stateful<Div> {
     let ring = t.ring;
+    let id: SharedString = id.into();
     div()
-        .id(id)
+        .id(id.clone())
         .debug_selector(move || id.into())
         .flex()
         .flex_none()
@@ -54,7 +55,7 @@ pub fn face(id: &'static str, label: impl Into<SharedString>, look: Look, enable
 
 /// A button the keyboard reaches by Tab; Enter and Space click it. `focus`: the caller's handle, to focus it.
 pub fn button(
-    id: &'static str,
+    id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     look: Look,
     enabled: bool,

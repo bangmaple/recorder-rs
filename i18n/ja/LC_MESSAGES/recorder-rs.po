@@ -3113,3 +3113,98 @@ msgstr "その他の ffmpeg ビルド"
 msgctxt "rs"
 msgid "Optional. recorder-rs keeps its own or the system ffmpeg unless you download one of these."
 msgstr "任意です。これらのいずれかをダウンロードしない限り、recorder-rs は独自の ffmpeg またはシステムの ffmpeg を使い続けます。"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Add workflow"
+msgstr "ワークフローを追加"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Burned-in captions"
+msgstr "字幕を焼き込む"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Close"
+msgstr "閉じる"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Copy for tracker"
+msgstr "トラッカー用にコピー"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Default for meetings"
+msgstr "会議の既定"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Default for screen recordings"
+msgstr "画面録画の既定"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Intro card"
+msgstr "タイトルカードあり"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "New workflow"
+msgstr "新しいワークフロー"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "No captions"
+msgstr "字幕なし"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "No intro card"
+msgstr "タイトルカードなし"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Selectable captions"
+msgstr "切り替え可能な字幕"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Set up"
+msgstr "設定"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Title and captions"
+msgstr "タイトルと字幕"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Transcribe"
+msgstr "文字起こし"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Trim idle"
+msgstr "静止部分を短縮"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Unsupported step"
+msgstr "未対応のステップ"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Workflows"
+msgstr "ワークフロー"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "seconds kept"
+msgstr "秒を残す"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "{0} is waiting for details"
+msgstr "{0} は詳細の入力待ちです"

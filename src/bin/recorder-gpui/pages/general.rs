@@ -21,6 +21,7 @@ use recorder::platform::caps::Capability;
 
 use crate::{
     assets::Icon,
+    modal::{act, button, Look},
     pages::transcript_model::TranscriptModel,
     state::{AppState, Page},
     theme::{self, Tokens},
@@ -370,6 +371,12 @@ impl Render for GeneralPage {
                 hinted("after", lock.clone(), self.after.render(locked)),
             ))
             .child(note(translated(tr("Audio recordings open in your player")), &t))
+            .child({
+                let state = self.state.clone();
+                let open = act(move |_, cx| state.update(cx, |s, cx| s.open_workflows(cx)));
+                let set_up = button("general-workflows", tr("Set up").into_owned(), Look::Outline, true, None, &t, open);
+                setting_row(translated(tr("Workflows")), div().flex().child(set_up))
+            })
             .child(
                 div()
                     .flex()

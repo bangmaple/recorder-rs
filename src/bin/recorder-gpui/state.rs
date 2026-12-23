@@ -129,6 +129,10 @@ pub struct AppState {
     pub relist: Option<Option<PathBuf>>,
     /// The last saved recording, until it is dismissed.
     pub finished: Option<crate::finished::Card>,
+    /// Cards put away while their run had not ended; one that waits for details can be brought back.
+    pub parked: Vec<crate::finished::Card>,
+    /// The workflow set-up dialog is open, on this workflow.
+    pub editing_workflows: Option<Option<u32>>,
     /// The user's after-recording workflows and the runs of this session.
     pub workflows: Workflows,
     pub runner: Runner,
@@ -146,7 +150,7 @@ pub struct AppState {
     #[cfg(unix)]
     pub server: Option<recorder::control::pipe::Server>,
     pub(crate) store: Store,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     display: Option<(u32, u32)>,
     last_pref: Option<LanguagePref>,
     os_langs: fn() -> Vec<String>,
@@ -218,6 +222,8 @@ impl AppState {
             videos: VideosUi::new(cx),
             relist: None,
             finished: None,
+            parked: Vec::new(),
+            editing_workflows: None,
             workflows,
             runner: Runner::new(Arc::new(steps)),
             workflow_events: Vec::new(),

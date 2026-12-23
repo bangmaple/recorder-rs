@@ -924,6 +924,7 @@ fn change_area_shows_in_area_mode_unless_locked(cx: &mut TestAppContext) {
 mod agents;
 mod audio_about;
 mod finished;
+mod workflow_edit;
 mod general;
 mod sweep;
 mod transcript_model;

@@ -54,7 +54,7 @@ fn finished<'a>(cx: &'a mut TestAppContext, tag: &str, name: &str, settings: Set
 }
 
 /// `setup` runs before the recording lands.
-fn finished_with<'a>(
+pub(super) fn finished_with<'a>(
     cx: &'a mut TestAppContext,
     tag: &str,
     name: &str,
@@ -161,9 +161,9 @@ fn dismissing_the_card_ends_the_upgrade_offer(cx: &mut TestAppContext) {
 
 /// Stands in for ffmpeg and whisper: it waits while `hold` is set and names what it "made".
 #[derive(Default)]
-struct Fake {
+pub(super) struct Fake {
     calls: Mutex<Vec<String>>,
-    hold: AtomicBool,
+    pub(super) hold: AtomicBool,
     fail: AtomicBool,
     cancelled: AtomicBool,
 }
@@ -175,7 +175,7 @@ impl Fake {
         Arc::new(f)
     }
 
-    fn calls(&self) -> Vec<String> {
+    pub(super) fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
 
@@ -242,12 +242,12 @@ impl transcript::Deps for Fake {
     }
 }
 
-fn entries(steps: &[Step]) -> Vec<StepEntry> {
+pub(super) fn entries(steps: &[Step]) -> Vec<StepEntry> {
     steps.iter().cloned().map(StepEntry::Known).collect()
 }
 
 /// `fake` does the work and `steps` is the default for screen recordings and, with a title card, for meetings.
-fn with_default(fake: &Arc<Fake>, steps: &[Step]) -> impl FnOnce(&mut AppState) {
+pub(super) fn with_default(fake: &Arc<Fake>, steps: &[Step]) -> impl FnOnce(&mut AppState) {
     let (fake, screen) = (fake.clone(), entries(steps));
     move |s| {
         s.runner = Runner::new(fake);
@@ -259,7 +259,7 @@ fn with_default(fake: &Arc<Fake>, steps: &[Step]) -> impl FnOnce(&mut AppState) 
     }
 }
 
-fn run_state(s: &AppState) -> Option<RunState> {
+pub(super) fn run_state(s: &AppState) -> Option<RunState> {
     s.runner.state(s.finished.as_ref()?.run?).cloned()
 }
 

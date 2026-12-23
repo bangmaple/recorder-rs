@@ -85,3 +85,4 @@ finished-fail
 finished-pass
 finished-retry
 finished-shrink-go
+# ids on a `// tr` line of finished.rs

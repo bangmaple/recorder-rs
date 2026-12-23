@@ -13,6 +13,7 @@ use crate::{
     finished::Fields,
     meetings::MeetingsPage,
     modal,
+    workflow_edit::WorkflowViews,
     pages::{about::about, games::GamesPage, audio::AudioPage, general::GeneralPage, home::home, video::VideoPage},
     state::{AppState, Page},
     status, theme, toolbar,
@@ -30,6 +31,7 @@ pub struct Shell {
     devices: Entity<DeviceViews>,
     meetings: Entity<MeetingsPage>,
     finished: Fields,
+    workflows: Entity<WorkflowViews>,
     notice_ok: FocusHandle,
     notice_dialog: FocusHandle,
     prompt_not_now: FocusHandle,
@@ -66,6 +68,7 @@ impl Shell {
                     || s.devices.picker.model.open
                     || s.devices.windows.open
                     || s.videos.confirm.is_some()
+                    || s.editing_workflows.is_some()
                     || s.games.core.as_ref().is_some_and(|g| g.sync_dialog.is_some());
                 if s.meetings.prompt.is_none() || blocked {
                     return;
@@ -82,6 +85,7 @@ impl Shell {
         };
         let devices = cx.new(|cx| DeviceViews::new(state.clone(), window, cx));
         let games = cx.new(|cx| GamesPage::new(state.clone(), window, cx));
+        let workflows = cx.new(|cx| WorkflowViews::new(state.clone(), window, cx));
         let observe = cx.observe(&state, |_, _, cx| cx.notify());
         // minimised, or otherwise not presented: the games page stops polling then
         let seen = |state: &Entity<AppState>, hidden: bool, cx: &mut App| {
@@ -108,6 +112,7 @@ impl Shell {
             devices,
             meetings,
             finished: Fields::new(window, cx),
+            workflows,
             notice_ok: cx.focus_handle(),
             notice_dialog: cx.focus_handle(),
             prompt_not_now,
@@ -223,12 +228,14 @@ impl Render for Shell {
                             })),
                     ),
             )
+            .children(crate::finished::waiting(&self.state, s, &t))
             .children(crate::finished::card(&self.state, s, &self.finished, &t))
             .children(prompt)
             .children(videos)
             .children(notice)
             .children(sync)
             .child(self.devices.clone())
+            .child(self.workflows.clone())
             .children(consent)
     }
 }
