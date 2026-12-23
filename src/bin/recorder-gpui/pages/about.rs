@@ -1,7 +1,7 @@
 //! The About page (`ui/pages/about.slint`).
 
 use gpui::{div, px, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled};
-use recorder::i18n::tr;
+use recorder::{app::shell_open::open_failed, i18n::tr};
 
 use crate::{
     modal::{act, button, Look},
@@ -46,9 +46,15 @@ pub fn about(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> impl IntoEle
         .children(recorder::app::about::has_notices().then(|| {
             let state = state.clone();
             let click = act(move |_, cx| {
-                if let Err(e) = recorder::app::about::open_notices() {
-                    state.update(cx, |s, cx| s.set_status(e, cx));
-                }
+                state.update(cx, |s, cx| {
+                    s.open_outside(
+                        |play| {
+                            let file = recorder::app::about::notices_path()?;
+                            play(&file).map_err(|code| open_failed(recorder::app::about::NOTICES_NAME, code))
+                        },
+                        cx,
+                    )
+                });
             });
             div().flex().child(button("licences", tr("Licences").into_owned(), Look::Outline, true, None, t, click))
         }))

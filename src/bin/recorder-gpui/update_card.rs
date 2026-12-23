@@ -3,7 +3,6 @@
 
 use recorder::i18n::{tr};
 use std::{
-    path::Path,
     sync::Arc,
     time::Duration,
 };
@@ -48,8 +47,9 @@ pub fn production_deps() -> Deps {
 }
 
 fn open_notes(url: &str) {
-    if let Err(code) = recorder::app::shell_open::shell_open_worker(Path::new(url)) {
-        eprintln!("Could not open the release notes (ShellExecute code {code})");
+    // called from the click handler: `open_url` does not block or pump messages there
+    if let Err(e) = recorder::platform::open::open_url(url) {
+        eprintln!("Could not open the release notes: {e}");
     }
 }
 
