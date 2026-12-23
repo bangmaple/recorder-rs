@@ -3284,3 +3284,11 @@ msgstr "Ignorer"
 msgctxt "rs"
 msgid "Finish"
 msgstr "Terminer"
+
+msgctxt "rs"
+msgid "Done"
+msgstr "Terminé"
+
+msgctxt "rs"
+msgid "More"
+msgstr "Plus"

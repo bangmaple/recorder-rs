@@ -117,6 +117,8 @@ fn on_reply<T: 'static>(
 impl AppState {
     /// Opens `paths` in the editor (Edit in Videos, after recording). The page switches when a clip is there.
     pub fn open_editor(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        // behind the Simple panel nobody would see it
+        self.peek_editor(cx);
         match self.ed.editor.open(paths) {
             OpenStep::Selected => {
                 self.editor_changed(false, cx);

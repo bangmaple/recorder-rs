@@ -133,6 +133,10 @@ pub struct AppState {
     pub minimize_request: bool,
     /// Bytes free on the disk of the save folder, as the Simple panel last read it.
     pub simple_free: Option<u64>,
+    /// The save folder holds a recording, or one is remembered: "last recording" has something to open.
+    pub simple_has_last: bool,
+    /// The last recording the card showed.
+    pub newest: Option<PathBuf>,
     /// The first-run setup step (0 to 2) while it is open; nothing is saved then.
     pub setup: Option<u8>,
     /// A window was asked for and has not appeared yet.
@@ -240,6 +244,8 @@ impl AppState {
             minimized_for_record: false,
             minimize_request: false,
             simple_free: None,
+            simple_has_last: false,
+            newest: None,
             setup: first_run.then_some(0),
             opening: false,
             tray: false,
@@ -316,11 +322,28 @@ impl AppState {
     }
 
     /// The full layout on `page` for a moment; the remembered mode stays Simple.
-    #[allow(dead_code)] // the finished card's Edit will call it
+    #[allow(dead_code)] // tests only; the app peeks through `peek_editor`, which has no window
     pub fn peek_advanced(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.peek = true;
         self.page = page;
         self.show_layout(window, cx);
+    }
+
+    /// `peek_advanced` on the editor, for callers that hold no window.
+    pub fn peek_editor(&mut self, cx: &mut Context<Self>) {
+        if !self.simple_shown() {
+            return;
+        }
+        self.peek = true;
+        self.page = Page::Editor;
+        self.gear_open = false;
+        if let Some(window) = self.window {
+            let state = cx.entity();
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| state.update(cx, |s, cx| s.show_layout(window, cx)));
+            });
+        }
+        cx.notify();
     }
 
     pub fn back_to_simple(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -356,9 +379,6 @@ impl AppState {
         simple::apply(&mut controls, s.simple_mode, toggles, target);
         controls
     }
-
-    /// The finished card of the newest recording; nothing until that card is built for Simple.
-    pub fn open_last(&mut self, _cx: &mut Context<Self>) {}
 
     /// The line about the old layout was read.
     pub fn dismiss_advanced_hint(&mut self, cx: &mut Context<Self>) {

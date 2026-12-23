@@ -7,22 +7,26 @@ use std::{
         atomic::{AtomicBool, Ordering::SeqCst},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
-use gpui::TestAppContext;
+use gpui::{px, size, TestAppContext};
 use recorder::app::record::{testkit::TempDir, FinishedKind, FinishedRec};
 use recorder::editor::probe::MediaInfo;
-use recorder::settings::{AfterRecord, Settings};
+use recorder::settings::{AfterRecord, Settings, SimpleMode, UiMode};
 use recorder::transcript::{self, Transcriber};
 use recorder::workflow::{
-    runner::{Exec, Run, RunState, Runner},
+    runner::{Event, Exec, Run, RunState, Runner},
     Captions, Job, Meta, OpenTarget, Step, StepEntry, Verdict, Workflow,
 };
 
 use super::record::{pump, rec_ui};
 use super::Ui;
-use crate::{host::with_host, lifecycle, state::AppState};
+use crate::{
+    host::with_host,
+    lifecycle,
+    state::{AppState, Page},
+};
 
 const ACTIONS: [&str; 9] = [
     "finished-play",
@@ -428,4 +432,193 @@ fn a_workflow_transcript_replaces_the_queued_auto_one(cx: &mut TestAppContext) {
 #[gpui::test]
 fn no_transcript_starts_beside_a_workflow(cx: &mut TestAppContext) {
     assert_eq!(auto_queue_after(cx, "wf-hold", SHRINK), (1, false));
+}
+
+/// The Simple panel at its own size, in `mode`, with a recording saved as `name` on the card.
+fn simple_card<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+    name: &str,
+    mode: SimpleMode,
+    setup: impl FnOnce(&mut AppState),
+) -> (Ui<'a>, PathBuf, TempDir) {
+    let (mut ui, path, out) = finished_with(cx, tag, name, Settings::default(), |s| {
+        s.store.stash.ui_mode = UiMode::Simple;
+        s.store.stash.simple_mode = mode;
+        setup(s);
+    });
+    resize(&mut ui, 360., 440.);
+    (ui, path, out)
+}
+
+fn resize(ui: &mut Ui, w: f32, h: f32) {
+    ui.cx.simulate_resize(size(px(w), px(h)));
+    ui.cx.run_until_parked();
+}
+
+fn drawn(ui: &mut Ui, id: &'static str) -> bool {
+    ui.cx.debug_bounds(id).is_some()
+}
+
+const MORE: [&str; 5] =
+    ["finished-edit", "finished-transcript", "finished-shrink", "finished-copy-path", "finished-workflow"];
+
+#[gpui::test]
+fn simple_card_shows_play_folder_copy_done(cx: &mut TestAppContext) {
+    let (mut ui, _path, _out) = simple_card(cx, "sc-card", "a.mp4", SimpleMode::Test, |_| {});
+    for id in ["finished-play", "finished-folder", "finished-copy-file", "finished-dismiss", "finished-more"] {
+        ui.at(id);
+    }
+    assert!(!drawn(&mut ui, "simple-panel"), "the card has the window");
+    for id in MORE {
+        assert!(!drawn(&mut ui, id), "{id} is behind More");
+    }
+    ui.click("finished-more");
+    for id in MORE {
+        ui.at(id);
+    }
+    ui.click("finished-dismiss");
+    assert!(drawn(&mut ui, "simple-panel") && !drawn(&mut ui, "finished-card"));
+}
+
+#[gpui::test]
+fn edit_peeks_the_editor_and_returns(cx: &mut TestAppContext) {
+    let (mut ui, _path, _out) = simple_card(cx, "sc-edit", "a.mp4", SimpleMode::Test, |_| {});
+    ui.click("finished-more");
+    ui.click("finished-edit");
+    assert!(ui.get(|s| s.peek && s.showing(Page::Editor)));
+    assert!(drawn(&mut ui, "back-to-simple") && !drawn(&mut ui, "finished-card"));
+    resize(&mut ui, 720., 520.);
+    ui.click("back-to-simple");
+    resize(&mut ui, 360., 440.);
+    assert!(drawn(&mut ui, "finished-card"));
+    assert_eq!(ui.saved().ui_mode, UiMode::Simple);
+}
+
+#[gpui::test]
+fn an_open_in_editor_request_peeks_too(cx: &mut TestAppContext) {
+    let (mut ui, path, _out) = simple_card(cx, "sc-open", "a.mp4", SimpleMode::Test, |_| {});
+    ui.set(|s, cx| s.workflow_event(Event::Open(OpenTarget::Editor, path), cx));
+    assert!(ui.get(|s| s.peek && !s.simple_shown()));
+}
+
+#[gpui::test]
+fn test_card_keeps_pass_fail_and_note(cx: &mut TestAppContext) {
+    let fake = Arc::new(Fake::default());
+    let step = Step::TitleCaptions { intro: true, captions: Captions::Off };
+    let steps = with_default(&fake, &[step, Step::Copy]);
+    let (mut ui, _path, _out) = simple_card(cx, "sc-test", "a.mp4", SimpleMode::Test, steps);
+    pump(&mut ui, "details", |s| matches!(run_state(s), Some(RunState::NeedsDetails { .. })));
+    let meta = |s: &AppState| s.finished.as_ref().and_then(|c| s.runner.run(c.run?)).map(|r| r.meta.clone()).unwrap();
+    ui.click("finished-pass");
+    ui.click("finished-fail");
+    ui.click("finished-note");
+    ui.cx.simulate_input("slow");
+    ui.cx.run_until_parked();
+    let got = ui.get(meta);
+    assert_eq!((got.verdict, got.note.as_str()), (Some(Verdict::Fail), "slow"));
+    // the details form shares the pick and the note
+    ui.click("finished-ticket");
+    ui.cx.simulate_input("AB-1");
+    seen();
+    ui.click("finished-continue");
+    pump(&mut ui, "done", |s| run_state(s) == Some(RunState::Done));
+    ui.cx.run_until_parked();
+    let want = Meta { ticket: "AB-1".into(), build: String::new(), verdict: Some(Verdict::Fail), note: "slow".into() };
+    assert_eq!(ui.get(meta), want);
+    let lines = seen();
+    assert!(lines.iter().any(|l| l.starts_with("text **AB-1**") && l.contains("slow")), "{lines:?}");
+    // a later pick still reaches the run
+    ui.click("finished-pass");
+    assert_eq!(ui.get(meta).verdict, Some(Verdict::Pass));
+}
+
+#[gpui::test]
+fn meeting_and_audio_cards_read_transcript_and_use_the_meeting_default(cx: &mut TestAppContext) {
+    for (mode, name) in [(SimpleMode::Meeting, "a.mp4"), (SimpleMode::Audio, "a.m4a")] {
+        let fake = Arc::new(Fake::default());
+        let steps = with_default(&fake, &[SHRINK]);
+        let (mut ui, _path, _out) = simple_card(cx, "sc-meet", name, mode, steps);
+        pump(&mut ui, "done", |s| run_state(s) == Some(RunState::Done));
+        assert_eq!(fake.calls(), ["Transcribe"], "{mode:?}");
+        ui.at("finished-transcript");
+        assert!(!drawn(&mut ui, "finished-pass") && !drawn(&mut ui, "finished-note"));
+    }
+}
+
+#[gpui::test]
+fn last_shot_reopens_the_card(cx: &mut TestAppContext) {
+    let (mut ui, path, _out) = simple_card(cx, "sc-last", "a.mp4", SimpleMode::Test, |_| {});
+    ui.click("finished-pass");
+    ui.click("finished-note");
+    ui.cx.simulate_input("ok");
+    ui.click("finished-dismiss");
+    seen();
+    ui.click("simple-last");
+    assert_eq!(ui.get(|s| s.finished.as_ref().map(|c| (c.rec.path.clone(), c.meta.verdict, c.meta.note.clone()))),
+        Some((path, Some(Verdict::Pass), "ok".to_string())));
+    ui.at("finished-card");
+    assert!(seen().is_empty(), "no second notification");
+}
+
+#[gpui::test]
+fn after_restart_it_is_the_newest_file(cx: &mut TestAppContext) {
+    let out = TempDir::new("sc-restart");
+    let settings = Settings { output_dir: out.0.clone(), ..Settings::default() };
+    cx.executor().allow_parking();
+    let mut ui = Ui::saved_as(cx, "sc-restart", Some(settings));
+    resize(&mut ui, 360., 440.);
+    ui.set(|s, _| s.sys.notify = |title, _| saw(title.into()));
+    seen();
+    // nothing in the folder yet
+    ui.click("simple-last");
+    assert!(ui.get(|s| s.finished.is_none() && !s.simple_has_last));
+    let file = |name: &str, age: u64| {
+        let f = std::fs::File::create(out.0.join(name)).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
+    };
+    file("old.mp4", 60);
+    file("new.m4a", 30);
+    file("half.part.mp4", 0);
+    // the panel looks again when it is drawn anew
+    ui.set(|s, _| s.peek = true);
+    ui.set(|s, _| s.peek = false);
+    pump(&mut ui, "found", |s| s.simple_has_last);
+    ui.click("simple-last");
+    pump(&mut ui, "card", |s| s.finished.is_some());
+    assert_eq!(ui.get(|s| s.finished.as_ref().map(|c| c.rec.path.clone())), Some(out.0.join("new.m4a")));
+    ui.at("finished-card");
+    assert!(seen().is_empty());
+}
+
+#[gpui::test]
+fn the_card_scrolls_at_320_by_400(cx: &mut TestAppContext) {
+    let fake = Arc::new(Fake::default());
+    let step = Step::TitleCaptions { intro: true, captions: Captions::Off };
+    let steps = with_default(&fake, &[step]);
+    let (mut ui, _path, _out) = simple_card(cx, "sc-small", "a.mp4", SimpleMode::Test, steps);
+    pump(&mut ui, "details", |s| matches!(run_state(s), Some(RunState::NeedsDetails { .. })));
+    resize(&mut ui, 320., 400.);
+    ui.click("finished-more");
+    let done = ui.at("finished-dismiss");
+    assert!(done.bottom() <= px(400.) && done.right() <= px(320.), "{done:?}");
+    // the end of the card is reached by scrolling
+    assert!(ui.at("finished-continue").bottom() > px(400.), "the card is taller than the window");
+    let middle = gpui::point(px(160.), px(200.));
+    ui.cx.simulate_event(gpui::ScrollEvent {
+        position: middle,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    ui.cx.run_until_parked();
+    assert!(ui.at("finished-continue").bottom() <= px(400.));
+    ui.click("finished-continue");
+    ui.cx.simulate_event(gpui::ScrollEvent {
+        position: middle,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(2000.))),
+        ..Default::default()
+    });
+    ui.cx.run_until_parked();
+    ui.click("finished-dismiss");
+    assert!(ui.get(|s| s.finished.is_none()));
 }

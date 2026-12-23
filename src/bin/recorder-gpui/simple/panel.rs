@@ -27,6 +27,7 @@ use crate::{
     modal::{act, button, Look},
     shutter::shutter,
     simple::gear,
+    finished::newest_file,
     state::AppState,
     theme::{self, Tokens},
     widgets::hinted,
@@ -75,14 +76,17 @@ fn read_free(state: &Entity<AppState>, cx: &mut App) {
         return;
     }
     let dir = PathBuf::from(&s.controls.out_dir);
+    let saved = s.settings().output_dir;
     // the folder may not exist yet: ask about its nearest parent
-    let free = cx.background_executor().spawn(async move { dir.ancestors().find_map(free_bytes) });
+    let free = cx
+        .background_executor()
+        .spawn(async move { (dir.ancestors().find_map(free_bytes), newest_file(&saved).is_some()) });
     let state = state.downgrade();
     cx.spawn(async move |cx| {
-        let free = free.await;
+        let (free, has_last) = free.await;
         let _ = state.update(cx, |s, cx| {
-            if s.simple_free != free {
-                s.simple_free = free;
+            if (s.simple_free, s.simple_has_last) != (free, has_last) {
+                (s.simple_free, s.simple_has_last) = (free, has_last);
                 cx.notify();
             }
         });
@@ -342,7 +346,7 @@ fn record_row(state: &Entity<AppState>, s: &AppState, t: &Tokens, refused: bool,
         .into_any_element()
     } else {
         let tip = tr("Last recording").into_owned().into();
-        icon_button("simple-last", Icon::Film, !s.busy, None, tip, t, move |_, _, cx| {
+        icon_button("simple-last", Icon::Film, !s.busy && (s.simple_has_last || s.newest.is_some()), None, tip, t, move |_, _, cx| {
             left.update(cx, |s, cx| s.open_last(cx))
         })
         .into_any_element()
@@ -363,7 +367,7 @@ fn record_row(state: &Entity<AppState>, s: &AppState, t: &Tokens, refused: bool,
 }
 
 /// The status message when it says more than "Ready": Simple has no status row.
-fn note(s: &AppState, t: &Tokens) -> Option<Stateful<Div>> {
+pub(crate) fn status_note(s: &AppState, t: &Tokens) -> Option<Stateful<Div>> {
     let ready = recorder::i18n::tr_parts(&recorder::app::errlog::startup_status(None, None));
     if s.status.is_empty() || s.status.as_ref() == ready.as_str() {
         return None;
@@ -448,7 +452,7 @@ pub fn panel(state: &Entity<AppState>, t: &Tokens, window: &mut Window, cx: &mut
         .child(status_line(s, t))
         .children((mode != SimpleMode::Audio).then(|| target_chip(state, s, t)))
         .children(custom)
-        .children(note(s, t));
+        .children(status_note(s, t));
     div()
         .debug_selector(|| "simple-panel".into())
         .size_full()

@@ -3284,3 +3284,11 @@ msgstr "スキップ"
 msgctxt "rs"
 msgid "Finish"
 msgstr "完了"
+
+msgctxt "rs"
+msgid "Done"
+msgstr "完了"
+
+msgctxt "rs"
+msgid "More"
+msgstr "その他"
