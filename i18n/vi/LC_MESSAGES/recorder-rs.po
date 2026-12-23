@@ -3063,3 +3063,53 @@ msgstr "Đã sao chép vào bộ nhớ tạm. Hãy đính kèm {0}."
 msgctxt "rs"
 msgid "Enter a size in MB"
 msgstr "Nhập dung lượng theo MB"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Could not start the download: {0}"
+msgstr "Không thể bắt đầu tải xuống: {0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Installed. Restart recorder-rs to use it."
+msgstr "Đã cài đặt. Khởi động lại recorder-rs để dùng."
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Not installed, ffmpeg is unchanged: {0}"
+msgstr "Chưa cài đặt, ffmpeg không thay đổi: {0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Removed. Restart recorder-rs to finish switching back."
+msgstr "Đã gỡ bỏ. Khởi động lại recorder-rs để hoàn tất chuyển lại."
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "No longer selected, but: {0}"
+msgstr "Không còn được chọn, nhưng: {0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "from {0} · {1} MB · {2}"
+msgstr "từ {0} · {1} MB · {2}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Downloading… {0} of {1} MB"
+msgstr "Đang tải xuống… {0} trên {1} MB"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "The downloaded build is not used: {0}"
+msgstr "Bản dựng đã tải xuống không được dùng: {0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Other ffmpeg builds"
+msgstr "Các bản dựng ffmpeg khác"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Optional. recorder-rs keeps its own or the system ffmpeg unless you download one of these."
+msgstr "Tùy chọn. recorder-rs vẫn dùng ffmpeg riêng hoặc ffmpeg của hệ thống trừ khi bạn tải một trong các bản này."

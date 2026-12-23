@@ -3063,3 +3063,53 @@ msgstr "クリップボードにコピーしました。{0} を添付してく�
 msgctxt "rs"
 msgid "Enter a size in MB"
 msgstr "サイズを MB で入力してください"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Could not start the download: {0}"
+msgstr "ダウンロードを開始できませんでした: {0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Installed. Restart recorder-rs to use it."
+msgstr "インストールしました。使うには recorder-rs を再起動してください。"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Not installed, ffmpeg is unchanged: {0}"
+msgstr "インストールされませんでした。ffmpeg は変更されていません: {0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Removed. Restart recorder-rs to finish switching back."
+msgstr "削除しました。元に戻すには recorder-rs を再起動してください。"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "No longer selected, but: {0}"
+msgstr "もう選択されていませんが、{0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "from {0} · {1} MB · {2}"
+msgstr "提供元 {0} · {1} MB · {2}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Downloading… {0} of {1} MB"
+msgstr "ダウンロード中… {0} / {1} MB"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "The downloaded build is not used: {0}"
+msgstr "ダウンロードしたビルドは使用されません: {0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Other ffmpeg builds"
+msgstr "その他の ffmpeg ビルド"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Optional. recorder-rs keeps its own or the system ffmpeg unless you download one of these."
+msgstr "任意です。これらのいずれかをダウンロードしない限り、recorder-rs は独自の ffmpeg またはシステムの ffmpeg を使い続けます。"

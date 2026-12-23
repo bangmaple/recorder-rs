@@ -3063,3 +3063,53 @@ msgstr "已复制到剪贴板。请附加 {0}。"
 msgctxt "rs"
 msgid "Enter a size in MB"
 msgstr "请输入大小（MB）"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Could not start the download: {0}"
+msgstr "无法开始下载：{0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Installed. Restart recorder-rs to use it."
+msgstr "已安装。请重启 recorder-rs 以使用。"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Not installed, ffmpeg is unchanged: {0}"
+msgstr "未安装，ffmpeg 保持不变：{0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Removed. Restart recorder-rs to finish switching back."
+msgstr "已移除。请重启 recorder-rs 以完成切换回去。"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "No longer selected, but: {0}"
+msgstr "已不再选用，但：{0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "from {0} · {1} MB · {2}"
+msgstr "来源 {0} · {1} MB · {2}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Downloading… {0} of {1} MB"
+msgstr "正在下载… {0} / {1} MB"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "The downloaded build is not used: {0}"
+msgstr "已下载的构建版本未被使用：{0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Other ffmpeg builds"
+msgstr "其他 ffmpeg 版本"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Optional. recorder-rs keeps its own or the system ffmpeg unless you download one of these."
+msgstr "可选。除非您下载其中一个，recorder-rs 将继续使用自带或系统的 ffmpeg。"
