@@ -3161,11 +3161,6 @@ msgstr "Sans sous-titres"
 
 #: src/bin/recorder-gpui/workflow_edit.rs
 msgctxt "rs"
-msgid "No intro card"
-msgstr "Sans écran d’introduction"
-
-#: src/bin/recorder-gpui/workflow_edit.rs
-msgctxt "rs"
 msgid "Selectable captions"
 msgstr "Sous-titres activables"
 

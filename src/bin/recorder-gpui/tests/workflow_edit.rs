@@ -102,7 +102,10 @@ fn edit_step_options(cx: &mut TestAppContext) {
     assert_eq!(steps(&mut ui)[1], StepEntry::Known(Step::Shrink { limit_mb: 1 }));
     ui.click("step-preset-1-devops");
     assert_eq!(steps(&mut ui)[1], StepEntry::Known(Step::Shrink { limit_mb: 60 }));
+    // one label, shown as picked or not: it must not read like an action ("No intro card")
+    let width = ui.at("step-intro-2").size.width;
     ui.click("step-intro-2");
+    assert_eq!(ui.at("step-intro-2").size.width, width);
     ui.click("step-captions-2");
     ui.click("step-target-3");
     let want = entries(&[

@@ -3161,11 +3161,6 @@ msgstr "Không phụ đề"
 
 #: src/bin/recorder-gpui/workflow_edit.rs
 msgctxt "rs"
-msgid "No intro card"
-msgstr "Không thẻ mở đầu"
-
-#: src/bin/recorder-gpui/workflow_edit.rs
-msgctxt "rs"
 msgid "Selectable captions"
 msgstr "Phụ đề bật/tắt được"
 
