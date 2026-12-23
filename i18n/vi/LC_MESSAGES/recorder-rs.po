@@ -3050,8 +3050,8 @@ msgstr "Bước {0}/{1}: {2}%"
 
 #: src/bin/recorder-gpui/finished.rs
 msgctxt "rs"
-msgid "Workflow done"
-msgstr "Quy trình đã xong"
+msgid "Workflow done: {0}"
+msgstr "Quy trình đã xong: {0}"
 
 #: src/bin/recorder-gpui/finished.rs
 msgctxt "rs"

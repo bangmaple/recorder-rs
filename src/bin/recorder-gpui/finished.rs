@@ -381,6 +381,11 @@ fn facts(card: &Card) -> String {
     format!("{time} · {size}")
 }
 
+/// What a finished workflow says: the file it made.
+pub(crate) fn done_line(media: &Path) -> String {
+    trf("Workflow done: {0}", &[&file_name_of(media)])
+}
+
 fn is_audio(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("m4a"))
 }
@@ -425,7 +430,7 @@ fn progress(state: &Entity<AppState>, s: &AppState, card: &Card, fields: &Fields
                 .child(line(error.clone(), t.rec).debug_selector(|| "finished-error".into()))
                 .child(on("finished-retry", "Retry", Look::Outline, |s, _, cx| s.on_run(cx, Runner::retry))), // tr
         ),
-        RunState::Done => part.child(say("Workflow done")), // tr
+        RunState::Done => part.child(status(done_line(&run.media).into())),
         RunState::Cancelled => part.child(say("Workflow cancelled")), // tr
     };
     Some(

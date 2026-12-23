@@ -3050,8 +3050,8 @@ msgstr "Étape {0} sur {1} : {2} %"
 
 #: src/bin/recorder-gpui/finished.rs
 msgctxt "rs"
-msgid "Workflow done"
-msgstr "Flux de travail terminé"
+msgid "Workflow done: {0}"
+msgstr "Flux de travail terminé : {0}"
 
 #: src/bin/recorder-gpui/finished.rs
 msgctxt "rs"

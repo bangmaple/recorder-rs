@@ -3050,8 +3050,8 @@ msgstr "ステップ {0}/{1}: {2}%"
 
 #: src/bin/recorder-gpui/finished.rs
 msgctxt "rs"
-msgid "Workflow done"
-msgstr "ワークフローが完了しました"
+msgid "Workflow done: {0}"
+msgstr "ワークフローが完了しました: {0}"
 
 #: src/bin/recorder-gpui/finished.rs
 msgctxt "rs"
