@@ -108,9 +108,7 @@ pub fn find(script: Script) -> Result<Font, String> {
         candidates.extend(windows_fonts(script).iter().map(|&(f, family)| (dir.join(f), family)));
     }
     if cfg!(target_os = "macos") {
-        for dir in ["/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "/Library/Fonts"] {
-            candidates.extend(mac_fonts(script).iter().map(|&(f, family)| (Path::new(dir).join(f), family)));
-        }
+        candidates.extend(mac_candidates(script));
     }
     if let Some((file, family)) = candidates.into_iter().find(|(f, _)| f.is_file()) {
         return Ok(Font { file, family: family.to_string() });
@@ -152,6 +150,12 @@ fn mac_fonts(script: Script) -> &'static [(&'static str, &'static str)] {
         Script::Korean => &[("AppleSDGothicNeo.ttc", "Apple SD Gothic Neo")],
         Script::Thai => &[("Thonburi.ttc", "Thonburi"), ("ThonburiUI.ttc", ".Thonburi UI")],
     }
+}
+
+fn mac_candidates(script: Script) -> Vec<(PathBuf, &'static str)> {
+    const DIRS: [&str; 3] = ["/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "/Library/Fonts"];
+    // Names outside, folders inside: the order of `mac_fonts` is the preference.
+    mac_fonts(script).iter().flat_map(|&(f, family)| DIRS.map(|dir| (Path::new(dir).join(f), family))).collect()
 }
 
 fn fc_list(script: Script) -> Option<Font> {
@@ -296,6 +300,14 @@ mod tests {
         assert_eq!(std::fs::read(&got[0].1.file).unwrap(), b"font");
         assert!(source.is_file());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// ThonburiUI.ttc sits in an earlier folder than Thonburi.ttc, but CoreText refuses its family.
+    #[test]
+    fn mac_prefers_the_font_over_the_folder() {
+        let files: Vec<PathBuf> = mac_candidates(Script::Thai).into_iter().map(|c| c.0).collect();
+        let at = |f: &str| files.iter().position(|p| p == Path::new(f)).unwrap();
+        assert!(at("/System/Library/Fonts/Supplemental/Thonburi.ttc") < at("/System/Library/Fonts/ThonburiUI.ttc"));
     }
 
     #[test]
