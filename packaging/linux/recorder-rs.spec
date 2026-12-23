@@ -11,6 +11,10 @@ License:        LicenseRef-proprietary
 BuildArch:      x86_64
 Requires:       ffmpeg
 Requires:       xdg-desktop-portal
+# caption fonts: the rpm uses the host's copies (appimage.sh bundles the static ones)
+Requires:       google-noto-sans-vf-fonts
+Requires:       google-noto-sans-thai-vf-fonts
+Requires:       google-noto-sans-cjk-fonts
 
 %description
 recorder-rs records the screen, a window, system and microphone audio and a webcam,
