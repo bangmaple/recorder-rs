@@ -12,11 +12,34 @@ pub fn free_bytes(dir: &Path) -> Option<u64> {
     imp::free_bytes(dir)
 }
 
+/// Whether the Recycle Bin keeps a file of `size` bytes, from its settings: the per-volume "don't move files to the
+/// Recycle Bin", the policy that turns it off, and its capacity in MiB. Otherwise the shell deletes for good, silently.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn bin_takes(size: u64, nuke_on_delete: Option<u32>, policy_off: Option<u32>, max_mb: Option<u32>) -> bool {
+    nuke_on_delete.unwrap_or(0) == 0 && policy_off.unwrap_or(0) == 0 && max_mb.is_none_or(|mb| size <= u64::from(mb) << 20)
+}
+
+#[cfg(test)]
+mod bin_tests {
+    use super::bin_takes;
+
+    #[test]
+    fn a_disabled_or_too_small_recycle_bin_takes_nothing() {
+        let mb = 1024 * 1024;
+        assert!(bin_takes(10 * mb, None, None, None), "nothing recorded: the bin is on");
+        assert!(bin_takes(10 * mb, Some(0), Some(0), Some(10)));
+        assert!(!bin_takes(10 * mb + 1, Some(0), Some(0), Some(10)), "larger than the bin");
+        assert!(!bin_takes(1, Some(1), None, None), "\"don't move files to the Recycle Bin\"");
+        assert!(!bin_takes(1, None, Some(1), None), "switched off by policy");
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use std::path::{Path, PathBuf};
-    use windows::core::PCWSTR;
-    use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeNameForVolumeMountPointW};
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
     use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
 
     const DRIVE_FIXED: u32 = 3;
@@ -45,8 +68,42 @@ mod imp {
                 return false;
             }
             let mut info = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
-            SHQueryRecycleBinW(PCWSTR(w.as_ptr()), &mut info).is_ok()
+            if SHQueryRecycleBinW(PCWSTR(w.as_ptr()), &mut info).is_err() {
+                return false;
+            }
         }
+        let size = std::fs::metadata(p).map_or(0, |m| m.len());
+        bin_settings_take(&root, size)
+    }
+
+    /// Reads the settings `bin_takes` judges.
+    fn bin_settings_take(root: &Path, size: u64) -> bool {
+        const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume";
+        const POLICY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+        let policy = dword(HKEY_CURRENT_USER, POLICY, "NoRecycleFiles")
+            .filter(|v| *v != 0)
+            .or_else(|| dword(HKEY_LOCAL_MACHINE, POLICY, "NoRecycleFiles"));
+        let mut name = [0u16; 64];
+        let w = wide(root);
+        // SAFETY: `w` is NUL-terminated and outlives the call; `name` is a writable buffer of the stated length.
+        let volume = unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(w.as_ptr()), &mut name) }.ok().and_then(|()| {
+            let s = String::from_utf16_lossy(&name);
+            // `\\?\Volume{guid}\`
+            Some(s[s.find('{')?..=s.find('}')?].to_string())
+        });
+        let key = volume.map(|guid| format!(r"{EXPLORER}\{guid}"));
+        let of = |value| key.as_deref().and_then(|k| dword(HKEY_CURRENT_USER, k, value));
+        super::bin_takes(size, of("NukeOnDelete"), policy, of("MaxCapacity"))
+    }
+
+    fn dword(hive: HKEY, key: &str, value: &str) -> Option<u32> {
+        let (key, value) = (HSTRING::from(key), HSTRING::from(value));
+        let (mut out, mut len) = (0u32, 4u32);
+        // SAFETY: the strings are NUL-terminated and live through the call; `out` holds the 4 bytes `len` states.
+        let done = unsafe {
+            RegGetValueW(hive, &key, &value, RRF_RT_REG_DWORD, None, Some((&mut out as *mut u32).cast()), Some(&mut len))
+        };
+        done.is_ok().then_some(out)
     }
 
     /// Bytes free to this user on the volume holding `dir`; `None` when it cannot be read.
