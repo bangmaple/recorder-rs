@@ -14,3 +14,5 @@ pub mod workflow;
 pub mod games;
 pub mod platform;
 pub mod app;
+#[cfg(feature = "remote")]
+pub mod remote;

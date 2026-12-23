@@ -1,0 +1,6 @@
+//! Remote control (self-hosted MCP and phone web UI): who is let in. Threat: whoever gets in can record the screen and
+//! microphone, so every check here fails closed. Tokens, codes and cookies are never logged or put in error strings.
+
+pub mod guard;
+pub mod limit;
+pub mod store;
