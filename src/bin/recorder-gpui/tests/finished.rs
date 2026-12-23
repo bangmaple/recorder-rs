@@ -201,7 +201,7 @@ impl Exec for Fake {
         progress(0.5);
         self.wait(cancel)?;
         if self.fail.load(SeqCst) {
-            return Err("boom".into());
+            return Err("Cannot fit in 1 MB: the smallest possible size is about 2 MB".into());
         }
         if matches!(job, Job::Encode { .. }) {
             run.media = run.media.with_file_name("out.mp4");
@@ -624,4 +624,16 @@ fn the_card_scrolls_at_320_by_400(cx: &mut TestAppContext) {
     ui.cx.run_until_parked();
     ui.click("finished-dismiss");
     assert!(ui.get(|s| s.finished.is_none()));
+}
+
+#[gpui::test]
+fn a_long_run_error_wraps_inside_the_card(cx: &mut TestAppContext) {
+    let fake = Fake::held();
+    fake.hold.store(false, SeqCst);
+    fake.fail.store(true, SeqCst);
+    let (mut ui, _path, _out) = finished_with(cx, "wf-long-error", "a.mp4", Settings::default(), with_default(&fake, &[SHRINK]));
+    resize(&mut ui, 320., 400.);
+    pump(&mut ui, "failed", |s| matches!(run_state(s), Some(RunState::Failed { .. })));
+    let error = ui.at("finished-error");
+    assert!(error.right() <= px(320.), "{error:?}");
 }
