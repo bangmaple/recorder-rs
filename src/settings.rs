@@ -551,8 +551,8 @@ impl Settings {
     }
 
     /// Read-only `load` for other processes: an unreadable file yields defaults and is left where it is (no `.bad` move).
-    /// Only the `recorder-mcp` binary uses it, so the GUI build does not carry it.
-    #[cfg(feature = "mcp")]
+    /// Used by `recorder-mcp` and the remote server, so a build without them does not carry it.
+    #[cfg(any(feature = "mcp", feature = "remote"))]
     pub fn peek(path: &Path) -> Settings {
         use std::io::Read;
         let mut t = String::new();

@@ -139,6 +139,8 @@ pub trait Gate: Send + Sync + 'static {
     /// Blocking. `gone` turns true when the client left.
     fn call(&self, caller: &Caller, req: Request, gone: &Arc<AtomicBool>) -> Reply;
     fn videos_dir(&self) -> PathBuf;
+    /// The `recorder://settings` resource (`mcp_tools::public_settings`); called on the server's thread, so keep it cheap.
+    fn settings_json(&self) -> serde_json::Value;
 }
 
 #[cfg(test)]
