@@ -415,3 +415,33 @@ fn mode_words_stay_put_however_the_description_wraps(cx: &mut TestAppContext) {
     // one line in a wide window, two in the normal one
     assert_eq!(top(&mut ui, 900.), top(&mut ui, 360.));
 }
+
+#[gpui::test]
+fn the_summary_is_redrawn_when_the_trial_encodes_find_no_hardware_encoder(cx: &mut TestAppContext) {
+    let mut ui = simple(cx, "summary-cpu", Some(Settings::default()));
+    assert!(ui.get(|s| s.summary.ends_with("HEVC")), "{}", ui.get(|s| s.summary.clone()));
+    ui.set(|s, _| s.set_codec_caps(recorder::engine::ffmpeg::CodecCaps { software_only: true, ..Default::default() }));
+    assert!(ui.get(|s| s.summary.ends_with("H.264")), "{}", ui.get(|s| s.summary.clone()));
+}
+
+#[gpui::test]
+fn the_summary_follows_a_resolution_change_when_the_window_is_used_again(cx: &mut TestAppContext) {
+    let mut ui = simple(cx, "display-change", Some(Settings::default()));
+    ui.set(|s, _| s.sys.display = || Some((1735, 949)));
+    ui.cx.deactivate_window();
+    ui.cx.update(|window, _| window.activate_window());
+    ui.cx.run_until_parked();
+    assert!(ui.get(|s| s.summary.contains("1735×949")), "{}", ui.get(|s| s.summary.clone()));
+}
+
+#[gpui::test]
+fn a_failure_message_goes_away_with_the_mode_that_raised_it(cx: &mut TestAppContext) {
+    let mut ui = simple(cx, "simple-mode-status", Some(Settings::default()));
+    ui.set(|s, _| s.status = "No screen capture backend on this system".into());
+    ui.cx.run_until_parked();
+    // the mode that is already on changes nothing
+    ui.click("simple-mode-test");
+    assert!(drawn(&mut ui, "simple-note"));
+    ui.click("simple-mode-audio");
+    assert!(!drawn(&mut ui, "simple-note"), "{}", ui.get(|s| s.status.clone()));
+}

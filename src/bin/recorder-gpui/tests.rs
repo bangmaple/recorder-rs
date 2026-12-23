@@ -90,6 +90,7 @@ fn fake_sys() -> Sys {
         play: |_| Ok(()),
         notify: |_, _| {},
         minimize: |_| {},
+        display: || Some((1920, 1080)),
         copy_file: |_| Ok(()),
         copy_text: |_| Ok(()),
         authorize: || Ok(()),

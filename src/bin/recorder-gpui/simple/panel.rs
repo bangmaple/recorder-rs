@@ -100,7 +100,12 @@ fn choose(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&mut Settings))
         if s.locked() {
             return;
         }
+        let mode = s.store.stash.simple_mode;
         f(&mut s.store.stash);
+        // the message was about the mode left behind
+        if s.store.stash.simple_mode != mode {
+            s.put_ready();
+        }
         s.apply_simple(cx);
         if let Err(e) = s.persist() {
             s.put_status(e);

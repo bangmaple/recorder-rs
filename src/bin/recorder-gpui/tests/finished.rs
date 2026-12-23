@@ -637,3 +637,12 @@ fn a_long_run_error_wraps_inside_the_card(cx: &mut TestAppContext) {
     let error = ui.at("finished-error");
     assert!(error.right() <= px(320.), "{error:?}");
 }
+
+#[gpui::test]
+fn the_copy_confirmation_leaves_with_the_card(cx: &mut TestAppContext) {
+    let (mut ui, _path, _out) = finished(cx, "copy-done", "a.mp4", Settings::default());
+    ui.click("finished-copy-file");
+    assert_eq!(ui.get(|s| s.status.to_string()), "File copied");
+    ui.click("finished-dismiss");
+    assert_ne!(ui.get(|s| s.status.to_string()), "File copied");
+}

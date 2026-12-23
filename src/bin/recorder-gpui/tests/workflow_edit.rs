@@ -198,3 +198,14 @@ fn a_replaced_card_that_waits_for_details_can_be_reopened(cx: &mut TestAppContex
     assert_eq!(ui.get(|s| s.finished.as_ref().map(|c| c.rec.path.clone())), Some(path));
     ui.at("finished-details");
 }
+
+#[gpui::test]
+fn the_smallest_window_leaves_the_steps_most_of_the_dialog(cx: &mut TestAppContext) {
+    let steps = [Step::TrimIdle { keep_s: 3.0 }, Step::Shrink { limit_mb: 10 }, Step::Copy];
+    let mut ui = dialog(cx, "we-small", one(entries(&steps)));
+    ui.cx.simulate_resize(size(px(320.), px(400.)));
+    ui.cx.run_until_parked();
+    let (body, close) = (ui.at("workflow-body"), ui.at("workflow-close"));
+    assert!(body.size.height >= px(300.), "{body:?}");
+    assert!(close.bottom() <= body.top(), "{close:?} {body:?}");
+}

@@ -8,6 +8,7 @@ use std::{
 
 use gpui::{Context, SharedString, Window, WindowHandle};
 use gpui_component::Root;
+use recorder::settings::EncoderPref;
 use recorder::engine::ffmpeg::{self, CodecCaps};
 use recorder::app::{
     caps::{correct_engine, Reasons},
@@ -115,6 +116,8 @@ pub struct AppState {
     /// Audio levels; None hides the meter.
     pub meter: Option<(f32, f32)>,
     pub status_gen: StatusGen,
+    /// The generation of the finished card's last "copied" message.
+    pub(crate) card_said: Option<u64>,
     /// Overlay text typed but not committed yet.
     pub overlay_draft: Option<String>,
     pub transcriber: Transcriber,
@@ -234,6 +237,7 @@ impl AppState {
             recording_name: SharedString::default(),
             meter: None,
             status_gen: StatusGen::default(),
+            card_said: None,
             overlay_draft: None,
             transcriber: Transcriber::new(Arc::new(recorder::transcript::Real)),
             window: None,
@@ -455,13 +459,18 @@ impl AppState {
         self.store.read(&self.controls).codec_auto
     }
 
+    pub fn set_codec_caps(&mut self, caps: CodecCaps) {
+        self.codec_caps = caps;
+        self.refresh_summary();
+    }
+
     /// Trial-encodes off the UI thread to see which codecs to offer.
     pub fn check_codecs(&mut self, cx: &mut Context<Self>) {
         let caps = cx.background_executor().spawn(async { ffmpeg::codec_caps() });
         cx.spawn(async move |this, cx| {
             let caps = caps.await;
             let _ = this.update(cx, |this, cx| {
-                this.codec_caps = caps;
+                this.set_codec_caps(caps);
                 cx.notify();
             });
         })
@@ -683,6 +692,11 @@ impl AppState {
         self.status = recorder::i18n::tr_parts(&status.into()).into();
     }
 
+    /// Drops a message that no longer applies.
+    pub fn put_ready(&mut self) {
+        self.put_status(errlog::startup_status(None, None));
+    }
+
     /// The live settings.
     pub fn settings(&self) -> Settings {
         self.store.read(&self.controls)
@@ -706,10 +720,9 @@ impl AppState {
         }
     }
 
-    /// The primary display changed or became known.
-    #[cfg_attr(windows, allow(dead_code))]
-    pub fn set_display(&mut self, display: Option<(u32, u32)>) {
-        self.display = display;
+    /// Asks for the primary display again: it can change while the app runs.
+    pub fn read_display(&mut self) {
+        self.display = (self.sys.display)();
         self.refresh_summary();
     }
 
@@ -764,7 +777,11 @@ impl AppState {
     pub(crate) fn refresh_summary(&mut self) {
         let s = self.store.read(&self.controls);
         self.area_link = s.record_mode == RecordMode::Area;
-        let extra = SummaryExtra { device_name: self.devices.picker.name.clone(), ..SummaryExtra::default() };
+        let extra = SummaryExtra {
+            device_name: self.devices.picker.name.clone(),
+            hevc_on_cpu: self.codec_caps.software_only || s.encoder == EncoderPref::Software,
+            ..SummaryExtra::default()
+        };
         self.summary = summary_text(&s, self.display, &extra);
     }
 }

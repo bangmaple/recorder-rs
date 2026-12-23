@@ -335,7 +335,17 @@ impl AppState {
         cx.notify();
     }
 
+    /// A confirmation that leaves with the card.
+    fn card_says(&mut self, status: String, cx: &mut Context<Self>) {
+        self.set_status(status, cx);
+        self.card_said = Some(self.status_gen.now());
+    }
+
     fn dismiss_finished(&mut self, cx: &mut Context<Self>) {
+        // nothing newer has been said since
+        if self.card_said.take() == Some(self.status_gen.now()) {
+            self.put_ready();
+        }
         self.park();
         if self.store.stash.guide_undo_offer {
             self.end_undo_offer(cx);
@@ -553,12 +563,12 @@ pub fn card(state: &Entity<AppState>, s: &AppState, fields: &Fields, t: &Tokens)
     });
     let copy = if simple { label("Copy") } else { label("Copy file") }; // tr
     let copy = output("finished-copy-file", copy, |s, p, cx| match (s.sys.copy_file)(p) {
-        Ok(()) => s.set_status(tr("File copied").into_owned(), cx),
+        Ok(()) => s.card_says(tr("File copied").into_owned(), cx),
         Err(e) => s.set_status(e, cx),
     });
     let copy_path = output("finished-copy-path", label("Copy path"), |s, p, cx| { // tr
         cx.write_to_clipboard(ClipboardItem::new_string(p.display().to_string()));
-        s.set_status(tr("Path copied").into_owned(), cx);
+        s.card_says(tr("Path copied").into_owned(), cx);
     });
     let transcript = action("finished-transcript", label("Transcript"), s.no_whisper.is_empty(), |s, p, cx| { // tr
         s.transcript(p.into(), cx)
