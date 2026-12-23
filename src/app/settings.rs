@@ -180,12 +180,16 @@ pub struct SummaryExtra {
     pub device_name: Option<String>,
     /// HEVC would be encoded on the CPU, so an automatic codec records H.264.
     pub hevc_on_cpu: bool,
+    /// No GPU AV1 encoder, so a picked AV1 records as an automatic codec would.
+    pub av1_unavailable: bool,
 }
 
 /// Left status text, e.g. `Fullscreen · 3840×2160 · 60 fps · HEVC`; the size segment is dropped when unknown.
 pub fn summary_text(s: &Settings, size: Option<(u32, u32)>, extra: &SummaryExtra) -> String {
     let codec = match s.codec {
         // what `engine::ffmpeg` records then
+        Codec::Av1 if extra.av1_unavailable && extra.hevc_on_cpu => "H.264",
+        Codec::Av1 if extra.av1_unavailable => "HEVC",
         Codec::Hevc if s.codec_auto && extra.hevc_on_cpu => "H.264",
         Codec::Hevc => "HEVC",
         Codec::H264 => "H.264",
@@ -424,6 +428,16 @@ mod tests {
         // a picked HEVC records HEVC, on the CPU if need be
         s.codec_auto = false;
         assert_eq!(summary_text(&s, None, &cpu), "Game · 60 fps · HEVC");
+    }
+
+    #[test]
+    fn summary_names_the_codec_that_records_when_av1_has_no_encoder() {
+        let s = Settings { codec: Codec::Av1, codec_auto: false, ..Settings::default() };
+        assert_eq!(summary_text(&s, None, &SummaryExtra::default()), "Fullscreen · 60 fps · AV1");
+        let none = SummaryExtra { av1_unavailable: true, ..SummaryExtra::default() };
+        assert_eq!(summary_text(&s, None, &none), "Fullscreen · 60 fps · HEVC");
+        let cpu = SummaryExtra { hevc_on_cpu: true, ..none };
+        assert_eq!(summary_text(&s, None, &cpu), "Fullscreen · 60 fps · H.264");
     }
 
     #[test]

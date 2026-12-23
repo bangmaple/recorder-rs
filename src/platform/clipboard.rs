@@ -169,10 +169,27 @@ mod imp {
 
 }
 
+/// At quit: a Linux copy is served by the process that made it, so a small copy of ourselves takes it over and serves it
+/// until something else is copied. Elsewhere the system keeps the data and this does nothing.
+pub fn hand_over() {
+    #[cfg(target_os = "linux")]
+    imp::hand_over();
+}
+
+/// Run first in `main`: true when this process is that helper, which has now served its turn.
+pub fn serve_if_asked() -> bool {
+    #[cfg(target_os = "linux")]
+    return imp::serve_if_asked();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 #[cfg(not(windows))]
 mod imp {
     use super::Owner;
-    use std::path::Path;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
     pub fn image_payload(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
@@ -205,7 +222,7 @@ mod imp {
         Ok(())
     }
 
-    /// The process's one handle. A static is never dropped: what was copied is gone when the app quits.
+    /// The process's one handle. A static is never dropped, and dropping would not save a file list anyway: see `hand_over`.
     static CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
 
     fn with_clipboard(f: impl FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error>) -> Result<(), String> {
@@ -215,15 +232,137 @@ mod imp {
     pub fn set_image_payload(_: Option<Owner>, payload: &[u8]) -> Result<(), String> {
         let (width, height, px) = split_payload(payload).ok_or("clipboard: malformed image")?;
         let img = arboard::ImageData { width, height, bytes: px.into() };
-        with_clipboard(|c| c.set_image(img))
+        with_clipboard(|c| c.set_image(img))?;
+        hold(Held::Image(width as u32, height as u32, px.to_vec()));
+        Ok(())
     }
 
     pub fn set_text(_: Option<Owner>, text: &str) -> Result<(), String> {
-        with_clipboard(|c| c.set_text(text))
+        with_clipboard(|c| c.set_text(text))?;
+        hold(Held::Text(text.to_string()));
+        Ok(())
     }
 
     pub fn set_file(_: Option<Owner>, path: &Path) -> Result<(), String> {
-        with_clipboard(|c| c.set().file_list(&[path]))
+        with_clipboard(|c| c.set().file_list(&[path]))?;
+        hold(Held::File(path.to_path_buf()));
+        Ok(())
+    }
+
+    /// What this process last put on the clipboard.
+    #[derive(Clone, Debug, PartialEq)]
+    enum Held {
+        Text(String),
+        /// Width, height, RGBA.
+        Image(u32, u32, Vec<u8>),
+        File(PathBuf),
+    }
+
+    static HELD: Mutex<Option<Held>> = Mutex::new(None);
+
+    fn hold(held: Held) {
+        *HELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(held);
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    impl Held {
+        fn encode(&self) -> Vec<u8> {
+            match self {
+                Held::Text(t) => [b"t", t.as_bytes()].concat(),
+                Held::Image(w, h, px) => [b"i".as_slice(), &w.to_le_bytes(), &h.to_le_bytes(), px].concat(),
+                Held::File(p) => [b"f", p.as_os_str().as_bytes()].concat(),
+            }
+        }
+
+        fn decode(bytes: &[u8]) -> Option<Held> {
+            let (kind, rest) = bytes.split_first()?;
+            match kind {
+                b't' => String::from_utf8(rest.to_vec()).ok().map(Held::Text),
+                b'i' => split_payload(rest).map(|(w, h, px)| Held::Image(w as u32, h as u32, px.to_vec())),
+                b'f' => (!rest.is_empty()).then(|| Held::File(PathBuf::from(OsStr::from_bytes(rest)))),
+                _ => None,
+            }
+        }
+    }
+
+    /// Calls `start` with the held copy, but not when the clipboard has moved on since.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn pass_on(held: Option<Held>, still_there: impl FnOnce(&Held) -> bool, start: impl FnOnce(&[u8])) {
+        if let Some(held) = held.filter(|h| still_there(h)) {
+            start(&held.encode());
+        }
+    }
+
+    /// Argument that makes `main` serve a copy instead of starting the app.
+    #[cfg(target_os = "linux")]
+    const SERVE: &str = "--serve-clipboard";
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn hand_over() {
+        let held = HELD.lock().unwrap_or_else(|p| p.into_inner()).take();
+        pass_on(held, on_clipboard, |bytes| {
+            if let Err(e) = start_helper(bytes) {
+                eprintln!("clipboard: the copy will not outlive the app: {e}");
+            }
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    fn on_clipboard(held: &Held) -> bool {
+        let mut slot = CLIPBOARD.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(c) = slot.as_mut() else { return false };
+        match held {
+            Held::Text(t) => c.get_text().is_ok_and(|now| now == *t),
+            Held::Image(w, h, px) => {
+                c.get_image().is_ok_and(|now| (now.width, now.height) == (*w as usize, *h as usize) && now.bytes[..] == px[..])
+            }
+            Held::File(p) => {
+                let full = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+                c.get().file_list().is_ok_and(|now| now.len() == 1 && full(&now[0]) == full(p))
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_helper(bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write as _;
+        use std::os::unix::process::CommandExt as _;
+        use std::process::{Command, Stdio};
+        // an AppImage unmounts when the app goes: start the image itself, not the file inside it
+        let exe = match std::env::var_os("APPIMAGE") {
+            Some(p) => PathBuf::from(p),
+            None => std::env::current_exe()?,
+        };
+        let mut child = Command::new(exe)
+            .arg(SERVE)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()?;
+        child.stdin.take().map_or(Ok(()), |mut pipe| pipe.write_all(bytes))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn serve_if_asked() -> bool {
+        use arboard::SetExtLinux as _;
+        use std::io::Read as _;
+        if std::env::args_os().nth(1).is_none_or(|a| a != SERVE) {
+            return false;
+        }
+        let mut bytes = Vec::new();
+        let _ = std::io::stdin().read_to_end(&mut bytes);
+        let Some(held) = Held::decode(&bytes) else { return true };
+        // `wait` returns once another program copies something
+        let served = arboard::Clipboard::new().and_then(|mut c| match held {
+            Held::Text(t) => c.set().wait().text(t),
+            Held::Image(w, h, px) => c.set().wait().image(arboard::ImageData { width: w as usize, height: h as usize, bytes: px.into() }),
+            Held::File(p) => c.set().wait().file_list(&[p]),
+        });
+        if let Err(e) = served {
+            eprintln!("clipboard: {e}");
+        }
+        true
     }
 
     #[cfg(test)]
@@ -258,6 +397,21 @@ mod imp {
             assert_eq!(kept(&slot, open, |_| Err("lost")), Err("lost"));
             assert_eq!(dropped.get(), 1, "a broken handle is reopened next time");
             assert_eq!(kept(&slot, || Err::<Handle, _>("no display"), |_| Ok(())), Err("no display"), "no handle, no success");
+        }
+
+        #[test]
+        fn a_copy_is_handed_to_a_helper_only_while_it_is_still_ours() {
+            let started = std::cell::RefCell::new(Vec::new());
+            let start = |b: &[u8]| started.borrow_mut().push(b.to_vec());
+            pass_on(None, |_| true, start);
+            pass_on(Some(Held::Text("a".into())), |_| false, start);
+            assert!(started.borrow().is_empty(), "nothing copied, or something newer was: leave the clipboard alone");
+            for held in [Held::Text("é".into()), Held::Image(1, 1, vec![1, 2, 3, 4]), Held::File("/tmp/a b é.mp4".into())] {
+                pass_on(Some(held.clone()), |_| true, start);
+                assert_eq!(Held::decode(&started.borrow_mut().pop().unwrap()), Some(held));
+            }
+            assert_eq!(Held::decode(b""), None);
+            assert_eq!(Held::decode(b"i\x01"), None);
         }
 
         #[test]

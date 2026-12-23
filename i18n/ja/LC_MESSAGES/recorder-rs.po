@@ -2319,8 +2319,8 @@ msgid "Trash"
 msgstr "ゴミ箱"
 
 msgctxt "rs"
-msgid "This volume has no Recycle Bin; the recording was not deleted"
-msgstr "このドライブにはごみ箱がないため、録画は削除していません"
+msgid "The Recycle Bin is missing, off or too small for this file; the recording was not deleted"
+msgstr "ごみ箱がないか、無効か、このファイルには小さすぎるため、録画は削除されませんでした"
 
 msgctxt "rs"
 msgid "This volume has no Trash; the recording was not deleted"

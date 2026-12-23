@@ -46,6 +46,10 @@ use crate::state::AppState;
 
 fn main() {
     recorder::platform::process::harden_startup();
+    // the helper that keeps a copy alive after the app is gone
+    if recorder::platform::clipboard::serve_if_asked() {
+        return;
+    }
     // first, so the folders (config, state, runtime) are this app's own and never the Slint app's
     recorder::platform::paths::set_app_name("recorder-gpui");
     // --help and usage errors still reach the terminal that started us

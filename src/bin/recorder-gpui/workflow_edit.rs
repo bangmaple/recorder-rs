@@ -4,10 +4,11 @@ use std::mem::discriminant;
 
 use gpui::{
     div, px, AnyElement, AppContext as _, Context, Div, Entity, FocusHandle,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window,
+    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use recorder::i18n::tr;
 use recorder::workflow::{store::Store, Captions, OpenTarget, Step, StepEntry, Workflow, PRESETS};
 
@@ -123,6 +124,7 @@ pub struct WorkflowViews {
     shape: Option<Shape>,
     dialog: FocusHandle,
     close: FocusHandle,
+    scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -145,6 +147,7 @@ impl WorkflowViews {
             shape: None,
             dialog: cx.focus_handle(),
             close: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -352,6 +355,7 @@ impl Render for WorkflowViews {
         if self.state.read(cx).editing_workflows.is_none() {
             self.shape = None;
             self.values.clear();
+            self.scroll = ScrollHandle::new();
             return div().into_any_element();
         }
         let t = theme::current(cx);
@@ -381,7 +385,25 @@ impl Render for WorkflowViews {
                 &t,
                 close.clone(),
             )))
-            .child(div().id("workflow-body").debug_selector(|| "workflow-body".into()).min_h_0().overflow_y_scroll().child(self.body(&store, shown.as_ref(), &t)));
+            // the bar is always shown: the small window cannot hold the steps, and a fading bar does not say so
+            .child(
+                div()
+                    .relative()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("workflow-body")
+                            .debug_selector(|| "workflow-body".into())
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .pr(px(16.))
+                            .child(self.body(&store, shown.as_ref(), &t)),
+                    )
+                    .child(Scrollbar::vertical(&self.scroll).mode(ScrollbarMode::Always)),
+            );
         let element: AnyElement = modal::modal("workflow-dialog", &self.dialog, card, close, &t);
         if !self.state.read(cx).agents.consent.is_open() {
             modal::keep_focus(&self.dialog, &self.close, window, cx);

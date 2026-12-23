@@ -55,14 +55,21 @@ pub fn show(state: &Entity<AppState>, cx: &mut App) {
     let weak = state.downgrade();
     cx.spawn(async move |cx| {
         let result = opened.await;
-        let _ = weak.update(cx, |s, _| {
+        let asked = weak.update(cx, |s, _| {
             s.opening = false;
             match result {
                 Ok(window) => s.window = Some(window),
                 // the app keeps running: the tray and the CLI can still stop a recording
                 Err(e) => eprintln!("recorder-gpui: cannot open a window: {e}"),
             }
+            s.window.is_some() && std::mem::take(&mut s.quit_asked)
         });
+        // the tray's Quit waited for this window to ask in
+        if matches!(asked, Ok(true)) {
+            if let Some(state) = weak.upgrade() {
+                cx.update(|cx| request_quit(&state, cx));
+            }
+        }
     })
     .detach();
 }
@@ -119,6 +126,7 @@ pub fn on_quit(state: &Entity<AppState>, cx: &mut App) {
     // editor jobs and downloads are cancelled first and waited for after the recorder and settings
     state.update(cx, |s, _| {
         s.shutdown_around(|s| shutdown(&mut Exit(s)));
+        recorder::platform::clipboard::hand_over();
         // last: the new process is detached and never in our kill-on-close job
         s.update_relaunch();
     });
@@ -130,16 +138,33 @@ gpui::actions!(recorder, [Quit]);
 pub fn wire_quit_key(state: &Entity<AppState>, cx: &mut App) {
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
     let state = state.clone();
-    cx.on_action(move |_: &Quit, cx| {
-        let state = state.clone();
-        // the action runs inside the window's own update
-        cx.defer(move |cx| {
-            let window = state.read(cx).window;
-            let may = window.and_then(|w| w.update(cx, |_, window, cx| may_close(&state, true, window, cx)).ok());
-            if may.unwrap_or(true) {
-                cx.quit();
-            }
+    cx.on_action(move |_: &Quit, cx| request_quit(&state, cx));
+}
+
+/// Quit from a key or the tray: asks first while an export runs, in a window (opened if the app sits in the tray).
+pub fn request_quit(state: &Entity<AppState>, cx: &mut App) {
+    let state = state.clone();
+    // a key action runs inside the window's own update
+    cx.defer(move |cx| {
+        if !state.read(cx).ed.export.view.exporting {
+            return cx.quit();
+        }
+        let window = state.read(cx).window;
+        let asked = window.and_then(|w| {
+            w.update(cx, |_, window, cx| {
+                window.activate_window();
+                may_close(&state, true, window, cx)
+            })
+            .ok()
         });
+        match asked {
+            Some(true) => cx.quit(),
+            Some(false) => {}
+            None => {
+                state.update(cx, |s, _| s.quit_asked = true);
+                show(&state, cx);
+            }
+        }
     });
 }
 

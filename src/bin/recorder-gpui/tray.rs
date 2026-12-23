@@ -13,7 +13,7 @@ pub fn apply(state: &Entity<AppState>, action: TrayAction, cx: &mut App) {
     match action {
         TrayAction::Hot(a) => shortcuts::run_action(state, from_portal(a), cx),
         TrayAction::ShowWindow => lifecycle::show(state, cx),
-        TrayAction::Quit => cx.quit(),
+        TrayAction::Quit => lifecycle::request_quit(state, cx),
     }
 }
 
