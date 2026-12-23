@@ -280,6 +280,11 @@ pub(crate) fn software_load_args(s: &Settings, enc: Encoder) -> Vec<String> {
             _ => {}
         }
     }
+    // x264 and x265 hold some 20 pictures back (lookahead, frame threads): 5 s of a slow screen grab. ffmpeg reads the
+    // sound no further than the encoded video, so it falls that far behind and the video runs past it at stop.
+    if matches!(encoder_name(s.codec, enc), "libx264" | "libx265") {
+        a.extend(["-tune", "zerolatency"].map(String::from));
+    }
     if s.fps_auto {
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         a.extend(["-threads".into(), software_threads(cores).to_string()]);
@@ -504,6 +509,34 @@ mod tests {
         let secs = crate::editor::probe::probe_lenient(&out).map(|m| m.duration_s);
         let _ = std::fs::remove_dir_all(&d);
         assert!(secs.as_ref().is_ok_and(|s| *s >= 3.0), "5 s recorded, kept {secs:?}");
+    }
+
+    /// Real ffmpeg, a slow screen grab (4 pictures a second, as GDI gives on a virtual GPU) and sound fed in real time:
+    /// an encoder that holds pictures back makes ffmpeg read the sound seconds late, and the video then runs past it.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_screen_grab_keeps_video_and_sound_the_same_length() {
+        use std::io::Write;
+        for codec in [Codec::H264, Codec::Hevc] {
+            let d = std::env::temp_dir().join(format!("rrs-slow-{}-{codec:?}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            let out = d.join("slow.mp4");
+            let s = Settings { codec, fps: 4, ..Settings::default() };
+            let screen = ["-re", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=4"].map(String::from).to_vec();
+            let args = build_args_piped(&s, Encoder::Software, true, &out, screen).unwrap();
+            let mut child = std::process::Command::new("ffmpeg").args(["-hide_banner", "-v", "error"]).args(args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+            let mut sound = child.stdin.take().unwrap();
+            let t = std::time::Instant::now();
+            for block in 1..=800u64 {
+                sound.write_all(&[0u8; 3840]).unwrap(); // 10 ms of 48 kHz stereo f32
+                std::thread::sleep(std::time::Duration::from_millis(block * 10).saturating_sub(t.elapsed()));
+            }
+            drop(sound);
+            assert!(child.wait().unwrap().success());
+            let secs = crate::editor::probe::probe_lenient(&out).map(|m| m.duration_s);
+            let _ = std::fs::remove_dir_all(&d);
+            assert!(secs.as_ref().is_ok_and(|s| (7.0..9.5).contains(s)), "{codec:?}: 8 s recorded, file is {secs:?}");
+        }
     }
 
     fn ba(s: &Settings, enc: Encoder, audio: bool) -> Vec<String> {
