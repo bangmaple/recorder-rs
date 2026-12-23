@@ -3292,3 +3292,139 @@ msgstr "更多"
 msgctxt "rs"
 msgid "Get started"
 msgstr "开始使用"
+
+msgctxt "rs"
+msgid "this build is in use; restart recorder-rs on another one before downloading it again"
+msgstr "此构建正在使用中；请先用其他构建重启 recorder-rs，再重新下载"
+
+msgctxt "rs"
+msgid "download failed: {0}"
+msgstr "下载失败：{0}"
+
+msgctxt "rs"
+msgid "the download was redirected to an unknown host"
+msgstr "下载被重定向到未知主机"
+
+msgctxt "rs"
+msgid "the downloaded archive {0}"
+msgstr "下载的压缩包{0}"
+
+msgctxt "rs"
+msgid "bad build entry"
+msgstr "构建条目无效"
+
+msgctxt "rs"
+msgid "cannot remove the archive: {0}"
+msgstr "无法删除压缩包：{0}"
+
+msgctxt "rs"
+msgid "cancelled"
+msgstr "已取消"
+
+msgctxt "rs"
+msgid "cannot put the build in place: {0}"
+msgstr "无法将构建放到位：{0}"
+
+msgctxt "rs"
+msgid "cannot select the build: {0}"
+msgstr "无法选择构建：{0}"
+
+msgctxt "rs"
+msgid "cannot remove the selection: {0}"
+msgstr "无法删除所选项：{0}"
+
+msgctxt "rs"
+msgid "{0}: {1} is missing"
+msgstr "{0}：缺少 {1}"
+
+msgctxt "rs"
+msgid "{0}: {1} was changed after it was installed"
+msgstr "{0}：{1} 在安装后被修改"
+
+msgctxt "rs"
+msgid "the downloaded build is gone"
+msgstr "下载的构建已不存在"
+
+msgctxt "rs"
+msgid "the folder of the downloaded build was replaced"
+msgstr "下载的构建所在文件夹已被替换"
+
+msgctxt "rs"
+msgid "cannot delete {0} (still running?): {1}"
+msgstr "无法删除 {0}（是否仍在运行？）：{1}"
+
+msgctxt "rs"
+msgid "the downloaded {0} is gone"
+msgstr "下载的 {0} 已不存在"
+
+msgctxt "rs"
+msgid "the downloaded {0} was changed"
+msgstr "下载的 {0} 已被修改"
+
+msgctxt "rs"
+msgid "is missing or not a plain file"
+msgstr "缺失或不是普通文件"
+
+msgctxt "rs"
+msgid "has the wrong size"
+msgstr "大小不正确"
+
+msgctxt "rs"
+msgid "does not match its SHA-256"
+msgstr "与其 SHA-256 不一致"
+
+msgctxt "rs"
+msgid "cannot write {0}: {1}"
+msgstr "无法写入 {0}：{1}"
+
+msgctxt "rs"
+msgid "cannot unpack {0}: {1}"
+msgstr "无法解压 {0}：{1}"
+
+msgctxt "rs"
+msgid "cannot start tar: {0}"
+msgstr "无法启动 tar：{0}"
+
+msgctxt "rs"
+msgid "{0} has the wrong size"
+msgstr "{0} 大小不正确"
+
+msgctxt "rs"
+msgid "cannot unpack {0}: the archive does not hold it"
+msgstr "无法解压 {0}：压缩包中没有它"
+
+msgctxt "rs"
+msgid "the new ffmpeg does not start: {0}"
+msgstr "新的 ffmpeg 无法启动：{0}"
+
+msgctxt "rs"
+msgid "cannot read from tar"
+msgstr "无法从 tar 读取"
+
+msgctxt "rs"
+msgid "cannot read from the new ffmpeg"
+msgstr "无法从新的 ffmpeg 读取"
+
+msgctxt "rs"
+msgid "the new ffmpeg did not answer in time"
+msgstr "新的 ffmpeg 未能及时响应"
+
+msgctxt "rs"
+msgid "the new ffmpeg does not run or lacks the AAC or H.264 encoder"
+msgstr "新的 ffmpeg 无法运行，或缺少 AAC 或 H.264 编码器"
+
+msgctxt "rs"
+msgid "Smaller than the full build; no transcription (whisper)"
+msgstr "比完整版小；没有转录（whisper）"
+
+msgctxt "rs"
+msgid "No x264 or x265: without a GPU encoder only H.264 (OpenH264) records"
+msgstr "没有 x264 或 x265：没有 GPU 编码器时只能录制 H.264（OpenH264）"
+
+msgctxt "rs"
+msgid "x264, x265, SVT-AV1 and GPU encoders; no transcription (whisper)"
+msgstr "x264、x265、SVT-AV1 和 GPU 编码器；没有转录（whisper）"
+
+msgctxt "rs"
+msgid "x264, x265, SVT-AV1 and VideoToolbox; no transcription (whisper)"
+msgstr "x264、x265、SVT-AV1 和 VideoToolbox；没有转录（whisper）"
