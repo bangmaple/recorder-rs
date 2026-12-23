@@ -3324,3 +3324,7 @@ msgstr "không ghi được tệp. Hãy kiểm tra thư mục lưu"
 msgctxt "rs"
 msgid "the video encoder stopped unexpectedly"
 msgstr "bộ mã hoá video dừng đột ngột"
+
+msgctxt "rs"
+msgid "cannot write the licence file"
+msgstr "không ghi được tệp giấy phép"

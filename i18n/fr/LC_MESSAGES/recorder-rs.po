@@ -3324,3 +3324,7 @@ msgstr "le fichier n’a pas pu être écrit. Vérifiez le dossier d’enregistr
 msgctxt "rs"
 msgid "the video encoder stopped unexpectedly"
 msgstr "l’encodeur vidéo s’est arrêté de façon inattendue"
+
+msgctxt "rs"
+msgid "cannot write the licence file"
+msgstr "impossible d’écrire le fichier de licences"

@@ -3324,3 +3324,7 @@ msgstr "无法写入文件。请检查保存文件夹"
 msgctxt "rs"
 msgid "the video encoder stopped unexpectedly"
 msgstr "视频编码器意外停止"
+
+msgctxt "rs"
+msgid "cannot write the licence file"
+msgstr "无法写入许可证文件"

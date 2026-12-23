@@ -48,7 +48,7 @@ pub fn has_notices() -> bool {
 /// Opens the licence notices in the desktop's default app. `Err` is a message for the status line.
 pub fn open_notices() -> Result<(), String> {
     let file = notices_file(exe_dir().as_deref(), EMBEDDED_NOTICES, crate::platform::paths::data_dir().as_deref())
-        .ok_or_else(|| "cannot write the licence file".to_string())?;
+        .ok_or_else(|| crate::i18n::tr("cannot write the licence file").into_owned())?; // tr
     crate::platform::open::open_path(&file)
 }
 

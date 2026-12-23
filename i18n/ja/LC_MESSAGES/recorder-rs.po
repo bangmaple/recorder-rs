@@ -3324,3 +3324,7 @@ msgstr "ファイルを書き込めませんでした。保存先フォルダー
 msgctxt "rs"
 msgid "the video encoder stopped unexpectedly"
 msgstr "ビデオエンコーダーが予期せず停止しました"
+
+msgctxt "rs"
+msgid "cannot write the licence file"
+msgstr "ライセンスファイルを書き込めません"
