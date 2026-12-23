@@ -1520,6 +1520,7 @@ mod tests {
             let d = x.borrow().clone().unwrap();
             let mut n = Disp::new(h.ctx.clone(), Box::new(Allow), names::list, names::info);
             n.trash = failing_trash;
+            n.recycle = |_| true;
             let _ = d;
             *x.borrow_mut() = Some(Rc::new(n));
         });

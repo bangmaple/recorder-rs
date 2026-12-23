@@ -645,11 +645,22 @@ mod tests {
                 }
             })
         };
+        // the timeline starts when ffmpeg is ready, not when it was spawned: on a loaded machine that is seconds later
+        let ready = Instant::now() + Duration::from_secs(60);
+        while gate.get().is_none() {
+            assert!(Instant::now() < ready, "ffmpeg never mapped the streams");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let zero = *gate.get().unwrap();
         std::thread::sleep(Duration::from_millis(1500));
-        cuts.pause(Instant::now());
+        let paused = Instant::now();
+        cuts.pause(paused);
         std::thread::sleep(Duration::from_millis(1500));
-        cuts.resume(Instant::now());
+        let resumed = Instant::now();
+        cuts.resume(resumed);
         std::thread::sleep(Duration::from_millis(1500));
+        // what the clock says was recorded: a sleep may overrun
+        let recorded = ((paused - zero) + resumed.elapsed()).as_secs_f64();
         stop.store(true, SeqCst);
         video.join().unwrap();
         sound.join().unwrap();
@@ -661,7 +672,7 @@ mod tests {
         };
         let (v, a) = (secs("v:0"), secs("a:0"));
         assert!((v - a).abs() < 0.25, "picture {v} s, sound {a} s");
-        assert!((2.4..3.4).contains(&v), "about 3 of the 4.5 s were recorded: {v} s");
+        assert!((v - recorded).abs() < 0.6, "about {recorded} s were recorded, the file has {v} s");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
