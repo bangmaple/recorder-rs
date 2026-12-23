@@ -12,9 +12,9 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     ActiveTheme, Sizable,
 };
-use recorder::app::indicator::{Stop, Surface};
+use recorder::app::indicator::{Stop, StripFor, Surface};
 use recorder::capture::RectPx;
-use recorder::meeting::{win::Rect, MeetingApp};
+use recorder::meeting::win::Rect;
 
 use super::Call;
 use crate::theme;
@@ -156,7 +156,7 @@ impl Drop for Live {
 }
 
 /// The `app::indicator` opener: top centre of the primary monitor, shown without activating.
-pub fn open(_app: MeetingApp, on_stop: Stop) -> Result<(Box<dyn Surface>, bool), String> {
+pub fn open(_what: &StripFor, on_stop: Stop) -> Result<(Box<dyn Surface>, bool), String> {
     let window = PREPARED.with(|p| p.borrow().clone()).ok_or("recording indicator: cannot create the window")?;
     let scale = super::dpi(window.hwnd) as f32 / 96.;
     let (w, h) = ((W * scale).round() as i32, (H * scale).round() as i32);

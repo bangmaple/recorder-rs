@@ -3589,3 +3589,15 @@ msgstr "マイクと Web カメラ"
 msgctxt "rs"
 msgid "The recording changed while you were asked; nothing was deleted"
 msgstr "確認中に録画ファイルが変更されたため、何も削除していません"
+
+msgctxt "rs"
+msgid "A phone can only start a recording where the recording strip is available"
+msgstr "スマートフォンから録画を開始できるのは、録画インジケーターが使える環境だけです"
+
+msgctxt "rs"
+msgid "Recording, started from {0}"
+msgstr "録画中（{0} から開始）"
+
+msgctxt "rs"
+msgid "Recording, started by an agent"
+msgstr "録画中（エージェントが開始）"

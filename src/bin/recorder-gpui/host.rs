@@ -22,7 +22,7 @@ use recorder::app::{
     indicator,
     overlay::webcam::{self, CamHost, Fail},
     session_hooks,
-    record::{effective_after, start_from, tick, Ctx, FinishedRec, Host, Job, Origin, Post},
+    record::{effective_after, start_from, tick, unattended_indicator, Ctx, FinishedRec, Host, Job, Origin, Post},
     screenshot::{ShotHost, ShotJob, ShotPost, ShotSys},
     source::{window_alive, window_start_note, SourceSys},
 };
@@ -359,6 +359,10 @@ impl Host for UiHost<'_> {
     }
     fn indicator_shown(&self) -> bool {
         indicator::is_shown()
+    }
+    fn show_start_indicator(&self, origin: Origin, ctx: &Ctx) -> Result<(), String> {
+        let (has_strip, stop, notify) = (self.strip_required(), crate::meetings::strip_stop(self.0.borrow().jobs.clone(), ctx), self.0.borrow().sys.notify);
+        unattended_indicator(origin, ctx, has_strip, stop, notify)
     }
     fn hide_indicator(&self) {
         indicator::hide();

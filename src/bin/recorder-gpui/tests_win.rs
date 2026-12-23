@@ -112,7 +112,7 @@ fn strip_stop_calls_stop_once(cx: &mut TestAppContext) {
 fn open_before_prepare_is_an_error(cx: &mut TestAppContext) {
     let _ = cx;
     app_indicator::use_opener(indicator::open);
-    assert!(app_indicator::show(MeetingApp::Zoom, Box::new(|| {})).is_err(), "a meeting is refused without a strip");
+    assert!(app_indicator::show(app_indicator::StripFor::Meeting(MeetingApp::Zoom), Box::new(|| {})).is_err(), "a meeting is refused without a strip");
     assert!(!app_indicator::is_shown());
 }
 
@@ -123,7 +123,7 @@ fn prepared_strip_is_excluded_before_it_is_shown(cx: &mut TestAppContext) {
     cx.update(indicator::prepare);
     cx.run_until_parked();
     app_indicator::use_opener(indicator::open);
-    assert_eq!(app_indicator::show(MeetingApp::Zoom, Box::new(|| {})), Ok(true));
+    assert_eq!(app_indicator::show(app_indicator::StripFor::Meeting(MeetingApp::Zoom), Box::new(|| {})), Ok(true));
     cx.run_until_parked();
     let calls: Vec<Call> = fake::log().into_iter().map(|(_, c)| c).collect();
     // 400x40 at the fake 150 %

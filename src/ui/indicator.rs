@@ -8,7 +8,6 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 #[cfg(windows)]
 use recorder::meeting::win::Rect;
 #[cfg(windows)]
-use recorder::meeting::MeetingApp;
 #[cfg(windows)]
 use recorder::platform::win_overlay;
 #[cfg(windows)]
@@ -32,10 +31,10 @@ pub fn close_policy() -> CloseRequestResponse {
 
 /// The Slint side of the strip, not yet shown.
 #[cfg(windows)]
-fn build(app: MeetingApp, on_stop: Stop) -> Result<IndicatorWindow, String> {
+fn build(what: &StripFor, on_stop: Stop) -> Result<IndicatorWindow, String> {
     let w = IndicatorWindow::new().map_err(|e| format!("recording indicator: {e}"))?;
     w.global::<crate::Lang>().set_font(recorder::i18n::font_for(recorder::i18n::lang()).into());
-    let (t, e) = indicator_text(0, app, false);
+    let (t, e) = indicator_text(0, what, false);
     w.set_text(t.into());
     w.set_elapsed(e.into());
     w.on_stop(move || on_stop());
@@ -71,8 +70,8 @@ impl Drop for Real {
 }
 
 #[cfg(windows)]
-fn open_real(app: MeetingApp, on_stop: Stop) -> Result<(Box<dyn Surface>, bool), String> {
-    let w = build(app, on_stop)?;
+fn open_real(what: &StripFor, on_stop: Stop) -> Result<(Box<dyn Surface>, bool), String> {
+    let w = build(what, on_stop)?;
     let before = unsafe { GetForegroundWindow() };
     w.show().map_err(|e| format!("recording indicator: {e}"))?;
     let hwnd = match w.window().window_handle().window_handle().map(|h| h.as_raw()) {
@@ -120,7 +119,7 @@ mod tests {
         crate::ui::test_support::install_platform();
         let fired = std::rc::Rc::new(Cell::new(0));
         let f = fired.clone();
-        let w = build(MeetingApp::Zoom, Box::new(move || f.set(f.get() + 1))).unwrap();
+        let w = build(&StripFor::Meeting(recorder::meeting::MeetingApp::Zoom), Box::new(move || f.set(f.get() + 1))).unwrap();
         w.show().unwrap();
         assert_eq!(close_policy(), CloseRequestResponse::KeepWindowShown);
         w.window().dispatch_event(WindowEvent::CloseRequested);

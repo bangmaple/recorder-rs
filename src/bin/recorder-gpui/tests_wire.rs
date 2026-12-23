@@ -107,7 +107,7 @@ fn without_the_capability_the_area_surfaces_stay_off(cx: &mut TestAppContext) {
 fn the_host_drives_the_meeting_strip(cx: &mut TestAppContext) {
     let (ui, _counts, _out) = rec_ui(cx, "wire-strip", Settings::default());
     strip::fake::install();
-    strip::show(MeetingApp::Zoom, Box::new(|| {})).unwrap();
+    strip::show(strip::StripFor::Meeting(MeetingApp::Zoom), Box::new(|| {})).unwrap();
     let state = ui.fx.state.clone();
     ui.cx.update(|_, cx| {
         with_host(&state, cx, |h, _| {

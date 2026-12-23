@@ -10,6 +10,7 @@ use gpui::{px, size, Modifiers, TestAppContext};
 use recorder::app::{
     cli::Cmd,
     hotkey::HotAction,
+    indicator,
     meeting::{prompt_text, MeetingHost},
     record::{
         start_from, testkit, toggle, Ctx, Host as _, Origin, StartFn,
@@ -721,4 +722,52 @@ fn tray_quit_with_the_window_closed_opens_one_to_ask(cx: &mut TestAppContext) {
     ui.cx.run_until_parked();
     assert!(ui.cx.has_pending_prompt(), "quit must ask while an export runs");
     assert!(ui.get(|s| s.window.is_some() && !s.quit_asked));
+}
+
+/// What a phone or agent start needs: a fake strip, this system having one or not, and the notifications counted.
+fn unattended<'a>(cx: &'a mut TestAppContext, tag: &str, strip: bool) -> (Ui<'a>, Counts, TempDir) {
+    let (mut ui, counts, out) = rec_ui(cx, tag, Settings { after_record: AfterRecord::Nothing, ..Settings::default() });
+    ui.cx.update(|_, _| indicator::fake::install());
+    NOTIFIED.with(|n| n.borrow_mut().clear());
+    ui.set(|s, _| {
+        s.reasons = recorder::app::caps::Reasons::new(if strip { |_| Support::Yes } else { no });
+        s.sys.notify = |title, _| NOTIFIED.with(|n| n.borrow_mut().push(title.into()));
+    });
+    (ui, counts, out)
+}
+
+fn start_as(ui: &mut Ui, origin: Origin) -> Result<(), String> {
+    let state = ui.fx.state.clone();
+    ui.cx.update(|_, cx| {
+        with_host(&state, cx, |h, c| {
+            c.set_strip_name("Pixel".into());
+            start_from(h, c, origin, None, None, None)
+        })
+    })
+}
+
+#[gpui::test]
+fn a_phone_start_is_on_the_strip_and_notified_until_stopped(cx: &mut TestAppContext) {
+    let (mut ui, counts, _out) = unattended(cx, "remote-strip", true);
+    start_as(&mut ui, Origin::Remote).expect("start");
+    assert_eq!(indicator::fake::log(), ["open remote Pixel"]);
+    assert_eq!(NOTIFIED.with(|n| n.borrow().clone()), ["Recording, started from Pixel"]);
+    pump(&mut ui, "started", |s| settled(s) && s.recording);
+    assert!(indicator::is_shown());
+    indicator::fake::press_stop();
+    pump(&mut ui, "strip stop", |s| settled(s) && !s.recording);
+    assert_eq!(counts.stops(), 1);
+    assert!(!indicator::is_shown());
+}
+
+#[gpui::test]
+fn without_a_strip_a_phone_is_refused_and_an_agent_is_notified(cx: &mut TestAppContext) {
+    let (mut ui, counts, _out) = unattended(cx, "no-strip", false);
+    assert!(start_as(&mut ui, Origin::Remote).is_err());
+    assert_eq!(counts.starts(), 0);
+    assert!(NOTIFIED.with(|n| n.borrow().is_empty()));
+    start_as(&mut ui, Origin::Agent).expect("start");
+    pump(&mut ui, "started", |s| settled(s) && s.recording);
+    assert!(indicator::fake::log().is_empty());
+    assert_eq!(NOTIFIED.with(|n| n.borrow().clone()), ["Recording, started by an agent"]);
 }

@@ -3589,3 +3589,15 @@ msgstr "Microphone et webcam"
 msgctxt "rs"
 msgid "The recording changed while you were asked; nothing was deleted"
 msgstr "L’enregistrement a changé pendant que la question vous était posée ; rien n’a été supprimé"
+
+msgctxt "rs"
+msgid "A phone can only start a recording where the recording strip is available"
+msgstr "Un téléphone ne peut lancer un enregistrement que là où le bandeau d’enregistrement est disponible"
+
+msgctxt "rs"
+msgid "Recording, started from {0}"
+msgstr "Enregistrement, lancé depuis {0}"
+
+msgctxt "rs"
+msgid "Recording, started by an agent"
+msgstr "Enregistrement, lancé par un agent"

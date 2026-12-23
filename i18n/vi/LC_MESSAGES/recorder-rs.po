@@ -3589,3 +3589,15 @@ msgstr "Micrô và webcam"
 msgctxt "rs"
 msgid "The recording changed while you were asked; nothing was deleted"
 msgstr "Bản ghi đã thay đổi trong khi bạn được hỏi; không có gì bị xóa"
+
+msgctxt "rs"
+msgid "A phone can only start a recording where the recording strip is available"
+msgstr "Điện thoại chỉ có thể bắt đầu ghi ở nơi có thanh báo đang ghi"
+
+msgctxt "rs"
+msgid "Recording, started from {0}"
+msgstr "Đang ghi, bắt đầu từ {0}"
+
+msgctxt "rs"
+msgid "Recording, started by an agent"
+msgstr "Đang ghi, do tác nhân bắt đầu"
