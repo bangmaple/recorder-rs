@@ -10,7 +10,7 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use recorder::i18n::tr;
-use recorder::workflow::{store::Store, Captions, OpenTarget, Step, StepEntry, Workflow, PRESETS};
+use recorder::workflow::{store::Store, Captions, OpenTarget, Step, StepEntry, Voice, Workflow, PRESETS};
 
 use crate::{
     modal::{self, act, button, Look},
@@ -82,16 +82,17 @@ impl AppState {
     }
 }
 
-/// The number a step is edited by, as its field shows it.
+/// The number or program a step is edited by, as its field shows it.
 fn value_of(entry: &StepEntry) -> Option<String> {
     match entry {
         StepEntry::Known(Step::TrimIdle { keep_s }) => Some(keep_s.to_string()),
         StepEntry::Known(Step::Shrink { limit_mb }) => Some(limit_mb.to_string()),
+        StepEntry::Known(Step::Narrate { command, .. }) => Some(command.clone()),
         _ => None,
     }
 }
 
-/// `entry` with the typed number, brought into range; `None` while the text is not a number.
+/// `entry` with what was typed, a number brought into range; `None` while the text is not a number.
 fn with_value(entry: &StepEntry, text: &str) -> Option<Step> {
     let text = text.trim();
     match entry {
@@ -101,6 +102,7 @@ fn with_value(entry: &StepEntry, text: &str) -> Option<Step> {
             Some(Step::TrimIdle { keep_s: s.clamp(1.0, 30.0) })
         }
         StepEntry::Known(Step::Shrink { .. }) => Some(Step::Shrink { limit_mb: text.parse::<u32>().ok()?.max(1) }),
+        StepEntry::Known(Step::Narrate { voice, .. }) => Some(Step::Narrate { voice: *voice, command: text.into() }),
         _ => None,
     }
 }
@@ -217,6 +219,7 @@ impl WorkflowViews {
             StepEntry::Known(Step::Transcribe) => tr("Transcribe"),
             StepEntry::Known(Step::TitleCaptions { .. }) => tr("Title and captions"),
             StepEntry::Known(Step::Shrink { .. }) => tr("Shrink to size"),
+            StepEntry::Known(Step::Narrate { .. }) => tr("Narrate"),
             StepEntry::Known(Step::Copy) => tr("Copy for tracker"),
             StepEntry::Known(Step::Open { .. }) => tr("Open"),
             StepEntry::Unknown(_) => tr("Unsupported step"),
@@ -280,6 +283,22 @@ impl WorkflowViews {
                         })),
                 )
             }
+            StepEntry::Known(Step::Narrate { voice, command }) => {
+                let (words, next) = match voice {
+                    Voice::Off => (tr("No narration"), Voice::System),
+                    Voice::System => (tr("System voice"), Voice::Command),
+                    Voice::Command => (tr("External command"), Voice::Off),
+                };
+                let command = command.clone();
+                let cycle = self.on(format!("step-voice-{i}"), words.into_owned(), false, t, move |s, cx| {
+                    s.set_step(i, Step::Narrate { voice: next, command: command.clone() }, cx)
+                });
+                let program = (*voice == Voice::Command).then(|| {
+                    let hint = tr("Program: reads the text on stdin, writes the WAV file named as its argument");
+                    div().flex().flex_col().gap(px(4.)).children(field.map(|f| f.w(px(320.)))).child(modal::text(hint.into_owned(), t))
+                });
+                Some(div().flex().flex_col().gap(px(6.)).child(row().child(cycle)).children(program))
+            }
             StepEntry::Known(Step::Open { target }) => {
                 let (words, next) = match target {
                     OpenTarget::Folder => (tr("Open folder"), OpenTarget::Editor),
@@ -314,6 +333,7 @@ impl WorkflowViews {
             ("workflow-add-transcribe", tr("Transcribe"), Step::Transcribe),
             ("workflow-add-title", tr("Title and captions"), Step::TitleCaptions { intro: true, captions: Captions::Burned }),
             ("workflow-add-shrink", tr("Shrink to size"), Step::Shrink { limit_mb: PRESETS[0].1 }),
+            ("workflow-add-narrate", tr("Narrate"), Step::Narrate { voice: Voice::Off, command: String::new() }),
             ("workflow-add-copy", tr("Copy for tracker"), Step::Copy),
             ("workflow-add-open", tr("Open"), Step::Open { target: OpenTarget::Folder }),
         ];

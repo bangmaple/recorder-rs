@@ -2,6 +2,7 @@
 //! as data (`store`), turned into jobs by `plan`, and run one at a time by `runner` (the work itself is in `steps`).
 
 pub mod fonts;
+pub mod narrate;
 pub mod runner;
 pub mod shrink;
 pub mod steps;
@@ -29,6 +30,14 @@ pub enum Step {
     Shrink {
         limit_mb: u32,
     },
+    /// Speaks the note into a copy of the video.
+    Narrate {
+        #[serde(default)]
+        voice: Voice,
+        /// The program of `Voice::Command`.
+        #[serde(default)]
+        command: String,
+    },
     Copy,
     Open {
         target: OpenTarget,
@@ -41,6 +50,18 @@ pub enum Captions {
     Off,
     Burned,
     Selectable,
+}
+
+/// Who speaks a Narrate step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Voice {
+    #[default]
+    Off,
+    /// Windows speech, macOS `say`, Linux espeak-ng.
+    System,
+    /// The user's program: text on stdin, the WAV path to write as its argument.
+    Command,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +109,8 @@ pub enum Job {
     Transcribe,
     /// One ffmpeg pass for the title card, the captions and the size limit.
     Encode { limit_mb: Option<u32>, title: Option<TitleOpts> },
+    /// After the encode: the narration is a track of its own.
+    Narrate { voice: Voice, command: String, limit_mb: Option<u32> },
     Copy,
     Open(OpenTarget),
     /// A step this version does not know: the run fails with "This step needs a newer version".
@@ -115,16 +138,23 @@ fn burned() -> Captions {
     Captions::Burned
 }
 
-/// Jobs for a finished recording. Order is fixed whatever the list order: trim, transcribe, one encode, then Copy and
-/// Open in list order (shrinking before trimming would lose the size limit). Audio-only recordings drop trim and encode.
+/// Jobs for a finished recording. Order is fixed whatever the list order: trim, transcribe, one encode, narrate, then
+/// Copy and Open in list order (shrinking before trimming would lose the size limit). Audio-only recordings drop trim,
+/// encode and narrate.
 pub fn plan(steps: &[StepEntry], audio_only: bool) -> Vec<Job> {
     let mut trim = None;
     let mut transcribe = false;
     let mut limit: Option<u32> = None;
     let mut title: Option<TitleOpts> = None;
+    let mut narrate = None;
     for entry in steps {
         let StepEntry::Known(step) = entry else { continue };
         match *step {
+            Step::Narrate { voice, ref command } => {
+                if voice != Voice::Off {
+                    narrate = Some((voice, command.clone()));
+                }
+            }
             Step::TrimIdle { keep_s } => {
                 trim.get_or_insert(keep_s.clamp(1.0, 30.0));
             }
@@ -149,6 +179,9 @@ pub fn plan(steps: &[StepEntry], audio_only: bool) -> Vec<Job> {
     }
     if !audio_only && (limit.is_some() || title.is_some()) {
         jobs.push(Job::Encode { limit_mb: limit, title });
+    }
+    if let (false, Some((voice, command))) = (audio_only, narrate) {
+        jobs.push(Job::Narrate { voice, command, limit_mb: limit });
     }
     for entry in steps {
         match entry {

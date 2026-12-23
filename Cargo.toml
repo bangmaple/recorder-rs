@@ -98,6 +98,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
     "Data_Xml_Dom",
+    "Media_Core",
+    "Media_SpeechSynthesis",
+    "Storage_Streams",
     "UI_Notifications",
 ] }
 

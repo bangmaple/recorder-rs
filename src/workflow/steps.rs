@@ -6,13 +6,14 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::Arc;
 
 use super::fonts::{fonts_dir, scripts_of, Script};
+use super::narrate;
 use super::runner::{Exec, Run};
 use super::shrink::{self, Budget};
 use super::title::{ass, encode_args, intro_lines, output_size, parse_srt, shift_srt, AssStyle, Encode, INTRO_S};
-use super::{trim, Captions, Job, TitleOpts};
+use super::{trim, Captions, Job, TitleOpts, Voice};
 use crate::editor::export::export_new;
 use crate::editor::flow::claim_srt;
-use crate::editor::probe::MediaInfo;
+use crate::editor::probe::{probe_lenient, MediaInfo};
 use crate::engine::ffmpeg::software_encoder;
 use crate::i18n::{tr, trf};
 use crate::settings::Codec;
@@ -166,20 +167,60 @@ impl Steps {
         };
 
         if !cues.is_empty() {
-            let saved = claim_srt(&out).and_then(|p| {
-                std::fs::write(&p, shift_srt(&srt, extra_s)).map_err(|e| e.to_string())?;
-                Ok(p)
-            });
-            match saved {
-                Ok(p) => run.srt = Some(p),
-                Err(e) => {
-                    run.srt = None;
-                    run.notes.push(trf("Could not save the subtitle file: {0}", &[&e]));
-                }
-            }
+            save_sidecar(&mut run, &out, &shift_srt(&srt, extra_s));
         }
         run.media = out;
         Ok(run)
+    }
+
+    fn narrate(
+        &self,
+        mut run: Run,
+        voice: Voice,
+        command: &str,
+        limit_mb: Option<u32>,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(f64),
+    ) -> Result<Run, String> {
+        let text = run.meta.note.trim().to_string();
+        if text.is_empty() {
+            run.notes.push(tr("No narration: there is no note").into_owned());
+            return Ok(run);
+        }
+        let language = narrate::language_of(&text, &transcript::choice().1);
+        let job = JobDir::new()?;
+        let wav = job.0.join("narration.wav");
+        narrate::speak(voice, command, &text, &language, &wav, cancel)?;
+        let spoken = job.0.join("narration.m4a");
+        narrate::to_aac(&wav, &spoken, cancel)?;
+        let total_s = self.deps.probe(&run.media)?.duration_s.max(probe_lenient(&spoken)?.duration_s);
+        let args = |part: &Path| narrate::mux_args(&run.media, &spoken, part);
+        let out = export_new(&run.media, "narrated", self.fallback.as_deref(), total_s, &args, progress, cancel)?;
+        if let Some(mb) = limit_mb {
+            if std::fs::metadata(&out).is_ok_and(|m| m.len() > u64::from(mb) * 1_000_000) {
+                run.notes.push(trf("The narrated copy is larger than {0} MB", &[&mb]));
+            }
+        }
+        if let Some(srt) = run.srt.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).filter(|s| !s.is_empty()) {
+            save_sidecar(&mut run, &out, &srt);
+        }
+        run.media = out;
+        Ok(run)
+    }
+}
+
+/// Gives the new output its own `.srt`; a failure leaves a note on the card, not a failed step.
+fn save_sidecar(run: &mut Run, out: &Path, srt: &str) {
+    let saved = claim_srt(out).and_then(|p| {
+        std::fs::write(&p, srt).map_err(|e| e.to_string())?;
+        Ok(p)
+    });
+    match saved {
+        Ok(p) => run.srt = Some(p),
+        Err(e) => {
+            run.srt = None;
+            run.notes.push(trf("Could not save the subtitle file: {0}", &[&e]));
+        }
     }
 }
 
@@ -221,6 +262,9 @@ impl Exec for Steps {
             }
             Job::Transcribe => self.transcribe(run, cancel),
             Job::Encode { limit_mb, title } => self.encode(run, limit_mb, title, cancel, progress),
+            Job::Narrate { voice, ref command, limit_mb } => {
+                self.narrate(run, voice, command, limit_mb, cancel, progress)
+            }
             // the runner does these itself
             Job::Copy | Job::Open(_) | Job::Unsupported => Ok(run),
         }

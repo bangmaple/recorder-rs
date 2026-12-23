@@ -45,7 +45,7 @@ pub enum RunState {
     Running { step: usize, progress: f64 },
     /// A recording started; the step runs again from the start afterwards.
     Paused { step: usize },
-    /// The title card waits for ticket, build and Pass/Fail.
+    /// The title card or the narration waits for what the user types: ticket, build, Pass/Fail, note.
     NeedsDetails { step: usize },
     Failed { step: usize, error: String },
     Done,
@@ -236,6 +236,9 @@ impl Runner {
                 }
                 Some(Job::Unsupported) => {
                     e.state = RunState::Failed { step, error: tr("This step needs a newer version").into_owned() };
+                }
+                Some(Job::Narrate { .. }) if !e.run.confirmed => {
+                    e.state = RunState::NeedsDetails { step };
                 }
                 Some(Job::Encode { title: Some(t), .. }) if t.intro && !e.run.confirmed => {
                     e.state = RunState::NeedsDetails { step };
