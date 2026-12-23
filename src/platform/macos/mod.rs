@@ -2,6 +2,7 @@
 //! Compiled on every OS so the pure parts are tested on the Linux and Windows gates; only macOS calls `apple_languages`.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 use super::caps::Capability;
+pub mod pure;
 
 /// The reason shown on macOS when `c` is unavailable (msgids: translated at display with `tr`; no catalog entry yet,
 /// so they show in English until M1.x decides what macOS really supports).
