@@ -1,7 +1,7 @@
 //! ScreenCaptureKit: the screen as a `FrameSource` for the shared frame pump, and the system sound as an audio
 //! `Stream`. Two separate `SCStream`s, so that sound alone needs no video and the video seam stays as on Linux.
-use super::display;
-use super::pure::{source_rect, stereo, SourceRect};
+use super::pure::{source_rect, stereo, window_video, SourceRect};
+use super::{display, windows};
 use crate::audio::capture::Stream;
 use crate::capture::pacer::{Frame, FrameEvent, PixFmt};
 use crate::engine::frame_capture::{FrameCapture, FrameSource};
@@ -12,20 +12,26 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
+use objc2_core_graphics::CGPreflightScreenCaptureAccess;
 use objc2_core_media::{CMAudioFormatDescriptionGetStreamBasicDescription, CMSampleBuffer, CMTime};
 use objc2_core_video::{
     CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight, CVPixelBufferGetWidth,
     CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
 };
 use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol};
-use objc2_screen_capture_kit::{SCContentFilter, SCDisplay, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamOutput, SCStreamOutputType};
+use objc2_screen_capture_kit::{SCContentFilter, SCDisplay, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamOutput, SCStreamOutputType, SCWindow};
+use std::cell::Cell;
 use std::ptr::NonNull;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const SCREEN_DENIED: &str = "Screen recording is not allowed: turn it on in System Settings > Privacy & Security > Screen & System Audio Recording, then start the app again"; // tr
-const NO_DISPLAY: &str = "No display found";
+const NO_DISPLAY: &str = "No display found"; // tr
+const NO_WINDOW: &str = "The window is no longer there; choose it again"; // tr
+const NO_ANSWER: &str = "ScreenCaptureKit did not answer"; // tr
+const FAILED: &str = "Screen capture failed: {0}"; // tr
+/// How often a window that sends no pictures is looked for.
+const LOOK: Duration = Duration::from_secs(1);
 /// ScreenCaptureKit answers through completion handlers; a silent one must not hang a start or a stop.
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
 const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
@@ -112,7 +118,7 @@ fn samples_of(sample: &CMSampleBuffer) -> Option<Vec<f32>> {
 
 /// Refuses without Screen Recording permission; asking shows the system's prompt once.
 fn permission() -> Result<(), String> {
-    if CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() {
+    if CGPreflightScreenCaptureAccess() || super::request_screen() {
         Ok(())
     } else {
         Err(crate::i18n::tr(SCREEN_DENIED).into_owned())
@@ -128,23 +134,50 @@ struct Content(Retained<SCShareableContent>);
 // SAFETY: SCShareableContent is an immutable snapshot, handed once from the completion queue to the caller.
 unsafe impl Send for Content {}
 
-/// The display `id` as ScreenCaptureKit knows it.
-fn sc_display(id: u32) -> Result<Retained<SCDisplay>, String> {
+/// What can be captured right now.
+fn content() -> Result<Retained<SCShareableContent>, String> {
     let (tx, rx) = mpsc::sync_channel(1);
     let done = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
         // SAFETY: nil or a valid object the handler may retain.
         let got = unsafe { Retained::retain(content) }.map(Content);
-        let _ = tx.try_send(got.ok_or_else(|| describe(error).unwrap_or_else(|| NO_DISPLAY.into())));
+        let _ = tx.try_send(got.ok_or_else(|| describe(error)));
     });
     // SAFETY: the block has the signature the method declares.
     unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&done) };
-    let content = rx.recv_timeout(ANSWER_WAIT).map_err(|_| "ScreenCaptureKit did not answer".to_string())??;
-    // SAFETY: plain property reads.
-    let found = unsafe { content.0.displays().iter().find(|d| d.displayID() == id) };
-    found.ok_or_else(|| NO_DISPLAY.into())
+    match rx.recv_timeout(ANSWER_WAIT) {
+        Ok(Ok(c)) => Ok(c.0),
+        Ok(Err(e)) => Err(e.map_or_else(|| crate::i18n::tr(NO_DISPLAY).into_owned(), failed)),
+        Err(_) => Err(crate::i18n::tr(NO_ANSWER).into_owned()),
+    }
 }
 
-fn wait(what: &str, call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<(), String> {
+fn failed(why: String) -> String {
+    crate::i18n::trf(FAILED, &[&why])
+}
+
+/// The display `id` as ScreenCaptureKit knows it.
+fn sc_display(id: u32) -> Result<Retained<SCDisplay>, String> {
+    let content = content()?;
+    // SAFETY: plain property reads.
+    let found = unsafe { content.displays().iter().find(|d| d.displayID() == id) };
+    found.ok_or_else(|| crate::i18n::tr(NO_DISPLAY).into_owned())
+}
+
+/// The window `id` as ScreenCaptureKit knows it.
+fn sc_window(id: u64) -> Result<Retained<SCWindow>, String> {
+    let content = content()?;
+    // SAFETY: plain property reads.
+    let found = unsafe { content.windows().iter().find(|w| u64::from(w.windowID()) == id) };
+    found.ok_or_else(|| crate::i18n::tr(NO_WINDOW).into_owned())
+}
+
+/// Everything on `display`, or the one `window` wherever it is.
+fn whole_display(display: &SCDisplay) -> Retained<SCContentFilter> {
+    // SAFETY: a valid display and an empty list of windows to leave out.
+    unsafe { SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), display, &NSArray::new()) }
+}
+
+fn wait(call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<(), String> {
     let (tx, rx) = mpsc::sync_channel(1);
     let done = RcBlock::new(move |error: *mut NSError| {
         let _ = tx.try_send(describe(error));
@@ -152,8 +185,8 @@ fn wait(what: &str, call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) 
     call(&done);
     match rx.recv_timeout(ANSWER_WAIT) {
         Ok(None) => Ok(()),
-        Ok(Some(e)) => Err(format!("{what}: {e}")),
-        Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => Err(format!("{what}: ScreenCaptureKit did not answer")),
+        Ok(Some(e)) => Err(failed(e)),
+        Err(_) => Err(crate::i18n::tr(NO_ANSWER).into_owned()),
     }
 }
 
@@ -167,23 +200,22 @@ struct Running {
 unsafe impl Send for Running {}
 
 impl Running {
-    fn start(display: &SCDisplay, config: &SCStreamConfiguration, sink: Sink, kind: SCStreamOutputType) -> Result<Running, String> {
+    fn start(filter: &SCContentFilter, config: &SCStreamConfiguration, sink: Sink, kind: SCStreamOutputType) -> Result<Running, String> {
         let output = Output::alloc().set_ivars(sink);
         // SAFETY: NSObject's init.
         let output: Retained<Output> = unsafe { msg_send![super(output), init] };
         let queue = DispatchQueue::new("recorder.capture", None);
-        // SAFETY: valid display, configuration, delegate and queue; the stream retains what it needs, `Running` keeps
+        // SAFETY: valid filter, configuration, delegate and queue; the stream retains what it needs, `Running` keeps
         // the output alive as long as the stream.
         let stream = unsafe {
-            let filter = SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), display, &NSArray::new());
-            let stream = SCStream::initWithFilter_configuration_delegate(SCStream::alloc(), &filter, config, Some(ProtocolObject::from_ref(&*output)));
+            let stream = SCStream::initWithFilter_configuration_delegate(SCStream::alloc(), filter, config, Some(ProtocolObject::from_ref(&*output)));
             stream
                 .addStreamOutput_type_sampleHandlerQueue_error(ProtocolObject::from_ref(&*output), kind, Some(&queue))
-                .map_err(|e| format!("screen capture: {}", e.localizedDescription()))?;
+                .map_err(|e| failed(e.localizedDescription().to_string()))?;
             stream
         };
         // SAFETY: the block has the signature the method declares.
-        wait("screen capture", |done| unsafe { stream.startCaptureWithCompletionHandler(Some(done)) })?;
+        wait(|done| unsafe { stream.startCaptureWithCompletionHandler(Some(done)) })?;
         Ok(Running { stream, _output: output })
     }
 }
@@ -192,37 +224,37 @@ impl Drop for Running {
     fn drop(&mut self) {
         // SAFETY: the block has the signature the method declares. A stream the system already stopped answers with an
         // error: nothing to do about it.
-        let _ = wait("screen capture", |done| unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) });
+        let _ = wait(|done| unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) });
     }
 }
 
-struct Screen(Receiver<FrameEvent>);
+struct Screen {
+    frames: Receiver<FrameEvent>,
+    /// The captured window and when it was last looked for: a closed one may just fall silent.
+    window: Option<(u32, Cell<Instant>)>,
+}
 
 impl FrameSource for Screen {
     fn recv(&self, timeout: Duration) -> FrameEvent {
-        match self.0.recv_timeout(timeout) {
+        match self.frames.recv_timeout(timeout) {
             Ok(e) => e,
-            Err(RecvTimeoutError::Timeout) => FrameEvent::Timeout,
+            Err(RecvTimeoutError::Timeout) => match &self.window {
+                Some((id, looked)) if looked.get().elapsed() >= LOOK => {
+                    looked.set(Instant::now());
+                    if windows::exists(*id) { FrameEvent::Timeout } else { FrameEvent::Ended }
+                }
+                _ => FrameEvent::Timeout,
+            },
             Err(RecvTimeoutError::Disconnected) => FrameEvent::Ended,
         }
     }
 }
 
-/// Starts capturing the screen of `source` (`Fullscreen`: the main display; `Area`: a part of one). Blocking.
-pub fn screen_source(source: &CaptureSource, fps: u32) -> Result<FrameCapture, String> {
-    let (id, crop) = match *source {
-        CaptureSource::Fullscreen => (display::main_id(), [0; 4]),
-        CaptureSource::Area { hmonitor, crop } => (hmonitor as u32, crop),
-        _ => return Err(crate::engine::video_input::NO_CAPTURE_BACKEND.into()),
-    };
-    permission()?;
-    let shown = sc_display(id)?;
-    let (rect, scale) = display::geometry(id);
-    let SourceRect { x, y, w, h, out } = source_rect(crop, (rect.w as u32, rect.h as u32), scale).ok_or(NO_DISPLAY)?;
+/// A fresh configuration for pictures of `out` pixels.
+fn video_config(out: (u32, u32), fps: u32) -> Retained<SCStreamConfiguration> {
     // SAFETY: plain setters on a fresh configuration.
-    let config = unsafe {
+    unsafe {
         let c = SCStreamConfiguration::new();
-        c.setSourceRect(CGRect::new(CGPoint::new(x, y), CGSize::new(w, h)));
         c.setWidth(out.0 as usize);
         c.setHeight(out.1 as usize);
         c.setPixelFormat(BGRA);
@@ -230,11 +262,54 @@ pub fn screen_source(source: &CaptureSource, fps: u32) -> Result<FrameCapture, S
         c.setShowsCursor(true);
         c.setQueueDepth(5);
         c
+    }
+}
+
+/// Pixels per point of the display that holds the middle of `frame` (points).
+fn scale_at(frame: CGRect) -> f64 {
+    let (x, y) = (frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0);
+    let holds = |m: &crate::capture::area::Monitor| {
+        let (r, scale) = display::geometry(m.handle as u32);
+        let at = |v: f64| (v * scale) as i32;
+        ((r.x..r.x + r.w).contains(&at(x)) && (r.y..r.y + r.h).contains(&at(y))).then_some(scale)
+    };
+    display::monitors().iter().find_map(holds).unwrap_or_else(|| display::geometry(display::main_id()).1)
+}
+
+/// Starts capturing the screen of `source` (`Fullscreen`: the main display; `Area`: a part of one; `Window`: one
+/// window, at the size it has now). Blocking.
+pub fn screen_source(source: &CaptureSource, fps: u32) -> Result<FrameCapture, String> {
+    let (filter, config, size, window) = match *source {
+        CaptureSource::Window { hwnd } => {
+            permission()?;
+            let shown = sc_window(hwnd)?;
+            // SAFETY: plain property reads.
+            let frame = unsafe { shown.frame() };
+            let out = window_video((frame.size.width, frame.size.height), scale_at(frame)).ok_or_else(|| crate::i18n::tr(NO_WINDOW).into_owned())?;
+            // SAFETY: a valid window.
+            let filter = unsafe { SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &shown) };
+            (filter, video_config(out, fps), out, Some((hwnd as u32, Cell::new(Instant::now()))))
+        }
+        CaptureSource::Fullscreen | CaptureSource::Area { .. } => {
+            let (id, crop) = match *source {
+                CaptureSource::Area { hmonitor, crop } => (hmonitor as u32, crop),
+                _ => (display::main_id(), [0; 4]),
+            };
+            permission()?;
+            let shown = sc_display(id)?;
+            let (rect, scale) = display::geometry(id);
+            let SourceRect { x, y, w, h, out } = source_rect(crop, (rect.w as u32, rect.h as u32), scale).ok_or_else(|| crate::i18n::tr(NO_DISPLAY).into_owned())?;
+            let config = video_config(out, fps);
+            // SAFETY: a plain setter.
+            unsafe { config.setSourceRect(CGRect::new(CGPoint::new(x, y), CGSize::new(w, h))) };
+            (whole_display(&shown), config, out, None)
+        }
+        _ => return Err(crate::engine::video_input::NO_CAPTURE_BACKEND.into()),
     };
     // the pacer keeps only the newest picture: a short queue is enough
     let (tx, rx) = mpsc::sync_channel(4);
-    let running = Running::start(&shown, &config, Sink::Video(tx), SCStreamOutputType::Screen)?;
-    Ok(FrameCapture { frames: Box::new(Screen(rx)), size: out, first: None, note: None, keepalive: Box::new(running) })
+    let running = Running::start(&filter, &config, Sink::Video(tx), SCStreamOutputType::Screen)?;
+    Ok(FrameCapture { frames: Box::new(Screen { frames: rx, window }), size, first: None, note: None, keepalive: Box::new(running) })
 }
 
 struct Loopback {
@@ -269,6 +344,6 @@ pub(crate) fn system_sound() -> Result<Box<dyn Stream>, String> {
         c
     };
     let (tx, rx) = mpsc::sync_channel(100);
-    let running = Running::start(&shown, &config, Sink::Audio(tx), SCStreamOutputType::Audio)?;
+    let running = Running::start(&whole_display(&shown), &config, Sink::Audio(tx), SCStreamOutputType::Audio)?;
     Ok(Box::new(Loopback { rx, _running: running }))
 }

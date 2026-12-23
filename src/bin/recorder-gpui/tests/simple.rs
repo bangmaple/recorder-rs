@@ -459,3 +459,32 @@ fn a_long_message_wraps_instead_of_being_cut(cx: &mut TestAppContext) {
     let long = height(&mut ui, &"Saved the recording to a folder with a long name. ".repeat(3));
     assert!(long >= one * 2., "{long:?} vs {one:?}");
 }
+
+/// macOS only fills `access`; the other systems leave it empty and draw nothing.
+#[gpui::test]
+fn permission_buttons_show_in_both_layouts_only_while_access_is_missing(cx: &mut TestAppContext) {
+    use recorder::platform::macos::pure::{Ask, Grants};
+    static ASKED: std::sync::Mutex<Vec<Ask>> = std::sync::Mutex::new(Vec::new());
+    let mut ui = simple(cx, "simple-access", Some(Settings::default()));
+    assert!(!drawn(&mut ui, "access"), "not a Mac: nothing");
+    let none = Grants { screen: false, screen_at_start: false, screen_asked: false, mic: 0 };
+    ui.set(|s, cx| {
+        s.access = Some(none);
+        s.asker = |a| ASKED.lock().unwrap().push(a);
+        cx.notify();
+    });
+    assert!(drawn(&mut ui, "access-screen") && drawn(&mut ui, "access-mic") && !drawn(&mut ui, "access-note"));
+    assert!(drawn(&mut ui, "simple-rec") && f32::from(ui.at("simple-rec").bottom()) <= 440., "the record button stays on screen");
+    ui.click("access-screen");
+    assert!(drawn(&mut ui, "access-note"), "the restart is announced");
+    ui.click("access-screen");
+    ui.click("access-mic");
+    assert_eq!(*ASKED.lock().unwrap(), [Ask::ScreenPrompt, Ask::ScreenSettings, Ask::MicPrompt]);
+    switch(&mut ui, |s, w, cx| s.set_ui_mode(UiMode::Advanced, w, cx));
+    assert!(drawn(&mut ui, "access-screen") && drawn(&mut ui, "access-mic") && drawn(&mut ui, "nav-Home"));
+    ui.set(|s, cx| {
+        s.access = Some(Grants { screen: true, screen_at_start: true, screen_asked: true, mic: 3 });
+        cx.notify();
+    });
+    assert!(!drawn(&mut ui, "access"), "everything allowed: gone");
+}

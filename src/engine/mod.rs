@@ -146,7 +146,7 @@ pub fn start(s: &Settings, out: &Path) -> Result<Box<dyn Recorder>, String> {
     let r = match engine {
         Engine::Ffmpeg if matches!(s.source, CaptureSource::Portal { .. }) => start_portal(s, out, note),
         #[cfg(target_os = "macos")]
-        Engine::Ffmpeg if matches!(s.source, CaptureSource::Fullscreen | CaptureSource::Area { .. }) && s.game.is_none() => start_screen(s, out, note),
+        Engine::Ffmpeg if matches!(s.source, CaptureSource::Fullscreen | CaptureSource::Area { .. } | CaptureSource::Window { .. }) && s.game.is_none() => start_screen(s, out, note),
         // no Direct3D capture in ffmpeg: our own window capture, and GDI (with its note) if that cannot start either
         #[cfg(windows)]
         Engine::Ffmpeg if wgc_capture::own_capture_window(s, &|| ffmpeg::d3d11_capture_works(ffmpeg::ffmpeg_program())).is_some() => {
@@ -185,7 +185,7 @@ fn start_portal(s: &Settings, out: &Path, note: Option<&'static str>) -> Result<
     start_frames(s, out, note, |_| portal_capture::portal_source(kind))
 }
 
-/// The Mac's screen or an area of it, through ScreenCaptureKit.
+/// The Mac's screen, an area of it or one window, through ScreenCaptureKit.
 #[cfg(target_os = "macos")]
 fn start_screen(s: &Settings, out: &Path, note: Option<&'static str>) -> Result<Box<dyn Recorder>, String> {
     start_frames(s, out, note, |s| crate::platform::macos::sck::screen_source(&s.source, s.fps))

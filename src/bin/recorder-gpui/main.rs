@@ -3,6 +3,7 @@
 // a window app: without this Windows opens a console beside it
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod access;
 mod agents;
 mod assets;
 mod consent;

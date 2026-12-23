@@ -3549,3 +3549,43 @@ msgstr "Microphone et webcam"
 msgctxt "rs"
 msgid "The recording changed while you were asked; nothing was deleted"
 msgstr "L’enregistrement a changé pendant que la question vous était posée ; rien n’a été supprimé"
+
+msgctxt "rs"
+msgid "Screen recording is not allowed: turn it on in System Settings > Privacy & Security > Screen & System Audio Recording, then start the app again"
+msgstr "L'enregistrement de l'écran n'est pas autorisé : activez-le dans Réglages Système > Confidentialité et sécurité > Enregistrement de l'écran et audio système, puis relancez l'application"
+
+msgctxt "rs"
+msgid "Microphone access is off: allow it in System Settings > Privacy & Security > Microphone"
+msgstr "L'accès au micro est désactivé : autorisez-le dans Réglages Système > Confidentialité et sécurité > Microphone"
+
+msgctxt "rs"
+msgid "The window is no longer there; choose it again"
+msgstr "La fenêtre n'est plus là ; choisissez-la à nouveau"
+
+msgctxt "rs"
+msgid "ScreenCaptureKit did not answer"
+msgstr "ScreenCaptureKit n'a pas répondu"
+
+msgctxt "rs"
+msgid "Screen capture failed: {0}"
+msgstr "Échec de la capture d'écran : {0}"
+
+msgctxt "rs"
+msgid "Cannot open the microphone (CoreAudio error {0})"
+msgstr "Impossible d'ouvrir le micro (erreur CoreAudio {0})"
+
+msgctxt "rs"
+msgid "Allow screen recording"
+msgstr "Autoriser l'enregistrement de l'écran"
+
+msgctxt "rs"
+msgid "Allow microphone"
+msgstr "Autoriser le micro"
+
+msgctxt "rs"
+msgid "After allowing screen recording, quit the app and open it again"
+msgstr "Après avoir autorisé l'enregistrement de l'écran, quittez l'application et rouvrez-la"
+
+msgctxt "rs"
+msgid "Screen recording is allowed: quit the app and open it again to use it"
+msgstr "L'enregistrement de l'écran est autorisé : quittez l'application et rouvrez-la pour l'utiliser"

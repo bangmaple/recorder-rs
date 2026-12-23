@@ -3549,3 +3549,43 @@ msgstr "Micrô và webcam"
 msgctxt "rs"
 msgid "The recording changed while you were asked; nothing was deleted"
 msgstr "Bản ghi đã thay đổi trong khi bạn được hỏi; không có gì bị xóa"
+
+msgctxt "rs"
+msgid "Screen recording is not allowed: turn it on in System Settings > Privacy & Security > Screen & System Audio Recording, then start the app again"
+msgstr "Chưa được phép ghi màn hình: hãy bật trong Cài đặt hệ thống > Quyền riêng tư & Bảo mật > Ghi màn hình & âm thanh hệ thống, rồi mở lại ứng dụng"
+
+msgctxt "rs"
+msgid "Microphone access is off: allow it in System Settings > Privacy & Security > Microphone"
+msgstr "Quyền truy cập micrô đang tắt: hãy cho phép trong Cài đặt hệ thống > Quyền riêng tư & Bảo mật > Micrô"
+
+msgctxt "rs"
+msgid "The window is no longer there; choose it again"
+msgstr "Cửa sổ không còn nữa; hãy chọn lại"
+
+msgctxt "rs"
+msgid "ScreenCaptureKit did not answer"
+msgstr "ScreenCaptureKit không phản hồi"
+
+msgctxt "rs"
+msgid "Screen capture failed: {0}"
+msgstr "Chụp màn hình thất bại: {0}"
+
+msgctxt "rs"
+msgid "Cannot open the microphone (CoreAudio error {0})"
+msgstr "Không mở được micrô (lỗi CoreAudio {0})"
+
+msgctxt "rs"
+msgid "Allow screen recording"
+msgstr "Cho phép ghi màn hình"
+
+msgctxt "rs"
+msgid "Allow microphone"
+msgstr "Cho phép dùng micrô"
+
+msgctxt "rs"
+msgid "After allowing screen recording, quit the app and open it again"
+msgstr "Sau khi cho phép ghi màn hình, hãy thoát ứng dụng rồi mở lại"
+
+msgctxt "rs"
+msgid "Screen recording is allowed: quit the app and open it again to use it"
+msgstr "Đã được phép ghi màn hình: hãy thoát ứng dụng rồi mở lại để dùng"

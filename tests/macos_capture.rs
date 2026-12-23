@@ -25,6 +25,19 @@ fn the_displays_are_listed_without_any_permission() {
 }
 
 #[test]
+fn the_windows_on_screen_are_listed_without_any_permission() {
+    use recorder::capture::windows::{is_window, pickable, RealWindows, WindowSource};
+    let raw = RealWindows.list();
+    let rows = pickable(raw.clone(), None);
+    // counts only: titles are private
+    eprintln!("windows: {} listed, {} pickable", raw.len(), rows.len());
+    assert!(!is_window(u64::MAX) && !is_window(u64::from(u32::MAX)), "no such window");
+    let Some(w) = raw.first() else { return eprintln!("skipped: no window list in this session") };
+    assert!(is_window(w.hwnd), "a listed window exists");
+    assert!(rows.iter().all(|r| !recorder::settings::bad_exe(&r.exe)));
+}
+
+#[test]
 #[ignore = "needs Screen Recording permission and ffmpeg on PATH: run it from Terminal"]
 fn a_screen_an_area_and_a_pause_record_to_playable_files() {
     if !permissions().0 {
@@ -34,7 +47,10 @@ fn a_screen_an_area_and_a_pause_record_to_playable_files() {
         return eprintln!("skipped: no display is awake");
     };
     let area = CaptureSource::Area { hmonitor: m.handle, crop: [100, 100, m.rect.w as u32 - 740, m.rect.h as u32 - 580] };
-    for (name, source) in [("full", CaptureSource::Fullscreen), ("area", area)] {
+    use recorder::capture::windows::{pickable, RealWindows, WindowSource};
+    let window = pickable(RealWindows.list(), None).first().map(|r| CaptureSource::Window { hwnd: r.hwnd });
+    let all = [("full", Some(CaptureSource::Fullscreen)), ("area", Some(area)), ("window", window)];
+    for (name, source) in all.into_iter().filter_map(|(n, s)| Some((n, s?))) {
         let out = std::env::temp_dir().join(format!("maccap-{name}.mp4"));
         let s = Settings { source, audio: AudioSource::System, fps: 30, ..Settings::default() };
         let mut rec = engine::start(&s, &out).expect("start");
