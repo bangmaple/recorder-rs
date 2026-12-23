@@ -2,6 +2,9 @@
 
 use crate::settings::AudioSource;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 pub mod activity;
 mod ipc;
@@ -121,6 +124,22 @@ pub enum Response {
 }
 
 pub type Reply = Result<Response, String>;
+
+/// Who sent a request that did not come from the app's own UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    /// An MCP client (stdio or HTTP).
+    Agent,
+    /// A paired phone; `device` is its cleaned name, `may_start` what the PC allowed it.
+    Remote { device: String, may_start: bool },
+}
+
+/// The one way a transport hands a request to the app.
+pub trait Gate: Send + Sync + 'static {
+    /// Blocking. `gone` turns true when the client left.
+    fn call(&self, caller: &Caller, req: Request, gone: &Arc<AtomicBool>) -> Reply;
+    fn videos_dir(&self) -> PathBuf;
+}
 
 #[cfg(test)]
 mod tests {

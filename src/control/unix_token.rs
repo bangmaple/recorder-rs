@@ -72,31 +72,43 @@ pub(crate) fn tighten_own_dir(dir: &Path) {
     }
 }
 
-/// Temp file (`create_new`, `0600`, no link followed) in the verified folder, then a rename over the token.
-#[allow(clippy::unnecessary_cast, reason = "mode_t and nlink_t widths differ per unix; the cast is needed off Linux")]
 pub(super) fn write(path: &Path, token: &str) -> Result<(), String> {
     if !token_ok(token) {
         return Err("malformed token".into());
     }
+    write_via(path, token.as_bytes(), ".tmp")
+}
+
+/// Like the token write, with a temp name of its own, so two writers never take each other's file.
+#[cfg(feature = "remote")]
+pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_via(path, bytes, &super::token::temp_suffix())
+}
+
+/// Temp file (`create_new`, `0600`, no link followed) in the verified folder, then a rename over `path`.
+#[allow(clippy::unnecessary_cast, reason = "mode_t and nlink_t widths differ per unix; the cast is needed off Linux")]
+fn write_via(path: &Path, bytes: &[u8], suffix: &str) -> Result<(), String> {
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = path.file_name().ok_or("token path has no file name")?;
-    let tmp = path.with_extension("token.tmp");
-    let tmp = tmp.file_name().ok_or("token path has no file name")?;
+    let mut tmp_name = name.to_owned();
+    tmp_name.push(suffix);
+    let tmp_path = path.with_file_name(&tmp_name);
+    let tmp = tmp_name.as_os_str();
     let dfd = open_private_dir(dir, true)?;
     // a stale temp file (crash) is removed first; `O_EXCL` below proves the file we write is a fresh one of ours
     match unlinkat(&dfd, tmp, UnlinkatFlags::NoRemoveDir) {
         Ok(()) | Err(nix::errno::Errno::ENOENT) => {}
-        Err(e) => return Err(io("remove", &path.with_extension("token.tmp"))(e)),
+        Err(e) => return Err(io("remove", &tmp_path)(e)),
     }
     let run = || -> Result<(), String> {
-        let fd = openat(&dfd, tmp, OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC, Mode::from_bits_truncate(0o600)).map_err(io("create", &path.with_extension("token.tmp")))?;
+        let fd = openat(&dfd, tmp, OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC, Mode::from_bits_truncate(0o600)).map_err(io("create", &tmp_path))?;
         fchmod(&fd, Mode::from_bits_truncate(0o600)).map_err(io("chmod", path))?;
         let st = fstat(&fd).map_err(io("stat", path))?;
         if !file_ok(st.st_mode as u32, st.st_mode as u32 & libc::S_IFMT as u32 == libc::S_IFREG as u32, st.st_uid, euid()) || st.st_mode as u32 & 0o777 != 0o600 {
             return Err("the token file was not created with mode 0600 for this user".into());
         }
         let mut f = File::from(fd);
-        f.write_all(token.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
+        f.write_all(bytes).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
         drop(f);
         renameat(&dfd, tmp, &dfd, name).map_err(io("rename to", path))
     };
@@ -110,13 +122,20 @@ pub(super) fn write(path: &Path, token: &str) -> Result<(), String> {
 /// Refuses a symlink, a non-regular file (a FIFO is never opened for reading), another owner and a mode wider than `0600`.
 #[allow(clippy::unnecessary_cast, reason = "mode_t and nlink_t widths differ per unix; the cast is needed off Linux")]
 pub(super) fn read(path: &Path) -> Result<String, String> {
+    let s = read_private(path, TOKEN_LEN as u64 + 8)?;
+    let t = s.trim_end_matches(['\r', '\n']);
+    if token_ok(t) { Ok(t.to_string()) } else { Err("malformed token file".into()) }
+}
+
+/// The text of a file that passes the rules of `read`, at most `max` bytes.
+#[allow(clippy::unnecessary_cast, reason = "mode_t and nlink_t widths differ per unix; the cast is needed off Linux")]
+pub(super) fn read_private(path: &Path, max: u64) -> Result<String, String> {
     let fd = open(path, OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC, Mode::empty()).map_err(io("open", path))?;
     let st = fstat(&fd).map_err(io("stat", path))?;
     if !file_ok(st.st_mode as u32, st.st_mode as u32 & libc::S_IFMT as u32 == libc::S_IFREG as u32, st.st_uid, euid()) || st.st_nlink != 1 {
         return Err("the token file is not a regular file of yours with mode 0600 and a single link".into());
     }
     let mut s = String::new();
-    File::from(fd).take(TOKEN_LEN as u64 + 8).read_to_string(&mut s).map_err(|e| e.to_string())?;
-    let t = s.trim_end_matches(['\r', '\n']);
-    if token_ok(t) { Ok(t.to_string()) } else { Err("malformed token file".into()) }
+    File::from(fd).take(max).read_to_string(&mut s).map_err(|e| e.to_string())?;
+    Ok(s)
 }
