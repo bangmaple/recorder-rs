@@ -3,8 +3,10 @@
 # tag autobuild-2026-12-22-12-44). PACTL/PAREC need a line only if not owned by root.
 # Fonts (SIL OFL 1.1): a font without a line here stops appimage.sh. NotoSansCJK-Regular.ttc is the host file of
 # google-noto-sans-cjk-fonts 2.004 (Fedora rpm, 19484784 bytes). NotoSans-Regular.ttf, NotoSansThai-Regular.ttf and
-# OFL.txt are not on this host (only the variable NotoSans[wght].ttf and NotoSansThai[wght].ttf from google-noto-vf):
-# add their lines once the owner approves the download.
+# OFL.txt (its LICENSE) are from github.com/notofonts/noto-fonts, main branch, fetched 2026-12-23.
 981644f59156dbf7e00da14f14b1ba440af4973d5a28cc8156429a19e511a8bb  ffmpeg
 ad8dbf3c2967fbd1325ef37bbe44dbe3871a9aff01d5e019c39ded578ca94032  ffprobe
 b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a  NotoSansCJK-Regular.ttc
+b85c38ecea8a7cfb39c24e395a4007474fa5a4fc864f6ee33309eb4948d232d5  NotoSans-Regular.ttf
+404ddfb5ed0aaa6b6ec8a85700d682978992062d67da93903967b56cbd9a4acc  NotoSansThai-Regular.ttf
+0dab92d0544f7b233403f14b84a663bdbfa746982eda629e7f4f9ffe1b036feb  OFL.txt
