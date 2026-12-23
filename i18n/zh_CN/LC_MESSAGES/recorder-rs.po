@@ -3413,10 +3413,6 @@ msgid "the new ffmpeg does not run or lacks the AAC or H.264 encoder"
 msgstr "新的 ffmpeg 无法运行，或缺少 AAC 或 H.264 编码器"
 
 msgctxt "rs"
-msgid "Smaller than the full build; no transcription (whisper)"
-msgstr "比完整版小；没有转录（whisper）"
-
-msgctxt "rs"
 msgid "No x264 or x265: without a GPU encoder only H.264 (OpenH264) records"
 msgstr "没有 x264 或 x265：没有 GPU 编码器时只能录制 H.264（OpenH264）"
 
