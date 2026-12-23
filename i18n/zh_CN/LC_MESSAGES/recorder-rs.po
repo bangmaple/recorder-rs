@@ -3589,3 +3589,15 @@ msgstr "允许录屏后，请退出应用并重新打开"
 msgctxt "rs"
 msgid "Screen recording is allowed: quit the app and open it again to use it"
 msgstr "已允许录屏：请退出应用并重新打开后使用"
+
+msgctxt "rs"
+msgid "A phone can only start a recording where the recording strip is available"
+msgstr "只有在支持录制指示条的系统上，手机才能开始录制"
+
+msgctxt "rs"
+msgid "Recording, started from {0}"
+msgstr "录制中，由 {0} 发起"
+
+msgctxt "rs"
+msgid "Recording, started by an agent"
+msgstr "录制中，由代理发起"

@@ -3589,3 +3589,15 @@ msgstr "画面収録を許可したら、アプリを終了してもう一度開
 msgctxt "rs"
 msgid "Screen recording is allowed: quit the app and open it again to use it"
 msgstr "画面収録が許可されました。使うにはアプリを終了してもう一度開いてください"
+
+msgctxt "rs"
+msgid "A phone can only start a recording where the recording strip is available"
+msgstr "スマートフォンから録画を開始できるのは、録画インジケーターが使える環境だけです"
+
+msgctxt "rs"
+msgid "Recording, started from {0}"
+msgstr "録画中（{0} から開始）"
+
+msgctxt "rs"
+msgid "Recording, started by an agent"
+msgstr "録画中（エージェントが開始）"

@@ -68,7 +68,7 @@ impl MeetingHost for App {
     fn show_indicator(&self, app: MeetingApp, ctx: &Ctx) -> Result<(), String> {
         let (weak, ctx) = (self.as_weak(), ctx.clone());
         indicator::show(
-            app,
+            indicator::StripFor::Meeting(app),
             Box::new(move || {
                 if let Some(ui) = weak.upgrade() {
                     stop_when_ready(&ui, &ctx);

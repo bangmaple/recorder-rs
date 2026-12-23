@@ -10,7 +10,7 @@ use gpui::{
 };
 use gpui_component::{searchable_list::SearchableVec, select::SelectEvent};
 use recorder::app::{
-    indicator,
+    indicator::{self, StripFor},
     meeting::{self as core, MeetingHost, MeetingPost, Shared},
     record::{stop_when_ready, Ctx},
     settings::Controls,
@@ -50,6 +50,15 @@ impl Default for Meetings {
     }
 }
 
+/// The Stop button of every strip: the same stop as REC, kept until a start in flight has landed.
+pub(crate) fn strip_stop(jobs: std::sync::mpsc::Sender<Msg>, ctx: &Ctx) -> indicator::Stop {
+    let ctx = ctx.clone();
+    Box::new(move || {
+        let ctx = ctx.clone();
+        let _ = jobs.send(Msg::Meeting(Box::new(move |h| stop_when_ready(h, &ctx))));
+    })
+}
+
 impl MeetingHost for UiHost<'_> {
     fn exporting(&self) -> bool {
         self.0.borrow().ed.export.view.exporting
@@ -78,12 +87,8 @@ impl MeetingHost for UiHost<'_> {
     }
     /// The strip's Stop button is the same stop as REC. Without a strip the reason is reported and nothing starts.
     fn show_indicator(&self, app: MeetingApp, ctx: &Ctx) -> Result<(), String> {
-        let (jobs, ctx) = (self.0.borrow().jobs.clone(), ctx.clone());
-        let stop = Box::new(move || {
-            let ctx = ctx.clone();
-            let _ = jobs.send(Msg::Meeting(Box::new(move |h| stop_when_ready(h, &ctx))));
-        });
-        indicator::show(app, stop).map(drop).map_err(|e| {
+        let stop = strip_stop(self.0.borrow().jobs.clone(), ctx);
+        indicator::show(StripFor::Meeting(app), stop).map(drop).map_err(|e| {
             let why = self.0.borrow().reasons.get(Capability::RecIndicator).to_owned();
             if why.is_empty() {
                 e

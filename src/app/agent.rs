@@ -425,6 +425,9 @@ fn act_as(h: &dyn AgentHost, d: &Dispatcher, caller: &Caller, req: Request, rt: 
                 Caller::Agent => (Origin::Agent, audio.map(Into::into)),
                 Caller::Remote { .. } => (Origin::Remote, None),
             };
+            if let Caller::Remote { device, .. } = caller {
+                d.ctx.set_strip_name(device.clone());
+            }
             match record::start_from(h, &d.ctx, origin, audio, max_seconds, None) {
                 Ok(()) => d.ctx.set_reply(Box::new(move |r| rt.send(scrub(r)))),
                 Err(e) => rt.send(scrub(Err(e))),

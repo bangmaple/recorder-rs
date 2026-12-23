@@ -3589,3 +3589,15 @@ msgstr "Après avoir autorisé l'enregistrement de l'écran, quittez l'applicati
 msgctxt "rs"
 msgid "Screen recording is allowed: quit the app and open it again to use it"
 msgstr "L'enregistrement de l'écran est autorisé : quittez l'application et rouvrez-la pour l'utiliser"
+
+msgctxt "rs"
+msgid "A phone can only start a recording where the recording strip is available"
+msgstr "Un téléphone ne peut lancer un enregistrement que là où le bandeau d’enregistrement est disponible"
+
+msgctxt "rs"
+msgid "Recording, started from {0}"
+msgstr "Enregistrement, lancé depuis {0}"
+
+msgctxt "rs"
+msgid "Recording, started by an agent"
+msgstr "Enregistrement, lancé par un agent"

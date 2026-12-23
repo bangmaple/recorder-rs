@@ -5,6 +5,7 @@ pub mod game;
 #[doc(hidden)]
 pub mod testkit;
 
+use crate::app::indicator::{self, StripFor};
 use crate::audio::capture::MIC_FALLBACK_NOTE;
 use self::game::{drop_empty, next_game_part, GameHooks, GameStart};
 use crate::app::settings::effective_dir;
@@ -90,6 +91,14 @@ pub trait Host {
         true
     }
     fn hide_indicator(&self) {}
+    /// Called before a recording a phone (`Origin::Remote`) or an agent starts: `Err` refuses the start. A front end
+    /// that does not override it has no way to show a phone's start, so it refuses those.
+    fn show_start_indicator(&self, origin: Origin, _ctx: &Ctx) -> Result<(), String> {
+        match origin {
+            Origin::Remote => Err(crate::i18n::tr(NO_REMOTE_STRIP).into_owned()),
+            _ => Ok(()),
+        }
+    }
     fn tick_indicator(&self, _secs: u64, _paused: bool) {}
     fn close_capture_warning(&self) {}
     fn hook_started(&self, _s: &Settings, _origin: Origin) {}
@@ -122,6 +131,7 @@ pub type Landed = Box<dyn FnOnce(&dyn Host, &Ctx) + Send>;
 const CONTINUING: &str = "Game window changed — continuing in a new file"; // tr
 /// Why a game window that no longer exists is not recorded.
 pub const WINDOW_GONE: &str = "The game window is gone"; // tr
+pub const NO_REMOTE_STRIP: &str = "A phone can only start a recording where the recording strip is available"; // tr
 
 /// `busy` gates the UI (cleared on the UI thread); `working` marks a live worker so shutdown can wait for it.
 #[derive(Clone)]
@@ -133,6 +143,8 @@ pub struct Ctx {
     /// A pause/resume part switch is in flight (only `pause_toggle` sets it); an indicator Stop is queued meanwhile.
     switching: Arc<AtomicBool>,
     session: Arc<Mutex<Option<(Instant, PathBuf)>>>,
+    /// The paired phone's name for the strip of the start in flight.
+    strip_name: Arc<Mutex<String>>,
     /// Who started the running recording and its `max_seconds` deadline; None while idle.
     origin: Arc<Mutex<Option<(Origin, Option<Instant>)>>>,
     reply: Arc<Mutex<Option<ReplyFn>>>,
@@ -171,6 +183,7 @@ impl Ctx {
             working: Default::default(),
             switching: Default::default(),
             session: Default::default(),
+            strip_name: Default::default(),
             origin: Default::default(),
             reply: Default::default(),
             stop_requested: Default::default(),
@@ -211,6 +224,11 @@ impl Ctx {
     #[doc(hidden)]
     pub fn set_gate(&self, g: fn() -> Option<&'static str>) {
         *lock(&self.gate) = g;
+    }
+
+    /// Names the phone whose start comes next.
+    pub fn set_strip_name(&self, name: String) {
+        *lock(&self.strip_name) = name;
     }
 
     pub fn origin(&self) -> Option<Origin> {
@@ -555,6 +573,13 @@ fn start_with(h: &dyn Host, c: &Ctx, origin: Origin, max_seconds: Option<u32>, g
         c.busy.store(false, SeqCst);
         return Err(BUSY.into());
     }
+    // nothing a phone or an agent starts is invisible on this PC: the strip is up first, or there is no recording.
+    // After the busy checks, so a refused request never replaces or removes another recording's strip.
+    if let Err(e) = h.show_start_indicator(origin, c) {
+        c.busy.store(false, SeqCst);
+        h.set_status(e.clone());
+        return Err(e);
+    }
     // origin rules first (agents and meetings: Fullscreen, no camera), then the user's mode
     let mut s = h.settings();
     apply_origin_rules(&mut s, origin);
@@ -644,6 +669,23 @@ fn start_with(h: &dyn Host, c: &Ctx, origin: Origin, max_seconds: Option<u32>, g
     Ok(())
 }
 
+/// The `show_start_indicator` of a front end with a strip window: puts the strip up (`on_stop` is its Stop button) and
+/// notifies. `has_strip` false: a phone is refused, an agent (whose start was allowed by a click) gets the notification.
+pub fn unattended_indicator(origin: Origin, c: &Ctx, has_strip: bool, on_stop: indicator::Stop, notify: fn(&str, &str)) -> Result<(), String> {
+    let what = match origin {
+        Origin::Remote => StripFor::Remote(lock(&c.strip_name).clone()),
+        Origin::Agent => StripFor::Agent,
+        _ => return Ok(()),
+    };
+    if has_strip {
+        indicator::show(what.clone(), on_stop)?;
+    } else if origin == Origin::Remote {
+        return Err(crate::i18n::tr(NO_REMOTE_STRIP).into_owned());
+    }
+    notify(&indicator::indicator_text(0, &what, false).0, "");
+    Ok(())
+}
+
 /// Stop from the indicator: a stop that arrives while the start is still in flight is kept and applied when it lands.
 pub fn stop_when_ready(h: &dyn Host, c: &Ctx) {
     if stop_from(h, c).is_err_and(|e| e == BUSY) && (!h.recording() || c.switching.load(SeqCst)) {
@@ -729,7 +771,7 @@ fn finish_start(post: Post, c: Ctx, res: Result<(PathBuf, String), String>, orig
                 lock(&c.game).take();
                 sync_games(h, &c);
                 lock(&c.on_landed).take();
-                if origin == Origin::Meeting {
+                if matches!(origin, Origin::Meeting | Origin::Remote | Origin::Agent) {
                     h.hide_indicator();
                 }
                 h.set_status(e.clone());
@@ -1067,6 +1109,10 @@ pub(crate) mod host_tests {
         finished: Vec<FinishedRec>,
     }
 
+    thread_local! {
+        static NOTES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
     pub(crate) struct Mem {
         pub(crate) st: RefCell<State>,
         settings: Settings,
@@ -1081,6 +1127,8 @@ pub(crate) mod host_tests {
             let dir = TempDir::new("mem");
             let settings = Settings { output_dir: dir.0.clone(), after_record: AfterRecord::Nothing, auto_transcript: false, ..Settings::default() };
             let (tx, rx) = channel();
+            indicator::fake::install();
+            NOTES.with(|n| n.borrow_mut().clear());
             Mem { st: Default::default(), settings, block: None, tx, rx, _dir: dir }
         }
         pub(crate) fn pump(&self, done: impl Fn(&State) -> bool) {
@@ -1111,8 +1159,19 @@ pub(crate) mod host_tests {
         fn strip_required(&self) -> bool {
             !self.st.borrow().no_strip_here
         }
+        fn show_start_indicator(&self, origin: Origin, c: &Ctx) -> Result<(), String> {
+            let (post, ctx) = (self.post(), c.clone());
+            let stop = Box::new(move || {
+                let ctx = ctx.clone();
+                post(Box::new(move |h| stop_when_ready(h, &ctx)));
+            });
+            unattended_indicator(origin, c, self.strip_required(), stop, |title, _| NOTES.with(|n| n.borrow_mut().push(title.into())))
+        }
         fn indicator_shown(&self) -> bool {
             self.st.borrow().strip
+        }
+        fn hide_indicator(&self) {
+            indicator::hide();
         }
         fn post(&self) -> Post {
             let tx = Mutex::new(self.tx.clone());
@@ -1299,5 +1358,86 @@ pub(crate) mod host_tests {
         let c = Ctx::with_engine(start, testkit::no_persist);
         assert_eq!(start_from(&h, &c, Origin::Meeting, None, None, None), Err("A meeting recording needs its indicator".into()));
         assert_eq!(counts.starts(), 0);
+    }
+
+    #[test]
+    fn a_phone_start_shows_the_strip_with_its_name_and_the_strip_stops_it() {
+        let h = Mem::new();
+        let (engine, counts) = testkit::engine();
+        let c = Ctx::with_engine(engine, testkit::no_persist);
+        c.set_strip_name("Pixel 8".into());
+        start_from(&h, &c, Origin::Remote, None, None, None).unwrap();
+        // up before the capture has landed
+        assert_eq!(indicator::fake::log(), ["open remote Pixel 8"]);
+        assert_eq!(indicator::fake::last_set().unwrap().0, "Recording, started from Pixel 8");
+        assert_eq!(NOTES.with(|n| n.borrow().clone()), ["Recording, started from Pixel 8"]);
+        h.pump(|s| !s.busy);
+        assert!(h.st.borrow().recording && indicator::is_shown());
+        indicator::fake::press_stop();
+        h.pump(|s| !s.recording && !s.busy);
+        assert_eq!(counts.stops(), 1);
+        assert!(!indicator::is_shown());
+    }
+
+    #[test]
+    fn a_stop_on_the_strip_while_the_start_is_in_flight_is_applied() {
+        let h = Mem::new();
+        let (engine, counts) = testkit::engine();
+        let c = Ctx::with_engine(engine, testkit::no_persist);
+        start_from(&h, &c, Origin::Agent, None, None, None).unwrap();
+        assert_eq!(indicator::fake::log(), ["open agent"]);
+        assert_eq!(indicator::fake::last_set().unwrap().0, "Recording, started by an agent");
+        indicator::fake::press_stop();
+        h.pump(|s| !s.recording && !s.busy && counts.stops() == 1);
+        assert!(!indicator::is_shown());
+    }
+
+    #[test]
+    fn no_strip_no_unattended_recording() {
+        for origin in [Origin::Remote, Origin::Agent] {
+            let h = Mem::new();
+            let (engine, counts) = testkit::engine();
+            let c = Ctx::with_engine(engine, testkit::no_persist);
+            indicator::fake::fail_to_open(true);
+            assert!(start_from(&h, &c, origin, None, None, None).is_err(), "{origin:?}");
+            assert!(!c.is_busy() && !h.st.borrow().busy && counts.starts() == 0, "{origin:?}");
+            assert!(NOTES.with(|n| n.borrow().is_empty()), "{origin:?}");
+        }
+    }
+
+    #[test]
+    fn without_a_strip_on_this_system_a_phone_is_refused_and_an_agent_is_announced() {
+        let h = Mem::new();
+        h.st.borrow_mut().no_strip_here = true;
+        let (engine, counts) = testkit::engine();
+        let c = Ctx::with_engine(engine, testkit::no_persist);
+        assert_eq!(start_from(&h, &c, Origin::Remote, None, None, None), Err(NO_REMOTE_STRIP.into()));
+        assert_eq!((counts.starts(), c.is_busy()), (0, false));
+        start_from(&h, &c, Origin::Agent, None, None, None).unwrap();
+        h.pump(|s| !s.busy);
+        assert!(h.st.borrow().recording && indicator::fake::log().is_empty());
+        assert_eq!(NOTES.with(|n| n.borrow().clone()), ["Recording, started by an agent"]);
+    }
+
+    #[test]
+    fn a_failed_unattended_start_takes_the_strip_down_and_a_refused_one_leaves_it_alone() {
+        let h = Mem::new();
+        let c = Ctx::with_engine(Arc::new(|_: &Settings, _: &Path| Err("no capture".into())), testkit::no_persist);
+        start_from(&h, &c, Origin::Remote, None, None, None).unwrap();
+        h.pump(|s| !s.busy);
+        assert!(!indicator::is_shown());
+        // a second start while one runs is refused before the strip is touched
+        let (engine, _) = testkit::engine();
+        let c = Ctx::with_engine(engine, testkit::no_persist);
+        c.set_strip_name("Pixel".into());
+        start_from(&h, &c, Origin::Remote, None, None, None).unwrap();
+        h.pump(|s| !s.busy);
+        indicator::fake::install();
+        indicator::show(StripFor::Remote("Pixel".into()), Box::new(|| {})).unwrap();
+        assert_eq!(start_from(&h, &c, Origin::Agent, None, None, None), Err(BUSY.into()));
+        assert_eq!(indicator::fake::log(), ["open remote Pixel"]);
+        stop_from(&h, &c).unwrap();
+        h.pump(|s| !s.recording && !s.busy);
+        assert!(!indicator::is_shown());
     }
 }

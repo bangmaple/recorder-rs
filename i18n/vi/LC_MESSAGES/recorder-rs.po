@@ -3589,3 +3589,15 @@ msgstr "Sau khi cho phép ghi màn hình, hãy thoát ứng dụng rồi mở l�
 msgctxt "rs"
 msgid "Screen recording is allowed: quit the app and open it again to use it"
 msgstr "Đã được phép ghi màn hình: hãy thoát ứng dụng rồi mở lại để dùng"
+
+msgctxt "rs"
+msgid "A phone can only start a recording where the recording strip is available"
+msgstr "Điện thoại chỉ có thể bắt đầu ghi ở nơi có thanh báo đang ghi"
+
+msgctxt "rs"
+msgid "Recording, started from {0}"
+msgstr "Đang ghi, bắt đầu từ {0}"
+
+msgctxt "rs"
+msgid "Recording, started by an agent"
+msgstr "Đang ghi, do tác nhân bắt đầu"
