@@ -216,3 +216,21 @@ fn the_image_preview_never_covers_the_buttons(cx: &mut TestAppContext) {
         assert!(preview.bottom() <= copy.top(), "{w}x{h}: preview {preview:?}, copy {copy:?}");
     }
 }
+
+#[gpui::test]
+fn a_double_click_opens_the_video_once(cx: &mut TestAppContext) {
+    static PLAYED: AtomicUsize = AtomicUsize::new(0);
+    let dir = folder(&["a.mp4"]);
+    let mut ui = media(cx, "media-double", &dir, "tab-1");
+    ui.set(|s, _| s.sys.play = |_| {
+        PLAYED.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+    ui.click("media-row-0");
+    assert_eq!(PLAYED.load(Ordering::SeqCst), 0, "one click only selects");
+    let position = ui.at("media-row-0").center();
+    ui.cx.simulate_event(gpui::MouseDownEvent { position, button: gpui::MouseButton::Left, click_count: 2, ..Default::default() });
+    ui.cx.simulate_event(gpui::MouseUpEvent { position, button: gpui::MouseButton::Left, click_count: 2, ..Default::default() });
+    ui.cx.run_until_parked();
+    assert_eq!(PLAYED.load(Ordering::SeqCst), 1);
+}
