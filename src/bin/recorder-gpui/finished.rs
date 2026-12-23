@@ -65,6 +65,25 @@ pub struct Card {
 }
 
 impl AppState {
+    /// Takes the card away. One whose run has not ended is kept, or a title card could never get its details.
+    fn park(&mut self) {
+        let runner = &self.runner;
+        let unended = |c: &Card| {
+            let state = c.run.and_then(|id| runner.state(id));
+            state.is_some_and(|s| !matches!(s, RunState::Done | RunState::Cancelled))
+        };
+        self.parked.extend(self.finished.take().filter(unended));
+    }
+
+    fn unpark(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.parked.len() {
+            let card = self.parked.remove(i);
+            self.park();
+            self.finished = Some(card);
+            cx.notify();
+        }
+    }
+
     /// Shows the card for `rec`, replacing the last one, and tells the desktop.
     pub fn show_finished(&mut self, rec: FinishedRec) {
         (self.sys.notify)(&tr("Recording saved"), &file_name_of(&rec.path));
@@ -76,6 +95,7 @@ impl AppState {
         };
         let workflow = default.and_then(|id| self.workflows.workflows.iter().find(|w| w.id == id));
         let steps = workflow.map(|w| w.steps.clone());
+        self.park();
         self.finished = Some(Card {
             rec,
             duration_s: None,
@@ -202,7 +222,7 @@ impl AppState {
     }
 
     fn dismiss_finished(&mut self, cx: &mut Context<Self>) {
-        self.finished = None;
+        self.park();
         if self.store.stash.guide_undo_offer {
             self.end_undo_offer(cx);
         }
@@ -338,6 +358,39 @@ fn sizes(state: &Entity<AppState>, fields: &Fields, t: &Tokens) -> Div {
     row().children(presets).child(field("finished-limit", 90., &fields.limit)).child(go)
 }
 
+/// The user's workflows, to run one on this recording.
+fn picks(state: &Entity<AppState>, s: &AppState, free: bool, t: &Tokens) -> Div {
+    row().children(s.workflows.workflows.iter().enumerate().map(|(i, w)| {
+        let (state, steps) = (state.clone(), w.steps.clone());
+        let click = act(move |_, cx| {
+            state.update(cx, |s, cx| {
+                s.run_workflow(&steps);
+                cx.notify();
+            })
+        });
+        let name = if w.name.is_empty() { tr("New workflow").into_owned() } else { w.name.clone() };
+        button(format!("finished-run-{i}"), name, Look::Outline, free, None, t, click)
+    }))
+}
+
+/// Recordings put away while their workflow still needs details.
+pub fn waiting(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> Option<Div> {
+    if s.recording || s.busy {
+        return None;
+    }
+    let waits = |c: &Card| matches!(c.run.and_then(|id| s.runner.state(id)), Some(RunState::NeedsDetails { .. }));
+    let mut buttons = s.parked.iter().enumerate().filter(|(_, c)| waits(c)).peekable();
+    buttons.peek()?;
+    Some(row().debug_selector(|| "finished-waiting".into()).flex_none().px(px(12.)).py(px(6.)).children(buttons.map(
+        |(i, c)| {
+            let state = state.clone();
+            let click = act(move |_, cx| state.update(cx, |s, cx| s.unpark(i, cx)));
+            let text = trf("{0} is waiting for details", &[&file_name_of(&c.rec.path)]);
+            button(format!("finished-waiting-{i}"), text, Look::Outline, true, None, t, click)
+        },
+    )))
+}
+
 /// Under the page; hidden while the next recording runs.
 pub fn card(state: &Entity<AppState>, s: &AppState, fields: &Fields, t: &Tokens) -> Option<impl IntoElement> {
     let card = s.finished.as_ref().filter(|_| !s.recording && !s.busy)?;
@@ -408,10 +461,10 @@ pub fn card(state: &Entity<AppState>, s: &AppState, fields: &Fields, t: &Tokens)
                     .child(action("finished-transcript", label("Transcript"), s.no_whisper.is_empty(), |s, p, cx| { // tr
                         s.transcript(p.into(), cx)
                     }))
-                    // Task 13 turns it on
-                    .child(action("finished-workflow", label("Set up a workflow"), false, |_, _, _| {})) // tr
+                    .child(action("finished-workflow", label("Set up a workflow"), true, |s, _, cx| s.open_workflows(cx))) // tr
                     .child(action("finished-dismiss", label("Dismiss"), true, |s, _, cx| s.dismiss_finished(cx))), // tr
             )
+            .when(!s.workflows.workflows.is_empty(), |d| d.child(picks(state, s, free, t)))
             .when(card.shrinking && free && video, |d| d.child(sizes(state, fields, t)))
             .children(progress(state, s, card, fields, t))
             .when(offer, |d| {

@@ -3063,3 +3063,98 @@ msgstr "Đã sao chép vào bộ nhớ tạm. Hãy đính kèm {0}."
 msgctxt "rs"
 msgid "Enter a size in MB"
 msgstr "Nhập dung lượng theo MB"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Add workflow"
+msgstr "Thêm quy trình"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Burned-in captions"
+msgstr "Phụ đề gắn cứng vào hình"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Close"
+msgstr "Đóng"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Copy for tracker"
+msgstr "Sao chép cho trình theo dõi lỗi"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Default for meetings"
+msgstr "Mặc định cho cuộc họp"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Default for screen recordings"
+msgstr "Mặc định cho bản ghi màn hình"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Intro card"
+msgstr "Có thẻ mở đầu"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "New workflow"
+msgstr "Quy trình mới"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "No captions"
+msgstr "Không phụ đề"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "No intro card"
+msgstr "Không thẻ mở đầu"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Selectable captions"
+msgstr "Phụ đề bật/tắt được"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Set up"
+msgstr "Thiết lập"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Title and captions"
+msgstr "Tiêu đề và phụ đề"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Transcribe"
+msgstr "Chép lời"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Trim idle"
+msgstr "Cắt đoạn đứng yên"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Unsupported step"
+msgstr "Bước không được hỗ trợ"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Workflows"
+msgstr "Quy trình"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "seconds kept"
+msgstr "giây giữ lại"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "{0} is waiting for details"
+msgstr "{0} đang chờ thông tin"

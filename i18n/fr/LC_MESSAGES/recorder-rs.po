@@ -3063,3 +3063,98 @@ msgstr "Copié dans le presse-papiers. Joignez {0}."
 msgctxt "rs"
 msgid "Enter a size in MB"
 msgstr "Saisissez une taille en Mo"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Add workflow"
+msgstr "Ajouter un flux"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Burned-in captions"
+msgstr "Sous-titres incrustés"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Close"
+msgstr "Fermer"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Copy for tracker"
+msgstr "Copier pour le suivi"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Default for meetings"
+msgstr "Par défaut pour les réunions"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Default for screen recordings"
+msgstr "Par défaut pour les enregistrements d’écran"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Intro card"
+msgstr "Écran d’introduction"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "New workflow"
+msgstr "Nouveau flux"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "No captions"
+msgstr "Sans sous-titres"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "No intro card"
+msgstr "Sans écran d’introduction"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Selectable captions"
+msgstr "Sous-titres activables"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Set up"
+msgstr "Configurer"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Title and captions"
+msgstr "Titre et sous-titres"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Transcribe"
+msgstr "Transcrire"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Trim idle"
+msgstr "Réduire les temps morts"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Unsupported step"
+msgstr "Étape non prise en charge"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Workflows"
+msgstr "Flux de travail"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "seconds kept"
+msgstr "secondes conservées"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "{0} is waiting for details"
+msgstr "{0} attend des détails"
