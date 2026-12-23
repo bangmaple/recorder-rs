@@ -1351,6 +1351,10 @@ msgid "Version"
 msgstr "Version"
 
 msgctxt "rs"
+msgid "Licences"
+msgstr "Licences"
+
+msgctxt "rs"
 msgid "Clean-room recorder; contains no third-party recorder code."
 msgstr "Enregistreur développé en salle blanche ; ne contient aucun code d'un enregistreur tiers."
 

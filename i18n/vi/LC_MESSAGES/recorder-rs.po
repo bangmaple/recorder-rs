@@ -1351,6 +1351,10 @@ msgid "Version"
 msgstr "Phiên bản"
 
 msgctxt "rs"
+msgid "Licences"
+msgstr "Giấy phép"
+
+msgctxt "rs"
 msgid "Clean-room recorder; contains no third-party recorder code."
 msgstr "Trình ghi viết theo phương pháp clean-room; không chứa mã của trình ghi bên thứ ba."
 

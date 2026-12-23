@@ -22,6 +22,7 @@ fn main() {
     }
 
     embed_ffmpeg();
+    embed_notices();
 
     println!("cargo:rerun-if-changed=i18n");
     let mut singles: std::collections::BTreeMap<String, [String; 4]> = Default::default();
@@ -70,6 +71,19 @@ fn allowed_payload(name: &str) -> bool {
 
 /// Feature `embed-ffmpeg` for Windows: `$OUT_DIR/payload.rs` includes every file (names: `allowed_payload`) of the folder
 /// `RECORDER_FFMPEG_PAYLOAD` (ffmpeg.exe, ffprobe.exe and, for a shared build, their DLLs) with its SHA-256.
+/// `$OUT_DIR/notices.txt` for `app::about`: a copy of `$RECORDER_NOTICES`, empty when unset.
+fn embed_notices() {
+    println!("cargo:rerun-if-env-changed=RECORDER_NOTICES");
+    let text = match std::env::var_os("RECORDER_NOTICES") {
+        Some(f) => {
+            println!("cargo:rerun-if-changed={}", std::path::Path::new(&f).display());
+            std::fs::read_to_string(&f).unwrap_or_else(|e| panic!("RECORDER_NOTICES {f:?}: {e}"))
+        }
+        None => String::new(),
+    };
+    std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("notices.txt"), text).unwrap();
+}
+
 fn embed_ffmpeg() {
     use sha2::{Digest, Sha256};
     println!("cargo:rerun-if-env-changed=RECORDER_FFMPEG_PAYLOAD");

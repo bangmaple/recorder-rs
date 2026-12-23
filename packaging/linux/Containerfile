@@ -1,0 +1,9 @@
+# Old build base for the AppImage: what is built here needs at most this glibc (Ubuntu 22.04: 2.35).
+# Building this image downloads it and its apt packages (container-build.sh does so only when told to).
+ARG BASE=docker.io/library/ubuntu:22.04
+FROM ${BASE}
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential cmake pkg-config clang libclang-dev binutils file python3 ca-certificates \
+    libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-xkb-dev \
+    libwayland-dev libfontconfig-dev libfreetype-dev \
+    pulseaudio-utils
