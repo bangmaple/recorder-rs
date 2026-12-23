@@ -45,11 +45,14 @@ fn ffmpeg_running_with(token: &str) -> bool {
         );
         Command::new("powershell").args(["-NoProfile", "-Command", &q]).output()
     } else {
-        // `[f]fmpeg`: the pattern must not match this shell's own command line
-        Command::new("sh").args(["-c", &format!("pgrep -fc '[f]fmpeg.*{token}' || true")]).output()
+        // no shell and no `-c` (macOS pgrep has none): one line per match; pgrep never lists itself
+        Command::new("pgrep").args(["-f", &format!("ffmpeg.*{token}")]).output()
     };
     match out {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().map_or_else(|_| panic!("cannot read process list"), |n| n > 0),
+        // pgrep exits 1 when nothing matches
+        Ok(o) if !cfg!(windows) && matches!(o.status.code(), Some(0 | 1)) => !o.stdout.is_empty(),
+        Ok(o) if cfg!(windows) => String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().map_or_else(|_| panic!("cannot read process list"), |n| n > 0),
+        Ok(o) => panic!("cannot read process list: {}", String::from_utf8_lossy(&o.stderr)),
         Err(e) => panic!("cannot list processes: {e}"),
     }
 }
@@ -162,7 +165,9 @@ fn hard_killed_parent_leaves_no_ffmpeg() {
     let _ = parent.wait();
     let killed = Instant::now();
     while ffmpeg_running_with(&name) {
-        assert!(killed.elapsed() < Duration::from_secs(3), "ffmpeg survived its parent for 3 s");
+        // off Windows ffmpeg gets SIGTERM and first flushes its encoder, seconds on a loaded machine; left alone, this
+        // export runs for far longer than the limit
+        assert!(killed.elapsed() < Duration::from_secs(15), "ffmpeg survived its parent for 15 s");
         std::thread::sleep(Duration::from_millis(100));
     }
     let _ = std::fs::remove_dir_all(&dir);
