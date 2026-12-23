@@ -297,3 +297,110 @@ fn fits_at_320_by_400_with_long_strings(cx: &mut TestAppContext) {
         assert!(b.left() >= px(0.) && b.right() <= px(320.) && b.bottom() <= px(400.), "{selector} {b:?}");
     }
 }
+
+/// The panel with the gear sheet open.
+fn gear<'a>(cx: &'a mut TestAppContext, tag: &str, settings: Settings) -> Ui<'a> {
+    let mut ui = simple(cx, tag, Some(settings));
+    ui.click("simple-gear");
+    ui
+}
+
+#[gpui::test]
+fn gear_holds_language_folder_updates_about_and_advanced(cx: &mut TestAppContext) {
+    let mut ui = gear(cx, "gear-holds", Settings::default());
+    for selector in ["gear-dialog", "gear-language", "gear-folder", "gear-browse", "update-card", "page-bottom", "gear-close"] {
+        assert!(drawn(&mut ui, selector), "{selector}");
+    }
+    ui.click("gear-advanced");
+    assert_eq!(window_size(&mut ui), (720., 520.));
+    assert_eq!(ui.saved().ui_mode, UiMode::Advanced);
+    assert!(!drawn(&mut ui, "gear-dialog") && drawn(&mut ui, "nav-Home"));
+    ui.click("nav-simple");
+    assert!(!drawn(&mut ui, "gear-dialog"), "the sheet stays closed");
+}
+
+#[gpui::test]
+fn gear_escape_closes_and_focus_returns_to_the_gear(cx: &mut TestAppContext) {
+    let mut ui = gear(cx, "gear-escape", Settings::default());
+    ui.press("escape");
+    assert!(!drawn(&mut ui, "gear-dialog"));
+    ui.press("enter");
+    assert!(drawn(&mut ui, "gear-dialog"), "the gear has the focus again");
+    // Tab stays in the sheet
+    for _ in 0..12 {
+        ui.keys("tab");
+    }
+    ui.press("escape");
+    assert!(!drawn(&mut ui, "gear-dialog"));
+    ui.press("enter");
+    ui.click("gear-close");
+    assert!(!drawn(&mut ui, "gear-dialog"));
+    ui.press("enter");
+    assert!(drawn(&mut ui, "gear-dialog"));
+}
+
+#[gpui::test]
+fn gear_folder_and_language_save(cx: &mut TestAppContext) {
+    let mut ui = gear(cx, "gear-save", Settings::default());
+    ui.set(|s, _| {
+        s.opener = |_| Some("/picked".into());
+        s.spawner = |job| {
+            job();
+            Ok(())
+        };
+    });
+    ui.set(|s, _| s.recording = true);
+    ui.click("gear-browse");
+    ui.pick_next("gear-language");
+    assert_eq!((ui.saved().output_dir, ui.saved().language), (Settings::default().output_dir, Settings::default().language), "locked");
+    ui.set(|s, _| s.recording = false);
+    ui.click("gear-browse");
+    ui.cx.executor().advance_clock(std::time::Duration::from_millis(100));
+    ui.cx.run_until_parked();
+    assert_eq!(ui.saved().output_dir, std::path::PathBuf::from("/picked"));
+    ui.pick_next("gear-language");
+    assert_ne!(ui.saved().language, Settings::default().language);
+    assert!(drawn(&mut ui, "gear-dialog"));
+}
+
+#[gpui::test]
+fn gear_scrolls_at_320_by_400(cx: &mut TestAppContext) {
+    let mut ui = gear(cx, "gear-small", Settings::default());
+    resize(&mut ui, 320., 400.);
+    for selector in ["gear-dialog", "gear-advanced", "gear-close", "gear-language", "gear-browse"] {
+        let b = ui.at(selector);
+        assert!(b.left() >= px(0.) && b.right() <= px(320.) && b.bottom() <= px(400.), "{selector} {b:?}");
+    }
+    let end = ui.at("page-bottom").bottom();
+    assert!(end > px(400.), "nothing to scroll: {end:?}");
+    let position = ui.at("gear-language").center();
+    ui.cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    ui.cx.run_until_parked();
+    assert!(ui.at("page-bottom").bottom() < ui.at("gear-close").top());
+}
+
+#[gpui::test]
+fn gear_is_badged_by_an_available_update(cx: &mut TestAppContext) {
+    let mut ui = simple(cx, "gear-badge", Some(Settings::default()));
+    assert!(drawn(&mut ui, "simple-gear") && !drawn(&mut ui, "simple-gear-badge"));
+    ui.set(|s, _| {
+        s.update.model = Some(recorder::update::card::CardModel {
+            text: String::new(),
+            notes: String::new(),
+            notes_url: String::new(),
+            action: 2,
+            button_text: "Download",
+            button_enabled: true,
+            tooltip: String::new(),
+            progress: -1.,
+            disabled: false,
+            cancel: false,
+            later: true,
+        })
+    });
+    assert!(drawn(&mut ui, "simple-gear-badge"));
+}

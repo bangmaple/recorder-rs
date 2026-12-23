@@ -250,7 +250,7 @@ impl GeneralPage {
     }
 }
 
-fn language_labels() -> Vec<SharedString> {
+pub(crate) fn language_labels() -> Vec<SharedString> {
     let system: SharedString = tr("Use system language").into_owned().into();
     // native names are not translated
     std::iter::once(system)

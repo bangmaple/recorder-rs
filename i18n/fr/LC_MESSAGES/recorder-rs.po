@@ -3260,3 +3260,11 @@ msgstr "Test"
 msgctxt "rs"
 msgid "{0} GB free"
 msgstr "{0} Go libres"
+
+msgctxt "rs"
+msgid "Advanced mode"
+msgstr "Mode avancé"
+
+msgctxt "rs"
+msgid "Settings: an update is available"
+msgstr "Paramètres : une mise à jour est disponible"

@@ -26,6 +26,7 @@ use crate::{
     host::{self, with_host},
     modal::{act, button, Look},
     shutter::shutter,
+    simple::gear,
     state::AppState,
     theme::{self, Tokens},
     widgets::hinted,
@@ -162,7 +163,6 @@ fn top_row(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> Div {
     };
     let webcam_offered = mode != SimpleMode::Audio && s.reasons.get(Capability::WebcamBubble).is_empty();
     let no_camera = (!s.camera_present).then(|| SharedString::from(tr("No camera found").into_owned()));
-    let gear = state.clone();
     div()
         .flex()
         .flex_none()
@@ -198,12 +198,7 @@ fn top_row(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> Div {
             )
         }))
         .child(div().flex_1())
-        .child(icon_button("simple-gear", Icon::Settings, true, None, tr("Settings").into_owned().into(), t, move |_, _, cx| {
-            gear.update(cx, |s, cx| {
-                s.gear_open = true;
-                cx.notify();
-            })
-        }))
+        .child(gear::button(state, s, t))
 }
 
 /// Free space, or the time and size while recording.

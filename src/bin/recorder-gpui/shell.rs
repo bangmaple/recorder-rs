@@ -72,6 +72,7 @@ impl Shell {
                     || s.devices.windows.open
                     || s.videos.confirm.is_some()
                     || s.editing_workflows.is_some()
+                    || s.gear_open
                     || s.games.core.as_ref().is_some_and(|g| g.sync_dialog.is_some());
                 if s.meetings.prompt.is_none() || blocked {
                     return;

@@ -3260,3 +3260,11 @@ msgstr "テスト"
 msgctxt "rs"
 msgid "{0} GB free"
 msgstr "空き容量 {0} GB"
+
+msgctxt "rs"
+msgid "Advanced mode"
+msgstr "詳細モード"
+
+msgctxt "rs"
+msgid "Settings: an update is available"
+msgstr "設定：アップデートがあります"

@@ -3260,3 +3260,11 @@ msgstr "Kiểm thử"
 msgctxt "rs"
 msgid "{0} GB free"
 msgstr "Còn trống {0} GB"
+
+msgctxt "rs"
+msgid "Advanced mode"
+msgstr "Chế độ nâng cao"
+
+msgctxt "rs"
+msgid "Settings: an update is available"
+msgstr "Cài đặt: có bản cập nhật"
