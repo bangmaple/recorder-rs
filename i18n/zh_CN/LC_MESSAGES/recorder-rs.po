@@ -3284,3 +3284,11 @@ msgstr "跳过"
 msgctxt "rs"
 msgid "Finish"
 msgstr "完成"
+
+msgctxt "rs"
+msgid "Done"
+msgstr "完成"
+
+msgctxt "rs"
+msgid "More"
+msgstr "更多"

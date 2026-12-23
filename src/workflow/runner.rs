@@ -132,6 +132,13 @@ impl Runner {
         }
     }
 
+    /// What the user typed so far: a step that has not started yet reads it.
+    pub fn set_meta(&mut self, id: u64, meta: Meta) {
+        if let Some(e) = self.entry_mut(id) {
+            e.run.meta = meta;
+        }
+    }
+
     pub fn retry(&mut self, id: u64) {
         if let Some(e) = self.entry_mut(id).filter(|e| matches!(e.state, RunState::Failed { .. })) {
             e.state = RunState::Queued;
@@ -483,6 +490,16 @@ mod tests {
         assert_eq!(r.state(a), Some(&RunState::Done));
         assert_eq!(r.run(a).unwrap().meta.ticket, "AB-1");
         assert_eq!(calls(&f), ["trim a", "encode a+trim"]);
+    }
+
+    #[test]
+    fn set_meta_reaches_a_later_step() {
+        let (_f, mut r) = setup();
+        let a = add(&mut r, &[TRIM, Job::Copy], "a");
+        r.set_meta(a, Meta { ticket: "AB-2".into(), ..Meta::default() });
+        let events = drain(&mut r);
+        assert_eq!(r.run(a).unwrap().meta.ticket, "AB-2");
+        assert!(events.iter().any(|e| matches!(e, Event::Copy(t) if t.contains("AB-2"))), "{events:?}");
     }
 
     #[test]

@@ -4,7 +4,7 @@ use gpui::{
     div, px, size, AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, Modifiers, ParentElement,
     Pixels, Render, Size, Styled, Subscription, Task, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
 };
-use gpui_component::{scroll::ScrollableElement, ActiveTheme, Root, TitleBar};
+use gpui_component::{input::InputEvent, scroll::ScrollableElement, ActiveTheme, Root, TitleBar};
 
 use crate::{
     editor::EditorPage,
@@ -44,6 +44,7 @@ pub struct Shell {
     consent_deny: FocusHandle,
     consent_dialog: FocusHandle,
     _observe: Subscription,
+    _note: Subscription,
     _visibility: Subscription,
     _tab: Subscription,
 }
@@ -91,6 +92,13 @@ impl Shell {
         let games = cx.new(|cx| GamesPage::new(state.clone(), window, cx));
         let workflows = cx.new(|cx| WorkflowViews::new(state.clone(), window, cx));
         let observe = cx.observe(&state, |_, _, cx| cx.notify());
+        let finished = Fields::new(window, cx);
+        let note = cx.subscribe(finished.note(), |this: &mut Shell, note, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                let text = note.read(cx).value().to_string();
+                this.state.update(cx, |s, _| s.card_note(text));
+            }
+        });
         // minimised, or otherwise not presented: the games page stops polling then
         let seen = |state: &Entity<AppState>, hidden: bool, cx: &mut App| {
             state.update(cx, |s, cx| {
@@ -115,7 +123,7 @@ impl Shell {
             games,
             devices,
             meetings,
-            finished: Fields::new(window, cx),
+            finished,
             workflows,
             notice_ok: cx.focus_handle(),
             notice_dialog: cx.focus_handle(),
@@ -126,6 +134,7 @@ impl Shell {
             consent_deny: cx.focus_handle(),
             consent_dialog: cx.focus_handle(),
             _observe: observe,
+            _note: note,
             _visibility: visibility,
             _tab: tab,
         }
@@ -208,7 +217,20 @@ impl Render for Shell {
         let consent = crate::consent::overlay(&state, &self.consent_deny, &self.consent_dialog, window, cx, &t);
         let gear = simple::gear::overlay(&state, window, cx, &t);
         let setup = simple::setup::view(&state, window, cx, &t);
-        let body = if self.state.read(cx).simple_shown() {
+        if let Some(note) = self.state.read(cx).finished.as_ref().map(|c| c.meta.note.clone()) {
+            self.finished.show_note(&note, window, cx);
+        }
+        let simple = self.state.read(cx).simple_shown();
+        let body = if simple && self.state.read(cx).card_shown() {
+            let s = self.state.read(cx);
+            // the card has the window; "Done" brings the panel back
+            let card = crate::finished::card(&self.state, s, &self.finished, &t);
+            let scroll = div().size_full().overflow_y_scrollbar().id("finished-scroll").children(card);
+            vec![
+                div().w_full().flex_none().children(banner).into_any_element(),
+                div().flex_1().min_h_0().child(scroll).into_any_element(),
+            ]
+        } else if simple {
             let panel = simple::panel::panel(&state, &t, window, cx);
             vec![
                 div().w_full().flex_none().children(banner).into_any_element(),
@@ -241,7 +263,7 @@ impl Render for Shell {
             )
             .children(body)
             .children(crate::finished::waiting(&self.state, s, &t))
-            .children(crate::finished::card(&self.state, s, &self.finished, &t))
+            .children((!simple).then(|| crate::finished::card(&self.state, s, &self.finished, &t)).flatten())
             .children(prompt)
             .children(videos)
             .children(notice)

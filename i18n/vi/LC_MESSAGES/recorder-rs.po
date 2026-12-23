@@ -3284,3 +3284,11 @@ msgstr "Bỏ qua"
 msgctxt "rs"
 msgid "Finish"
 msgstr "Hoàn tất"
+
+msgctxt "rs"
+msgid "Done"
+msgstr "Xong"
+
+msgctxt "rs"
+msgid "More"
+msgstr "Thêm"
