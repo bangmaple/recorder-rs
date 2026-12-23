@@ -36,7 +36,7 @@ mod tray;
 mod videos;
 mod widgets;
 mod workflow_edit;
-#[cfg(any(windows, all(test, feature = "gpui-test", target_os = "linux")))]
+#[cfg(any(windows, target_os = "macos", all(test, feature = "gpui-test", target_os = "linux")))]
 mod win;
 
 use gpui::AppContext;
@@ -101,7 +101,7 @@ fn main() {
         // parts of a recording interrupted while paused become visible files
         host::with_host(&state, cx, |h, _| recorder::app::record::sweep_on_start(h));
         local_ctl::wire(&state, cx);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         win::install(cx);
         let window = shell::open(state.clone(), cx);
         state.update(cx, |s, _| s.opening = true);

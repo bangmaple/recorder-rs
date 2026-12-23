@@ -25,7 +25,7 @@ pub mod volume;
 pub mod win_overlay;
 
 /// The size of the first PipeWire stream the app received (Wayland), with the display modes of that moment.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn note_stream_size(size: (u32, u32)) {
     let modes = display_modes();
     let mut g = STREAM_SIZE.lock().unwrap_or_else(|e| e.into_inner());
@@ -34,15 +34,15 @@ pub fn note_stream_size(size: (u32, u32)) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 static STREAM_SIZE: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
 
 /// A stream's size and the display modes when it arrived.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 type Seen = ((u32, u32), Vec<(u32, u32)>);
 
 /// The current mode of each display; empty when the compositor cannot be asked.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn display_modes() -> Vec<(u32, u32)> {
     #[cfg(target_os = "linux")]
     return linux::outputs::modes();
@@ -52,7 +52,7 @@ fn display_modes() -> Vec<(u32, u32)> {
 
 /// The streamed size holds while the displays are as they were; after a change, the new mode of the display that had it
 /// (else the first). Without a stream the first display, without that 1920x1080.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn display_size(seen: Option<&Seen>, now: &[(u32, u32)]) -> Option<(u32, u32)> {
     let first = now.first().copied();
     match seen {
@@ -69,14 +69,19 @@ pub fn primary_size() -> Option<(u32, u32)> {
     {
         crate::engine::native::primary_size()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let r = macos::display::geometry(macos::display::main_id()).0;
+        Some((r.w as u32, r.h as u32))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let now = display_modes();
         display_size(STREAM_SIZE.lock().unwrap_or_else(|e| e.into_inner()).as_ref(), &now)
     }
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(all(test, not(any(windows, target_os = "macos"))))]
 mod tests {
     use super::display_size;
 

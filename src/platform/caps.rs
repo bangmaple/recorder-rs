@@ -78,13 +78,18 @@ fn reason(c: Capability) -> &'static str {
 /// Windows supports everything; Linux also detects meetings; elsewhere each feature answers with its reason. Later tasks narrow this per OS
 /// (for example a Linux backend that implements `AreaCapture`) by changing this one function.
 pub fn support(c: Capability) -> Support {
-    if cfg!(windows) || (cfg!(target_os = "linux") && c == Capability::MeetingCapture) {
+    if cfg!(windows) || (cfg!(target_os = "linux") && c == Capability::MeetingCapture) || mac_has(c) {
         Support::Yes
     } else if cfg!(target_os = "macos") {
         Support::No(super::macos::caps_reason(c))
     } else {
         Support::No(reason(c))
     }
+}
+
+/// macOS records an area with the GPUI selector; the Slint app has none there, so only a build with that UI says so.
+fn mac_has(c: Capability) -> bool {
+    cfg!(all(target_os = "macos", feature = "gpui-ui")) && c == Capability::AreaCapture
 }
 
 #[cfg(test)]
@@ -120,7 +125,7 @@ mod tests {
     fn others_give_a_non_empty_reason_each() {
         for c in ALL {
             match support(c) {
-                Support::Yes => assert!(cfg!(windows) || linux_has(c), "{c:?} is Yes off Windows"),
+                Support::Yes => assert!(cfg!(windows) || linux_has(c) || mac_has(c), "{c:?} is Yes off Windows"),
                 Support::No(r) => {
                     assert!(!cfg!(windows), "{c:?} is No on Windows");
                     assert!(!r.trim().is_empty(), "{c:?}");
@@ -137,7 +142,8 @@ mod tests {
     #[test]
     fn macos_answers_with_its_own_reasons() {
         for c in ALL {
-            assert_eq!(support(c), Support::No(crate::platform::macos::caps_reason(c)), "{c:?}");
+            let want = if mac_has(c) { Support::Yes } else { Support::No(crate::platform::macos::caps_reason(c)) };
+            assert_eq!(support(c), want, "{c:?}");
         }
     }
 

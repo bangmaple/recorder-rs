@@ -121,8 +121,13 @@ mod real {
     }
 }
 
-// No display enumeration off Windows (the Wayland portal reports no geometry): the list is empty.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod real {
+    pub use crate::platform::macos::display::monitors;
+}
+
+// No display enumeration on Linux (the Wayland portal reports no geometry): the list is empty.
+#[cfg(not(any(windows, target_os = "macos")))]
 mod real {
     use super::Monitor;
 

@@ -825,7 +825,7 @@ fn known_size(s: &Settings) -> Option<(u32, u32)> {
 }
 
 impl FfmpegRecorder {
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     pub(crate) fn cuts(&self) -> Arc<Cuts> {
         self.cuts.clone()
     }

@@ -793,10 +793,10 @@ fn finish_stop(post: Post, c: Ctx, res: Result<(), String>, next: Option<GameSta
         let mic_lost = c.mic_lost.swap(false, SeqCst) || lost_later;
         // a failed join: every part is saved; the editor/player get part 1, a transcript of part 1 alone would mislead
         // a share the system stopped is one whole file: its note is the stop reason, not a part split
-        // only the Linux portal can end a share by itself
-        #[cfg(target_os = "linux")]
-        let ended_early = warning.as_deref() == Some(&*crate::i18n::tr(crate::engine::portal_capture::PORTAL_STREAM_ENDED));
-        #[cfg(not(target_os = "linux"))]
+        // only a screen share (Linux portal, macOS) can end by itself
+        #[cfg(unix)]
+        let ended_early = warning.as_deref() == Some(&*crate::i18n::tr(crate::engine::frame_capture::STREAM_ENDED));
+        #[cfg(not(unix))]
         let ended_early = false;
         let shown = match &warning {
             Some(w) if h.settings().auto_transcript && ended_early => format!("{shown} · {w} · {}", crate::i18n::tr("Transcript skipped: the capture ended early")),

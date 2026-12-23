@@ -1,7 +1,22 @@
-//! macOS backends behind the platform facade (M0.1: honest stubs; the real capture, audio and hotkey adapters are M1.x).
+//! macOS backends behind the platform facade (screen and sound capture through ScreenCaptureKit and AudioQueue;
+//! hotkeys are still stubs).
 //! Compiled on every OS so the pure parts are tested on the Linux and Windows gates; only macOS calls `apple_languages`.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 use super::caps::Capability;
+pub mod pure;
+#[cfg(target_os = "macos")]
+pub mod display;
+#[cfg(target_os = "macos")]
+pub(crate) mod audio;
+#[cfg(target_os = "macos")]
+pub(crate) mod sck;
+
+/// What this process may capture now: (the screen and system sound, the microphone's `AVAuthorizationStatus`: 3 is
+/// allowed). Reading it never prompts.
+#[cfg(target_os = "macos")]
+pub fn permissions() -> (bool, i64) {
+    (objc2_core_graphics::CGPreflightScreenCaptureAccess(), audio::mic_status())
+}
 
 /// The reason shown on macOS when `c` is unavailable (msgids: translated at display with `tr`; no catalog entry yet,
 /// so they show in English until M1.x decides what macOS really supports).

@@ -120,6 +120,18 @@ whisper-rs = { version = "0.16", optional = true }
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 whisper-rs = { version = "0.16", features = ["metal"], optional = true }
 
+# macOS capture: ScreenCaptureKit (screen and system sound). The microphone and the display list are plain C (no crate).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = "0.3"
+objc2-screen-capture-kit = "0.3"
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-foundation = "0.3"
+
 # Unix control transport (socket peer credentials, statvfs, ownership checks); used from L3.1 on.
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", default-features = false, features = ["fs", "socket", "user"] }
