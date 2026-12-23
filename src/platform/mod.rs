@@ -44,13 +44,18 @@ pub fn primary_size() -> Option<(u32, u32)> {
     {
         crate::engine::native::primary_size()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let r = macos::display::geometry(macos::display::main_id()).0;
+        Some((r.w as u32, r.h as u32))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         STREAM_SIZE.lock().unwrap_or_else(|e| e.into_inner()).or(Some((1920, 1080)))
     }
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(all(test, not(any(windows, target_os = "macos"))))]
 mod tests {
     #[test]
     fn primary_size_follows_the_first_stream_size() {

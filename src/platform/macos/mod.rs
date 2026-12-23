@@ -1,8 +1,15 @@
-//! macOS backends behind the platform facade (M0.1: honest stubs; the real capture, audio and hotkey adapters are M1.x).
+//! macOS backends behind the platform facade (screen and sound capture through ScreenCaptureKit and AudioQueue;
+//! hotkeys are still stubs).
 //! Compiled on every OS so the pure parts are tested on the Linux and Windows gates; only macOS calls `apple_languages`.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 use super::caps::Capability;
 pub mod pure;
+#[cfg(target_os = "macos")]
+pub mod display;
+#[cfg(target_os = "macos")]
+pub(crate) mod audio;
+#[cfg(target_os = "macos")]
+pub(crate) mod sck;
 
 /// The reason shown on macOS when `c` is unavailable (msgids: translated at display with `tr`; no catalog entry yet,
 /// so they show in English until M1.x decides what macOS really supports).

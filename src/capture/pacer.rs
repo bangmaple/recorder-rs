@@ -35,6 +35,16 @@ impl Frame {
     }
 }
 
+/// What a frame source says next (PipeWire, ScreenCaptureKit).
+#[derive(Debug)]
+pub enum FrameEvent {
+    Frame(Frame),
+    /// Sent for the first negotiated format and again whenever the size changes (window resized, monitor mode change).
+    FormatChanged { w: u32, h: u32 },
+    Ended,
+    Timeout,
+}
+
 /// "Write the held frame once". Shared, so a duplicate costs a refcount, not a copy of the picture.
 #[derive(Clone, Debug)]
 pub struct Emit(pub Arc<Frame>);

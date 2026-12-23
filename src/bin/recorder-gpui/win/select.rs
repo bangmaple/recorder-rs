@@ -59,7 +59,17 @@ async fn bring_up(done: Done, cx: &mut AsyncApp) {
     for (index, m) in monitors.iter().enumerate() {
         let shared = session.clone();
         let open = cx.update(|cx| {
-            cx.open_window(super::options(Some(DisplayId::new(m.handle))), move |window, cx| {
+            let display = DisplayId::new(m.handle);
+            #[allow(unused_mut, reason = "changed on macOS only")]
+            let mut options = super::options(Some(display));
+            // no Win32 calls place and show the window there: gpui does both
+            #[cfg(target_os = "macos")]
+            if let Some(d) = cx.find_display(display) {
+                options.window_bounds = Some(gpui::WindowBounds::Windowed(d.bounds()));
+                options.show = true;
+                options.focus = true;
+            }
+            cx.open_window(options, move |window, cx| {
                 window.set_window_title(&tr("Select area"));
                 let s = shared.clone();
                 window.on_window_should_close(cx, move |_, cx| {
@@ -152,8 +162,21 @@ impl SelectorView {
     fn drag_to(&mut self, to: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(a) = self.start else { return };
         let xy = |p: Point<Pixels>| (f32::from(p.x), f32::from(p.y));
-        self.session.borrow_mut().sel.drag(self.index, xy(a), xy(to), window.scale_factor());
+        let (dx, dy) = self.pushed(window);
+        let on_screen = |(x, y): (f32, f32)| (x + dx, y + dy);
+        self.session.borrow_mut().sel.drag(self.index, on_screen(xy(a)), on_screen(xy(to)), window.scale_factor());
         cx.refresh_windows(); // the other monitors are cleared
+    }
+
+    /// How far the window sits from its display's top left. macOS may keep a window under the menu bar; asked on the
+    /// main display only, the one whose window origin gpui reports in the display's own coordinates.
+    fn pushed(&self, _window: &Window) -> (f32, f32) {
+        #[cfg(target_os = "macos")]
+        if self.session.borrow().sel.handle(self.index) == Some(u64::from(recorder::platform::macos::display::main_id())) {
+            let o = _window.bounds().origin;
+            return (f32::from(o.x), f32::from(o.y));
+        }
+        (0., 0.)
     }
 
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -182,9 +205,10 @@ impl SelectorView {
 impl Render for SelectorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::current(cx);
+        let (dx, dy) = self.pushed(window);
         let (sel, label) = {
             let s = self.session.borrow();
-            (s.sel.local(self.index, window.scale_factor()), s.sel.label(self.index))
+            (s.sel.local(self.index, window.scale_factor()).map(|[x, y, w, h]| [x - dx, y - dy, w, h]), s.sel.label(self.index))
         };
         let dim = || div().absolute().bg(rgba(0x0000_0073));
         let root = div()

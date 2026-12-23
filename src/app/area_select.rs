@@ -131,6 +131,11 @@ impl Selection {
         }
     }
 
+    /// The `Monitor::handle` of window `i`.
+    pub fn handle(&self, i: usize) -> Option<u64> {
+        self.mons.get(i).map(|(m, _)| m.handle)
+    }
+
     /// The selection in window `i`'s logical px (x, y, w, h).
     pub fn local(&self, i: usize, scale: f32) -> Option<[f32; 4]> {
         let (m, sel) = self.mons.get(i)?;
@@ -189,6 +194,12 @@ mod tests {
             Monitor { name: "A".into(), rect: RectPx { x: 0, y: 0, w: 1920, h: 1080 }, handle: 1 },
             Monitor { name: "B".into(), rect: RectPx { x: -2560, y: 0, w: 2560, h: 1440 }, handle: 2 },
         ])
+    }
+
+    #[test]
+    fn a_window_knows_its_monitors_handle() {
+        let s = two();
+        assert_eq!((s.handle(0), s.handle(1), s.handle(2)), (Some(1), Some(2), None));
     }
 
     #[test]

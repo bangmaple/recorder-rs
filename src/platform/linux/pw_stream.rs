@@ -19,16 +19,7 @@ const CHUNK_CORRUPTED: u32 = 1;
 const QUEUE_DEPTH: usize = 4;
 
 // One definition of the frame types, shared with the pacer (L2.3).
-pub use crate::capture::pacer::{Frame, PixFmt};
-
-#[derive(Debug)]
-pub enum FrameEvent {
-    Frame(Frame),
-    /// Sent for the first negotiated format and again whenever the size changes (window resized, monitor mode change).
-    FormatChanged { w: u32, h: u32 },
-    Ended,
-    Timeout,
-}
+pub use crate::capture::pacer::{Frame, FrameEvent, PixFmt};
 
 /// Verdict for one dequeued buffer.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

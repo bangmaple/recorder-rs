@@ -97,7 +97,7 @@ fn main() {
         // parts of a recording interrupted while paused become visible files
         host::with_host(&state, cx, |h, _| recorder::app::record::sweep_on_start(h));
         local_ctl::wire(&state, cx);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         win::install(cx);
         let window = shell::open(state.clone(), cx);
         state.update(cx, |s, _| s.opening = true);
