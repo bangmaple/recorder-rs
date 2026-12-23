@@ -121,8 +121,12 @@ struct Sd(PSECURITY_DESCRIPTOR);
 unsafe impl Send for Sd {}
 impl Sd {
     fn for_current_user() -> Result<Sd, String> {
+        Sd::parse(&sddl_for(&current_sid()?))
+    }
+
+    fn parse(sddl: &str) -> Result<Sd, String> {
         let mut p = PSECURITY_DESCRIPTOR::default();
-        let w = HSTRING::from(sddl_for(&current_sid()?));
+        let w = HSTRING::from(sddl);
         unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(&w, SDDL_REVISION_1, &mut p, None) }.map_err(|e| e.to_string())?;
         Ok(Sd(p))
     }
@@ -161,7 +165,7 @@ fn create_instance(name: &HSTRING, sd: &Sd, first: bool) -> windows::core::Resul
 /// would let others read). It starts non-blocking so that waiting for the reader can be given up.
 pub(crate) fn create_feed_pipe(name: &str) -> Result<std::os::windows::io::OwnedHandle, String> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
-    let sd = Sd::for_current_user()?;
+    let sd = Sd::parse(&super::feed_pipe_sddl(&current_sid()?))?;
     let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0 .0, bInheritHandle: false.into() };
     let open = PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE;
     let mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS;

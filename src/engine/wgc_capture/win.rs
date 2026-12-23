@@ -1,13 +1,13 @@
 //! The Windows.Graphics.Capture session of one window. Frames are read back to system memory: ffmpeg takes them through
 //! the frame pipe, so this works on the software device too.
-use super::packed_frame;
+use super::{packed_frame, Throttle};
 use crate::capture::pacer::{Frame, FrameEvent};
 use crate::engine::frame_capture::{FrameCapture, FrameSource};
 use crate::engine::CaptureSource;
 use crate::settings::Settings;
 use std::time::{Duration, Instant};
 use windows::core::{factory, Interface};
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
@@ -26,6 +26,8 @@ const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 /// A window that draws nothing within this (minimised) cannot be captured this way.
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(5);
+/// One picture held until it is due, one being drawn, one spare.
+const BUFFERS: i32 = 3;
 
 struct WindowFrames {
     hwnd: u64,
@@ -35,6 +37,9 @@ struct WindowFrames {
     pool: Direct3D11CaptureFramePool,
     pool_size: SizeInt32,
     session: GraphicsCaptureSession,
+    /// The newest picture that has not been read back yet.
+    latest: Option<Direct3D11CaptureFrame>,
+    throttle: Throttle,
 }
 
 // SAFETY: moved to the frame writer thread as a whole and used from one thread at a time; the D3D11 device is
@@ -66,7 +71,7 @@ fn device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
     Err(last)
 }
 
-fn open(hwnd: u64) -> windows::core::Result<WindowFrames> {
+fn open(hwnd: u64, fps: u32) -> windows::core::Result<WindowFrames> {
     let (device, context) = device()?;
     // SAFETY: a D3D11 device is a DXGI device; the call only wraps it
     let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?) }?.cast()?;
@@ -74,21 +79,26 @@ fn open(hwnd: u64) -> windows::core::Result<WindowFrames> {
     // SAFETY: a stale handle makes the call fail
     let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(HWND(hwnd as *mut _)) }?;
     let pool_size = item.Size()?;
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt, FORMAT, 2, pool_size)?;
+    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt, FORMAT, BUFFERS, pool_size)?;
     let session = pool.CreateCaptureSession(&item)?;
     let _ = session.SetIsBorderRequired(false); // the yellow frame; older Windows keeps it
     session.StartCapture()?;
-    Ok(WindowFrames { hwnd, device, context, winrt, pool, pool_size, session })
+    Ok(WindowFrames { hwnd, device, context, winrt, pool, pool_size, session, latest: None, throttle: Throttle::new(fps, Instant::now()) })
 }
 
 impl WindowFrames {
-    /// The newest picture that is waiting, if any.
+    /// The newest picture, once one is due at the recording's rate.
     fn next(&mut self) -> windows::core::Result<Option<Frame>> {
-        let mut newest = None;
+        // taking a frame is cheap, reading it back is not: keep the newest and copy it when it is due
         while let Ok(f) = self.pool.TryGetNextFrame() {
-            newest = Some(f);
+            if let Some(old) = self.latest.replace(f) {
+                old.Close()?;
+            }
         }
-        let Some(frame) = newest else { return Ok(None) };
+        if self.latest.is_none() || !self.throttle.ready(Instant::now()) {
+            return Ok(None);
+        }
+        let Some(frame) = self.latest.take() else { return Ok(None) };
         let content = frame.ContentSize()?;
         // SAFETY: the surface of a capture frame is backed by a D3D11 texture
         let texture: ID3D11Texture2D = unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface() }?;
@@ -96,7 +106,7 @@ impl WindowFrames {
         frame.Close()?;
         if content != self.pool_size && content.Width > 0 && content.Height > 0 {
             // the window changed size: later frames come in the new one
-            self.pool.Recreate(&self.winrt, FORMAT, 2, content)?;
+            self.pool.Recreate(&self.winrt, FORMAT, BUFFERS, content)?;
             self.pool_size = content;
         }
         Ok(picture)
@@ -158,7 +168,7 @@ impl FrameSource for Source {
 /// The window of `s`, capturing. The video has the size of its first picture (made even).
 pub fn window_source(s: &Settings) -> Result<FrameCapture, String> {
     let CaptureSource::Window { hwnd } = s.source else { return Err("not a window recording".into()) };
-    let mut frames = open(hwnd).map_err(|e| format!("cannot capture the window: {e}"))?;
+    let mut frames = open(hwnd, s.fps).map_err(|e| format!("cannot capture the window: {e}"))?;
     let FrameEvent::Frame(first) = frames.wait(FIRST_FRAME_WAIT) else { return Err("the window delivered no picture".into()) };
     let size = ((first.w & !1).max(2), (first.h & !1).max(2));
     Ok(FrameCapture { frames: Box::new(Source(std::sync::Mutex::new(frames))), size, first: Some(first), note: None, keepalive: Box::new(()) })

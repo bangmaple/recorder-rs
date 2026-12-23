@@ -6,6 +6,20 @@ pub fn windows_pipe_name(app: &str, sid: &str) -> String {
     format!(r"\\.\pipe\{app}-{sid}")
 }
 
+/// The DACL and label of the video feed pipe: the current user only, and nothing below medium integrity.
+#[cfg_attr(not(windows), allow(dead_code))] // the Windows feed pipe
+pub fn feed_pipe_sddl(sid: &str) -> String {
+    format!("D:P(A;;GA;;;{sid})S:(ML;;NWNR;;;ME)")
+}
+
+#[cfg(test)]
+mod feed_tests {
+    #[test]
+    fn the_feed_pipe_is_closed_to_others_and_to_low_integrity() {
+        assert_eq!(super::feed_pipe_sddl("S-1-5-21-1"), "D:P(A;;GA;;;S-1-5-21-1)S:(ML;;NWNR;;;ME)");
+    }
+}
+
 #[cfg(windows)]
 mod windows_pipe;
 #[cfg(windows)]

@@ -176,9 +176,12 @@ pub(crate) fn pump(frames: Box<dyn FrameSource>, first: Option<Frame>, size: (u3
 pub fn start_with(program: &str, enc: Encoder, s: &Settings, out: &Path, cap: FrameCapture) -> Result<FrameRecorder, String> {
     let video_in = super::video_input::pipe::args();
     let s = &Settings { capture_size: Some(cap.size), ..s.clone() };
-    let (mut rec, writer) = ffmpeg::start_with_pipe(program, enc, s, out, video_in)?;
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let (mut rec, mut writer) = ffmpeg::start_with_pipe(program, enc, s, out, video_in)?;
     rec.add_note(cap.note.map(crate::i18n::tr).as_deref());
     let (stop, ended) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    #[cfg(windows)]
+    writer.stop_on(stop.clone());
     let (st, en, fps) = (stop.clone(), ended.clone(), s.fps);
     let FrameCapture { frames, size, first, keepalive, .. } = cap;
     let (gate, cuts) = (rec.gate(), rec.cuts());
@@ -213,17 +216,19 @@ impl FrameRecorder {
 
 impl Drop for FrameRecorder {
     fn drop(&mut self) {
-        self.join_pump();
+        match self.inner.take() {
+            Some(inner) => _ = Box::new(inner).stop_after(|| self.join_pump()),
+            None => self.join_pump(),
+        }
     }
 }
 
 impl Recorder for FrameRecorder {
     fn stop(mut self: Box<Self>) -> Result<(), String> {
         let was_ended = self.ended.load(SeqCst);
-        // the pipe closes with the pump: ffmpeg then finishes the file
-        self.join_pump();
         let Some(inner) = self.inner.take() else { return Ok(()) };
-        let r = Box::new(inner).stop();
+        // the pipe closes with the pump: ffmpeg then finishes the file
+        let r = Box::new(inner).stop_after(|| self.join_pump());
         if r.is_ok() && was_ended {
             *self.warning.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::i18n::tr(STREAM_ENDED).into_owned());
         }
@@ -253,3 +258,37 @@ impl Recorder for FrameRecorder {
     }
 }
 
+
+#[cfg(all(test, unix))]
+mod stop_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Still;
+    impl FrameSource for Still {
+        fn recv(&self, timeout: Duration) -> FrameEvent {
+            std::thread::sleep(timeout);
+            FrameEvent::Timeout
+        }
+    }
+
+    /// ffmpeg that neither reads its video input nor ends: the writer is stuck in a write, and Stop must still return.
+    #[test]
+    fn stop_returns_when_ffmpeg_stops_reading() {
+        let dir = std::env::temp_dir().join(format!("rr-wedged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("ffmpeg");
+        std::fs::write(&fake, "#!/bin/sh\nexec sleep 40\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let first = Frame { w: 1920, h: 1080, stride: 7680, format: crate::capture::pacer::PixFmt::Bgrx, data: vec![0; 1920 * 1080 * 4] };
+        let cap = FrameCapture { frames: Box::new(Still), size: (1920, 1080), first: Some(first), note: None, keepalive: Box::new(()) };
+        let s = Settings { audio: crate::settings::AudioSource::None, ..Settings::default() };
+        let rec = start_with(fake.to_str().unwrap(), Encoder::Software, &s, &dir.join("o.mp4"), cap).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(Box::new(rec).stop()));
+        let stopped = rx.recv_timeout(Duration::from_secs(25));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(stopped.expect("Stop hung").is_err(), "a killed ffmpeg is an error");
+    }
+}

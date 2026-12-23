@@ -917,8 +917,12 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     if video_in.is_some() {
         let watch = Arc::new(OnceLock::<std::sync::Weak<Mutex<Child>>>::new());
         let w = watch.clone();
-        let alive = move || w.get().and_then(std::sync::Weak::upgrade).is_some_and(|c| c.lock().is_ok_and(|mut c| matches!(c.try_wait(), Ok(None))));
-        let (writer, name) = NamedPipeWriter::create(Box::new(alive)).map_err(|e| format!("cannot create the video pipe: {e}"))?;
+        let running = move || {
+            let c = w.get().and_then(std::sync::Weak::upgrade)?;
+            let mut c = c.lock().ok()?;
+            matches!(c.try_wait(), Ok(None)).then(|| c.id())
+        };
+        let (writer, name) = NamedPipeWriter::create(Box::new(running)).map_err(|e| format!("cannot create the video pipe: {e}"))?;
         if let Some(a) = args.iter_mut().find(|a| *a == FD3) {
             *a = name;
         }
@@ -1119,11 +1123,20 @@ impl Recorder for FfmpegRecorder {
         Some(self.lagged.clone())
     }
 
-    fn stop(mut self: Box<Self>) -> Result<(), String> {
+    fn stop(self: Box<Self>) -> Result<(), String> {
+        self.stop_after(|| {})
+    }
+}
+
+impl FfmpegRecorder {
+    /// `stop`, with `before` run under the same kill watchdog: a writer that feeds ffmpeg is joined there, so that an
+    /// ffmpeg that no longer reads is killed (which frees the writer) instead of hanging Stop.
+    pub(crate) fn stop_after(mut self: Box<Self>, before: impl FnOnce()) -> Result<(), String> {
         let had_audio = self.audio.is_some();
         let audio = self.audio.take();
         let stdin = self.stdin.clone();
         let status = finish(&self.child, STOP_TIMEOUT, move || {
+            before();
             if let Some(a) = audio {
                 a.stop();
             }

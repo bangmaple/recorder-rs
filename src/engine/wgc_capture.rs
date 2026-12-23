@@ -4,6 +4,7 @@
 use super::CaptureSource;
 use crate::capture::pacer::{Frame, PixFmt};
 use crate::settings::Settings;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 mod win;
@@ -34,6 +35,29 @@ pub fn packed_frame(data: &[u8], pitch: usize, size: (u32, u32)) -> Option<Frame
     Some(Frame { w: size.0, h: size.1, stride: row, format: PixFmt::Bgrx, data: packed })
 }
 
+/// Lets a read through at most once per frame of the recording: a window redraws at the display's rate, and copying a
+/// picture to system memory is the dear part.
+pub struct Throttle {
+    every: Duration,
+    due: Instant,
+}
+
+impl Throttle {
+    pub fn new(fps: u32, now: Instant) -> Throttle {
+        Throttle { every: Duration::from_secs(1) / fps.max(1), due: now }
+    }
+
+    pub fn ready(&mut self, now: Instant) -> bool {
+        if now < self.due {
+            return false;
+        }
+        // keeps the phase; after a quiet spell it starts over instead of catching up
+        let next = self.due + self.every;
+        self.due = if next > now { next } else { now + self.every };
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,6 +71,17 @@ mod tests {
         assert_eq!(own_capture_window(&s(CaptureSource::Fullscreen), &|| panic!("not asked")), None);
         let game = Settings { game: Some(crate::settings::GameCapture { hwnd: 42, window: false, monitor_idx: 0, out_size: None }), ..window };
         assert_eq!(own_capture_window(&game, &|| panic!("not asked")), None);
+    }
+
+    #[test]
+    fn a_picture_is_read_at_the_recording_rate_not_the_display_rate() {
+        let t0 = Instant::now();
+        let mut th = Throttle::new(30, t0);
+        // a 144 Hz display for one second
+        let reads = (0..144).filter(|i| th.ready(t0 + Duration::from_secs(1) * *i / 144)).count();
+        assert!((29..=31).contains(&reads), "{reads}");
+        assert!(th.ready(t0 + Duration::from_secs(5)));
+        assert!(!th.ready(t0 + Duration::from_secs(5)), "no burst after a quiet spell");
     }
 
     #[test]
