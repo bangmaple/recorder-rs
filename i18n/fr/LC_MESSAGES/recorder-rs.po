@@ -3296,3 +3296,7 @@ msgstr "Plus"
 msgctxt "rs"
 msgid "Get started"
 msgstr "Démarrer"
+
+msgctxt "rs"
+msgid "Direct3D screen capture is not available: recording with GDI capture. Title bars and menus of some apps can be black"
+msgstr "La capture d’écran Direct3D n’est pas disponible : enregistrement par capture GDI. Les barres de titre et les menus de certaines applications peuvent apparaître en noir"

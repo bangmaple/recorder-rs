@@ -3296,3 +3296,7 @@ msgstr "その他"
 msgctxt "rs"
 msgid "Get started"
 msgstr "はじめに"
+
+msgctxt "rs"
+msgid "Direct3D screen capture is not available: recording with GDI capture. Title bars and menus of some apps can be black"
+msgstr "Direct3D の画面キャプチャが使えないため、GDI キャプチャで録画します。一部のアプリのタイトルバーとメニューは黒くなることがあります"

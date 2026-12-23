@@ -761,6 +761,8 @@ fn d3d11_capture_works(program: &str) -> bool {
     ok
 }
 
+pub const GDI_WINDOW_CAPTURE: &str = "Direct3D screen capture is not available: recording with GDI capture. Title bars and menus of some apps can be black"; // tr
+
 /// Sets `s.gdi` for a screen, area or window recording when Direct3D capture does not work, and returns the note that
 /// says so. `primary`: the primary display's size; `monitor`: a monitor's x, y, width and height. Games are left alone.
 fn capture_fallback(s: &mut Settings, works: &dyn Fn() -> bool, primary: Option<(u32, u32)>, monitor: &dyn Fn(u64) -> Option<(i32, i32, u32, u32)>) -> Option<&'static str> {
@@ -781,7 +783,7 @@ fn capture_fallback(s: &mut Settings, works: &dyn Fn() -> bool, primary: Option<
         return None;
     }
     s.gdi = target;
-    target.map(|_| GDI_CAPTURE)
+    target.map(|t| if matches!(t, Gdi::Window(_)) { GDI_WINDOW_CAPTURE } else { GDI_CAPTURE })
 }
 
 #[cfg(windows)]
@@ -1144,7 +1146,8 @@ pub(crate) mod tests {
         let area = CaptureSource::Area { hmonitor: 7, crop: [10, 20, 30, 41] };
         assert_eq!(pick(CaptureSource::Fullscreen, false), (Some(Gdi::Desktop(Some((0, 0, 1920, 1080)))), Some(GDI_CAPTURE)));
         assert_eq!(pick(area.clone(), false), (Some(Gdi::Desktop(Some((1930, -180, 2520, 1378)))), Some(GDI_CAPTURE)));
-        assert_eq!(pick(CaptureSource::Window { hwnd: 42 }, false), (Some(Gdi::Window(42)), Some(GDI_CAPTURE)));
+        // GDI reads a window's own surface, which lacks what DirectComposition draws (title bar, menus): say so
+        assert_eq!(pick(CaptureSource::Window { hwnd: 42 }, false), (Some(Gdi::Window(42)), Some(GDI_WINDOW_CAPTURE)));
         assert_eq!(pick(CaptureSource::Fullscreen, true), (None, None));
         assert_eq!(pick(area, true), (None, None));
         let mut s = Settings { source: CaptureSource::AudioOnly, ..Settings::default() };
