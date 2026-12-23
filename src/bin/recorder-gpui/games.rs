@@ -83,7 +83,7 @@ impl AppState {
     }
 
     pub fn games_page_shown(&self) -> bool {
-        self.page == Page::Games
+        self.showing(Page::Games)
             && self.reasons.get(Capability::GameLibrary).is_empty()
             && !(self.tray && self.window.is_none())
     }

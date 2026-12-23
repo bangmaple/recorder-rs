@@ -3220,3 +3220,15 @@ msgstr "{0}（未连接）"
 msgctxt "rs"
 msgid "This microphone is not connected. The system default is used."
 msgstr "此麦克风未连接。正在使用系统默认麦克风。"
+
+msgctxt "rs"
+msgid "Simple mode"
+msgstr "简洁模式"
+
+msgctxt "rs"
+msgid "Back to Simple"
+msgstr "返回简洁模式"
+
+msgctxt "rs"
+msgid "The old layout is under Advanced mode."
+msgstr "旧版布局位于高级模式中。"

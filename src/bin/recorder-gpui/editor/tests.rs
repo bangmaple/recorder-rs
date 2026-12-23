@@ -72,6 +72,8 @@ pub(super) fn editor<'a>(
     app_names();
     cx.update(gpui_component::init);
     let path = temp_settings(tag);
+    // the editor lives in the full layout
+    std::fs::write(&path, r#"{"ui_mode":"advanced"}"#).expect("settings");
     let state = cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, || vec!["en-US".into()], crate::tests::test_ctx(), cx));
     state.update(cx, |s, _| {
         s.ed.deps = fakes();

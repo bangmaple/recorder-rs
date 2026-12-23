@@ -76,7 +76,7 @@ fn bgra(w: u32, h: u32, mut px: Vec<u8>) -> Option<Arc<RenderImage>> {
 impl AppState {
     /// A media tab is on screen.
     pub fn media_shown(&self) -> bool {
-        self.page == Page::Home && self.home_tab > 0 && !(self.tray && self.window.is_none())
+        self.showing(Page::Home) && self.home_tab > 0 && !(self.tray && self.window.is_none())
     }
 
     /// Lists the folder of the shown tab again; `select` (a new recording) is selected when the list lands.

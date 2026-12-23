@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, App, ClickEvent, Context, Entity, FocusHandle,
-    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement,
+    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, StatefulInteractiveElement,
     Styled, Subscription, Window,
 };
 use gpui_component::{searchable_list::SearchableVec, select::SelectEvent};
@@ -306,7 +306,7 @@ pub fn notice(state: &Entity<AppState>, ok: &FocusHandle, dialog: &FocusHandle, 
 }
 
 /// "Meeting detected — Record?": never takes the focus by itself.
-pub fn prompt(state: &Entity<AppState>, not_now_focus: &FocusHandle, group: &FocusHandle, cx: &App, t: &Tokens) -> Option<AnyElement> {
+pub fn prompt(state: &Entity<AppState>, not_now_focus: &FocusHandle, group: &FocusHandle, width: Pixels, cx: &App, t: &Tokens) -> Option<AnyElement> {
     let s = state.read(cx);
     let app = s.meetings.prompt?;
     let armed = s.meetings.armed;
@@ -338,7 +338,7 @@ pub fn prompt(state: &Entity<AppState>, not_now_focus: &FocusHandle, group: &Foc
             .absolute()
             .right(px(16.))
             .bottom(px(16.))
-            .w(px(380.))
+            .w(px(380.).min(width - px(32.)))
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -353,6 +353,7 @@ pub fn prompt(state: &Entity<AppState>, not_now_focus: &FocusHandle, group: &Foc
             .child(div().text_size(px(14.)).child(core::prompt_text(app)))
             .child(
                 modal::buttons()
+                    .flex_wrap()
                     .child(choice("meeting-never", core::never_text(app).into(), Look::Outline, never).tab_index(0).focus_visible(move |d| d.border_color(ring)))
                     .child(choice("meeting-not-now", translated("Not now"), Look::Outline, not_now).track_focus(&not_now_focus.clone().tab_stop(true)).focus_visible(move |d| d.border_color(ring))) // tr
                     .child(choice("meeting-record", translated("Record"), Look::Primary, record).tab_index(0).focus_visible(move |d| d.border_color(ring))), // tr
