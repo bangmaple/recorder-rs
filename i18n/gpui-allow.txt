@@ -78,3 +78,10 @@ worker panicked
 meeting-audio
 meeting-detect
 {status} · {}
+# element ids on `// tr` lines in finished.rs
+finished-cancel
+finished-continue
+finished-fail
+finished-pass
+finished-retry
+finished-shrink-go
