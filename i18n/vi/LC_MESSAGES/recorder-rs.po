@@ -3432,3 +3432,72 @@ msgstr "bộ mã hóa x264, x265, SVT-AV1 và GPU; không có phiên âm (whispe
 msgctxt "rs"
 msgid "x264, x265, SVT-AV1 and VideoToolbox; no transcription (whisper)"
 msgstr "bộ mã hóa x264, x265, SVT-AV1 và VideoToolbox; không có phiên âm (whisper)"
+
+#: src/workflow/steps.rs
+msgctxt "rs"
+msgid "No narration: there is no note"
+msgstr "Không thuyết minh: chưa có ghi chú"
+
+#: src/workflow/steps.rs
+msgctxt "rs"
+msgid "The narrated copy is larger than {0} MB"
+msgstr "Bản có thuyết minh lớn hơn {0} MB"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "No system voice for the language \"{0}\": install one, or use an external command"
+msgstr "Không có giọng hệ thống cho ngôn ngữ \"{0}\": hãy cài một giọng hoặc dùng lệnh ngoài"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "The voice took too long"
+msgstr "Giọng đọc mất quá nhiều thời gian"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "The voice failed ({0}): {1}"
+msgstr "Giọng đọc bị lỗi ({0}): {1}"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "Enter the narration command in the workflow"
+msgstr "Hãy nhập lệnh thuyết minh trong quy trình"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "The voice wrote no sound"
+msgstr "Giọng đọc không tạo ra âm thanh"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "Install espeak-ng to use the system voice"
+msgstr "Cài espeak-ng để dùng giọng hệ thống"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Narrate"
+msgstr "Thuyết minh"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "No narration"
+msgstr "Không thuyết minh"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "System voice"
+msgstr "Giọng hệ thống"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "External command"
+msgstr "Lệnh ngoài"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Program: reads the text on stdin, writes the WAV file named as its argument"
+msgstr "Chương trình: đọc văn bản từ stdin, ghi tệp WAV được truyền làm tham số"
+
+msgctxt "rs"
+msgid "cannot write the licence file"
+msgstr "không ghi được tệp giấy phép"

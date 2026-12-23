@@ -5,7 +5,7 @@ use std::sync::{atomic::Ordering::SeqCst, Arc};
 use gpui::{px, size, TestAppContext};
 use recorder::app::record::{testkit::TempDir, FinishedKind, FinishedRec};
 use recorder::settings::Settings;
-use recorder::workflow::{runner::RunState, store::Store, Captions, OpenTarget, Step, StepEntry, Workflow};
+use recorder::workflow::{runner::RunState, store::Store, Captions, OpenTarget, Step, StepEntry, Voice, Workflow};
 
 use super::finished::{entries, finished_with, run_state, Fake};
 use super::record::pump;
@@ -223,4 +223,18 @@ fn the_smallest_window_has_a_scrollbar_that_reaches_the_last_step(cx: &mut TestA
     ui.cx.run_until_parked();
     let after = ui.at("workflow-name").origin.y;
     assert!(after < before - px(100.), "{before:?} -> {after:?}");
+}
+
+#[gpui::test]
+fn narrate_starts_off_and_takes_a_program(cx: &mut TestAppContext) {
+    let mut ui = dialog(cx, "we-narrate", one(Vec::new()));
+    ui.click("workflow-add-narrate");
+    let narrate = |voice, command: &str| entries(&[Step::Narrate { voice, command: command.into() }]);
+    assert_eq!(steps(&mut ui), narrate(Voice::Off, ""));
+    ui.click("step-voice-0");
+    ui.click("step-voice-0");
+    ui.click("step-value-0");
+    ui.cx.simulate_input("/opt/tts");
+    ui.cx.run_until_parked();
+    assert_eq!(steps(&mut ui), narrate(Voice::Command, "/opt/tts"));
 }

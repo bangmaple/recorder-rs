@@ -3432,3 +3432,72 @@ msgstr "encodeurs x264, x265, SVT-AV1 et GPU ; pas de transcription (whisper)"
 msgctxt "rs"
 msgid "x264, x265, SVT-AV1 and VideoToolbox; no transcription (whisper)"
 msgstr "encodeurs x264, x265, SVT-AV1 et VideoToolbox ; pas de transcription (whisper)"
+
+#: src/workflow/steps.rs
+msgctxt "rs"
+msgid "No narration: there is no note"
+msgstr "Pas de narration : il n’y a pas de note"
+
+#: src/workflow/steps.rs
+msgctxt "rs"
+msgid "The narrated copy is larger than {0} MB"
+msgstr "La copie narrée dépasse {0} Mo"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "No system voice for the language \"{0}\": install one, or use an external command"
+msgstr "Aucune voix système pour la langue « {0} » : installez-en une ou utilisez une commande externe"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "The voice took too long"
+msgstr "La voix a mis trop de temps"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "The voice failed ({0}): {1}"
+msgstr "La voix a échoué ({0}) : {1}"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "Enter the narration command in the workflow"
+msgstr "Saisissez la commande de narration dans le flux de travail"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "The voice wrote no sound"
+msgstr "La voix n’a produit aucun son"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "Install espeak-ng to use the system voice"
+msgstr "Installez espeak-ng pour utiliser la voix système"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Narrate"
+msgstr "Narration"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "No narration"
+msgstr "Sans narration"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "System voice"
+msgstr "Voix système"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "External command"
+msgstr "Commande externe"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Program: reads the text on stdin, writes the WAV file named as its argument"
+msgstr "Programme : lit le texte sur stdin et écrit le fichier WAV donné en argument"
+
+msgctxt "rs"
+msgid "cannot write the licence file"
+msgstr "impossible d'écrire le fichier de licences"

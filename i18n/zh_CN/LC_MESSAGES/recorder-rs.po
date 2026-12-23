@@ -3432,3 +3432,72 @@ msgstr "x264、x265、SVT-AV1 和 GPU 编码器；没有转录（whisper）"
 msgctxt "rs"
 msgid "x264, x265, SVT-AV1 and VideoToolbox; no transcription (whisper)"
 msgstr "x264、x265、SVT-AV1 和 VideoToolbox；没有转录（whisper）"
+
+#: src/workflow/steps.rs
+msgctxt "rs"
+msgid "No narration: there is no note"
+msgstr "未配音：没有备注"
+
+#: src/workflow/steps.rs
+msgctxt "rs"
+msgid "The narrated copy is larger than {0} MB"
+msgstr "配音副本超过 {0} MB"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "No system voice for the language \"{0}\": install one, or use an external command"
+msgstr "没有语言“{0}”的系统语音：请安装一个，或使用外部命令"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "The voice took too long"
+msgstr "语音生成耗时过长"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "The voice failed ({0}): {1}"
+msgstr "语音生成失败（{0}）：{1}"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "Enter the narration command in the workflow"
+msgstr "请在工作流中输入配音命令"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "The voice wrote no sound"
+msgstr "语音没有生成任何声音"
+
+#: src/workflow/narrate.rs
+msgctxt "rs"
+msgid "Install espeak-ng to use the system voice"
+msgstr "请安装 espeak-ng 以使用系统语音"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Narrate"
+msgstr "配音"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "No narration"
+msgstr "不配音"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "System voice"
+msgstr "系统语音"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "External command"
+msgstr "外部命令"
+
+#: src/bin/recorder-gpui/workflow_edit.rs
+msgctxt "rs"
+msgid "Program: reads the text on stdin, writes the WAV file named as its argument"
+msgstr "程序：从标准输入读取文本，写入参数指定的 WAV 文件"
+
+msgctxt "rs"
+msgid "cannot write the licence file"
+msgstr "无法写入许可证文件"

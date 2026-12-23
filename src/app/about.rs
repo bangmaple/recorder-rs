@@ -1,4 +1,5 @@
 //! About page facts.
+use crate::i18n::tr;
 use std::path::{Path, PathBuf};
 
 /// First line of `ffmpeg -version`; blank output counts as not found.
@@ -48,7 +49,7 @@ pub fn has_notices() -> bool {
 /// Opens the licence notices in the desktop's default app. `Err` is a message for the status line.
 pub fn open_notices() -> Result<(), String> {
     let file = notices_file(exe_dir().as_deref(), EMBEDDED_NOTICES, crate::platform::paths::data_dir().as_deref())
-        .ok_or_else(|| "cannot write the licence file".to_string())?;
+        .ok_or_else(|| tr("cannot write the licence file"))?;
     crate::platform::open::open_path(&file)
 }
 
