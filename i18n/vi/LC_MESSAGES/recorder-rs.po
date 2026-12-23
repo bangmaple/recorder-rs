@@ -3220,3 +3220,15 @@ msgstr "{0} (chưa kết nối)"
 msgctxt "rs"
 msgid "This microphone is not connected. The system default is used."
 msgstr "Micrô này chưa được kết nối. Đang dùng micrô mặc định của hệ thống."
+
+msgctxt "rs"
+msgid "Simple mode"
+msgstr "Chế độ đơn giản"
+
+msgctxt "rs"
+msgid "Back to Simple"
+msgstr "Quay lại chế độ đơn giản"
+
+msgctxt "rs"
+msgid "The old layout is under Advanced mode."
+msgstr "Bố cục cũ nằm trong Chế độ nâng cao."

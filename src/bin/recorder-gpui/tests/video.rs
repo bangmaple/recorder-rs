@@ -51,10 +51,11 @@ fn selects_save_their_index(cx: &mut TestAppContext) {
 #[gpui::test]
 fn picking_the_current_value_emits_nothing(cx: &mut TestAppContext) {
     let mut ui = video(cx, "same", ALL);
+    let before = ui.saved();
     ui.click("codec");
     ui.cx.simulate_keystrokes("enter");
     ui.cx.run_until_parked();
-    assert!(!ui.fx.path.exists());
+    assert_eq!(ui.saved(), before);
 }
 
 #[gpui::test]

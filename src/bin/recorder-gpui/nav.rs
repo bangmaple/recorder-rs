@@ -1,12 +1,15 @@
-//! The page column on the left (`ui/components/nav-row.slint`).
+//! The page column on the left (`ui/components/nav-row.slint`) and the way to the Simple panel below it.
 
 use gpui::{
     div, prelude::FluentBuilder as _, px, svg, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled,
 };
 
+use recorder::{i18n::tr, settings::UiMode};
+
 use crate::{
     assets::Icon,
+    modal::{act, button, Look},
     state::{AppState, Page},
     theme::{self, Tokens},
 };
@@ -29,7 +32,7 @@ pub fn nav(state: &Entity<AppState>, page: Page, busy: bool, t: &Tokens) -> impl
     div()
         .flex()
         .flex_col()
-        .gap(px(4.))
+        .gap(px(2.))
         .children(NAV.map(|(label, icon, to, badge)| {
             let selected = page == to;
             let color = if selected { t.foreground } else { t.muted_foreground };
@@ -42,7 +45,7 @@ pub fn nav(state: &Entity<AppState>, page: Page, busy: bool, t: &Tokens) -> impl
                 .flex_none()
                 .items_center()
                 .gap(px(10.))
-                .h(px(34.))
+                .h(px(32.))
                 .pl(px(12.))
                 .pr(px(10.))
                 .rounded(theme::RADIUS_MD)
@@ -57,7 +60,7 @@ pub fn nav(state: &Entity<AppState>, page: Page, busy: bool, t: &Tokens) -> impl
                     })
                 })
                 .child(svg().path(icon.path()).size(px(16.)).flex_none().text_color(color))
-                .child(div().text_size(px(14.)).text_color(color).child(recorder::i18n::tr(label).into_owned()))
+                .child(div().text_size(px(14.)).text_color(color).child(tr(label).into_owned()))
                 .when_some(badge, |d, badge| {
                     d.child(
                         div()
@@ -74,4 +77,21 @@ pub fn nav(state: &Entity<AppState>, page: Page, busy: bool, t: &Tokens) -> impl
                     )
                 })
         }))
+}
+
+/// "Simple mode", or "Back to Simple" while only peeking at this layout.
+pub fn mode_button(state: &Entity<AppState>, peek: bool, t: &Tokens) -> impl IntoElement {
+    let state = state.clone();
+    let switch = act(move |window, cx| {
+        state.update(cx, |s, cx| {
+            if peek {
+                s.back_to_simple(window, cx)
+            } else {
+                s.set_ui_mode(UiMode::Simple, window, cx)
+            }
+        })
+    });
+    let (id, label) = if peek { ("back-to-simple", tr("Back to Simple")) } else { ("nav-simple", tr("Simple mode")) };
+    // 13 px and narrow sides: the longest translation has to fit the 160 px column
+    button(id, label.into_owned(), Look::Outline, true, None, t, switch).flex_none().px(px(4.)).text_size(px(13.))
 }

@@ -123,6 +123,7 @@ fn update_keys_load_and_autosave_keeps_them(cx: &mut TestAppContext) {
         last_update_check: 1_700_000_000,
         update_backoff_until: 1_700_003_600,
         update_dismissed_version: "1.2.3".into(),
+        ui_mode: recorder::settings::UiMode::Advanced,
         ..Settings::default()
     };
     want.save_if_changed(&path, &mut Settings::default()).unwrap();

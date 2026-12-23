@@ -40,7 +40,7 @@ impl AudioPage {
             cx.observe_in(&state, window, |this, state, window, cx| {
                 Self::listen(&this.mic, &state, cx);
                 let s = state.read(cx);
-                let (locked, shown) = (s.locked(), s.page == Page::Audio);
+                let (locked, shown) = (s.locked(), s.showing(Page::Audio));
                 // every page follows the state, only the shown one may move the focus
                 if shown && locked && !this.was_locked {
                     window.focus(&this.focus, cx);
@@ -73,7 +73,7 @@ impl AudioPage {
     /// The microphone is captured only while its level bar can be seen and nothing records.
     fn listen(mic: &Entity<MicPicker>, state: &Entity<AppState>, cx: &mut Context<Self>) {
         let s = state.read(cx);
-        let live = s.page == Page::Audio && !s.window_hidden && !s.locked();
+        let live = s.showing(Page::Audio) && !s.window_hidden && !s.locked();
         mic.update(cx, |m, cx| m.set_live(live, cx));
     }
 }

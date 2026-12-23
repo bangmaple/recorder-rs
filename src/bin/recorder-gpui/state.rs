@@ -16,6 +16,7 @@ use recorder::app::{
     errlog,
     models::{download_via, Downloader, Downloads, Finished, Start},
     record::Ctx,
+    simple,
     settings::{language_repick, lock_text, pick, summary_text, Controls, Store, SummaryExtra, LANGUAGES},
     status::StatusGen,
 };
@@ -25,7 +26,7 @@ use recorder::editor::{
 };
 use recorder::i18n::trf;
 use recorder::platform::caps::{Capability, Support};
-use recorder::settings::{AreaSel, LanguagePref, RecordMode, Settings};
+use recorder::settings::{AreaSel, LanguagePref, RecordMode, Settings, UiMode};
 use recorder::transcript::Transcriber;
 use recorder::workflow::{runner::{Event, Runner}, steps::Steps, store::Store as Workflows};
 
@@ -121,6 +122,11 @@ pub struct AppState {
     pub window: Option<WindowHandle<Root>>,
     /// The window is not being presented (minimised, or covered where the platform reports it).
     pub window_hidden: bool,
+    /// The full layout is up although the saved mode is Simple.
+    pub peek: bool,
+    /// There was no settings file at start (a damaged one is not a first run).
+    pub first_run: bool,
+    pub gear_open: bool,
     /// A window was asked for and has not appeared yet.
     pub opening: bool,
     /// A tray keeps the app running without a window.
@@ -170,6 +176,7 @@ impl AppState {
         rec: Ctx,
         cx: &mut Context<Self>,
     ) -> AppState {
+        let first_run = !path.exists();
         let (store, mut controls, load_report) = Store::load(&path);
         controls.engine_index = correct_engine(controls.engine_index, support(Capability::NativeEngine));
         let (jobs, inbox) = host::channel();
@@ -219,6 +226,9 @@ impl AppState {
             transcriber: Transcriber::new(Arc::new(recorder::transcript::Real)),
             window: None,
             window_hidden: false,
+            peek: false,
+            first_run,
+            gear_open: false,
             opening: false,
             tray: false,
             home_tab: 0,
@@ -246,6 +256,10 @@ impl AppState {
             os_langs,
             support,
         };
+        // not through `changed`: starting writes nothing
+        if state.simple_shown() {
+            state.controls = state.simple_controls();
+        }
         state.dir_commit.external(&state.controls.out_dir, false);
         state.apply_language(cx);
         state.refresh_summary();
@@ -264,6 +278,80 @@ impl AppState {
         })
         .detach();
         state
+    }
+
+    /// The Simple panel is what the window draws.
+    pub fn simple_shown(&self) -> bool {
+        self.store.stash.ui_mode == UiMode::Simple && !self.peek
+    }
+
+    /// `page` is on screen: nothing behind the Simple panel may poll, listen or take the focus.
+    pub fn showing(&self, page: Page) -> bool {
+        !self.simple_shown() && self.page == page
+    }
+
+    /// Switches the layout and remembers it.
+    pub fn set_ui_mode(&mut self, m: UiMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.stash.ui_mode = m;
+        self.peek = false;
+        if m == UiMode::Simple {
+            self.apply_simple(cx);
+        }
+        if let Err(e) = self.persist() {
+            self.put_status(e);
+        }
+        self.show_layout(window, cx);
+    }
+
+    /// The full layout on `page` for a moment; the remembered mode stays Simple.
+    #[allow(dead_code)] // the finished card's Edit will call it
+    pub fn peek_advanced(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.peek = true;
+        self.page = page;
+        self.show_layout(window, cx);
+    }
+
+    pub fn back_to_simple(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.peek = false;
+        self.apply_simple(cx);
+        self.show_layout(window, cx);
+    }
+
+    fn show_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.gear_open = false;
+        // a maximised window keeps its size
+        if window.is_maximized() {
+            window.zoom_window();
+        }
+        window.resize(crate::shell::window_size(self.simple_shown()));
+        cx.notify();
+    }
+
+    /// Copies the panel's mode, toggles and target into the live settings. Nothing changes while locked.
+    pub fn apply_simple(&mut self, cx: &mut Context<Self>) {
+        if !self.locked() {
+            let controls = self.simple_controls();
+            self.edit(cx, |c| *c = controls);
+        }
+    }
+
+    fn simple_controls(&self) -> Controls {
+        let s = &self.store.stash;
+        let toggles = s.simple_toggles[s.simple_mode as usize].clone();
+        let offered = simple::targets(self.support).contains(&s.simple_target);
+        let target = if offered { s.simple_target } else { RecordMode::Fullscreen };
+        let mut controls = self.controls.clone();
+        simple::apply(&mut controls, s.simple_mode, toggles, target);
+        controls
+    }
+
+    /// The line about the old layout was read.
+    pub fn dismiss_advanced_hint(&mut self, cx: &mut Context<Self>) {
+        self.store.stash.advanced_hint_seen = true;
+        if let Err(e) = self.persist() {
+            self.put_status(e);
+        }
+        cx.notify();
     }
 
     /// Settings are locked while recording or working.

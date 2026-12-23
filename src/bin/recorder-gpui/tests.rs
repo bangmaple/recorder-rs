@@ -21,7 +21,7 @@ use recorder::app::screenshot::ShotSys;
 use recorder::capture::{area::Monitor, RectPx};
 use recorder::i18n::{font_for, Lang};
 use recorder::platform::caps::{Capability, Support};
-use recorder::settings::Settings;
+use recorder::settings::{Settings, UiMode};
 
 use crate::{
     assets::{Assets, Icon},
@@ -185,6 +185,7 @@ fn shell_window_sized(width: f32, height: f32) -> (HeadlessAppContext, AnyWindow
         "shell-{}",
         N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
     ));
+    std::fs::write(&path, r#"{"ui_mode":"advanced"}"#).expect("settings");
     let state = cx.update(|cx| cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, english_os, test_ctx(), cx)));
     let shown = state.clone();
     let window = cx
@@ -212,15 +213,19 @@ struct Ui<'a> {
 }
 
 impl<'a> Ui<'a> {
+    /// The full layout: the pages' tests are about it.
     fn new(cx: &'a mut TestAppContext, tag: &str, settings: Settings) -> Ui<'a> {
+        Ui::saved_as(cx, tag, Some(Settings { ui_mode: UiMode::Advanced, ..settings }))
+    }
+
+    /// `None` leaves no settings file: a first run.
+    fn saved_as(cx: &'a mut TestAppContext, tag: &str, settings: Option<Settings>) -> Ui<'a> {
         let lang = lang_lock();
         app_names();
         cx.update(gpui_component::init);
         let path = temp_settings(tag);
-        if settings != Settings::default() {
-            settings
-                .save_if_changed(&path, &mut Settings::default())
-                .expect("settings");
+        if let Some(settings) = settings {
+            settings.save(&path).expect("settings");
         }
         let state = cx.new(|cx| AppState::new(path.clone(), Some((1920, 1080)), yes, english_os, test_ctx(), cx));
         // no test opens a real dialog, touches the network or looks at the real model folder
@@ -337,7 +342,7 @@ fn quitting_saves_an_uncommitted_folder(cx: &mut TestAppContext) {
     let state = ui.fx.state.clone();
     ui.cx.update(|_, cx| lifecycle::wire(&state, cx));
     ui.set(|s, _| s.controls.out_dir = "/tmp/typed".into());
-    assert!(!ui.fx.path.exists());
+    assert_eq!(ui.saved(), Settings { ui_mode: UiMode::Advanced, ..Settings::default() }, "nothing written yet");
     ui.cx.quit();
     assert_eq!(ui.saved().output_dir, std::path::PathBuf::from("/tmp/typed"));
 }
@@ -369,7 +374,7 @@ fn tokens_match_the_slint_palette() {
     };
     assert_eq!(
         all(theme::tokens(false)),
-        [0xfafafa, 0x171717, 0xf5f5f5, 0x171717, 0xfafafa, 0x737373, 0xdc2626, 0xdc2626].map(rgb)
+        [0xfafafa, 0x171717, 0xf5f5f5, 0x171717, 0xfafafa, 0x666666, 0xdc2626, 0xdc2626].map(rgb)
     );
     assert_eq!(
         all(theme::tokens(true)),
@@ -925,6 +930,7 @@ fn change_area_shows_in_area_mode_unless_locked(cx: &mut TestAppContext) {
 mod agents;
 mod audio_about;
 mod finished;
+mod simple;
 mod workflow_edit;
 mod general;
 mod mic;

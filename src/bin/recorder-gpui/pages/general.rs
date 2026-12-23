@@ -120,7 +120,7 @@ impl GeneralPage {
     /// The state changed: push an outside folder into the field, and handle the start and end of a lock.
     fn follow(&mut self, state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) {
         let s = state.read(cx);
-        let (out_dir, locked, shown) = (s.controls.out_dir.clone(), s.locked(), s.page == Page::General);
+        let (out_dir, locked, shown) = (s.controls.out_dir.clone(), s.locked(), s.showing(Page::General));
         let focused = self.dir.focus_handle(cx).is_focused(window);
         if self.dir.read(cx).value().as_ref() != out_dir {
             self.dir

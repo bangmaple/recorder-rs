@@ -224,7 +224,7 @@ impl VideoPage {
 
     fn follow(&mut self, state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) {
         let s = state.read(cx);
-        let (text, locked, shown) = (s.controls.overlay_text.clone(), s.locked(), s.page == Page::Video);
+        let (text, locked, shown) = (s.controls.overlay_text.clone(), s.locked(), s.showing(Page::Video));
         let typing = self.text.focus_handle(cx).is_focused(window);
         if text != self.shown_text {
             self.shown_text = text.clone();

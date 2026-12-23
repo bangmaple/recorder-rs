@@ -1,8 +1,8 @@
-//! The main window: title row, toolbar, status row, page column and page area (`ui/app.slint`).
+//! The main window: the title bar and overlays, around the Simple panel or the full layout (`ui/app.slint`).
 
 use gpui::{
-    div, px, size, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, Modifiers, ParentElement,
-    Render, Styled, Subscription, Task, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
+    div, px, size, AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, Modifiers, ParentElement,
+    Pixels, Render, Size, Styled, Subscription, Task, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
 };
 use gpui_component::{scroll::ScrollableElement, ActiveTheme, Root, TitleBar};
 
@@ -13,10 +13,13 @@ use crate::{
     finished::Fields,
     meetings::MeetingsPage,
     modal,
+    simple,
     workflow_edit::WorkflowViews,
     pages::{about::about, games::GamesPage, audio::AudioPage, general::GeneralPage, home::home, video::VideoPage},
     state::{AppState, Page},
-    status, theme, toolbar,
+    status,
+    theme::{self, Tokens},
+    toolbar,
 };
 
 pub struct Shell {
@@ -126,14 +129,11 @@ impl Shell {
             _tab: tab,
         }
     }
-}
-
-impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme::current(cx);
+    /// Today's layout: toolbar, status row, page column and page area.
+    fn advanced(&mut self, banner: Option<AnyElement>, window: &mut Window, cx: &mut Context<Self>, t: &Tokens) -> Vec<AnyElement> {
         let family = cx.theme().font_family.clone();
         let s = self.state.read(cx);
-        let (page, busy) = (s.page, s.busy);
+        let (page, busy, peek) = (s.page, s.busy, s.peek);
         let name = match page {
             Page::Home => "page-home",
             Page::General => "page-general",
@@ -142,17 +142,80 @@ impl Render for Shell {
             Page::About => "page-about",
             _ => "page-empty",
         };
-        let bar = toolbar::toolbar(&self.state, s, &t);
-        let status = status::status_row(&self.state, s, &family, window, &t);
-        let line = || div().w_full().h(px(1.)).flex_none().bg(t.border_hairline);
+        let bar = toolbar::toolbar(&self.state, s, t);
+        let status = status::status_row(&self.state, s, &family, window, t);
+        let line = div().w_full().h(px(1.)).flex_none().bg(t.border_hairline);
+        let body = div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(12.))
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .w(px(160.))
+                            .h_full()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(div().flex_1().min_h_0().child(
+                                div().size_full().overflow_y_scrollbar().id("nav").child(nav::nav(&self.state, page, busy, t)),
+                            ))
+                            .child(nav::mode_button(&self.state, peek, t)),
+                    )
+                    .child(div().w(px(1.)).h_full().flex_none().bg(t.border_hairline))
+                    .child(
+                        div()
+                            .debug_selector(|| "page".into())
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            // the editor fills the page and scrolls only its side column
+                            .children((page == Page::Editor).then(|| self.editor.clone()))
+                            .children((page != Page::Editor).then(|| {
+                                div().size_full().overflow_y_scrollbar().id(name).children(match page {
+                                    Page::Home => Some(home(&self.state, s, &self.home_focus, t).into_any_element()),
+                                    Page::General => Some(self.general.clone().into_any_element()),
+                                    Page::Video => Some(self.video.clone().into_any_element()),
+                                    Page::Audio => Some(self.audio.clone().into_any_element()),
+                                    Page::About => Some(about(&self.state, s, t).into_any_element()),
+                                    Page::Agents => Some(crate::agents::page(&self.state, s, t)),
+                                    Page::Meetings => Some(self.meetings.clone().into_any_element()),
+                                    Page::Games => Some(self.games.clone().into_any_element()),
+                                    _ => None,
+                                })
+                            })),
+                    );
+        let mut rows = vec![bar.into_any_element(), status.into_any_element(), line.into_any_element()];
+        rows.extend(banner);
+        rows.push(body.into_any_element());
+        rows
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme::current(cx);
         let state = self.state.clone();
         let closing = self.state.clone();
         let videos = crate::videos::overlay(&state, window, cx, &t);
-        let prompt = crate::meetings::prompt(&state, &self.prompt_not_now, &self.prompt_group, cx, &t);
+        let prompt = crate::meetings::prompt(&state, &self.prompt_not_now, &self.prompt_group, window.viewport_size().width, cx, &t);
         let notice = crate::meetings::notice(&state, &self.notice_ok, &self.notice_dialog, window, cx, &t);
         let banner = crate::meetings::banner(&state, cx, &t);
         let sync = crate::pages::games::overlay(&state, &self.sync_later, &self.sync_dialog, window, cx, &t);
         let consent = crate::consent::overlay(&state, &self.consent_deny, &self.consent_dialog, window, cx, &t);
+        let gear = simple::gear::overlay(&state, window, cx, &t);
+        let setup = simple::setup::view(&state, window, cx, &t);
+        let body = if self.state.read(cx).simple_shown() {
+            let panel = simple::panel::panel(&state, self.state.read(cx), &t, window, cx);
+            vec![
+                div().w_full().flex_none().children(banner).into_any_element(),
+                div().flex_1().min_h_0().child(panel).into_any_element(),
+            ]
+        } else {
+            self.advanced(banner, window, cx, &t)
+        };
         let s = self.state.read(cx);
         div()
             .size_full()
@@ -173,70 +236,42 @@ impl Render for Shell {
                         }
                     })
                     .bg(t.background)
-                    .border_color(t.border_hairline)
-                    .child(
-                        div()
-                            .flex()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::EXTRA_BOLD)
-                            .child("RECORDER")
-                            .child(div().text_color(t.rec).child("RS")),
-                    ),
+                    .border_color(t.border_hairline),
             )
-            .child(bar)
-            .child(status)
-            .child(line())
-            .children(banner)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .p(px(12.))
-                    .gap(px(12.))
-                    .child(
-                        div().w(px(160.)).h_full().flex_none().child(
-                            div().size_full().overflow_y_scrollbar().id("nav").child(nav::nav(
-                                &self.state,
-                                page,
-                                busy,
-                                &t,
-                            )),
-                        ),
-                    )
-                    .child(div().w(px(1.)).h_full().flex_none().bg(t.border_hairline))
-                    .child(
-                        div()
-                            .debug_selector(|| "page".into())
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            // the editor fills the page and scrolls only its side column
-                            .children((page == Page::Editor).then(|| self.editor.clone()))
-                            .children((page != Page::Editor).then(|| {
-                                div().size_full().overflow_y_scrollbar().id(name).children(match page {
-                                    Page::Home => Some(home(&self.state, s, &self.home_focus, &t).into_any_element()),
-                                    Page::General => Some(self.general.clone().into_any_element()),
-                                    Page::Video => Some(self.video.clone().into_any_element()),
-                                    Page::Audio => Some(self.audio.clone().into_any_element()),
-                                    Page::About => Some(about(&self.state, s, &t).into_any_element()),
-                                    Page::Agents => Some(crate::agents::page(&self.state, s, &t)),
-                                    Page::Meetings => Some(self.meetings.clone().into_any_element()),
-                                    Page::Games => Some(self.games.clone().into_any_element()),
-                                    _ => None,
-                                })
-                            })),
-                    ),
-            )
+            .children(body)
             .children(crate::finished::waiting(&self.state, s, &t))
             .children(crate::finished::card(&self.state, s, &self.finished, &t))
             .children(prompt)
             .children(videos)
             .children(notice)
             .children(sync)
+            .children(gear)
+            .children(setup)
             .child(self.devices.clone())
             .child(self.workflows.clone())
             .children(consent)
+    }
+}
+
+/// The size the window has in each layout.
+pub fn window_size(simple: bool) -> Size<Pixels> {
+    if simple {
+        size(px(360.), px(440.))
+    } else {
+        size(px(720.), px(520.))
+    }
+}
+
+/// What `open` asks the platform for.
+pub fn options(simple: bool, cx: &mut App) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, window_size(simple), cx)),
+        window_min_size: Some(size(px(320.), px(400.))),
+        titlebar: Some(TitleBar::title_bar_options()),
+        window_decorations: Some(WindowDecorations::Client),
+        app_owns_titlebar_drag: true,
+        app_id: Some(recorder::platform::paths::app_name().into()),
+        ..Default::default()
     }
 }
 
@@ -248,15 +283,8 @@ pub fn open(state: Entity<AppState>, cx: &mut App) -> Task<gpui::Result<WindowHa
     if cx.compositor_name() == "headless" {
         return Task::ready(Err(gpui::private::anyhow::anyhow!("no Wayland or X11 display")));
     }
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(720.), px(520.)), cx)),
-        window_min_size: Some(size(px(640.), px(480.))),
-        titlebar: Some(TitleBar::title_bar_options()),
-        window_decorations: Some(WindowDecorations::Client),
-        app_owns_titlebar_drag: true,
-        app_id: Some(recorder::platform::paths::app_name().into()),
-        ..Default::default()
-    };
+    let simple = state.read(cx).simple_shown();
+    let options = options(simple, cx);
     cx.open_window(options, |window, cx| {
         window.set_window_title("recorder-rs");
         #[cfg(windows)]

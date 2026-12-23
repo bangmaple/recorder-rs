@@ -3220,3 +3220,15 @@ msgstr "{0} (non connecté)"
 msgctxt "rs"
 msgid "This microphone is not connected. The system default is used."
 msgstr "Ce microphone n’est pas connecté. Celui par défaut du système est utilisé."
+
+msgctxt "rs"
+msgid "Simple mode"
+msgstr "Mode simple"
+
+msgctxt "rs"
+msgid "Back to Simple"
+msgstr "Retour au mode simple"
+
+msgctxt "rs"
+msgid "The old layout is under Advanced mode."
+msgstr "L’ancienne disposition se trouve dans le mode avancé."

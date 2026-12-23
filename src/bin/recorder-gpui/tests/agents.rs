@@ -35,14 +35,14 @@ fn private_dir() -> PathBuf {
     dir
 }
 
-struct Agent<'a> {
-    ui: Ui<'a>,
+pub(super) struct Agent<'a> {
+    pub(super) ui: Ui<'a>,
     pipe: String,
     token: PathBuf,
     videos: PathBuf,
 }
 
-fn agent<'a>(cx: &'a mut TestAppContext, tag: &str, on: bool) -> Agent<'a> {
+pub(super) fn agent<'a>(cx: &'a mut TestAppContext, tag: &str, on: bool) -> Agent<'a> {
     let dir = private_dir();
     let videos = dir.join("videos");
     std::fs::create_dir_all(&videos).unwrap();
@@ -83,7 +83,7 @@ impl Agent<'_> {
     }
 
     /// A request as the server's handler hands it over, without the server.
-    fn ask(&mut self, req: Request) -> mpsc::Receiver<Reply> {
+    pub(super) fn ask(&mut self, req: Request) -> mpsc::Receiver<Reply> {
         let (tx, rx) = mpsc::channel();
         let rt = ReplyTx { tx, gone: Default::default(), closing: Default::default() };
         let state = self.ui.fx.state.clone();
@@ -120,7 +120,7 @@ fn delete() -> Request {
     Request::DeleteRecording { name: "a.mp4".into(), confirm: true }
 }
 
-fn start() -> Request {
+pub(super) fn start() -> Request {
     Request::StartRecording { audio: None, max_seconds: None }
 }
 
