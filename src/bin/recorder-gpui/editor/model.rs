@@ -117,6 +117,15 @@ fn on_reply<T: 'static>(
 impl AppState {
     /// Opens `paths` in the editor (Edit in Videos, after recording). The page switches when a clip is there.
     pub fn open_editor(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.open_editor_as(paths, false, cx);
+    }
+
+    /// An agent's open: the user's Allow already answered "Replace the current edit?", and the agent is told "Opened".
+    pub fn open_editor_allowed(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.open_editor_as(paths, true, cx);
+    }
+
+    fn open_editor_as(&mut self, paths: Vec<PathBuf>, allowed: bool, cx: &mut Context<Self>) {
         // behind the Simple panel nobody would see it
         self.peek_editor(cx);
         if self.keeps_exported_session(cx) {
@@ -129,6 +138,7 @@ impl AppState {
                 self.page = Page::Editor;
             }
             OpenStep::Load(paths) => self.load_clips(paths, Mode::Replace, cx),
+            OpenStep::Ask if allowed => self.confirm_replace(cx),
             OpenStep::Ask => self.ed.replace_open = true,
         }
         cx.notify();

@@ -107,6 +107,10 @@ impl EditorPage {
                     )
             });
         }
+        if !open && self.asking && window.has_active_dialog(cx) {
+            // answered elsewhere (an agent's allowed open)
+            window.close_dialog(cx);
+        }
         self.asking = open;
     }
 

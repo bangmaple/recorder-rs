@@ -380,3 +380,28 @@ fn the_switch_goes_back_off_when_access_cannot_start(cx: &mut TestAppContext) {
     assert!(why.starts_with("Agent access is off: "), "{why}");
     assert!(!on, "the switch must not claim access that is off");
 }
+
+/// A dirty session on `other.mp4`.
+fn dirty_session(a: &mut Agent) {
+    a.ui.set(|s, cx| {
+        s.ed.deps = editor_fakes();
+        s.open_editor(vec!["/v/other.mp4".into()], cx);
+    });
+    a.ui.set(|s, _| s.ed.editor.session.as_mut().expect("session").smooth_fps = true);
+}
+
+/// "Opened" means opened: Allow was the answer to "replace the current edit?", so it is not asked again.
+#[gpui::test]
+fn an_allowed_open_replaces_without_a_second_question(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "agent-open-once", false);
+    dirty_session(&mut a);
+    let reply = a.ask(Request::OpenInEditor { name: "a.mp4".into() });
+    a.pump(|ui| ui.get(|s| s.agents.consent.is_open()));
+    a.arm();
+    a.ui.click("consent-allow");
+    a.pump(|_| matches!(reply.try_recv(), Ok(Ok(Response::Opened))));
+    a.ui.cx.run_until_parked();
+    assert!(!a.ui.get(|s| s.ed.replace_open));
+    let name = a.ui.get(|s| s.ed.editor.session.as_ref().and_then(|e| e.selected_path().file_name().map(|n| n.to_owned())));
+    assert_eq!(name.as_deref(), Some(std::ffi::OsStr::new("a.mp4")));
+}
