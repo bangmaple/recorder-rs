@@ -385,7 +385,7 @@ pub(crate) fn status_note(s: &AppState, t: &Tokens) -> Option<Stateful<Div>> {
         .text_center()
         .text_size(px(13.))
         .text_color(t.muted_foreground)
-        .child(div().truncate().child(s.status.clone()));
+        .child(div().line_clamp(3).text_ellipsis().child(s.status.clone()));
     Some(with_tooltip(line, s.status.clone()))
 }
 
