@@ -405,3 +405,24 @@ fn an_allowed_open_replaces_without_a_second_question(cx: &mut TestAppContext) {
     let name = a.ui.get(|s| s.ed.editor.session.as_ref().and_then(|e| e.selected_path().file_name().map(|n| n.to_owned())));
     assert_eq!(name.as_deref(), Some(std::ffi::OsStr::new("a.mp4")));
 }
+
+#[gpui::test]
+fn the_consent_is_above_the_replace_question(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "consent-above", false);
+    a.ui.click("nav-Editor");
+    dirty_session(&mut a);
+    a.ui.set(|s, cx| s.open_editor(vec!["/v/third.mp4".into()], cx));
+    a.wait(Duration::from_secs(1));
+    assert!(a.ui.cx.update(|window, cx| gpui_component::WindowExt::has_active_dialog(window, cx)));
+    let reply = a.ask(start());
+    a.wait(Duration::from_secs(1));
+    a.ui.click("consent-deny");
+    assert_eq!(reply.try_recv().ok().and_then(Result::err).as_deref(), Some(DENIED));
+    assert!(a.ui.get(|s| s.ed.replace_open), "the user's own question is still there");
+    // the keys are the consent's too
+    let reply = a.ask(start());
+    a.wait(Duration::from_secs(1));
+    a.ui.press("escape");
+    assert_eq!(reply.try_recv().ok().and_then(Result::err).as_deref(), Some(DENIED));
+    assert!(a.ui.get(|s| s.ed.replace_open));
+}
