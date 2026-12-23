@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use gpui::{div, px, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled};
 use recorder::platform::ffmpeg_builds::{self, Build, Store};
+use recorder::i18n::{tr, trf};
 use recorder::update::Downloader;
 
 use crate::{
@@ -63,7 +64,7 @@ impl AppState {
             let _ = send.send(Report::Done(done));
         }));
         if let Err(e) = started {
-            self.ffmpeg.note = Some(format!("Could not start the download: {e}"));
+            self.ffmpeg.note = Some(trf("Could not start the download: {0}", &[&e]));
             cx.notify();
             return;
         }
@@ -88,8 +89,8 @@ impl AppState {
                     Report::Done(done) => {
                         this.ffmpeg.job = None;
                         this.ffmpeg.note = Some(match done {
-                            Ok(()) => "Installed. Restart recorder-rs to use it.".into(),
-                            Err(e) => format!("Not installed, ffmpeg is unchanged: {e}"),
+                            Ok(()) => tr("Installed. Restart recorder-rs to use it.").into_owned(),
+                            Err(e) => trf("Not installed, ffmpeg is unchanged: {0}", &[&e]),
                         });
                     }
                 }
@@ -109,8 +110,8 @@ impl AppState {
         }
         ffmpeg_builds::release();
         self.ffmpeg.note = Some(match store.remove() {
-            Ok(()) => "Removed. Restart recorder-rs to finish switching back.".into(),
-            Err(e) => format!("No longer selected, but: {e}"),
+            Ok(()) => tr("Removed. Restart recorder-rs to finish switching back.").into_owned(),
+            Err(e) => trf("No longer selected, but: {0}", &[&e]),
         });
         cx.notify();
     }
@@ -126,15 +127,15 @@ pub fn ffmpeg_card(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> Option
         let state = state.clone();
         let action = if let Some((_, _, cancel)) = running {
             let cancel = cancel.clone();
-            button("ffmpeg-cancel", "Cancel", Look::Outline, true, None, t, act(move |_, _| cancel.store(true, Ordering::SeqCst)))
+            button("ffmpeg-cancel", tr("Cancel").into_owned(), Look::Outline, true, None, t, act(move |_, _| cancel.store(true, Ordering::SeqCst)))
         } else if installed == Some(build.id) {
             let click = act(move |_, cx| state.update(cx, |s, cx| s.remove_ffmpeg(cx)));
-            button("ffmpeg-remove", "Remove", Look::Outline, !locked, None, t, click)
+            button("ffmpeg-remove", tr("Remove").into_owned(), Look::Outline, !locked, None, t, click)
         } else {
             let click = act(move |_, cx| state.update(cx, |s, cx| s.download_ffmpeg(build, cx)));
-            button(build.id, "Download", Look::Outline, !locked, None, t, click)
+            button(build.id, tr("Download").into_owned(), Look::Outline, !locked, None, t, click)
         };
-        let facts = format!("from {} \u{b7} {} MB \u{b7} {}", build.host(), megabytes(build.download_size()), build.licence);
+        let facts = trf("from {0} · {1} MB · {2}", &[&build.host(), &megabytes(build.download_size()), &build.licence]);
         let mut text = div()
             .flex()
             .flex_col()
@@ -144,19 +145,19 @@ pub fn ffmpeg_card(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> Option
             .child(div().debug_selector(|| format!("{}-facts-{facts}", build.id)).child(small(facts.clone())))
             .child(small(build.contents.into()));
         if let Some((_, done, _)) = running {
-            text = text.child(small(format!("Downloading\u{2026} {} of {} MB", megabytes(*done), megabytes(build.download_size()))));
+            text = text.child(small(trf("Downloading… {0} of {1} MB", &[&megabytes(*done), &megabytes(build.download_size())])));
         }
         div().flex().items_center().gap(px(8.)).child(text).child(action)
     });
-    let problem = ffmpeg_builds::problem().map(|e| format!("The downloaded build is not used: {e}"));
+    let problem = ffmpeg_builds::problem().map(|e| trf("The downloaded build is not used: {0}", &[&e]));
     Some(
         div()
             .debug_selector(|| "ffmpeg-card".into())
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child("Other ffmpeg builds"))
-            .child(small("Optional. recorder-rs keeps its own or the system ffmpeg unless you download one of these.".into()))
+            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(tr("Other ffmpeg builds").into_owned()))
+            .child(small(tr("Optional. recorder-rs keeps its own or the system ffmpeg unless you download one of these.").into_owned()))
             .children(rows)
             .children(s.ffmpeg.note.clone().map(|n| div().debug_selector(|| "ffmpeg-note".into()).child(small(n))))
             .children(problem.map(small)),

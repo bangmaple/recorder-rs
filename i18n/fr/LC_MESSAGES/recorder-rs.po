@@ -2988,3 +2988,53 @@ msgstr ""
 
 msgid "The microphone preview stopped"
 msgstr "L’aperçu du microphone s’est arrêté"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Could not start the download: {0}"
+msgstr "Impossible de lancer le téléchargement : {0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Installed. Restart recorder-rs to use it."
+msgstr "Installé. Redémarrez recorder-rs pour l’utiliser."
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Not installed, ffmpeg is unchanged: {0}"
+msgstr "Non installé, ffmpeg est inchangé : {0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Removed. Restart recorder-rs to finish switching back."
+msgstr "Supprimé. Redémarrez recorder-rs pour finir le retour à la version précédente."
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "No longer selected, but: {0}"
+msgstr "Plus sélectionné, mais : {0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "from {0} · {1} MB · {2}"
+msgstr "depuis {0} · {1} Mo · {2}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Downloading… {0} of {1} MB"
+msgstr "Téléchargement… {0} sur {1} Mo"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "The downloaded build is not used: {0}"
+msgstr "Le build téléchargé n’est pas utilisé : {0}"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Other ffmpeg builds"
+msgstr "Autres builds de ffmpeg"
+
+#: src/bin/recorder-gpui/ffmpeg_card.rs
+msgctxt "rs"
+msgid "Optional. recorder-rs keeps its own or the system ffmpeg unless you download one of these."
+msgstr "Facultatif. recorder-rs garde son propre ffmpeg ou celui du système, sauf si vous téléchargez l’un de ceux-ci."
