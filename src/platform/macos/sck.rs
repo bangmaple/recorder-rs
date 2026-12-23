@@ -234,7 +234,6 @@ pub fn screen_source(source: &CaptureSource, fps: u32) -> Result<FrameCapture, S
     // the pacer keeps only the newest picture: a short queue is enough
     let (tx, rx) = mpsc::sync_channel(4);
     let running = Running::start(&shown, &config, Sink::Video(tx), SCStreamOutputType::Screen)?;
-    crate::platform::note_stream_size(out);
     Ok(FrameCapture { frames: Box::new(Screen(rx)), size: out, first: None, note: None, keepalive: Box::new(running) })
 }
 

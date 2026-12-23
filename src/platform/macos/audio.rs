@@ -61,11 +61,11 @@ extern "C" {
     static AVMediaTypeAudio: *const AnyObject;
 }
 
-/// Reads the permission only (no prompt): the first start of a queue is what asks.
-pub(crate) fn mic_permission() -> Result<(), String> {
+/// `AVAuthorizationStatus` of the microphone. Reading it never prompts.
+pub(crate) fn mic_status() -> i64 {
     // SAFETY: a class method of AVCaptureDevice taking the media type constant and returning NSInteger.
     let status: isize = unsafe { msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: AVMediaTypeAudio] };
-    mic_access(status as i64).map_err(|e| crate::i18n::tr(e).into_owned())
+    status as i64
 }
 
 /// Runs on the queue's own thread.
@@ -115,7 +115,8 @@ fn check(status: i32) -> Result<(), String> {
 
 /// `uid`: a CoreAudio device UID (`InputDevice::id`); `None`: the default input.
 fn open_input(uid: Option<&str>) -> Result<Box<dyn Stream>, String> {
-    mic_permission()?;
+    // "not asked yet" goes on: the first start of a queue is what asks
+    mic_access(mic_status()).map_err(|e| crate::i18n::tr(e).into_owned())?;
     // native-endian packed float linear PCM, one channel
     let format = Format { rate: 48_000.0, format_id: u32::from_be_bytes(*b"lpcm"), flags: 1 | 8, bytes_per_packet: 4, frames_per_packet: 1, bytes_per_frame: 4, channels: 1, bits: 32, reserved: 0 };
     let (tx, rx) = mpsc::channel();

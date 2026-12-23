@@ -36,7 +36,7 @@ mod tray;
 mod videos;
 mod widgets;
 mod workflow_edit;
-#[cfg(any(windows, all(test, feature = "gpui-test", target_os = "linux")))]
+#[cfg(any(windows, target_os = "macos", all(test, feature = "gpui-test", target_os = "linux")))]
 mod win;
 
 use gpui::AppContext;

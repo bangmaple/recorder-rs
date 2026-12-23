@@ -11,6 +11,13 @@ pub(crate) mod audio;
 #[cfg(target_os = "macos")]
 pub(crate) mod sck;
 
+/// What this process may capture now: (the screen and system sound, the microphone's `AVAuthorizationStatus`: 3 is
+/// allowed). Reading it never prompts.
+#[cfg(target_os = "macos")]
+pub fn permissions() -> (bool, i64) {
+    (objc2_core_graphics::CGPreflightScreenCaptureAccess(), audio::mic_status())
+}
+
 /// The reason shown on macOS when `c` is unavailable (msgids: translated at display with `tr`; no catalog entry yet,
 /// so they show in English until M1.x decides what macOS really supports).
 pub fn caps_reason(c: Capability) -> &'static str {

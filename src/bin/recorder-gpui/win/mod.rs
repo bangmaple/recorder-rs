@@ -1,7 +1,11 @@
 //! The base of the GPUI overlay windows (recording strip, area outline, area selector): hidden `PopUp` windows whose
 //! `HWND` is handed to `recorder::platform::win_overlay`. Tests record the calls instead of making them.
+// macOS uses the selector alone: the helpers of the other overlay windows stay unused there
+#![cfg_attr(target_os = "macos", allow(dead_code, unused_imports))]
 
+#[cfg(not(target_os = "macos"))]
 pub mod indicator;
+#[cfg(not(target_os = "macos"))]
 pub mod outline;
 pub mod select;
 
