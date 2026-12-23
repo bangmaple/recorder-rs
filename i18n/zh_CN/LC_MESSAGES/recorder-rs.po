@@ -3268,3 +3268,19 @@ msgstr "高级模式"
 msgctxt "rs"
 msgid "Settings: an update is available"
 msgstr "设置：有可用更新"
+
+msgctxt "rs"
+msgid "Back"
+msgstr "返回"
+
+msgctxt "rs"
+msgid "Next"
+msgstr "下一步"
+
+msgctxt "rs"
+msgid "Skip"
+msgstr "跳过"
+
+msgctxt "rs"
+msgid "Finish"
+msgstr "完成"

@@ -3268,3 +3268,19 @@ msgstr "Chế độ nâng cao"
 msgctxt "rs"
 msgid "Settings: an update is available"
 msgstr "Cài đặt: có bản cập nhật"
+
+msgctxt "rs"
+msgid "Back"
+msgstr "Quay lại"
+
+msgctxt "rs"
+msgid "Next"
+msgstr "Tiếp theo"
+
+msgctxt "rs"
+msgid "Skip"
+msgstr "Bỏ qua"
+
+msgctxt "rs"
+msgid "Finish"
+msgstr "Hoàn tất"

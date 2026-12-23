@@ -23,7 +23,10 @@ fn japanese_os() -> Vec<String> {
 fn state(cx: &mut TestAppContext, path: PathBuf, os: fn() -> Vec<String>) -> Entity<AppState> {
     app_names();
     cx.update(gpui_component::init);
-    cx.new(|cx| AppState::new(path, Some((1920, 1080)), yes, os, test_ctx(), cx))
+    let state = cx.new(|cx| AppState::new(path, Some((1920, 1080)), yes, os, test_ctx(), cx));
+    // no settings file means first run, and setup holds saving back; these tests are about after it
+    cx.update(|cx| state.update(cx, |s, _| s.setup = None));
+    state
 }
 
 fn saved(path: &std::path::Path) -> Settings {

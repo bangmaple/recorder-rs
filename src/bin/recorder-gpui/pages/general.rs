@@ -279,7 +279,7 @@ fn translated(text: Cow<'static, str>) -> SharedString {
 }
 
 /// The keys as they are when the compositor does not own them.
-fn hotkey_rows(t: &Tokens) -> [gpui::Div; 2] {
+pub(crate) fn hotkey_rows(t: &Tokens) -> [gpui::Div; 2] {
     let key = div()
         .flex()
         .flex_none()

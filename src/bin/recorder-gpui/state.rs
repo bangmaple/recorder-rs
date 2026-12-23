@@ -133,6 +133,8 @@ pub struct AppState {
     pub minimize_request: bool,
     /// Bytes free on the disk of the save folder, as the Simple panel last read it.
     pub simple_free: Option<u64>,
+    /// The first-run setup step (0 to 2) while it is open; nothing is saved then.
+    pub setup: Option<u8>,
     /// A window was asked for and has not appeared yet.
     pub opening: bool,
     /// A tray keeps the app running without a window.
@@ -238,6 +240,7 @@ impl AppState {
             minimized_for_record: false,
             minimize_request: false,
             simple_free: None,
+            setup: first_run.then_some(0),
             opening: false,
             tray: false,
             home_tab: 0,
@@ -359,6 +362,17 @@ impl AppState {
 
     /// The line about the old layout was read.
     pub fn dismiss_advanced_hint(&mut self, cx: &mut Context<Self>) {
+        self.store.stash.advanced_hint_seen = true;
+        if let Err(e) = self.persist() {
+            self.put_status(e);
+        }
+        cx.notify();
+    }
+
+    /// Finish or Skip: setup is over and what was picked is saved.
+    pub fn finish_setup(&mut self, cx: &mut Context<Self>) {
+        self.setup = None;
+        // a new user has no old layout to look for; it also makes all-default settings differ, so the file is written
         self.store.stash.advanced_hint_seen = true;
         if let Err(e) = self.persist() {
             self.put_status(e);
@@ -655,6 +669,10 @@ impl AppState {
     }
 
     pub fn persist(&mut self) -> Result<bool, String> {
+        // a quit in the middle of setup must show it again
+        if self.setup.is_some() {
+            return Ok(false);
+        }
         self.store.persist(&self.controls, &self.path)
     }
 
