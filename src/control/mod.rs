@@ -9,6 +9,7 @@ pub mod jobs;
 pub mod names;
 pub mod pipe;
 pub mod policy;
+pub mod settings_patch;
 mod token;
 #[cfg(unix)]
 pub(crate) mod unix_token;
@@ -26,6 +27,7 @@ pub const BAD_NAME: &str = "invalid name";
 pub const BAD_MAX_SECONDS: &str = "max_seconds must be 1 to 14400";
 pub const MAX_SECONDS: u32 = 14_400;
 
+#[cfg_attr(any(feature = "mcp", feature = "remote"), derive(schemars::JsonSchema))]
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum AudioArg {

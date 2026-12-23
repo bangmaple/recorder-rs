@@ -19,6 +19,7 @@ pub enum AudioSource {
     Both,
 }
 
+#[cfg_attr(any(feature = "mcp", feature = "remote"), derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Codec {
@@ -28,6 +29,7 @@ pub enum Codec {
     Av1,
 }
 
+#[cfg_attr(any(feature = "mcp", feature = "remote"), derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Quality {
@@ -234,6 +236,7 @@ pub struct Settings {
     pub gdi: Option<crate::engine::ffmpeg_args::Gdi>,
 }
 
+#[cfg_attr(any(feature = "mcp", feature = "remote"), derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RecordMode {
@@ -270,6 +273,7 @@ pub struct DevFmt {
     pub codec: String,
 }
 
+#[cfg_attr(any(feature = "mcp", feature = "remote"), derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Corner {
@@ -280,6 +284,7 @@ pub enum Corner {
     Br,
 }
 
+#[cfg_attr(any(feature = "mcp", feature = "remote"), derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WebcamSize {
@@ -289,6 +294,7 @@ pub enum WebcamSize {
     L,
 }
 
+#[cfg_attr(any(feature = "mcp", feature = "remote"), derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WebcamShape {
@@ -421,6 +427,7 @@ pub enum GameDbChoice {
 }
 
 /// The UI language setting (`settings.json` key `language`).
+#[cfg_attr(any(feature = "mcp", feature = "remote"), derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LanguagePref {
     #[default]
