@@ -175,7 +175,7 @@ fn outline_sits_just_outside_the_area_and_hides_on_drop(cx: &mut TestAppContext)
     assert!(excluded);
     let calls = |log: Vec<(isize, Call)>| log.into_iter().map(|(_, c)| c).collect::<Vec<_>>();
     let placed = Call::Place(RectPx { x: 98, y: 48, w: 644, h: 364 });
-    assert_eq!(calls(fake::log()), [Call::Frame, Call::ExOutline, Call::Opaque, Call::Exclude, placed, Call::ShowNoActivate]);
+    assert_eq!(calls(fake::log()), [Call::Frame, Call::Exclude, Call::ExOutline, Call::Opaque, placed, Call::ShowNoActivate]);
     drop(guard);
     cx.run_until_parked();
     assert_eq!(calls(fake::log()).last(), Some(&Call::Hide));

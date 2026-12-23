@@ -394,7 +394,7 @@ mod tests {
             *h2.lock().unwrap() += s.iter().filter(|x| **x != 0.0).count();
         });
         let t = Instant::now();
-        let p = AudioPipeline::start_with(AudioSource::System, None, Arc::new(LiveOpener), ACTIVATION_TIMEOUT, sink).unwrap();
+        let p = AudioPipeline::start_with(AudioSource::System, None, None, Arc::new(LiveOpener), ACTIVATION_TIMEOUT, sink).unwrap();
         thread::sleep(Duration::from_millis(3200));
         let ran = t.elapsed().as_secs_f64();
         p.stop();
