@@ -199,26 +199,49 @@ pub fn dispatch(h: &dyn AgentHost, req: Request, rt: ReplyTx) {
     match decide(&req, &gui_state(h, &d)) {
         Decision::Refuse(e) => rt.send(Err(e.into())),
         Decision::Run => act(h, &d, req, rt, false),
-        Decision::AskConsent => {
-            let again = d.clone();
-            let r = req.clone();
-            let watch = rt.watcher();
-            d.consent.ask(
-                h,
-                &req,
-                Box::new(move |h, answer| {
-                    if rt.dead() {
-                        return;
+        // a delete that `resolve` will refuse (a link, a missing file) is refused before the user is asked
+        Decision::AskConsent => match &req {
+            Request::DeleteRecording { name, .. } => {
+                let (dir, name, post) = (effective_dir(h.settings().output_dir), name.clone(), h.agent_post());
+                let _ = std::thread::Builder::new().name("mcp-resolve".into()).spawn(move || match names::resolve(&dir, &name) {
+                    Err(e) => rt.send(Err(e)),
+                    Ok(_) => {
+                        let _ = post(Box::new(move |h| ask_consent(h, req, rt)));
                     }
-                    match answer.map(|()| decide(&r, &gui_state(h, &again))) {
-                        Err(e) | Ok(Decision::Refuse(e)) => rt.send(Err(e.into())),
-                        Ok(Decision::AskConsent | Decision::Run) => act(h, &again, r, rt, true),
-                    }
-                }),
-                watch,
-            );
-        }
+                });
+            }
+            _ => ask_consent(h, req, rt),
+        },
     }
+}
+
+/// UI thread: asks the user, then reads the state and decides again.
+fn ask_consent(h: &dyn AgentHost, req: Request, rt: ReplyTx) {
+    let Some(d) = h.dispatcher() else { return rt.send(Err(NOT_RUNNING.into())) };
+    if rt.dead() {
+        return;
+    }
+    // the state may have changed while the worker looked at the disk
+    if let Decision::Refuse(e) = decide(&req, &gui_state(h, &d)) {
+        return rt.send(Err(e.into()));
+    }
+    let again = d.clone();
+    let r = req.clone();
+    let watch = rt.watcher();
+    d.consent.ask(
+        h,
+        &req,
+        Box::new(move |h, answer| {
+            if rt.dead() {
+                return;
+            }
+            match answer.map(|()| decide(&r, &gui_state(h, &again))) {
+                Err(e) | Ok(Decision::Refuse(e)) => rt.send(Err(e.into())),
+                Ok(Decision::AskConsent | Decision::Run) => act(h, &again, r, rt, true),
+            }
+        }),
+        watch,
+    );
 }
 
 fn off_ui(rt: ReplyTx, f: impl FnOnce() -> Reply + Send + 'static) {
