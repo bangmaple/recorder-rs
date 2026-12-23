@@ -3601,3 +3601,7 @@ msgstr "Enregistrement, lancé depuis {0}"
 msgctxt "rs"
 msgid "Recording, started by an agent"
 msgstr "Enregistrement, lancé par un agent"
+
+msgctxt "rs"
+msgid "This request comes over the network."
+msgstr "Cette demande arrive par le réseau."

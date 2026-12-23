@@ -8,7 +8,9 @@ use crate::app::consent::showable;
 use crate::app::record::{self, Ctx, Host, Origin};
 use crate::app::settings::effective_dir;
 use crate::app::update::UPDATING;
-use crate::control::activity::{entry_for, ActivityLog};
+use crate::control::activity::{entry_for, tagged, ActivityLog};
+#[cfg(feature = "remote")]
+use crate::control::activity::refusal;
 use crate::control::jobs::{self, JobKind, JobState, Jobs, MODEL_MISSING, NO_JOB};
 use crate::control::pipe::{self, Config, Server};
 use crate::control::volume;
@@ -111,7 +113,8 @@ pub type Answer = Box<dyn FnOnce(&dyn AgentHost, Result<(), &'static str>)>;
 /// Asks the user about a request that `policy::decide` marked `AskConsent`. The consent dialog implements this.
 pub trait Consent {
     /// `withdrawn` turns true when nobody waits for the answer any more (the client left, the server is closing).
-    fn ask(&self, h: &dyn AgentHost, req: &Request, answer: Answer, withdrawn: Rc<dyn Fn() -> bool>);
+    /// `network`: the agent came over the network, and the question says so.
+    fn ask(&self, h: &dyn AgentHost, req: &Request, network: bool, answer: Answer, withdrawn: Rc<dyn Fn() -> bool>);
     /// Answers the open question, if any, with `Err(why)` and closes it (access switched off, the app closing).
     fn cancel(&self, _h: &dyn AgentHost, _why: &'static str) {}
 }
@@ -122,6 +125,8 @@ pub struct ReplyTx {
     pub tx: Sender<Reply>,
     pub gone: Arc<AtomicBool>,
     pub closing: Arc<AtomicBool>,
+    /// The request came over the network.
+    pub network: bool,
 }
 
 impl ReplyTx {
@@ -259,7 +264,7 @@ pub fn dispatch_as(h: &dyn AgentHost, caller: &Caller, req: Request, rt: ReplyTx
 }
 
 /// UI thread: asks the user, then reads the state and decides again.
-fn ask_consent(h: &dyn AgentHost, req: Request, rt: ReplyTx, seen: Option<Seen>) {
+fn ask_consent(h: &dyn AgentHost, mut req: Request, rt: ReplyTx, seen: Option<Seen>) {
     let Some(d) = h.dispatcher() else { return rt.send(Err(NOT_RUNNING.into())) };
     if rt.dead() {
         return;
@@ -271,12 +276,18 @@ fn ask_consent(h: &dyn AgentHost, req: Request, rt: ReplyTx, seen: Option<Seen>)
     if matches!(&req, Request::DeleteRecording { name, .. } | Request::OpenInEditor { name } if !showable(name)) {
         return rt.send(Err(BAD_NAME.into()));
     }
+    // the recording uses what the question shows, whatever a phone or the user changes while it is open
+    if let Request::StartRecording { audio: audio @ None, .. } = &mut req {
+        *audio = Some(h.settings().audio.into());
+    }
     let again = d.clone();
     let r = req.clone();
     let watch = rt.watcher();
+    let network = rt.network;
     d.consent.ask(
         h,
         &req,
+        network,
         Box::new(move |h, answer| {
             if rt.dead() {
                 return;
@@ -504,7 +515,7 @@ fn set_settings(h: &dyn AgentHost, d: &Dispatcher, caller: Caller, patch: Settin
 
 /// Server thread: post to the UI thread and wait, polling `closing` so shutdown never waits on the UI thread. `gone` is
 /// what a late consent looks at: it turns true when the client left and, at the latest, when this returns.
-fn ask_ui(post: &AgentPost, closing: &Arc<AtomicBool>, gone: Arc<AtomicBool>, left: fn() -> bool, caller: &Caller, req: Request) -> Reply {
+fn ask_ui(post: &AgentPost, closing: &Arc<AtomicBool>, gone: Arc<AtomicBool>, left: fn() -> bool, caller: &Caller, network: bool, req: Request) -> Reply {
     struct Gone(Arc<AtomicBool>);
     impl Drop for Gone {
         fn drop(&mut self) {
@@ -513,7 +524,7 @@ fn ask_ui(post: &AgentPost, closing: &Arc<AtomicBool>, gone: Arc<AtomicBool>, le
     }
     let (tx, rx) = channel();
     let gone = Gone(gone);
-    let rt = ReplyTx { tx, gone: gone.0.clone(), closing: closing.clone() };
+    let rt = ReplyTx { tx, gone: gone.0.clone(), closing: closing.clone(), network };
     let caller = caller.clone();
     if !post(Box::new(move |h| dispatch_as(h, &caller, req, rt))) {
         return Err(NOT_RUNNING.into());
@@ -544,33 +555,39 @@ struct Line {
 
 impl Line {
     /// Rate check, then the UI step, then the log line. A phone's Stop is never limited, and its reads are not logged
-    /// (the page polls them).
-    fn serve(&self, rate: &Mutex<RateLimit>, caller: &Caller, req: Request, gone: Arc<AtomicBool>, left: fn() -> bool) -> Reply {
+    /// (the page polls them). `network`: the token a network agent used.
+    fn serve(&self, rate: &Mutex<RateLimit>, caller: &Caller, network: Option<&str>, req: Request, gone: Arc<AtomicBool>, left: fn() -> bool) -> Reply {
         let phone = matches!(caller, Caller::Remote { .. });
         let limited = is_mutating(&req) && !(phone && req == Request::StopRecording);
         let reply = if limited && !lock(rate).allow(Instant::now()) {
             Err(RATE.into())
         } else {
-            ask_ui(&self.post, &self.closing, gone, left, caller, req.clone())
+            ask_ui(&self.post, &self.closing, gone, left, caller, network.is_some(), req.clone())
         };
         // a poll that finds the job still running is not worth a line: agents poll every few seconds
         let polling = matches!((&req, &reply), (Request::JobStatus { .. }, Ok(Response::JobState { done: false, .. })));
         let phone_read = phone && matches!(req, Request::Status | Request::ListRecordings { .. } | Request::GetSettings);
         if !polling && !phone_read {
-            let g0 = self.gen.load(SeqCst);
-            let _ = self.log.append(&entry_for(chrono::Local::now(), caller, &req, &reply)); // best-effort
-            let lines = self.log.lines();
-            let gen = self.gen.clone();
-            let _ = (self.post)(Box::new(move |h| show_if_current(h, &gen, g0, lines)));
+            let line = entry_for(chrono::Local::now(), caller, &req, &reply);
+            self.append(&network.map_or(line.clone(), |token| tagged(&line, "agent", token)));
         }
         reply
+    }
+
+    /// One line into the log and onto the Agents page.
+    fn append(&self, line: &str) {
+        let g0 = self.gen.load(SeqCst);
+        let _ = self.log.append(line); // best-effort
+        let lines = self.log.lines();
+        let gen = self.gen.clone();
+        let _ = (self.post)(Box::new(move |h| show_if_current(h, &gen, g0, lines)));
     }
 }
 
 /// One limiter for every connection and every server start.
 fn handler(line: Line, rate: Arc<Mutex<RateLimit>>) -> pipe::Handler {
     // the pipe closed by the agent is how it leaves
-    Arc::new(move |req: Request| line.serve(&rate, &Caller::Agent, req, Default::default(), pipe::client_gone))
+    Arc::new(move |req: Request| line.serve(&rate, &Caller::Agent, None, req, Default::default(), pipe::client_gone))
 }
 
 /// The way in for the in-process server (`/mcp`, `/api`). Make one per `serve` and `shutdown` it with the server:
@@ -612,7 +629,16 @@ impl Gate for UiGate {
             Caller::Agent => &self.agents,
             Caller::Remote { .. } => &self.phones,
         };
-        self.line.serve(rate, caller, req, gone.clone(), || false)
+        self.line.serve(rate, caller, None, req, gone.clone(), || false)
+    }
+    fn call_network(&self, token: &str, req: Request, gone: &Arc<AtomicBool>) -> Reply {
+        if self.line.closing.load(SeqCst) {
+            return Err(NOT_RUNNING.into());
+        }
+        self.line.serve(&self.agents, &Caller::Agent, Some(token), req, gone.clone(), || false)
+    }
+    fn refused(&self, status: u16, why: &'static str, unlogged: u64) {
+        self.line.append(&refusal(chrono::Local::now(), status, why, unlogged));
     }
     fn videos_dir(&self) -> PathBuf {
         effective_dir(self.saved().output_dir)
@@ -821,6 +847,7 @@ mod tests {
     thread_local! {
         static POST: RefCell<Option<AgentPost>> = const { RefCell::new(None) };
         static APPLIED: RefCell<Vec<(SettingsPatch, usize)>> = const { RefCell::new(Vec::new()) };
+        static ASKED: RefCell<Vec<(Request, bool)>> = const { RefCell::new(Vec::new()) };
         static HELD: RefCell<Vec<Answer>> = const { RefCell::new(Vec::new()) };
         static DISPATCHER: RefCell<Option<Rc<Dispatcher>>> = const { RefCell::new(None) };
         static OPENS: Cell<u32> = const { Cell::new(0) };
@@ -828,7 +855,8 @@ mod tests {
 
     struct Hold;
     impl Consent for Hold {
-        fn ask(&self, _: &dyn AgentHost, _: &Request, answer: Answer, _: Rc<dyn Fn() -> bool>) {
+        fn ask(&self, _: &dyn AgentHost, req: &Request, network: bool, answer: Answer, _: Rc<dyn Fn() -> bool>) {
+            ASKED.with(|a| a.borrow_mut().push((req.clone(), network)));
             HELD.with(|h| h.borrow_mut().push(answer));
         }
     }
@@ -876,7 +904,7 @@ mod tests {
 
     fn reply_tx(gone: bool) -> (ReplyTx, std::sync::mpsc::Receiver<Reply>) {
         let (tx, rx) = channel();
-        (ReplyTx { tx, gone: Arc::new(AtomicBool::new(gone)), closing: Default::default() }, rx)
+        (ReplyTx { tx, gone: Arc::new(AtomicBool::new(gone)), closing: Default::default(), network: false }, rx)
     }
 
     fn start() -> Request {
@@ -1082,6 +1110,24 @@ mod tests {
         let v = w.gate.settings_json();
         assert_eq!(v, crate::mcp_tools::public_settings(&s));
         assert!(v.get("output_dir").is_none());
+    }
+
+    /// The question and the log both tell a network agent from a local one.
+    #[test]
+    fn a_network_agent_is_named_in_the_question_and_the_log() {
+        let w = world();
+        ASKED.with(|a| a.borrow_mut().clear());
+        let gate = w.gate.clone();
+        let t = std::thread::spawn(move || gate.call_network("Claude  laptop", start(), &Default::default()));
+        w.jobs.recv_timeout(Duration::from_secs(5)).expect("dispatch")(&w.h);
+        let (req, network) = ASKED.with(|a| a.borrow().last().cloned()).expect("asked");
+        assert!(network);
+        assert_eq!(req, Request::StartRecording { audio: Some(w.h.settings().audio.into()), max_seconds: None });
+        HELD.with(|x| x.borrow_mut().pop()).expect("asked")(&w.h, Err(DENIED));
+        assert_eq!(t.join().unwrap(), Err(DENIED.into()));
+        assert!(w.lines()[0].contains("  agent:Claude laptop  start_recording  "), "{:?}", w.lines());
+        w.gate.refused(401, "no valid token", 3);
+        assert!(w.lines().last().unwrap().ends_with("  network  refused  401 no valid token (3 more not logged)"), "{:?}", w.lines());
     }
 
     /// A name the dialog cannot show must not be allowable: the user would not know what they delete.

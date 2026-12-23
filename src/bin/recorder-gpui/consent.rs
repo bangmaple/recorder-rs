@@ -72,14 +72,14 @@ impl ConsentUi {
 pub struct Asker(pub Rc<ConsentUi>);
 
 impl Consent for Asker {
-    fn ask(&self, h: &dyn AgentHost, req: &Request, answer: Answer, withdrawn: Rc<dyn Fn() -> bool>) {
+    fn ask(&self, h: &dyn AgentHost, req: &Request, network: bool, answer: Answer, withdrawn: Rc<dyn Fn() -> bool>) {
         let ui = &self.0;
         if ui.is_open() {
             return answer(h, Err(BUSY));
         }
         let (audio, editor_name) = (h.settings().audio, h.editor().name);
         let now = ui.now();
-        let asked = ui.core.borrow_mut().ask(req, audio, editor_name.as_deref(), answer, withdrawn, now);
+        let asked = ui.core.borrow_mut().ask(req, network, audio, editor_name.as_deref(), answer, withdrawn, now);
         match asked {
             Ok(texts) => {
                 *ui.texts.borrow_mut() = Some(texts);

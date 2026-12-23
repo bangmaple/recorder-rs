@@ -3601,3 +3601,7 @@ msgstr "Đang ghi, bắt đầu từ {0}"
 msgctxt "rs"
 msgid "Recording, started by an agent"
 msgstr "Đang ghi, do tác nhân bắt đầu"
+
+msgctxt "rs"
+msgid "This request comes over the network."
+msgstr "Yêu cầu này đến qua mạng."

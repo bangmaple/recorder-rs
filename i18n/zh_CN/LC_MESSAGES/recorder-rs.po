@@ -3601,3 +3601,7 @@ msgstr "录制中，由 {0} 发起"
 msgctxt "rs"
 msgid "Recording, started by an agent"
 msgstr "录制中，由代理发起"
+
+msgctxt "rs"
+msgid "This request comes over the network."
+msgstr "此请求来自网络。"

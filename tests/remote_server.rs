@@ -21,12 +21,15 @@ struct Fake {
     /// Hold every call until the client is gone.
     hold: AtomicBool,
     left: AtomicBool,
+    /// Token names that came with calls, and the refusals reported.
+    tokens: Mutex<Vec<String>>,
+    refused: Mutex<Vec<(u16, &'static str, u64)>>,
 }
 
 impl Gate for Fake {
     fn call(&self, caller: &Caller, req: Request, gone: &Arc<AtomicBool>) -> Reply {
         self.calls.lock().unwrap().push((caller.clone(), req.clone()));
-        if self.hold.load(SeqCst) {
+        if self.hold.load(SeqCst) && req != Request::StopRecording {
             let end = Instant::now() + Duration::from_secs(20);
             while !gone.load(SeqCst) && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(5));
@@ -35,6 +38,13 @@ impl Gate for Fake {
             return Err("gone".into());
         }
         Ok(Response::Status(Status { gui_running: true, recording: false, elapsed_s: 0, engine: "fake".into(), output_name: None, started_by_agent: false, game: None, recording_game: false }))
+    }
+    fn call_network(&self, token: &str, req: Request, gone: &Arc<AtomicBool>) -> Reply {
+        self.tokens.lock().unwrap().push(token.into());
+        self.call(&Caller::Agent, req, gone)
+    }
+    fn refused(&self, status: u16, why: &'static str, unlogged: u64) {
+        self.refused.lock().unwrap().push((status, why, unlogged));
     }
     fn videos_dir(&self) -> PathBuf {
         PathBuf::new()
@@ -399,4 +409,62 @@ fn the_seventeenth_connection_is_closed() {
         c.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
         c.read(&mut [0u8; 1]).map_or(true, |n| n != 0)
     });
+}
+
+fn stop_call() -> Vec<u8> {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "stop_recording", "arguments": {}}}).to_string().into_bytes()
+}
+
+/// The blocking pool has four threads: calls that hang in it must not delay a Stop.
+#[test]
+fn stop_does_not_wait_behind_held_calls() {
+    let r = rig();
+    r.gate.hold.store(true, SeqCst);
+    let held: Vec<_> = (0..4)
+        .map(|_| open(r.port, "POST", "/mcp", &[("Host", &r.local()), ("Authorization", &r.bearer()), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &status_call()))
+        .collect();
+    wait_until("the calls never arrived", || r.calls() == 4);
+    let from = Instant::now();
+    r.mcp(&[], &stop_call());
+    assert!(from.elapsed() < Duration::from_secs(5), "{:?}", from.elapsed());
+    assert!(r.gate.calls.lock().unwrap().iter().any(|(_, q)| *q == Request::StopRecording));
+    drop(held);
+}
+
+#[test]
+fn stop_is_outside_the_request_budget() {
+    let r = rig();
+    assert!((0..200).any(|_| r.mcp(&[], &status_call()).status == 429), "never limited");
+    let a = r.mcp(&[], &stop_call());
+    assert_eq!(a.status, 200, "{}", a.body);
+}
+
+/// A refused client gets one answer and loses its slot, whatever else it pipelined.
+#[test]
+fn a_refused_request_closes_the_connection() {
+    let r = rig();
+    let mut c = TcpStream::connect(("127.0.0.1", r.port)).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    c.write_all(format!("POST /mcp HTTP/1.1\r\nHost: {}\r\nContent-Length: 0\r\n\r\n", r.local()).as_bytes()).unwrap();
+    let mut all = Vec::new();
+    c.read_to_end(&mut all).expect("still open");
+    let head = String::from_utf8_lossy(&all).to_ascii_lowercase();
+    assert!(head.starts_with("http/1.1 401") && head.contains("connection: close"), "{head}");
+}
+
+#[test]
+fn the_app_hears_which_token_acted() {
+    let r = rig();
+    assert_eq!(r.mcp(&[], &status_call()).status, 200);
+    assert_eq!(*r.gate.tokens.lock().unwrap(), ["Claude"]);
+}
+
+#[test]
+fn refusals_are_reported_once_per_status_and_never_hold_what_was_sent() {
+    let r = rig();
+    for _ in 0..5 {
+        r.mcp(&[("Authorization", "Bearer nope")], &status_call());
+        r.mcp(&[("Host", "evil.example")], &status_call());
+    }
+    assert_eq!(*r.gate.refused.lock().unwrap(), [(401, "no valid token", 0), (403, "bad host", 0)]);
 }

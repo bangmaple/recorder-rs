@@ -12,17 +12,20 @@ use std::{
 
 use gpui::{px, size, AppContext, Modifiers, TestAppContext};
 use gpui_component::Root;
+use std::rc::Rc;
+
 use recorder::app::{
-    agent::{dispatch, ReplyTx},
+    agent::{dispatch, AgentHost as _, Dispatcher, ReplyTx},
+    record::{testkit, Ctx},
     consent::{ARM_AFTER, TIMEOUT},
     update::UPDATING,
 };
-use recorder::control::{activity::ActivityLog, pipe, wire, Reply, Request, Response, BAD_NAME, DENIED, NOT_RUNNING, TIMED_OUT};
-use recorder::settings::Settings;
+use recorder::control::{activity::ActivityLog, names, pipe, settings_patch::SettingsPatch, wire, AudioArg, Reply, Request, Response, BAD_NAME, DENIED, NOT_RUNNING, TIMED_OUT};
+use recorder::settings::{AudioSource, Settings};
 
 use super::Ui;
 use crate::editor::tests::fakes as editor_fakes;
-use crate::{agents, host, lifecycle, shell::Shell};
+use crate::{agents, consent::Asker, host, lifecycle, shell::Shell};
 
 static N: AtomicUsize = AtomicUsize::new(0);
 
@@ -85,7 +88,7 @@ impl Agent<'_> {
     /// A request as the server's handler hands it over, without the server.
     pub(super) fn ask(&mut self, req: Request) -> mpsc::Receiver<Reply> {
         let (tx, rx) = mpsc::channel();
-        let rt = ReplyTx { tx, gone: Default::default(), closing: Default::default() };
+        let rt = ReplyTx { tx, gone: Default::default(), closing: Default::default(), network: false };
         let state = self.ui.fx.state.clone();
         self.ui.cx.update(|_, cx| host::with_host(&state, cx, |h, _| dispatch(h, req, rt)));
         self.ui.cx.run_until_parked();
@@ -221,7 +224,7 @@ fn it_times_out_and_a_withdrawn_question_closes(cx: &mut TestAppContext) {
 
     let gone = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
-    let rt = ReplyTx { tx, gone: gone.clone(), closing: Default::default() };
+    let rt = ReplyTx { tx, gone: gone.clone(), closing: Default::default(), network: false };
     let state = a.ui.fx.state.clone();
     a.ui.cx.update(|_, cx| host::with_host(&state, cx, |h, _| dispatch(h, start(), rt)));
     gone.store(true, Ordering::SeqCst);
@@ -462,4 +465,31 @@ fn an_agents_settings_change_is_saved_and_capture_waits_for_the_click(cx: &mut T
     a.ui.press("escape");
     assert_eq!(rx.try_recv(), Ok(Err(DENIED.into())));
     assert!(!a.ui.get(|s| s.settings().webcam));
+}
+
+/// A phone can change the audio while the question is open: the recording takes what the question showed.
+#[gpui::test]
+fn a_start_records_the_audio_the_question_showed(cx: &mut TestAppContext) {
+    let mut a = agent(cx, "agent-audio", false);
+    let (start_engine, counts) = testkit::engine();
+    let state = a.ui.fx.state.clone();
+    a.ui.cx.update(|_, cx| {
+        host::with_host(&state, cx, |h, _| {
+            let consent = h.read(|s| s.agents.consent.clone());
+            let ctx = Ctx::with_engine(start_engine, testkit::no_persist);
+            let d = Dispatcher::new(ctx.clone(), Box::new(Asker(consent)), names::list, names::info);
+            h.0.borrow_mut().rec = ctx;
+            h.0.borrow_mut().agents.dispatcher = Some(Rc::new(d));
+        })
+    });
+    let shown = a.ui.get(|s| s.settings().audio);
+    let other = if shown == AudioSource::Mic { AudioArg::System } else { AudioArg::Mic };
+    let _reply = a.ask(start());
+    let patch: SettingsPatch = serde_json::from_value(serde_json::json!({ "audio": other })).expect("patch");
+    a.ui.cx.update(|_, cx| host::with_host(&state, cx, |h, _| h.apply_patch(&patch, &[])).expect("applied"));
+    assert_ne!(a.ui.get(|s| s.settings().audio), shown, "the phone changed it");
+    a.arm();
+    a.ui.click("consent-allow");
+    a.pump(|_| counts.starts() == 1);
+    assert_eq!(counts.last_settings().expect("started").audio, shown);
 }

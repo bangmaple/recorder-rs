@@ -3601,3 +3601,7 @@ msgstr "録画中（{0} から開始）"
 msgctxt "rs"
 msgid "Recording, started by an agent"
 msgstr "録画中（エージェントが開始）"
+
+msgctxt "rs"
+msgid "This request comes over the network."
+msgstr "このリクエストはネットワーク経由で届いています。"

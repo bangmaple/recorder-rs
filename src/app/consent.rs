@@ -130,11 +130,16 @@ pub enum Tick<A> {
 impl<A> ConsentCore<A> {
     /// Opens the question. `withdrawn` is polled by `tick`: true once nobody is waiting for the answer any more.
     /// `Err`: one is already open (`BUSY`), the answer comes straight back.
-    pub fn ask(&mut self, req: &Request, audio: AudioSource, editor_name: Option<&str>, answer: A, withdrawn: Rc<dyn Fn() -> bool>, now: Instant) -> Result<Texts, A> {
+    /// `network`: the agent is not on this PC's own pipe, and the dialog says so.
+    pub fn ask(&mut self, req: &Request, network: bool, audio: AudioSource, editor_name: Option<&str>, answer: A, withdrawn: Rc<dyn Fn() -> bool>, now: Instant) -> Result<Texts, A> {
         if self.pending.is_some() {
             return Err(answer);
         }
-        let t = texts(req, audio, editor_name);
+        let mut t = texts(req, audio, editor_name);
+        if network {
+            let note = tr("This request comes over the network.");
+            t.warning = if t.warning.is_empty() { note.into_owned() } else { format!("{note} {}", t.warning) };
+        }
         self.pending = Some(Pending { answer, withdrawn, opened: now, deadline: now + TIMEOUT });
         Ok(t)
     }
@@ -184,7 +189,7 @@ mod tests {
     }
 
     fn open(c: &mut ConsentCore<u8>, answer: u8, now: Instant) -> Result<Texts, u8> {
-        c.ask(&delete("a.mp4"), AudioSource::None, None, answer, Rc::new(|| false), now)
+        c.ask(&delete("a.mp4"), false, AudioSource::None, None, answer, Rc::new(|| false), now)
     }
 
     #[test]
@@ -209,6 +214,18 @@ mod tests {
         assert!(open(&mut c, 1, t0).is_ok());
         assert_eq!(open(&mut c, 2, t0).err(), Some(2));
         assert_eq!(c.cancel(), Some(1));
+    }
+
+    #[test]
+    fn a_network_question_says_so() {
+        let (mut c, t0) = (ConsentCore::default(), Instant::now());
+        let t = c.ask(&delete("a.mp4"), true, AudioSource::None, Some("a.mp4"), 1, Rc::new(|| false), t0).unwrap();
+        assert_eq!(t.warning, "This request comes over the network. This recording is open in the editor.");
+        c.cancel();
+        let start = Request::StartRecording { audio: None, max_seconds: None };
+        assert_eq!(c.ask(&start, true, AudioSource::None, None, 2, Rc::new(|| false), t0).unwrap().warning, "This request comes over the network.");
+        c.cancel();
+        assert_eq!(c.ask(&start, false, AudioSource::None, None, 3, Rc::new(|| false), t0).unwrap().warning, "");
     }
 
     #[test]

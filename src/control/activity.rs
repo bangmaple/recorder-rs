@@ -163,13 +163,26 @@ fn safe_args(req: &Request) -> serde_json::Value {
 /// `entry`, saying which phone asked: `remote:<device>` before the op.
 pub fn entry_for(now: chrono::DateTime<chrono::Local>, caller: &super::Caller, req: &Request, reply: &Reply) -> String {
     let line = entry(now, req, reply);
-    let super::Caller::Remote { device, .. } = caller else { return line };
-    // one space between words: two separate the fields of a line
-    let device = sanitize(device, 40).split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.split_once("  ") {
-        Some((at, rest)) => format!("{at}  remote:{device}  {rest}"),
-        None => line,
+    match caller {
+        super::Caller::Remote { device, .. } => tagged(&line, "remote", device),
+        super::Caller::Agent => line,
     }
+}
+
+/// `line` with `<kind>:<name>` before the op. The name is a device or token name.
+pub fn tagged(line: &str, kind: &str, name: &str) -> String {
+    // one space between words: two separate the fields of a line
+    let name = sanitize(name, 40).split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.split_once("  ") {
+        Some((at, rest)) => format!("{at}  {kind}:{name}  {rest}"),
+        None => line.into(),
+    }
+}
+
+/// A request the network server turned away. `why` is fixed text of its own.
+pub fn refusal(now: chrono::DateTime<chrono::Local>, status: u16, why: &'static str, unlogged: u64) -> String {
+    let more = if unlogged > 0 { format!(" ({unlogged} more not logged)") } else { String::new() };
+    format!("{}  network  refused  {status} {why}{more}", now.format("%Y-%m-%d %H:%M:%S"))
 }
 
 /// `2026-10-24 09:05:03  start_recording  {"audio":"mic"}  ok` (or `error: <msg>`). Logs only the op, its
