@@ -76,16 +76,22 @@ pub(super) fn write(path: &Path, token: &str) -> Result<(), String> {
     if !token_ok(token) {
         return Err("malformed token".into());
     }
-    write_private(path, token.as_bytes())
+    write_via(path, token.as_bytes(), ".tmp")
+}
+
+/// Like the token write, with a temp name of its own, so two writers never take each other's file.
+#[cfg(feature = "remote")]
+pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_via(path, bytes, &super::token::temp_suffix())
 }
 
 /// Temp file (`create_new`, `0600`, no link followed) in the verified folder, then a rename over `path`.
 #[allow(clippy::unnecessary_cast, reason = "mode_t and nlink_t widths differ per unix; the cast is needed off Linux")]
-pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn write_via(path: &Path, bytes: &[u8], suffix: &str) -> Result<(), String> {
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = path.file_name().ok_or("token path has no file name")?;
     let mut tmp_name = name.to_owned();
-    tmp_name.push(".tmp");
+    tmp_name.push(suffix);
     let tmp_path = path.with_file_name(&tmp_name);
     let tmp = tmp_name.as_os_str();
     let dfd = open_private_dir(dir, true)?;

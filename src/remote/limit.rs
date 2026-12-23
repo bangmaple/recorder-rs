@@ -10,7 +10,8 @@ const MINUTE: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub struct Limits {
-    requests: VecDeque<Instant>,
+    /// Requests without and with a valid token, counted apart.
+    requests: [VecDeque<Instant>; 2],
     failures: VecDeque<Instant>,
 }
 
@@ -21,12 +22,14 @@ fn prune(q: &mut VecDeque<Instant>, now: Instant, window: Duration) {
 }
 
 impl Limits {
-    /// False = over 30 requests in the last second (refused ones are not counted).
-    pub fn request(&mut self, now: Instant) -> bool {
-        prune(&mut self.requests, now, SECOND);
-        let ok = self.requests.len() < REQUESTS;
+    /// False = over 30 requests of this sort in the last second (refused ones are not counted). Ask after
+    /// authentication: a flood without a token then never takes the budget of the owner's requests.
+    pub fn request(&mut self, now: Instant, authed: bool) -> bool {
+        let q = &mut self.requests[usize::from(authed)];
+        prune(q, now, SECOND);
+        let ok = q.len() < REQUESTS;
         if ok {
-            self.requests.push_back(now);
+            q.push_back(now);
         }
         ok
     }
@@ -68,10 +71,20 @@ mod tests {
     fn at_most_thirty_requests_a_second() {
         let (mut l, t) = (Limits::default(), Instant::now());
         for i in 0..30 {
-            assert!(l.request(t), "request {i}");
+            assert!(l.request(t, false), "request {i}");
         }
-        assert!(!l.request(t));
-        assert!(!l.request(t + Duration::from_millis(999)));
-        assert!(l.request(t + Duration::from_secs(1)), "refused requests do not count");
+        assert!(!l.request(t, false));
+        assert!(!l.request(t + Duration::from_millis(999), false));
+        assert!(l.request(t + Duration::from_secs(1), false), "refused requests do not count");
+    }
+
+    #[test]
+    fn a_flood_without_a_token_leaves_the_owner_alone() {
+        let (mut l, t) = (Limits::default(), Instant::now());
+        while l.request(t, false) {}
+        for i in 0..30 {
+            assert!(l.request(t, true), "authenticated request {i}");
+        }
+        assert!(!l.request(t, true), "authenticated requests have their own 30 a second");
     }
 }

@@ -95,17 +95,23 @@ pub fn write_token(path: &Path, token: &str) -> Result<(), String> {
     if !token_ok(token) {
         return Err("malformed token".into());
     }
-    write_private(path, token.as_bytes())
+    write_via(path, token.as_bytes(), ".tmp")
+}
+
+/// Like the token write, with a temp name of its own, so two writers never take each other's file.
+#[cfg(all(not(unix), feature = "remote"))]
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_via(path, bytes, &super::token::temp_suffix())
 }
 
 /// Temp file with the current-user DACL, then a rename over `path`.
 #[cfg(not(unix))]
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn write_via(path: &Path, bytes: &[u8], suffix: &str) -> Result<(), String> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(suffix);
     let tmp = std::path::PathBuf::from(tmp);
     let _ = std::fs::remove_file(&tmp); // CREATE_NEW applies the DACL only to a file that did not exist
     let write = || -> Result<(), String> {
@@ -129,7 +135,7 @@ pub fn read_token(path: &Path) -> Result<String, String> {
     if token_ok(t) { Ok(t.to_string()) } else { Err("malformed token file".into()) }
 }
 
-/// The folder under `%LOCALAPPDATA%` is private to the user; the file has its own DACL from `write_private`.
+/// No owner or DACL check: it relies on the folder under `%LOCALAPPDATA%`; `write_private` gives the file its own DACL.
 #[cfg(all(not(unix), feature = "remote"))]
 pub(crate) fn read_private(path: &Path, max: u64) -> Result<String, String> {
     let mut s = String::new();

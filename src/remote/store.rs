@@ -5,7 +5,7 @@ use crate::control::wire::{fill_random, new_token, read_private, token_eq, write
 use crate::update::verify::sha256_hex;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub const DEFAULT_PORT: u16 = 8765;
 const UNUSED_SECS: i64 = 30 * 86_400;
@@ -60,12 +60,15 @@ impl Default for Store {
 }
 
 impl Store {
-    /// Missing, unreadable, corrupt or writable by others = everything off, no devices.
+    /// Missing, unreadable or corrupt = everything off, no devices. On unix also a link, another owner or a mode wider
+    /// than 0600; Windows does not check the file's owner or DACL (it relies on the private state folder).
     pub fn load(path: &Path) -> Store {
         read_private(path, MAX_FILE).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
     /// Blocking file I/O. A private file (0600 / current-user DACL), written beside the old one and renamed over it.
+    /// Call it while holding the lock that guards the store, or an older state can land after a newer one (and bring
+    /// back a removed device). An error means the file on disk is the old one: tell the user.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let json = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         write_private(path, &json)
@@ -89,19 +92,21 @@ impl Store {
         Ok(token)
     }
 
-    /// Drops devices unused for 30 days, then matches kind, token and login. `last_used_unix` never goes back, so a
-    /// jumping clock cannot age a device that is in use.
+    /// Matches kind, token and login; a device unused for 30 days never matches. Only a successful call drops the
+    /// expired ones, so a stranger's request cannot change the store. `last_used_unix` never goes back.
     pub fn authenticate(&mut self, kind: Kind, token: &str, login: Option<&str>, now_unix: i64) -> Option<Device> {
-        self.devices.retain(|d| now_unix.saturating_sub(d.last_used_unix) < UNUSED_SECS);
+        let live = |d: &Device| now_unix.saturating_sub(d.last_used_unix) < UNUSED_SECS;
         let hash = hash(token).ok()?;
-        let d = self.devices.iter_mut().find(|d| d.kind == kind && token_eq(&d.token_sha256, &hash))?;
+        let d = self.devices.iter_mut().find(|d| d.kind == kind && token_eq(&d.token_sha256, &hash) && live(d))?;
         match &d.login {
             Some(saved) if login == Some(saved.as_str()) => {}
             None if kind == Kind::Mcp => {}
             _ => return None,
         }
         d.last_used_unix = d.last_used_unix.max(now_unix);
-        Some(d.clone())
+        let found = d.clone();
+        self.devices.retain(live);
+        Some(found)
     }
 
     pub fn remove(&mut self, id: u64) {
@@ -119,24 +124,38 @@ impl Store {
     }
 }
 
-/// One live code, `Instant` based: changing the PC clock cannot lengthen its life.
+/// One live code. It dies after two minutes by `Instant` (a clock set back cannot lengthen its life) or by the wall
+/// clock (`Instant` stands still while the PC sleeps).
 #[derive(Default)]
 pub struct Pairing {
-    live: Option<(String, Instant)>,
+    live: Option<(String, Instant, SystemTime)>,
 }
 
 impl Pairing {
+    /// Drops the live code.
+    pub fn cancel(&mut self) {
+        self.live = None;
+    }
+
     /// A new code replaces the old one.
     pub fn begin(&mut self, now: Instant) -> Result<String, String> {
+        self.begin_at(now, SystemTime::now())
+    }
+
+    fn begin_at(&mut self, now: Instant, wall: SystemTime) -> Result<String, String> {
         let code = new_token()?;
-        self.live = Some((code.clone(), now));
+        self.live = Some((code.clone(), now, wall));
         Ok(code)
     }
 
     /// The right code, in time and once, gives the 4 digits both screens show. A wrong code leaves the live one.
     pub fn take(&mut self, code: &str, now: Instant) -> Option<String> {
-        let (live, at) = self.live.as_ref()?;
-        if now.saturating_duration_since(*at) >= CODE_LIFE {
+        self.take_at(code, now, SystemTime::now())
+    }
+
+    fn take_at(&mut self, code: &str, now: Instant, wall: SystemTime) -> Option<String> {
+        let (live, at, at_wall) = self.live.as_ref()?;
+        if now.saturating_duration_since(*at) >= CODE_LIFE || wall.duration_since(*at_wall).unwrap_or_default() >= CODE_LIFE {
             self.live = None;
             return None;
         }
@@ -242,8 +261,62 @@ mod tests {
         assert!(s.authenticate(Kind::Phone, &t, ME, NOW + 29 * DAY).is_some(), "29 days kept");
         // use moved the clock of this device
         assert!(s.authenticate(Kind::Phone, &t, ME, NOW + 58 * DAY).is_some());
-        assert!(s.authenticate(Kind::Phone, &t, ME, NOW + 88 * DAY).is_none(), "30 days removed");
-        assert!(s.devices.is_empty());
+        assert!(s.authenticate(Kind::Phone, &t, ME, NOW + 88 * DAY).is_none(), "30 days refused");
+        let fresh = s.issue(Kind::Phone, "B", me(), NOW + 88 * DAY).unwrap();
+        assert!(s.authenticate(Kind::Phone, &fresh, ME, NOW + 88 * DAY).is_some());
+        assert_eq!(s.devices.len(), 1, "removed by the next successful auth");
+    }
+
+    #[test]
+    fn a_refused_request_removes_nothing() {
+        let mut s = Store::default();
+        let t = s.issue(Kind::Phone, "A", me(), NOW).unwrap();
+        let before = s.clone();
+        assert!(s.authenticate(Kind::Phone, "junk", ME, NOW + 400 * DAY).is_none());
+        assert!(s.authenticate(Kind::Phone, &t, ME, NOW + 400 * DAY).is_none(), "expired");
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn saves_at_the_same_time_all_succeed() {
+        let d = dir("race");
+        let p = d.join("remote.json");
+        let mut s = Store::default();
+        s.issue(Kind::Mcp, "A", None, NOW).unwrap();
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8).map(|_| scope.spawn(|| (0..50).try_for_each(|_| s.save(&p)))).collect();
+            for t in threads {
+                t.join().unwrap().unwrap();
+            }
+        });
+        assert_eq!(Store::load(&p), s);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no temp file left");
+        std::fs::create_dir(d.join("taken")).unwrap();
+        assert!(s.save(&d.join("taken")).is_err(), "a failed save is reported");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "and leaves no temp file");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_cancelled_code_is_dead() {
+        let (mut p, t) = (Pairing::default(), Instant::now());
+        let code = p.begin(t).unwrap();
+        p.cancel();
+        assert!(p.take(&code, t).is_none());
+    }
+
+    #[test]
+    fn a_code_also_expires_by_the_wall_clock() {
+        let (mut p, t, w) = (Pairing::default(), Instant::now(), SystemTime::now());
+        let secs = Duration::from_secs;
+        // the PC slept: Instant stood still, the wall clock did not
+        let code = p.begin_at(t, w).unwrap();
+        assert!(p.take_at(&code, t, w + secs(120)).is_none());
+        let code = p.begin_at(t, w).unwrap();
+        assert!(p.take_at(&code, t, w + secs(119)).is_some());
+        // a clock set back does not lengthen the life
+        let code = p.begin_at(t, w).unwrap();
+        assert!(p.take_at(&code, t + secs(120), w - secs(3600)).is_none());
     }
 
     #[test]

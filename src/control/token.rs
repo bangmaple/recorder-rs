@@ -24,6 +24,13 @@ pub fn fill_random(buf: &mut [u8]) -> Result<(), String> {
     getrandom::fill(buf).map_err(|_| "OS random generator failed".to_string())
 }
 
+/// A temp file suffix no other write of this or a running process uses.
+#[cfg(feature = "remote")]
+pub(super) fn temp_suffix() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!(".{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
 pub(super) fn token_from(fill: impl FnOnce(&mut [u8]) -> Result<(), String>) -> Result<String, String> {
     let mut b = [0u8; TOKEN_LEN / 2];
     fill(&mut b)?;
