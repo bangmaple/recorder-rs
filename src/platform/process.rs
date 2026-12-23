@@ -14,13 +14,13 @@ pub fn no_window(c: &mut Command) -> &mut Command {
 /// (`PR_SET_PDEATHSIG(SIGTERM)`, see prctl(2)). Spawning from a short-lived `std::thread::spawn` (as the recording start
 /// does) kills the child as soon as that thread returns. Do not call this and then `Command::spawn` on such a thread:
 /// use `spawn`, which starts the child from a thread that never exits. Windows: no-op here (the engine uses a job
-/// object); macOS: no-op for now.
+/// object); macOS: no-op (there `spawn` and `spawn_tied` start a watcher instead).
 pub fn kill_with_parent(c: &mut Command) -> &mut Command {
     imp::kill_with_parent(c)
 }
 
-/// Starts `cmd` so that it dies with this *process* (not with the calling thread). Windows and macOS: plain
-/// `cmd.spawn()`. Linux: the command is handed to one detached thread that lives until the process exits; it applies
+/// Starts `cmd` so that it dies with this *process* (not with the calling thread). Windows: plain `cmd.spawn()`.
+/// macOS: `cmd.spawn()`, then a watcher process for the child (see `spawn_tied`). Linux: the command is handed to one detached thread that lives until the process exits; it applies
 /// `kill_with_parent` and spawns, so the signal fires only at process exit, whichever thread asked.
 pub fn spawn(cmd: Command) -> std::io::Result<Child> {
     imp::spawn(cmd)
@@ -28,8 +28,9 @@ pub fn spawn(cmd: Command) -> std::io::Result<Child> {
 
 /// `Command::spawn` that ties the child to this *process*: `spawn_tied` is the drop-in for the `.spawn()` at the end of
 /// a builder chain. Linux: via `spawn` (the child dies on SIGTERM when the process dies, even a SIGKILLed one). Windows:
-/// a plain spawn; the caller then calls `assign_to_kill_on_close_job`. macOS: plain spawn, UNVERIFIED/no orphan
-/// protection yet (no `PDEATHSIG`; a kqueue `EVFILT_PROC` or pipe-EOF watcher would be needed).
+/// a plain spawn; the caller then calls `assign_to_kill_on_close_job`. macOS has no `PDEATHSIG`: a small forked process
+/// waits on a kqueue for this process or the child to exit, and sends the child SIGTERM in the first case (ffmpeg then
+/// finishes its file, as on Linux).
 ///
 /// On Linux the builder is consumed: `self` is left as an empty `Command` and must not be reused.
 pub trait SpawnTied {
@@ -101,12 +102,84 @@ mod imp {
 
     #[cfg(not(target_os = "linux"))]
     pub fn spawn(mut cmd: Command) -> std::io::Result<std::process::Child> {
-        cmd.spawn()
+        spawn_tied(&mut cmd)
     }
 
     #[cfg(not(target_os = "linux"))]
     pub fn spawn_tied(c: &mut Command) -> std::io::Result<std::process::Child> {
-        c.spawn()
+        let child = c.spawn()?;
+        #[cfg(target_os = "macos")]
+        watch(child.id() as libc::pid_t);
+        Ok(child)
+    }
+
+    /// Starts the watcher of `child`. It is forked twice so that launchd reaps it, not us. The pid cannot have been
+    /// reused: nobody has waited for `child` yet. A failure leaves the child running without the tie.
+    #[cfg(target_os = "macos")]
+    fn watch(child: libc::pid_t) {
+        // SAFETY: after fork only async-signal-safe system calls run (fork, close, setsid, kqueue, kevent, kill, _exit);
+        // nothing allocates or takes a lock, and neither forked process returns.
+        unsafe {
+            let parent = libc::getpid();
+            let descriptors = libc::getdtablesize().min(1 << 16);
+            match libc::fork() {
+                -1 => eprintln!("cannot watch child {child}: {}", std::io::Error::last_os_error()),
+                0 => {
+                    if libc::fork() == 0 {
+                        wait_and_end(parent, child, descriptors);
+                    }
+                    libc::_exit(0);
+                }
+                middle => {
+                    while libc::waitpid(middle, std::ptr::null_mut(), 0) == -1
+                        && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                    {}
+                }
+            }
+        }
+    }
+
+    /// Body of the watcher process: SIGTERM to `child` once `parent` is gone, nothing if `child` ends first.
+    ///
+    /// # Safety
+    /// Only for a freshly forked process: it closes every descriptor and never returns.
+    #[cfg(target_os = "macos")]
+    unsafe fn wait_and_end(parent: libc::pid_t, child: libc::pid_t, descriptors: libc::c_int) -> ! {
+        // a copy of a pipe held here would keep its other end from ever seeing the end of it
+        for fd in 0..descriptors {
+            libc::close(fd);
+        }
+        // a Ctrl+C in the app's terminal is not for the watcher
+        libc::setsid();
+        let exit_of = |pid: libc::pid_t| libc::kevent {
+            ident: pid as libc::uintptr_t,
+            filter: libc::EVFILT_PROC,
+            flags: libc::EV_ADD,
+            fflags: libc::NOTE_EXIT,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        let queue = libc::kqueue();
+        let add = |event: libc::kevent| libc::kevent(queue, &event, 1, std::ptr::null_mut(), 0, std::ptr::null()) != -1;
+        // the child first: if it is already gone there is nothing to do
+        if queue == -1 || !add(exit_of(child)) {
+            libc::_exit(0);
+        }
+        if !add(exit_of(parent)) {
+            libc::kill(child, libc::SIGTERM);
+            libc::_exit(0);
+        }
+        let mut seen = [exit_of(0), exit_of(0)];
+        let n = loop {
+            let n = libc::kevent(queue, std::ptr::null(), 0, seen.as_mut_ptr(), 2, std::ptr::null());
+            if n != -1 || *libc::__error() != libc::EINTR {
+                break n;
+            }
+        };
+        if n > 0 && seen.iter().take(n as usize).all(|e| e.ident != child as libc::uintptr_t) {
+            libc::kill(child, libc::SIGTERM);
+        }
+        libc::_exit(0);
     }
 
     #[cfg(target_os = "linux")]
@@ -234,7 +307,7 @@ mod tests {
 
     /// Re-invoked by `a_sigkilled_parent_takes_its_spawn_tied_child_with_it` as the doomed parent; a no-op otherwise.
     /// Spawns from a short-lived thread on purpose: `spawn_tied` must not depend on the caller's thread.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn orphan_helper_spawns_a_tied_child() {
         let Some(pidfile) = std::env::var_os("PROCESS_ORPHAN_PIDFILE") else {
@@ -245,13 +318,17 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs(120));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn alive(pid: i32) -> bool {
+        if cfg!(target_os = "macos") {
+            // SAFETY: signal 0 only asks whether the pid exists; launchd reaps an orphan at once
+            return unsafe { libc::kill(pid, 0) } == 0;
+        }
         // a killed child waiting for init to reap it is a zombie: gone for our purposes
         std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| !r.trim_start().starts_with('Z')))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_sigkilled_parent_takes_its_spawn_tied_child_with_it() {
         let dir = std::env::temp_dir().join(format!("proc_orphan_{}", std::process::id()));
@@ -285,6 +362,26 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The watcher that ties a child to us must hold none of our descriptors, or a later pipe never reports its end.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn tying_a_child_leaves_no_copy_of_an_open_pipe() {
+        use std::io::Read;
+        use std::process::Stdio;
+        let mut cat = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn_tied().unwrap();
+        let mut other = Command::new("sleep").arg("30").spawn_tied().unwrap();
+        drop(cat.stdin.take());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut out = cat.stdout.take().unwrap();
+        std::thread::spawn(move || tx.send(out.read_to_end(&mut Vec::new()).is_ok()));
+        let ended = rx.recv_timeout(std::time::Duration::from_secs(5));
+        other.kill().ok();
+        other.wait().ok();
+        cat.kill().ok();
+        cat.wait().ok();
+        assert_eq!(ended, Ok(true), "a pipe of the first child is still open somewhere");
     }
 
     #[test]
