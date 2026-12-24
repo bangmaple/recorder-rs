@@ -258,16 +258,20 @@ pub struct Seen {
     pub on_screen: bool,
 }
 
-/// Why the strip cannot be counted on to be seen; `None`: it is on screen.
-pub fn strip_unseen(s: Seen) -> Option<&'static str> {
-    match s {
-        Seen { session: None, .. } => Some("there is no desktop session"),
-        Seen { session: Some((true, _)), .. } => Some("the screen is locked"),
-        Seen { session: Some((_, false)), .. } => Some("another user's session is on screen"),
-        Seen { asleep: true, .. } => Some("the display is asleep"),
-        Seen { on_screen: false, .. } => Some("its window is not on screen"),
+/// Why nothing of ours can be seen on the screen (`session` as in `Seen`); `None`: it can.
+pub fn screen_hidden(session: Option<(bool, bool)>, asleep: bool) -> Option<&'static str> {
+    match (session, asleep) {
+        (None, _) => Some("there is no desktop session"),
+        (Some((true, _)), _) => Some("the screen is locked"),
+        (Some((_, false)), _) => Some("another user's session is on screen"),
+        (_, true) => Some("the display is asleep"),
         _ => None,
     }
+}
+
+/// Why the strip cannot be counted on to be seen; `None`: it is on screen.
+pub fn strip_unseen(s: Seen) -> Option<&'static str> {
+    screen_hidden(s.session, s.asleep).or((!s.on_screen).then_some("its window is not on screen"))
 }
 
 #[cfg(test)]
@@ -286,6 +290,14 @@ mod tests {
             (Seen { on_screen: false, ..ok }, "not on screen"),
         ] {
             assert!(strip_unseen(bad).is_some_and(|w| w.contains(why)), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_screen_counts_as_hidden_when_locked_asleep_off_console_or_unknown() {
+        assert_eq!(screen_hidden(Some((false, true)), false), None);
+        for (session, asleep) in [(None, false), (Some((true, true)), false), (Some((false, false)), false), (Some((false, true)), true)] {
+            assert!(screen_hidden(session, asleep).is_some(), "{session:?} asleep={asleep}");
         }
     }
 

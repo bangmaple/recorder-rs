@@ -80,6 +80,23 @@ jobs:
           key: gpui-${{ hashFiles('Cargo.lock') }}
           restore-keys: gpui-
       - run: xvfb-run -a scripts/lp-gate.sh gpui
+      - run: cargo check --locked --features remote
+      - run: python3 -I packaging/test_notices.py
+
+  # The phone page: its tests, and that the committed web/dist is what the sources build.
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - run: npm run check-dist
 
   # Gate M, strict since M0.1: both Apple targets must compile.
   macos:

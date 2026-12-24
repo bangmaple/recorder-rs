@@ -978,6 +978,9 @@ mod general;
 mod mic;
 mod sweep;
 mod transcript_model;
+#[cfg(feature = "remote")]
+#[path = "tests/remote.rs"]
+mod remote;
 mod video;
 #[path = "tests/games.rs"]
 mod games_page;

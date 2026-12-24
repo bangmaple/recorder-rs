@@ -2,7 +2,7 @@
 
 Lets an AI agent such as Claude Code look at your recordings and, with your click where it matters, start and stop recording, export, transcribe, open and delete files. Everything runs on your PC; nothing is sent anywhere by the recorder.
 
-Off by default.
+Off by default. To use it from a phone or another computer, see [remote-control.md](remote-control.md).
 
 ## What agents can and cannot do
 
@@ -32,10 +32,10 @@ Switching it off closes the pipe, cancels a running agent job and refuses all ag
 ## Build
 
 ```
-cargo build --release --locked --features gpui-ui,mcp --bin recorder-gpui --bin recorder-mcp
+cargo build --release --locked --features gpui-ui,mcp,remote --bin recorder-gpui --bin recorder-mcp
 ```
 
-This produces `recorder-mcp.exe` next to the app (`target\release\`). Releases ship it too; with the Linux AppImage, `recorder-rs-x86_64.AppImage --mcp` starts it. The app and `recorder-mcp.exe` must be the same build; after updating one, update the other. Only `recorder-mcp.exe` needs `--features mcp`. The app itself always contains the agent access code (it does nothing while the setting is off), which made the release exe about 1.4 MB larger than before the MCP work. A default build still has no `tokio`, `rmcp` or `schemars` in its dependency tree.
+This produces `recorder-mcp.exe` next to the app (`target\release\`). Releases ship it too; with the Linux AppImage, `recorder-rs-x86_64.AppImage --mcp` starts it. The app and `recorder-mcp.exe` must be the same build; after updating one, update the other. Only `recorder-mcp.exe` needs `--features mcp`. The app itself always contains the agent access code (it does nothing while the setting is off), which made the release exe about 1.4 MB larger than before the MCP work. A default build still has no `tokio`, `rmcp` or `schemars` in its dependency tree; a build with the `remote` feature ([remote-control.md](remote-control.md)) has them in the app too.
 
 ## Register with Claude Code
 
@@ -146,7 +146,7 @@ Also exposed as resources: `recorder://recordings` (50 newest) and `recorder://s
 
 ## Privacy
 
-- Nothing leaves the PC. The agent talks to `recorder-mcp.exe` over stdio and that talks to the app over a local named pipe.
+- Over stdio nothing leaves the PC (network access is a separate switch, off by default: [remote-control.md](remote-control.md)). The agent talks to `recorder-mcp.exe` over stdio and that talks to the app over a local named pipe.
 - Agents see bare file names and media info (duration, codecs, size), settings listed above, and nothing else. They never get video bytes, folder paths or transcript text.
 - File names are untrusted text: someone else's file name can contain instructions. The tool descriptions tell the agent to treat names as labels only.
 - Your agent product (for example Claude Code) sends what it receives from the tools to its own service, as it does for any tool. Do not enable this if file names are sensitive.

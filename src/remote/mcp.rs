@@ -24,6 +24,9 @@ impl Backend for GateBackend {
     fn settings_json(&self) -> serde_json::Value {
         self.0.settings_json()
     }
+    fn read(&self, req: &Request) {
+        self.0.read(&self.1, req)
+    }
 }
 
 /// `host` and `origin` are the ones the server's own checks have passed; rmcp checks them again. Dropping the returned

@@ -356,6 +356,7 @@ pub(super) mod tests {
     /// An App wired like the real one, with a session of one 10 s clip already landed.
     pub(in crate::ui) fn app_with_session() -> App {
         super::super::test_support::install_platform();
+        recorder::app::indicator::fake::install(); // a phone's or an agent's start puts the strip up
         let ui = App::new().expect("app");
         wire(&ui);
         preview::fakes::use_recorder();

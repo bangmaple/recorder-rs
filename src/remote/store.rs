@@ -71,6 +71,11 @@ impl Store {
     /// back a removed device). An error means the file on disk is the old one: tell the user.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let json = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        // the app's own folder, which an older version may have left wider than the private write accepts
+        #[cfg(unix)]
+        if let Some(dir) = path.parent() {
+            crate::control::unix_token::tighten_own_dir(dir);
+        }
         write_private(path, &json)
     }
 

@@ -3617,3 +3617,127 @@ msgstr "Confidentialité : tout reste sur cet appareil. La détection lit quels 
 msgctxt "rs"
 msgid "Detection only asks you before anything is recorded. It reads which programs are using the microphone. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording."
 msgstr "La détection vous demande toujours avant d’enregistrer quoi que ce soit. Elle lit quels programmes utilisent le microphone. Rien n’est enregistré sans votre clic, sauf si vous choisissez Démarrer automatiquement pour une application.\n\nVous devez informer les autres participants que vous enregistrez."
+
+msgctxt "rs"
+msgid "Allow only if the phone shows the same code: {0}."
+msgstr "Autorisez seulement si le téléphone affiche le même code : {0}."
+
+msgctxt "rs"
+msgid "Copied"
+msgstr "Copié"
+
+msgctxt "rs"
+msgid "Could not save the remote settings: {0}"
+msgstr "Impossible d’enregistrer les réglages d’accès à distance : {0}"
+
+msgctxt "rs"
+msgid "Enter this PC's Tailscale name first."
+msgstr "Saisissez d’abord le nom Tailscale de ce PC."
+
+msgctxt "rs"
+msgid "Enter this PC's Tailscale name, ending in .ts.net."
+msgstr "Saisissez le nom Tailscale de ce PC, qui se termine par .ts.net."
+
+msgctxt "rs"
+msgid "Listening on {0}"
+msgstr "À l’écoute sur {0}"
+
+msgctxt "rs"
+msgid "MCP client"
+msgstr "Client MCP"
+
+msgctxt "rs"
+msgid "MCP over network"
+msgstr "MCP via le réseau"
+
+msgctxt "rs"
+msgid "MCP"
+msgstr "MCP"
+
+msgctxt "rs"
+msgid "May start recording"
+msgstr "Peut démarrer un enregistrement"
+
+msgctxt "rs"
+msgid "New MCP token"
+msgstr "Nouveau jeton MCP"
+
+msgctxt "rs"
+msgid "No paired devices."
+msgstr "Aucun appareil associé."
+
+msgctxt "rs"
+msgid "Pair \"{0}\"? Code {1}"
+msgstr "Associer \"{0}\" ? Code {1}"
+
+msgctxt "rs"
+msgid "Pair a phone"
+msgstr "Associer un téléphone"
+
+msgctxt "rs"
+msgid "Paired devices"
+msgstr "Appareils associés"
+
+msgctxt "rs"
+msgid "Phone access on"
+msgstr "Accès par téléphone activé"
+
+msgctxt "rs"
+msgid "Phone web page"
+msgstr "Page web pour téléphone"
+
+msgctxt "rs"
+msgid "Phone"
+msgstr "Téléphone"
+
+msgctxt "rs"
+msgid "Port"
+msgstr "Port"
+
+msgctxt "rs"
+msgid "Remote access is off: {0}"
+msgstr "L’accès à distance est désactivé : {0}"
+
+msgctxt "rs"
+msgid "Remote access"
+msgstr "Accès à distance"
+
+msgctxt "rs"
+msgid "Remove all"
+msgstr "Tout supprimer"
+
+msgctxt "rs"
+msgid "Scan this with the phone. It works once, for 2 minutes."
+msgstr "Scannez ce code avec le téléphone. Il ne sert qu’une fois, pendant 2 minutes."
+
+msgctxt "rs"
+msgid "Shown once: copy it now."
+msgstr "Affiché une seule fois : copiez-le maintenant."
+
+msgctxt "rs"
+msgid "Tailscale name of this PC"
+msgstr "Nom Tailscale de ce PC"
+
+msgctxt "rs"
+msgid "Tailscale's HTTPS certificates put this PC's name and your tailnet name in a public log."
+msgstr "Les certificats HTTPS de Tailscale inscrivent le nom de ce PC et celui de votre tailnet dans un journal public."
+
+msgctxt "rs"
+msgid "The phone chose this name. Anyone who saw the QR code can ask."
+msgstr "Ce nom est choisi par le téléphone. Toute personne ayant vu le code QR peut faire la demande."
+
+msgctxt "rs"
+msgid "The phone stopped waiting"
+msgstr "Le téléphone n’attend plus"
+
+msgctxt "rs"
+msgid "The port is a number from 1024 to 65535."
+msgstr "Le port est un nombre de 1024 à 65535."
+
+msgctxt "rs"
+msgid "Use the recorder from your phone or another computer through Tailscale. It listens on this PC only until Tailscale serves it."
+msgstr "Utilisez l’enregistreur depuis votre téléphone ou un autre ordinateur via Tailscale. Il n’écoute que sur ce PC tant que Tailscale ne le relaie pas."
+
+msgctxt "rs"
+msgid "a different screen area"
+msgstr "une autre zone de l’écran"

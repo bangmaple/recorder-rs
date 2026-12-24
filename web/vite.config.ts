@@ -32,6 +32,7 @@ function noInjectedStyles(): Plugin {
 export default defineConfig({
   plugins: [react(), tailwindcss(), noInjectedStyles()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
-  build: { assetsInlineLimit: 0, modulePreload: { polyfill: false } },
+  // licences.txt: the text of every bundled package, read by packaging/notices.py
+  build: { assetsInlineLimit: 0, modulePreload: { polyfill: false }, license: { fileName: "licences.txt" } },
   test: { environment: "jsdom", restoreMocks: true },
 });

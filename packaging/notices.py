@@ -75,6 +75,14 @@ def own_section():
     return out
 
 
+def web_section(features):
+    """The npm packages bundled into the phone page (web/dist, feature `remote`); vite writes licences.txt."""
+    if "remote" not in features.split(","):
+        return ""
+    out = heading("JavaScript and CSS in the phone web page")
+    return out + read(ROOT / "web/dist/licences.txt") + "\n" + read(ROOT / "web/licences-css.txt")
+
+
 def default_source_url():
     return RELEASES + re.search(r'^version = "([^"]+)"', read(ROOT / "Cargo.toml"), re.M)[1]
 
@@ -162,6 +170,7 @@ def main():
     for f in fonts:
         out += heading(f"Caption fonts (Noto): {f.parent.name}/{f.name}") + read(f)
     out += crate_section(linked(cargo_crates(a.target, a.features), a.bin))
+    out += web_section(a.features)
     out += rust_std_section()
     a.out.write_text(out, encoding="utf-8")
     if a.source_url == "none":

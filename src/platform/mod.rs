@@ -109,3 +109,15 @@ mod tests {
 pub fn exe_suffix() -> &'static str {
     if cfg!(windows) { ".exe" } else { "" }
 }
+
+/// Nobody can see this PC's screen (locked, blanked or asleep), as far as the OS can tell.
+pub fn session_locked() -> bool {
+    #[cfg(windows)]
+    return win_overlay::session_locked();
+    #[cfg(target_os = "macos")]
+    return macos::windows::session_locked();
+    #[cfg(target_os = "linux")]
+    return linux::lock::session_locked();
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    false
+}

@@ -61,7 +61,7 @@ sudo apt install build-essential cmake pkg-config clang libclang-dev \
   libpipewire-0.3-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev \
   libfontconfig-dev libfreetype-dev ffmpeg pulseaudio-utils
 
-cargo build --release --locked --features gpui-ui,mcp --bin recorder-gpui --bin recorder-mcp
+cargo build --release --locked --features gpui-ui,mcp,remote --bin recorder-gpui --bin recorder-mcp
 ./target/release/recorder-gpui
 ```
 
@@ -71,7 +71,7 @@ On macOS you need `cmake` and either Xcode or the Command Line Tools. The Comman
 
 ```sh
 brew install cmake ffmpeg
-cargo build --release --locked --features gpui-ui,mcp,mac-runtime-shaders --bin recorder-gpui --bin recorder-mcp
+cargo build --release --locked --features gpui-ui,mcp,remote,mac-runtime-shaders --bin recorder-gpui --bin recorder-mcp
 ```
 
 Only build the two binaries named above: a plain `cargo build` builds the older interface, which is kept in the source but not released.
