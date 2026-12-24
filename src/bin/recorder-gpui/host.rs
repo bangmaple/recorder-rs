@@ -85,6 +85,11 @@ pub struct Sys {
     /// The desktop's "which screen" dialog; blocks until the user answers.
     #[cfg_attr(windows, allow(dead_code))]
     pub authorize: fn() -> Result<(), String>,
+    /// The system's dialog picks the window (Wayland), not the app's window list.
+    pub portal_window: fn() -> bool,
+    /// Where the saved portal permissions are.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub state_dir: fn() -> Option<PathBuf>,
     /// Looks for a camera after a settings change that switched the webcam on.
     pub camera: fn(&dyn CamHost),
     /// The "Preview 10 s" button.
@@ -113,6 +118,8 @@ impl Sys {
                 #[cfg(not(target_os = "linux"))]
                 Ok(())
             },
+            portal_window: || cfg!(target_os = "linux") && recorder::engine::video_input::wayland_session(),
+            state_dir: recorder::platform::paths::state_dir,
             camera: webcam::on_settings,
             preview: webcam::preview,
         }
@@ -122,6 +129,7 @@ impl Sys {
 /// The saved choices a recording can use. `area`: this system has the area selector, so a saved area counts.
 struct Pickers {
     area: bool,
+    portal: bool,
 }
 
 impl SourceSys for Pickers {
@@ -134,6 +142,9 @@ impl SourceSys for Pickers {
     }
     fn device_ok(&self, alt: &str) -> bool {
         recorder::engine::ffmpeg_args::dshow_input(alt, None).is_ok()
+    }
+    fn portal_window(&self) -> bool {
+        self.portal
     }
 }
 
@@ -329,10 +340,12 @@ impl Host for UiHost<'_> {
         self.0.borrow_mut().apply_overlay_draft();
     }
     fn source_sys(&self) -> &'static (dyn SourceSys + Sync) {
-        if self.0.borrow().has_area() {
-            &Pickers { area: true }
-        } else {
-            &Pickers { area: false }
+        let s = self.0.borrow();
+        match (s.has_area(), (s.sys.portal_window)()) {
+            (true, true) => &Pickers { area: true, portal: true },
+            (true, false) => &Pickers { area: true, portal: false },
+            (false, true) => &Pickers { area: false, portal: true },
+            (false, false) => &Pickers { area: false, portal: false },
         }
     }
     fn start_note(&self) -> fn(&CaptureSource) -> Option<String> {

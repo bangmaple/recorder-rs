@@ -83,8 +83,18 @@ impl AppState {
         self.devices.picker.open(&post);
     }
 
-    /// Lists the windows on a worker, then shows the picker.
+    /// Lists the windows on a worker, then shows the picker. Where the system's dialog picks the window, this is
+    /// "choose again": the saved permission is dropped (it would bring back the same window for ever), so the next
+    /// REC shows the dialog.
     pub fn open_picker(&mut self) {
+        if (self.sys.portal_window)() {
+            #[cfg(target_os = "linux")]
+            if let Some(dir) = (self.sys.state_dir)().filter(|_| !self.locked()) {
+                use recorder::platform::linux::{portal::SourceKind, token_store};
+                token_store::forget(&dir, SourceKind::Window);
+            }
+            return;
+        }
         self.devices.activate = true;
         if !self.devices.windows.begin_load() {
             return;
