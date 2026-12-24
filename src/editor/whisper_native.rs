@@ -1,4 +1,4 @@
-//! Transcription inside the app with whisper.cpp (Linux and macOS): ffmpeg decodes the audio, whisper runs on a
+//! Transcription inside the app with whisper.cpp (feature `whisper`): ffmpeg decodes the audio, whisper runs on a
 //! background-priority thread, and the caller's thread forwards cancel and progress.
 //!
 //! Cancel does not wait for that thread. whisper.cpp runs its graphs through a scheduler that never gets the abort

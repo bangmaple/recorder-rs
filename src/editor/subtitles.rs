@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::cmd::command;
-#[cfg(not(all(feature = "whisper", not(windows))))]
+#[cfg(not(feature = "whisper"))]
 use super::cmd::export_command;
 use serde::{Deserialize, Serialize};
 use super::project::escape_filter_path;
@@ -116,7 +116,7 @@ fn whisper_probe(c: Command, timeout: Duration) -> Result<(), &'static str> {
 /// Whether this build can transcribe. With whisper.cpp inside it always can; otherwise it is
 /// `whisper_available("ffmpeg")`, asked once per run (call it on a worker: it starts ffmpeg).
 pub fn whisper_ready() -> Result<(), &'static str> {
-    if cfg!(all(feature = "whisper", not(windows))) {
+    if cfg!(feature = "whisper") {
         return Ok(());
     }
     static ONCE: std::sync::OnceLock<Result<(), &'static str>> = std::sync::OnceLock::new();
@@ -268,7 +268,7 @@ pub fn set_recording(on: bool) {
 }
 
 /// Blocks until the SRT is written; cancel and failure delete `out_srt`.
-/// Windows: ffmpeg's whisper filter. Elsewhere: whisper.cpp inside the app (feature `whisper`).
+/// Feature `whisper` (default): whisper.cpp inside the app. Without it: ffmpeg's whisper filter.
 pub fn transcribe(
     src: &Path,
     model: &Path,
@@ -296,19 +296,19 @@ pub fn transcribe_with_progress(
     if !model.is_file() {
         return Err(format!("whisper model not found: {} \u{2014} download it first", model.display()));
     }
-    #[cfg(all(feature = "whisper", not(windows)))]
+    #[cfg(feature = "whisper")]
     {
         let job = super::whisper_native::Job { src, model, language, use_gpu, out_srt };
         super::whisper_native::run(&job, cancel, &RECORDING, progress, &super::whisper_native::ffmpeg_decode, super::whisper_native::whisper_cpp)
     }
-    #[cfg(not(all(feature = "whisper", not(windows))))]
+    #[cfg(not(feature = "whisper"))]
     {
         let _ = progress;
         transcribe_ffmpeg(src, model, language, use_gpu, out_srt, cancel)
     }
 }
 
-#[cfg(not(all(feature = "whisper", not(windows))))]
+#[cfg(not(feature = "whisper"))]
 fn transcribe_ffmpeg(src: &Path, model: &Path, language: &str, use_gpu: bool, out_srt: &Path, cancel: &AtomicBool) -> Result<(), String> {
     remove_stale(out_srt)?;
     let mut cmd = export_command("ffmpeg");

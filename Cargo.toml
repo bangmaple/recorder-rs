@@ -12,8 +12,8 @@ path = "src/lib.rs"
 
 [features]
 default = ["whisper"]
-# Transcription inside the app (whisper.cpp) on Linux and macOS; needs cmake and a C++ compiler. Nothing on Windows,
-# which keeps ffmpeg's whisper filter. Metal is on for Apple silicon Macs only; Vulkan is opt-in (needs glslc and spirv-headers).
+# Transcription inside the app (whisper.cpp); needs cmake, a C++ compiler and libclang. Without it ffmpeg's whisper
+# filter is used. CPU only on Windows. Metal is on for Apple silicon Macs only; Vulkan is opt-in (needs glslc and spirv-headers).
 whisper = ["dep:whisper-rs"]
 whisper-vulkan = ["whisper", "whisper-rs/vulkan"]
 # MCP stdio server binary only; the GUI build and its dependency tree never see rmcp or tokio.
@@ -120,6 +120,11 @@ windows = { version = "0.62", features = [
     "Win32_System_WinRT_Graphics_Capture",
 ] }
 
+# whisper.cpp inside the app (feature `whisper`), every OS
+[dependencies.whisper-rs]
+version = "0.16"
+optional = true
+
 # Non-Windows platform backends (src/platform): XDG folders, flock, statvfs, prctl. Never in the Windows graph.
 [target.'cfg(not(windows))'.dependencies]
 dirs = "7"
@@ -130,7 +135,6 @@ getrandom = "0.3"
 sha2 = "0.10"
 # Clipboard text and screenshots (Windows keeps its plain Win32 calls in platform/clipboard.rs)
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
-whisper-rs = { version = "0.16", optional = true }
 
 # Metal only on Apple silicon: on an Intel Mac whisper.cpp segfaults in Metal, so the CPU retry never runs.
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
