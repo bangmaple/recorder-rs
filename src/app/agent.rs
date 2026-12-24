@@ -1068,6 +1068,7 @@ mod tests {
         assert!(busy());
     }
 
+    #[cfg(feature = "remote")]
     #[test]
     fn settings_from_a_phone_are_applied_and_logged() {
         let w = world();
