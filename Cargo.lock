@@ -6864,6 +6864,7 @@ dependencies = [
  "ashpd 0.14.3",
  "block2 0.6.2",
  "chrono",
+ "cosmic-text",
  "dirs 7.0.0",
  "dispatch2",
  "getrandom 0.3.4",
@@ -6907,6 +6908,7 @@ dependencies = [
  "whisper-rs",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "x11rb",
 ]
 
 [[package]]
