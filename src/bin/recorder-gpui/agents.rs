@@ -238,19 +238,19 @@ fn copy(state: &Entity<AppState>, cx: &mut App) {
     });
 }
 
-fn heading(text: String) -> gpui::Div {
+pub(crate) fn heading(text: String) -> gpui::Div {
     div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(text)
 }
 
-fn note(text: impl Into<gpui::SharedString>, t: &Tokens) -> gpui::Div {
+pub(crate) fn note(text: impl Into<gpui::SharedString>, t: &Tokens) -> gpui::Div {
     div().text_size(px(13.)).text_color(t.muted_foreground).child(text.into())
 }
 
-fn block() -> gpui::Div {
+pub(crate) fn block() -> gpui::Div {
     div().flex().flex_col().flex_none().gap(px(6.))
 }
 
-fn switch_row(
+pub(crate) fn switch_row(
     id: &'static str,
     label: String,
     on: bool,

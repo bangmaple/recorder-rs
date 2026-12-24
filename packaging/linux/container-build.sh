@@ -33,7 +33,7 @@ exec "$podman" run --rm --network=none --security-opt label=disable \
     export PATH=/rust/bin:$PATH
     cd /src
     . packaging/remap.sh; remap_paths /src
-    RECORDER_NOTICES=/notices.txt cargo build --release --locked --offline --features gpui-ui,mcp --bin recorder-gpui --bin recorder-mcp
+    RECORDER_NOTICES=/notices.txt cargo build --release --locked --offline --features gpui-ui,mcp,remote --bin recorder-gpui --bin recorder-mcp
     ff=$(echo /dl/linux-x64/extracted/*/bin)
     cp /dl/appimage/appimagetool-x86_64.AppImage /tmp/appimagetool; chmod +x /tmp/appimagetool # downloads are not executable
     APPIMAGE_EXTRACT_AND_RUN=1 MCP=/work/target/release/recorder-mcp RUNTIME=/dl/appimage/runtime-x86_64 FONTS_DIR=/dl/fonts NOTICES=/notices.txt \

@@ -3617,3 +3617,123 @@ msgstr "Quyền riêng tư: mọi thứ đều nằm trên máy tính này. Tín
 msgctxt "rs"
 msgid "Detection only asks you before anything is recorded. It reads which programs are using the microphone. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording."
 msgstr "Tính năng phát hiện chỉ hỏi bạn trước khi ghi bất cứ thứ gì. Nó đọc chương trình nào đang dùng micrô. Không có gì được ghi nếu bạn không bấm, trừ khi bạn đặt một ứng dụng là Tự động bắt đầu.\n\nBạn có trách nhiệm báo cho những người tham gia khác biết bạn đang ghi."
+
+msgctxt "rs"
+msgid "Allow only if the phone shows the same code: {0}."
+msgstr "Chỉ cho phép nếu điện thoại hiện đúng mã này: {0}."
+
+msgctxt "rs"
+msgid "Copied"
+msgstr "Đã sao chép"
+
+msgctxt "rs"
+msgid "Could not save the remote settings: {0}"
+msgstr "Không lưu được cài đặt truy cập từ xa: {0}"
+
+msgctxt "rs"
+msgid "Enter this PC's Tailscale name first."
+msgstr "Trước tiên hãy nhập tên Tailscale của máy này."
+
+msgctxt "rs"
+msgid "Enter this PC's Tailscale name, ending in .ts.net."
+msgstr "Nhập tên Tailscale của máy này, kết thúc bằng .ts.net."
+
+msgctxt "rs"
+msgid "Listening on {0}"
+msgstr "Đang lắng nghe tại {0}"
+
+msgctxt "rs"
+msgid "MCP client"
+msgstr "Ứng dụng MCP"
+
+msgctxt "rs"
+msgid "MCP over network"
+msgstr "MCP qua mạng"
+
+msgctxt "rs"
+msgid "MCP"
+msgstr "MCP"
+
+msgctxt "rs"
+msgid "May start recording"
+msgstr "Được phép bắt đầu ghi"
+
+msgctxt "rs"
+msgid "New MCP token"
+msgstr "Token MCP mới"
+
+msgctxt "rs"
+msgid "No paired devices."
+msgstr "Chưa ghép nối thiết bị nào."
+
+msgctxt "rs"
+msgid "Pair \"{0}\"? Code {1}"
+msgstr "Ghép nối \"{0}\"? Mã {1}"
+
+msgctxt "rs"
+msgid "Pair a phone"
+msgstr "Ghép nối điện thoại"
+
+msgctxt "rs"
+msgid "Paired devices"
+msgstr "Thiết bị đã ghép nối"
+
+msgctxt "rs"
+msgid "Phone access on"
+msgstr "Đang bật truy cập từ điện thoại"
+
+msgctxt "rs"
+msgid "Phone web page"
+msgstr "Trang web cho điện thoại"
+
+msgctxt "rs"
+msgid "Phone"
+msgstr "Điện thoại"
+
+msgctxt "rs"
+msgid "Port"
+msgstr "Cổng"
+
+msgctxt "rs"
+msgid "Remote access is off: {0}"
+msgstr "Đã tắt truy cập từ xa: {0}"
+
+msgctxt "rs"
+msgid "Remote access"
+msgstr "Truy cập từ xa"
+
+msgctxt "rs"
+msgid "Remove all"
+msgstr "Xóa tất cả"
+
+msgctxt "rs"
+msgid "Scan this with the phone. It works once, for 2 minutes."
+msgstr "Quét mã này bằng điện thoại. Mã dùng một lần, trong 2 phút."
+
+msgctxt "rs"
+msgid "Shown once: copy it now."
+msgstr "Chỉ hiện một lần: hãy sao chép ngay."
+
+msgctxt "rs"
+msgid "Tailscale name of this PC"
+msgstr "Tên Tailscale của máy này"
+
+msgctxt "rs"
+msgid "Tailscale's HTTPS certificates put this PC's name and your tailnet name in a public log."
+msgstr "Chứng chỉ HTTPS của Tailscale ghi tên máy này và tên tailnet của bạn vào một nhật ký công khai."
+
+msgctxt "rs"
+msgid "The phone chose this name. Anyone who saw the QR code can ask."
+msgstr "Tên này do điện thoại tự đặt. Ai đã thấy mã QR đều có thể gửi yêu cầu."
+
+msgctxt "rs"
+msgid "The phone stopped waiting"
+msgstr "Điện thoại đã ngừng chờ"
+
+msgctxt "rs"
+msgid "The port is a number from 1024 to 65535."
+msgstr "Cổng là một số từ 1024 đến 65535."
+
+msgctxt "rs"
+msgid "Use the recorder from your phone or another computer through Tailscale. It listens on this PC only until Tailscale serves it."
+msgstr "Dùng trình ghi từ điện thoại hoặc máy khác qua Tailscale. Nó chỉ lắng nghe trên máy này cho đến khi Tailscale chuyển tiếp."

@@ -99,7 +99,7 @@ echo changed > "$t/payload/ffprobe.exe"; refused "a changed file"
 : > "$t/payload/ffprobe.exe"
 if env -u NOTICES CARGO="$t/cargo" "$here/windows/build.sh" "$t/payload" >/dev/null 2>&1; then echo "windows: no NOTICES was accepted"; exit 1; fi; test ! -e "$t/cargo.args"
 CARGO="$t/cargo" TARGET=x86_64-pc-windows-msvc "$here/windows/build.sh" "$t/payload"
-grep -q -- '--release --locked --target x86_64-pc-windows-msvc --bin recorder-gpui --features gpui-ui,embed-ffmpeg' "$t/cargo.args"
+grep -q -- '--release --locked --target x86_64-pc-windows-msvc --bin recorder-gpui --features gpui-ui,remote,embed-ffmpeg' "$t/cargo.args"
 grep -q -- '--release --locked --target x86_64-pc-windows-msvc --bin recorder-mcp --features mcp' "$t/cargo.args"
 grep -q "payload|.*+crt-static|.*notices.txt" "$t/cargo.env"
 grep -q -- "--remap-path-prefix=.*=/src" "$t/cargo.env"
@@ -108,4 +108,5 @@ if CARGO="$t/cargo" "$here/windows/build.sh" "$t" 2>/dev/null; then echo "a fold
 fake "$t/podman" 'echo "$@" >> '"$t"'/podman.args; [ "$1 $2" != "image exists" ]'
 rc=0; PODMAN="$t/podman" "$here/linux/container-build.sh" "$t/work" "$t" "$t/notices.txt" "$t/cout" 2>/dev/null || rc=$?
 [ "$rc" = 3 ]; if grep -qE '^(build|run|pull)' "$t/podman.args"; then echo "container-build downloaded without permission"; exit 1; fi
+grep -q -- '--features gpui-ui,mcp,remote --bin recorder-gpui' "$here/linux/container-build.sh"
 echo "packaging: ok"

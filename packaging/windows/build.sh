@@ -27,7 +27,7 @@ notices=$(cd "$(dirname "$NOTICES")" && pwd)/${NOTICES##*/}
 case "$(uname -s)" in MINGW*|MSYS*) notices=$(cygpath -w "$notices") ;; esac
 bin=${BIN:-recorder-gpui}
 features=embed-ffmpeg
-[ "$bin" != recorder-gpui ] || features=gpui-ui,embed-ffmpeg
+[ "$bin" != recorder-gpui ] || features=gpui-ui,remote,embed-ffmpeg
 cd "$here/../.."
 case "$(uname -s)" in MINGW*|MSYS*)
   # whisper-rs-sys: without libclang it falls back to bindings made for another target

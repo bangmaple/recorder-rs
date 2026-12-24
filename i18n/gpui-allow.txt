@@ -107,3 +107,6 @@ NotAllowed
 fps must be 30 or 60
 record_mode must be fullscreen
 unknown microphone
+# commands the Remote access block shows to be copied
+claude mcp add --transport http recorder https://{host}/mcp --header "Authorization: Bearer {token}"
+tailscale serve --bg {}

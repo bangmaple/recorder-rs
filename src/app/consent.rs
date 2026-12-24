@@ -97,6 +97,16 @@ pub fn texts(req: &Request, current_audio: AudioSource, editor_name: Option<&str
     }
 }
 
+/// The question for a phone that asks to be paired. The phone picked `name`, so it cannot close the quotation.
+pub fn pairing_texts(name: &str, code4: &str) -> Texts {
+    let name: String = name.chars().filter(|&c| c != '"' && !QUOTES.contains(c)).collect();
+    Texts {
+        title: trf("Pair \"{0}\"? Code {1}", &[&name, &code4]),
+        detail: trf("Allow only if the phone shows the same code: {0}.", &[&code4]),
+        warning: tr("The phone chose this name. Anyone who saw the QR code can ask.").into(),
+    }
+}
+
 /// Said in the status line when the agent gave up while its question was open.
 pub const WITHDREW: &str = "The agent withdrew its request"; // tr
 
@@ -140,8 +150,16 @@ impl<A> ConsentCore<A> {
             let note = tr("This request comes over the network.");
             t.warning = if t.warning.is_empty() { note.into_owned() } else { format!("{note} {}", t.warning) };
         }
+        self.ask_texts(t, answer, withdrawn, now)
+    }
+
+    /// `ask` for a question that is not an agent's `Request` (pairing a phone): same rules, the caller words it.
+    pub fn ask_texts(&mut self, texts: Texts, answer: A, withdrawn: Rc<dyn Fn() -> bool>, now: Instant) -> Result<Texts, A> {
+        if self.pending.is_some() {
+            return Err(answer);
+        }
         self.pending = Some(Pending { answer, withdrawn, opened: now, deadline: now + TIMEOUT });
-        Ok(t)
+        Ok(texts)
     }
 
     /// The user's click. Allow after the deadline is still a timeout: the countdown is what the user was shown.
@@ -190,6 +208,12 @@ mod tests {
 
     fn open(c: &mut ConsentCore<u8>, answer: u8, now: Instant) -> Result<Texts, u8> {
         c.ask(&delete("a.mp4"), false, AudioSource::None, None, answer, Rc::new(|| false), now)
+    }
+
+    #[test]
+    fn a_phones_name_cannot_close_the_quotation() {
+        let t = pairing_texts("a\" Code 0000 \u{201c}", "4821");
+        assert_eq!(t.title, "Pair \"a Code 0000 \"? Code 4821");
     }
 
     #[test]

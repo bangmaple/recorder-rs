@@ -3617,3 +3617,123 @@ msgstr "プライバシー: すべてこのコンピューター内に保持さ�
 msgctxt "rs"
 msgid "Detection only asks you before anything is recorded. It reads which programs are using the microphone. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording."
 msgstr "検出機能は、録画する前に必ず確認します。マイクを使用しているプログラムを確認します。アプリを「自動的に開始」に設定しない限り、クリックしないと何も録画されません。\n\n録画していることを他の参加者に伝える責任はあなたにあります。"
+
+msgctxt "rs"
+msgid "Allow only if the phone shows the same code: {0}."
+msgstr "電話に同じコードが表示されている場合のみ許可してください: {0}。"
+
+msgctxt "rs"
+msgid "Copied"
+msgstr "コピーしました"
+
+msgctxt "rs"
+msgid "Could not save the remote settings: {0}"
+msgstr "リモート設定を保存できませんでした: {0}"
+
+msgctxt "rs"
+msgid "Enter this PC's Tailscale name first."
+msgstr "先にこの PC の Tailscale 名を入力してください。"
+
+msgctxt "rs"
+msgid "Enter this PC's Tailscale name, ending in .ts.net."
+msgstr "この PC の Tailscale 名（.ts.net で終わる）を入力してください。"
+
+msgctxt "rs"
+msgid "Listening on {0}"
+msgstr "{0} で待ち受け中"
+
+msgctxt "rs"
+msgid "MCP client"
+msgstr "MCP クライアント"
+
+msgctxt "rs"
+msgid "MCP over network"
+msgstr "ネットワーク経由の MCP"
+
+msgctxt "rs"
+msgid "MCP"
+msgstr "MCP"
+
+msgctxt "rs"
+msgid "May start recording"
+msgstr "録画の開始を許可"
+
+msgctxt "rs"
+msgid "New MCP token"
+msgstr "新しい MCP トークン"
+
+msgctxt "rs"
+msgid "No paired devices."
+msgstr "ペアリング済みの機器はありません。"
+
+msgctxt "rs"
+msgid "Pair \"{0}\"? Code {1}"
+msgstr "\"{0}\" をペアリングしますか？コード {1}"
+
+msgctxt "rs"
+msgid "Pair a phone"
+msgstr "電話をペアリング"
+
+msgctxt "rs"
+msgid "Paired devices"
+msgstr "ペアリング済みの機器"
+
+msgctxt "rs"
+msgid "Phone access on"
+msgstr "電話からのアクセスが有効です"
+
+msgctxt "rs"
+msgid "Phone web page"
+msgstr "電話用ウェブページ"
+
+msgctxt "rs"
+msgid "Phone"
+msgstr "電話"
+
+msgctxt "rs"
+msgid "Port"
+msgstr "ポート"
+
+msgctxt "rs"
+msgid "Remote access is off: {0}"
+msgstr "リモートアクセスはオフです: {0}"
+
+msgctxt "rs"
+msgid "Remote access"
+msgstr "リモートアクセス"
+
+msgctxt "rs"
+msgid "Remove all"
+msgstr "すべて削除"
+
+msgctxt "rs"
+msgid "Scan this with the phone. It works once, for 2 minutes."
+msgstr "電話で読み取ってください。2 分間、1 回だけ使えます。"
+
+msgctxt "rs"
+msgid "Shown once: copy it now."
+msgstr "一度だけ表示されます。今すぐコピーしてください。"
+
+msgctxt "rs"
+msgid "Tailscale name of this PC"
+msgstr "この PC の Tailscale 名"
+
+msgctxt "rs"
+msgid "Tailscale's HTTPS certificates put this PC's name and your tailnet name in a public log."
+msgstr "Tailscale の HTTPS 証明書により、この PC の名前と tailnet 名が公開ログに記録されます。"
+
+msgctxt "rs"
+msgid "The phone chose this name. Anyone who saw the QR code can ask."
+msgstr "この名前は電話側が決めたものです。QR コードを見た人なら誰でも要求できます。"
+
+msgctxt "rs"
+msgid "The phone stopped waiting"
+msgstr "電話が待機をやめました"
+
+msgctxt "rs"
+msgid "The port is a number from 1024 to 65535."
+msgstr "ポートは 1024 から 65535 までの数値です。"
+
+msgctxt "rs"
+msgid "Use the recorder from your phone or another computer through Tailscale. It listens on this PC only until Tailscale serves it."
+msgstr "Tailscale を使って、電話や別のパソコンからレコーダーを操作します。Tailscale が中継するまでは、この PC 内でのみ待ち受けます。"
