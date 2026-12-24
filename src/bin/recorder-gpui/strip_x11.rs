@@ -132,6 +132,16 @@ enum Pump {
     Stop,
 }
 
+/// What one round of the strip asks for. Not viewable any more (unmapped or destroyed by another X client, XWayland
+/// gone): nothing shows the recording, so it stops.
+fn verdict(clicked: bool, viewable: bool) -> Pump {
+    if clicked || !viewable {
+        Pump::Stop
+    } else {
+        Pump::Idle
+    }
+}
+
 /// The X11 window; dropping it takes it off the screen.
 struct Win {
     conn: RustConnection,
@@ -249,7 +259,7 @@ impl Win {
         }
         let _ = self.conn.configure_window(self.id, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
         let _ = self.conn.flush();
-        out
+        verdict(out == Pump::Stop, self.viewable())
     }
 }
 
@@ -332,6 +342,13 @@ mod tests {
         assert!(!on_stop_button(10, 20, 400, 40, 1.));
         assert!(!on_stop_button(399 - PAD, 1, 400, 40, 1.));
         assert!(on_stop_button(800 - 2 * PAD - 1, 40, 800, 80, 2.));
+    }
+
+    #[test]
+    fn a_strip_that_left_the_screen_stops_the_recording() {
+        assert_eq!(verdict(false, true), Pump::Idle);
+        assert_eq!(verdict(true, true), Pump::Stop);
+        assert_eq!(verdict(false, false), Pump::Stop);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The windows on screen, from Quartz Window Services. Listing needs no permission; titles come only with Screen
 //! Recording permission.
-use super::pure::{strip_unseen, window_row, CgWindow, Seen};
+use super::pure::{screen_hidden, strip_unseen, window_row, CgWindow, Seen};
 use crate::capture::windows::RawWin;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -78,6 +78,11 @@ fn session() -> Option<(bool, bool)> {
     let d: &Entry = unsafe { &*(&raw const *d).cast() };
     // the lock key is only there while the screen is locked
     Some((number(d, "CGSSessionScreenIsLocked") != 0.0, number(d, "kCGSSessionOnConsoleKey") != 0.0))
+}
+
+/// Nothing of ours can be seen: locked, display asleep, another user's session, or no desktop session.
+pub fn session_locked() -> bool {
+    screen_hidden(session(), CGDisplayIsAsleep(CGMainDisplayID())).is_some()
 }
 
 /// Why the strip window `id`, just put up, cannot be counted on to be seen; `None`: it is on screen.

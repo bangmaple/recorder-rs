@@ -436,6 +436,19 @@ mod tests {
         assert_eq!((h.counts.stops(), h.ctx.origin()), (1, None));
     }
 
+    #[test]
+    fn an_agent_start_puts_up_the_strip_or_is_refused() {
+        use recorder::app::indicator::fake as strip;
+        let _g = pump_lock();
+        let h = harness(Box::new(Allow));
+        strip::fail_to_open(true);
+        assert!(direct(&h.ui, start()).is_err());
+        assert_eq!(h.counts.starts(), 0);
+        strip::fail_to_open(false);
+        assert!(matches!(direct(&h.ui, start()), Ok(Response::Started { .. })));
+        assert_eq!(strip::log(), ["open agent"]);
+    }
+
     // R2: agent start is Agent origin and stoppable by the agent; takeover by the user switches origins.
     #[test]
     fn agent_recording_is_agent_origin_and_takeovers_follow_who_started() {
