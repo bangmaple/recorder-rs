@@ -1,4 +1,4 @@
-//! The game recording reaches ffmpeg with the pinned gfxcapture arguments and below-normal priority. This test
+//! The game recording reaches ffmpeg with the pinned gfxcapture arguments and the parent's priority. This test
 //! exe is its own fake ffmpeg: re-run with `RS_FAKE_FFMPEG`, it records argv and its priority class and exits when
 //! its stdin closes. No real ffmpeg, window or game is involved.
 #![cfg_attr(not(windows), allow(dead_code, unused_imports))]
@@ -65,7 +65,8 @@ fn fake_ffmpeg_receives_game_args_below_normal() {
     let mut lines = text.lines();
     let class = lines.next();
     #[cfg(windows)]
-    assert_eq!(class, Some("0x20"), "game ffmpeg keeps normal priority (see docs/features.md)");
+    // the parent's class: no lowering flag (a CI runner itself runs below normal)
+    assert_eq!(class, Some(format!("{:#x}", priority_class()).as_str()), "game ffmpeg keeps normal priority (see docs/features.md)");
     #[cfg(not(windows))]
     let _ = class;
     let argv: Vec<&str> = lines.collect();

@@ -373,15 +373,20 @@ mod tests {
             assert!(sz >= 1 << 20, "pipe size {sz}");
         }
 
+        #[cfg(target_os = "linux")]
         #[test]
         fn the_write_end_is_not_inherited_by_other_children() {
+            use std::os::fd::AsRawFd;
             let mut c = Command::new("true");
             let pipe = attach_fd3(&mut c).unwrap();
-            // an unrelated child started afterwards sees no extra fd: ls /proc/self/fd lists 0,1,2 and its own dir fd
-            let out = Command::new("sh").args(["-c", "ls /proc/self/fd | wc -l"]).output().unwrap();
-            let n: usize = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
-            let _keep = &pipe;
-            assert!(n <= 5, "child inherited {n} fds");
+            // by inode, not by fd count: the test runner and parallel tests leave fds of their own open
+            let ours = std::fs::read_link(format!("/proc/self/fd/{}", pipe.writer.as_raw_fd())).unwrap();
+            let ours = ours.to_str().unwrap();
+            // an unrelated child started afterwards does not have our pipe
+            let out = Command::new("sh").args(["-c", "ls -l /proc/self/fd"]).output().unwrap();
+            let fds = String::from_utf8_lossy(&out.stdout);
+            assert!(fds.contains("/proc/"), "no fd list: {fds}");
+            assert!(!fds.contains(ours), "child inherited {ours}: {fds}");
         }
     }
 }
