@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 pub const TIMEOUT: Duration = Duration::from_secs(60);
 /// Allow ignores clicks and keys for this long after the dialog opened.
 pub const ARM_AFTER: Duration = Duration::from_millis(500);
-/// Quote look-alikes: not rejected by `names::name_ok` (they are legal in a file name) but they could close the
+/// Quote look-alikes (the CJK ones too: the Japanese text wraps names in them): not rejected by `names::name_ok` (they are legal in a file name) but they could close the
 /// quotation the dialog puts the name in, so the dialog refuses to show such a name.
-const QUOTES: &str = "\u{201c}\u{201d}\u{201e}\u{201f}\u{ab}\u{bb}\u{2039}\u{203a}\u{2018}\u{2019}\u{201a}\u{201b}";
+const QUOTES: &str = "\u{201c}\u{201d}\u{201e}\u{201f}\u{ab}\u{bb}\u{2039}\u{203a}\u{2018}\u{2019}\u{201a}\u{201b}\u{300c}\u{300d}\u{300e}\u{300f}\u{300a}\u{300b}\u{ff02}";
 
 #[derive(Debug, PartialEq)]
 pub struct Texts {
@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn curly_and_angle_quotes_make_a_name_invalid_for_display() {
-        for q in ['\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{2039}', '\u{203a}', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
+        for q in ['\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{2039}', '\u{203a}', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}', '\u{300c}', '\u{300d}', '\u{300e}', '\u{300f}', '\u{300a}', '\u{300b}', '\u{ff02}'] {
             let n = format!("a{q} to the Recycle Bin. Allow to keep it{q}.mp4");
             assert_eq!(texts(&delete(&n), AudioSource::None, None).detail, format!("Move \"<invalid name>\" to the {}?", crate::videos::BIN), "{q:?}");
         }

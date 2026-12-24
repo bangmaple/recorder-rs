@@ -25,7 +25,7 @@ mod feed {
     use std::collections::HashMap;
     use std::io::{Error, ErrorKind, Write};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::sync::Arc;
     use std::time::Duration;
     use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, HANDLE};
@@ -65,8 +65,10 @@ mod feed {
     impl NamedPipeWriter {
         /// The writer and the path ffmpeg opens.
         pub fn create(child: Box<dyn FnMut() -> Option<u32> + Send>) -> Result<(NamedPipeWriter, String), String> {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let name = format!(r"\\.\pipe\{}-video-{}-{}", crate::platform::paths::app_name(), std::process::id(), NEXT.fetch_add(1, SeqCst));
+            // random, so another account cannot take the name before we do
+            let mut id = [0u8; 16];
+            crate::control::wire::fill_random(&mut id)?;
+            let name = format!(r"\\.\pipe\{}-video-{:032x}", crate::platform::paths::app_name(), u128::from_le_bytes(id));
             let h = crate::control::create_feed_pipe(&name)?;
             // SAFETY: a fresh handle this `File` now owns
             let pipe = unsafe { std::fs::File::from_raw_handle(h.into_raw_handle()) };
