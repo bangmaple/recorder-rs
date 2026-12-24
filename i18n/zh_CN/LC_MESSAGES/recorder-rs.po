@@ -2918,77 +2918,77 @@ msgstr ""
 #: src/workflow/title.rs:291
 msgctxt "rs"
 msgid "Build: {0}"
-msgstr ""
+msgstr "版本：{0}"
 
 #: src/workflow/title.rs:295
 msgctxt "rs"
 msgid "Result: Pass"
-msgstr ""
+msgstr "结果：通过"
 
 #: src/workflow/title.rs:296
 msgctxt "rs"
 msgid "Result: Fail"
-msgstr ""
+msgstr "结果：失败"
 
 #: src/workflow/runner.rs:181
 msgctxt "rs"
 msgid "The step failed"
-msgstr ""
+msgstr "步骤失败"
 
 #: src/workflow/runner.rs:220
 msgctxt "rs"
 msgid "This step needs a newer version"
-msgstr ""
+msgstr "此步骤需要更新的版本"
 
 #: src/workflow/runner.rs:308
 msgctxt "rs"
 msgid "File: {0} ({1}, {2} MB)"
-msgstr ""
+msgstr "文件：{0}（{1}，{2} MB）"
 
 #: src/workflow/steps.rs:71
 msgctxt "rs"
 msgid "No transcript: the recording has no audio"
-msgstr ""
+msgstr "无转录：录制内容没有音频"
 
 #: src/workflow/steps.rs:73
 msgctxt "rs"
 msgid "No transcript: the model is not downloaded"
-msgstr ""
+msgstr "无转录：模型尚未下载"
 
 #: src/workflow/steps.rs:80
 msgctxt "rs"
 msgid "No transcript: the recording is too short"
-msgstr ""
+msgstr "无转录：录制时间太短"
 
 #: src/workflow/steps.rs:81
 msgctxt "rs"
 msgid "Transcript failed"
-msgstr ""
+msgstr "转录失败"
 
 #: src/workflow/steps.rs:112
 msgctxt "rs"
 msgid "Already under the limit"
-msgstr ""
+msgstr "已在限制以内"
 
 #: src/workflow/steps.rs:112
 msgctxt "rs"
 msgid "Nothing to add to the video"
-msgstr ""
+msgstr "视频无需添加内容"
 
 #: src/workflow/steps.rs:177
 msgctxt "rs"
 msgid "Could not save the subtitle file: {0}"
-msgstr ""
+msgstr "无法保存字幕文件：{0}"
 
 #: src/workflow/steps.rs:209
 msgctxt "rs"
 msgid "Cannot fit in {0} MB: the result is {1} MB"
-msgstr ""
+msgstr "无法压缩到 {0} MB：结果为 {1} MB"
 
 #: src/workflow/steps.rs:218
 msgctxt "rs"
 msgid "Nothing to trim"
-msgstr ""
+msgstr "没有可裁剪的内容"
 
 msgid "The microphone preview stopped"
 msgstr "麦克风预览已停止"

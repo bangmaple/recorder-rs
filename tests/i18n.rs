@@ -398,3 +398,25 @@ fn filled_messages_use_numbered_slots() {
     walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut bad);
     assert!(bad.is_empty(), "{bad:?}");
 }
+
+/// The GPUI app reads context `rs` only (build.rs): an empty `rs` entry hides a translation another context has.
+#[test]
+fn an_rs_entry_is_not_empty_while_another_context_translates_it() {
+    let mut gaps = Vec::new();
+    for lang in LANGS {
+        // blocks of the file: (context is rs, msgid, has a translation)
+        let text = std::fs::read_to_string(root().join(format!("i18n/{lang}/LC_MESSAGES/recorder-rs.po"))).unwrap();
+        let entries: Vec<(bool, &str, bool)> = text
+            .split("\n\n")
+            .filter(|b| !b.contains("msgid_plural"))
+            .filter_map(|b| {
+                let msgid = b.lines().find_map(|l| l.strip_prefix("msgid "))?;
+                let msgstr = b.lines().find_map(|l| l.strip_prefix("msgstr "))?;
+                Some((b.contains("msgctxt \"rs\""), msgid, msgstr != "\"\""))
+            })
+            .collect();
+        let done: std::collections::HashSet<&str> = entries.iter().filter(|e| e.2).map(|e| e.1).collect();
+        gaps.extend(entries.iter().filter(|e| e.0 && !e.2 && done.contains(e.1)).map(|e| format!("{lang}: {}", e.1)));
+    }
+    assert!(gaps.is_empty(), "{} hidden translations, first: {:?}", gaps.len(), &gaps[..gaps.len().min(3)]);
+}
