@@ -62,4 +62,11 @@ mod tests {
         // where unattended recordings run (there is a strip), nobody answering is not "unlocked"
         assert!(any_locked(&[None, None, None], true));
     }
+
+    /// On a real desktop only (`--ignored --nocapture`): what each source answers right now.
+    #[test]
+    #[ignore = "asks the real session and system bus"]
+    fn live_sources() {
+        println!("screensavers {:?}, logind {:?}", SCREENSAVERS.map(screensaver), logind());
+    }
 }
