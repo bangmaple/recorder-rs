@@ -4,7 +4,7 @@
   notices.py --target TRIPLE --features F --ffmpeg-dir DIR|none [--source-url URL|none] [--bin NAME] [--fonts-dir DIR]
              [--font-licence FILE]... --out FILE
 DIR is the extracted ffmpeg download (none: the package uses the system's ffmpeg). --source-url defaults to the
-release of this version, where the ffmpeg source archives are attached (docs/releasing/ffmpeg-source.md). Run it in the repository; cargo stays offline."""
+release of this version for the builds whose source is attached there (docs/releasing/ffmpeg-source.md), else "none". Run it in the repository; cargo stays offline."""
 import argparse
 import hashlib
 import json
@@ -79,6 +79,14 @@ def default_source_url():
     return RELEASES + re.search(r'^version = "([^"]+)"', read(ROOT / "Cargo.toml"), re.M)[1]
 
 
+# the builds docs/releasing/ffmpeg-source.md has the source of
+SOURCED = ("ffmpeg-n9.1-55-g7b14643730-linux64-gpl-9.1", "ffmpeg-n9.1-7-gb19b76de55-win64-gpl-shared-9.1")
+
+
+def source_for(directory, given):
+    return given or (default_source_url() if directory.name in SOURCED else "none")
+
+
 def ffmpeg_section(directory, source_url):
     licence = next((directory / n for n in ("LICENSE.txt", "LICENSE", "COPYING.GPLv3") if (directory / n).is_file()), None)
     if licence is None or "GNU GENERAL PUBLIC LICENSE" not in read(licence):
@@ -138,15 +146,18 @@ def main():
     ap.add_argument("--features", required=True)
     ap.add_argument("--bin", default="recorder-gpui")
     ap.add_argument("--ffmpeg-dir", required=True)
-    ap.add_argument("--source-url", default=default_source_url())
+    ap.add_argument("--source-url")
     ap.add_argument("--fonts-dir", type=pathlib.Path)
     ap.add_argument("--font-licence", action="append", default=[], type=pathlib.Path)
     ap.add_argument("--out", required=True, type=pathlib.Path)
     a = ap.parse_args()
+    ffmpeg = None if a.ffmpeg_dir == "none" else pathlib.Path(a.ffmpeg_dir).resolve()
+    if ffmpeg:
+        a.source_url = source_for(ffmpeg, a.source_url)
     out = "recorder-rs: third-party software in this program, and its licences\n"
     out += own_section()
-    if a.ffmpeg_dir != "none":
-        out += ffmpeg_section(pathlib.Path(a.ffmpeg_dir).resolve(), a.source_url)
+    if ffmpeg:
+        out += ffmpeg_section(ffmpeg, a.source_url)
     fonts = ([a.fonts_dir / "OFL.txt"] if a.fonts_dir else []) + a.font_licence
     for f in fonts:
         out += heading(f"Caption fonts (Noto): {f.parent.name}/{f.name}") + read(f)

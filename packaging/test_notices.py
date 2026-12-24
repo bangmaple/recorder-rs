@@ -66,6 +66,11 @@ class Notices(unittest.TestCase):
         self.assertIn("Lucide", out)
         self.assertRegex(notices.default_source_url(), r"^https://github\.com/bangmaple/recorder-rs/releases/tag/v\d")
 
+    def test_only_the_builds_with_hosted_source_get_the_default_address(self):
+        self.assertEqual(notices.source_for(self.t / notices.SOURCED[0], None), notices.default_source_url())
+        self.assertEqual(notices.source_for(self.t / "ffmpeg-9.1-full_build-shared", None), "none")
+        self.assertEqual(notices.source_for(self.t / "x", "https://example.org/src"), "https://example.org/src")
+
     def test_a_folder_without_the_gpl_text_stops_the_build(self):
         with self.assertRaises(SystemExit):
             notices.ffmpeg_section(tree(self.t / "x", {"README.txt": "hi"}), "none")
