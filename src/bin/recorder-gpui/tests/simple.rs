@@ -266,7 +266,11 @@ fn custom_chip_appears_with_overlays_on(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn mode_words_move_with_arrow_keys_and_tab_reaches_everything(cx: &mut TestAppContext) {
-    let mut ui = simple(cx, "panel-keys", Some(Settings { advanced_hint_seen: true, ..Settings::default() }));
+    // "last" is a stop only when the save folder holds a recording: give it its own, not the user's Videos folder
+    let out = std::env::temp_dir().join(format!("rrs-panel-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("last.mp4"), b"x").unwrap();
+    let mut ui = simple(cx, "panel-keys", Some(Settings { output_dir: out.clone(), advanced_hint_seen: true, ..Settings::default() }));
     ui.click("simple-mode-test");
     ui.press("right");
     assert_eq!(ui.saved().simple_mode, SimpleMode::Meeting);
@@ -284,6 +288,7 @@ fn mode_words_move_with_arrow_keys_and_tab_reaches_everything(cx: &mut TestAppCo
         }
     }
     assert_eq!(seen.len(), 9);
+    let _ = std::fs::remove_dir_all(&out);
 }
 
 #[gpui::test]

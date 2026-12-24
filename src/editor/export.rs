@@ -986,7 +986,11 @@ mod tests {
             .arg(&src)
             .status();
         assert!(made.is_ok_and(|s| s.success()));
-        let done = export_report_fallback(&project_of(&src, 20), &|_| (Encoder::Amf, None), None, &mut |_| {}, &AtomicBool::new(false))
+        // an encoder ffmpeg has but this machine cannot open: AMF where it is built in (no AMD runtime), else NVENC
+        // (Ubuntu's ffmpeg has no AMF, and CI runners have no NVIDIA card)
+        let help = std::process::Command::new("ffmpeg").args(["-hide_banner", "-h", "encoder=hevc_amf"]).output().unwrap();
+        let hw = if String::from_utf8_lossy(&help.stdout).starts_with("Encoder hevc_amf") { Encoder::Amf } else { Encoder::Nvenc };
+        let done = export_report_fallback(&project_of(&src, 20), &|_| (hw, None), None, &mut |_| {}, &AtomicBool::new(false))
             .expect("software takes over");
         assert!(done.path.is_file());
         assert_eq!(done.note, Some(crate::engine::ENCODER_FALLBACK));
