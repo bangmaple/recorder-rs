@@ -840,7 +840,9 @@ impl Mcp {
 mod tests {
     use super::*;
     use crate::app::record::host_tests::Mem;
+    #[cfg(feature = "remote")]
     use crate::app::record::testkit;
+    #[cfg(feature = "remote")]
     use crate::control::policy::REMOTE_NO_START;
     use std::cell::{Cell, RefCell};
 
@@ -946,18 +948,22 @@ mod tests {
         assert_eq!(OPENS.with(Cell::get), 1);
     }
 
+    #[cfg(feature = "remote")]
     fn phone(may_start: bool) -> Caller {
         Caller::Remote { device: "Pixel".into(), may_start }
     }
 
+    #[cfg(feature = "remote")]
     fn mics() -> Result<Vec<InputDevice>, String> {
         Ok(vec![InputDevice { id: "usb".into(), name: "USB Mic".into(), is_default: false }])
     }
 
+    #[cfg(feature = "remote")]
     fn patch(v: serde_json::Value) -> Request {
         Request::SetSettings(serde_json::from_value(v).unwrap())
     }
 
+    #[cfg(feature = "remote")]
     /// The phone's world: a fake recorder, a gate, and this thread as the UI thread.
     struct World {
         h: Mem,
@@ -968,6 +974,7 @@ mod tests {
         dir: testkit::TempDir,
     }
 
+    #[cfg(feature = "remote")]
     fn world() -> World {
         HELD.with(|h| h.borrow_mut().clear());
         APPLIED.with(|a| a.borrow_mut().clear());
@@ -985,6 +992,7 @@ mod tests {
         World { h: Mem::new(), counts, gate, log, jobs, dir }
     }
 
+    #[cfg(feature = "remote")]
     impl World {
         /// One request on a server thread while this one runs what it posts.
         fn call(&self, caller: Caller, req: Request) -> Reply {
@@ -1005,6 +1013,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "remote")]
     #[test]
     fn a_phone_without_the_right_starts_nothing() {
         let w = world();
@@ -1015,6 +1024,7 @@ mod tests {
         assert!(w.lines()[0].contains("  remote:Pixel  start_recording  "), "{:?}", w.lines());
     }
 
+    #[cfg(feature = "remote")]
     #[test]
     fn a_phone_with_the_right_starts_without_a_question_and_stops_at_once() {
         let w = world();
@@ -1030,6 +1040,7 @@ mod tests {
         assert_eq!((w.counts.starts(), w.counts.stops()), (1, 1));
     }
 
+    #[cfg(feature = "remote")]
     #[test]
     fn a_phones_reads_are_not_logged() {
         let w = world();
@@ -1046,6 +1057,7 @@ mod tests {
         assert!(w.lines()[0].contains("  status  "), "{:?}", w.lines());
     }
 
+    #[cfg(feature = "remote")]
     #[test]
     fn settings_from_a_phone_are_applied_and_logged() {
         let w = world();
@@ -1058,6 +1070,7 @@ mod tests {
         assert_eq!(APPLIED.with(|a| a.borrow().len()), 1);
     }
 
+    #[cfg(feature = "remote")]
     #[test]
     fn an_agent_is_asked_before_capture_is_turned_on() {
         let h = fake();
@@ -1070,6 +1083,7 @@ mod tests {
         assert!(APPLIED.with(|a| a.borrow().is_empty()));
     }
 
+    #[cfg(feature = "remote")]
     /// The microphones are listed on a worker: a recording started meanwhile still locks the settings.
     #[test]
     fn a_patch_is_decided_again_after_the_worker() {
@@ -1084,6 +1098,7 @@ mod tests {
         assert!(APPLIED.with(|a| a.borrow().is_empty()));
     }
 
+    #[cfg(feature = "remote")]
     #[test]
     fn a_client_that_left_and_a_shut_down_gate_do_nothing() {
         let w = world();
@@ -1100,6 +1115,7 @@ mod tests {
         assert_eq!(w.counts.starts(), 0);
     }
 
+    #[cfg(feature = "remote")]
     #[test]
     fn the_gate_reads_the_videos_folder_and_the_agents_settings_from_the_file() {
         let w = world();
@@ -1112,6 +1128,7 @@ mod tests {
         assert!(v.get("output_dir").is_none());
     }
 
+    #[cfg(feature = "remote")]
     /// The question and the log both tell a network agent from a local one.
     #[test]
     fn a_network_agent_is_named_in_the_question_and_the_log() {
@@ -1130,6 +1147,7 @@ mod tests {
         assert!(w.lines().last().unwrap().ends_with("  network  refused  401 no valid token (3 more not logged)"), "{:?}", w.lines());
     }
 
+    #[cfg(feature = "remote")]
     /// A name the dialog cannot show must not be allowable: the user would not know what they delete.
     #[test]
     fn a_name_the_question_cannot_show_is_refused_without_asking() {
