@@ -39,7 +39,8 @@ jobs:
         run: |
           curl -fsSL --proto =https -o ffmpeg.zip "$FFMPEG_URL"
           echo "$FFMPEG_SHA256 *ffmpeg.zip" | sha256sum -c -
-          mkdir dl payload && unzip -q ffmpeg.zip -d dl
+          # the runner's Git Bash has no unzip
+          mkdir payload && 7z x -odl ffmpeg.zip > /dev/null
           cp "dl/$FFMPEG_DIR"/bin/*.dll "dl/$FFMPEG_DIR"/bin/ffmpeg.exe "dl/$FFMPEG_DIR"/bin/ffprobe.exe payload/
       - name: Build
         run: |
