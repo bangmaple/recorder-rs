@@ -776,7 +776,7 @@ mod tests {
         let (_, part) = reserve_output(&d.join("a.mp4")).unwrap_or_default();
         let bat = d.join("fake-ffmpeg.bat");
         // arguments: -hide_banner, then the five that run_export_owned adds, then the output path (%7)
-        let script = "@echo off\r\npowershell -NoProfile -Command \"(Get-Process -Id $PID).PriorityClass\" > \"%~7\"\r\n";
+        let script = "@echo off\r\n\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -Command \"(Get-Process -Id $PID).PriorityClass\" > \"%~7\"\r\n";
         assert!(std::fs::write(&bat, script).is_ok());
         let args = vec!["-hide_banner".to_string(), part.to_string_lossy().into_owned()];
         let r = run_export_owned(&bat.to_string_lossy(), args, 1.0, &part, &mut |_| {}, &AtomicBool::new(false));

@@ -26,6 +26,8 @@ jobs:
             target
           key: windows-${{ hashFiles('Cargo.lock') }}
           restore-keys: windows-
+      # the library tests run the real ffmpeg, which the runner image lacks
+      - run: choco install ffmpeg --no-progress -y
       - run: cargo test --locked
       - run: cargo check --locked --features mcp
 
