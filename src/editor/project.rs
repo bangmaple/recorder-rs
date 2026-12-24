@@ -658,7 +658,7 @@ mod tests {
 
     #[test]
     fn subtitle_path_is_escaped() {
-        assert_eq!(escape_filter_path(Path::new("C:\\Users\\Bang Ngo\\a'b.srt")), "C\\:/Users/Bang Ngo/a\\'\\''b.srt");
+        assert_eq!(escape_filter_path(Path::new("C:\\Users\\Jo Doe\\a'b.srt")), "C\\:/Users/Jo Doe/a\\'\\''b.srt");
     }
 
     fn err_of(p: &EditProject) -> String {

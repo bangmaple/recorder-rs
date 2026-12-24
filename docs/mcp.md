@@ -32,14 +32,14 @@ Switching it off closes the pipe, cancels a running agent job and refuses all ag
 ## Build
 
 ```
-cargo build --release --features mcp
+cargo build --release --locked --features gpui-ui,mcp --bin recorder-gpui --bin recorder-mcp
 ```
 
-This produces `recorder-mcp.exe` next to the app (`target\release\`). The app and `recorder-mcp.exe` must be the same build; after updating one, update the other. Only `recorder-mcp.exe` needs `--features mcp`. The app itself always contains the agent access code (it does nothing while the setting is off), which made the release exe about 1.4 MB larger than before the MCP work. A default build still has no `tokio`, `rmcp` or `schemars` in its dependency tree.
+This produces `recorder-mcp.exe` next to the app (`target\release\`). Releases ship it too; with the Linux AppImage, `recorder-rs-x86_64.AppImage --mcp` starts it. The app and `recorder-mcp.exe` must be the same build; after updating one, update the other. Only `recorder-mcp.exe` needs `--features mcp`. The app itself always contains the agent access code (it does nothing while the setting is off), which made the release exe about 1.4 MB larger than before the MCP work. A default build still has no `tokio`, `rmcp` or `schemars` in its dependency tree.
 
 ## Register with Claude Code
 
-Verified against https://code.claude.com/docs/en/mcp on 2026-10-26. Re-verify before release.
+Any MCP client works (see the README for the generic `mcpServers` JSON); this is the Claude Code example. Verified against https://code.claude.com/docs/en/mcp on 2026-10-26. Re-verify before release.
 
 Command line (stdio server; everything after `--` is the server command):
 
@@ -67,18 +67,18 @@ Or edit `.mcp.json`:
 
 `timeout` (milliseconds, per server) exists in the current Claude Code docs as a hard wall-clock limit per tool call. Calls that wait for your click can take up to 60 s (the server itself waits up to 70 s), so any value of 70000 or more is safe; 120000 is recommended. The docs say the default, when neither `timeout` nor `MCP_TOOL_TIMEOUT` is set, is very large, so the key is only needed if you or your organisation lowered the global limit.
 
-Check with `/mcp` inside Claude Code: `recorder` should list 10 tools.
+Check with `/mcp` inside Claude Code: `recorder` should list 12 tools.
 
 ## Linux
 
 The same server and tools; only the transport and the files differ. Nothing here applies to Windows.
 
-- Build: `cargo build --release --features mcp` produces `recorder-mcp` (no `.exe`) next to `recorder-rs`. The **Copy setup command** button gives `claude mcp add --transport stdio --scope user recorder -- "/path/to/recorder-mcp"`.
-- Socket: `$XDG_RUNTIME_DIR/recorder-rs/control.sock`. The app refuses to serve when `XDG_RUNTIME_DIR` is unset, not yours or not mode 0700; it never falls back to `/tmp`. The folder is 0700, the socket 0600, and both sides compare the peer's user id (`SO_PEERCRED`) with their own before anything is sent.
+- Build: the same command produces `recorder-mcp` (no `.exe`) next to `recorder-gpui`. The **Copy setup command** button gives `claude mcp add --transport stdio --scope user recorder -- "/path/to/recorder-mcp"`.
+- Socket: `$XDG_RUNTIME_DIR/recorder-gpui/control.sock`. The app refuses to serve when `XDG_RUNTIME_DIR` is unset, not yours or not mode 0700; it never falls back to `/tmp`. The folder is 0700, the socket 0600, and both sides compare the peer's user id (`SO_PEERCRED`) with their own before anything is sent.
 - macOS (UNVERIFIED, no Mac to run it on): the folder is `$TMPDIR/rs` and the sockets are `c.sock` and `u.sock` (`TMPDIR` is your private `/var/folders/.../T`; the same ownership and mode checks apply, never `/tmp`). A socket path must be shorter than 104 bytes; when it is not, the app says how long it is and asks for a shorter `TMPDIR`.
-- Token: `$XDG_STATE_HOME/recorder-rs/mcp.token` (default `~/.local/state/recorder-rs/mcp.token`), 64 hex characters, mode 0600 in a 0700 folder. The app creates it through a temp file and a rename, refuses a symlink as the folder or the file, and refuses a folder that is not yours or not 0700. `recorder-mcp` refuses a token file that is a symlink, belongs to another user, is not a regular file, has more than one hard link or has any group/other permission bit, and then reports \"token file refused: ...\" (not \"app not running\"). Fix the file (for example `chmod 600`) or delete it and restart the app, which writes a fresh one.
+- Token: `$XDG_STATE_HOME/recorder-gpui/mcp.token` (default `~/.local/state/recorder-gpui/mcp.token`), 64 hex characters, mode 0600 in a 0700 folder. The app creates it through a temp file and a rename, refuses a symlink as the folder or the file, and refuses a folder that is not yours or not 0700. `recorder-mcp` refuses a token file that is a symlink, belongs to another user, is not a regular file, has more than one hard link or has any group/other permission bit, and then reports \"token file refused: ...\" (not \"app not running\"). Fix the file (for example `chmod 600`) or delete it and restart the app, which writes a fresh one.
 - A client that cannot connect within its time limit (for example because the app is stuck and its accept queue is full) gives up with "timed out connecting to the recorder" instead of hanging.
-- Check: `stat -c '%a %U %n' "$XDG_RUNTIME_DIR/recorder-rs" "$XDG_RUNTIME_DIR/recorder-rs/control.sock" ~/.local/state/recorder-rs/mcp.token` prints `700`, `600`, `600`, all owned by you.
+- Check: `stat -c '%a %U %n' "$XDG_RUNTIME_DIR/recorder-gpui" "$XDG_RUNTIME_DIR/recorder-gpui/control.sock" ~/.local/state/recorder-gpui/mcp.token` prints `700`, `600`, `600`, all owned by you.
 
 ## Tools
 
@@ -95,6 +95,8 @@ File names are bare names from `list_recordings` (for example `rec_2026-01-02_10
 | `transcribe_to_srt` | `name`, `language` (`auto` or a tag like `en`) | no | Background job. Writes a new `.srt` beside the recording. Uses the `tiny.en` model, which must already be downloaded in the editor; nothing is downloaded. Transcript text is never returned. |
 | `open_in_editor` | `name` | only if the editor has unsaved edits | Hands the file to the editor. If edits are unsaved, you click Allow and the app then also asks before replacing them. |
 | `delete_recording` | `name`, `confirm: true` | yes (Allow) | `.mp4` only. Goes to the Recycle Bin. |
+| `get_settings` | none | no | The recording settings an agent may change, and the microphone names (**untrusted text**). |
+| `set_settings` | only the keys to change | only to turn on the microphone or the webcam | Refused while recording or exporting. |
 | `job_status` | `id` | no | Progress 0 to 1, done, result file name or a fixed error text. |
 
 Also exposed as resources: `recorder://recordings` (50 newest) and `recorder://settings` (engine, audio, codec, quality, fps, after-record action and the two agent switches; no folder paths, no token).
@@ -135,12 +137,12 @@ Also exposed as resources: `recorder://recordings` (50 newest) and `recorder://s
 ## Token
 
 - A new random token is made each time access is switched on or the app starts with it on, and when you click **Regenerate token** (asks first). Connected agents stop working until they reconnect; `recorder-mcp` re-reads the file on each call, so a normal client recovers on its next request.
-- File: `%LOCALAPPDATA%\recorder-rs\mcp.token`. The app never shows the token. Do not share the file.
+- File: `%LOCALAPPDATA%\recorder-gpui\mcp.token`. The app never shows the token. Do not share the file.
 - The file has a protected access list that grants only your Windows account (nothing is inherited from the folder). It is protected from other accounts, not from malware running as you. The pipe ACL below is still the main barrier.
 
 ## Activity log
 
-`%LOCALAPPDATA%\recorder-rs\agent-activity.log`, last 500 entries, shown on the Agents page (**Clear** empties it). Each entry records time, tool, result and a few safe fields (valid file names, counts, language). It does not record cut times in detail, arbitrary text sent by an agent or error text from outside; invalid names appear as `<invalid>`.
+`%LOCALAPPDATA%\recorder-gpui\agent-activity.log`, last 500 entries, shown on the Agents page (**Clear** empties it). Each entry records time, tool, result and a few safe fields (valid file names, counts, language). It does not record cut times in detail, arbitrary text sent by an agent or error text from outside; invalid names appear as `<invalid>`.
 
 ## Privacy
 
@@ -165,7 +167,7 @@ Also exposed as resources: `recorder://recordings` (50 newest) and `recorder://s
 
 ## Security notes
 
-- The pipe `\\.\pipe\recorder-rs-<your SID>` accepts only your Windows account and rejects remote clients. A second user account on the PC cannot connect.
+- The pipe `\\.\pipe\recorder-gpui-<your SID>` accepts only your Windows account and rejects remote clients. A second user account on the PC cannot connect.
 - Malware running as your own user can reach the pipe and read the token file, and can call the same tools. Start and delete still need a mouse click in the dialog, but export, transcribe and open do not. Treat the setting as "software running as me may do this".
 - Do not enable it on a shared machine you do not trust. Leave it off when you are not using an agent.
 
@@ -173,7 +175,7 @@ Also exposed as resources: `recorder://recordings` (50 newest) and `recorder://s
 
 Needs a real Claude Code client and a real desktop.
 
-- [ ] `claude mcp add --transport stdio --scope user recorder -- "C:\path\to\recorder-mcp.exe"`; `/mcp` lists `recorder` with 10 tools (incl. `job_status`); `status` works with the app closed (`gui_running: false`).
+- [ ] `claude mcp add --transport stdio --scope user recorder -- "C:\path\to\recorder-mcp.exe"`; `/mcp` lists `recorder` with 12 tools (incl. `job_status`); `status` works with the app closed (`gui_running: false`).
 - [ ] **Copy setup command** puts a working command on the clipboard.
 - [ ] `start_recording` with the app open: dialog appears in front (also when the app is minimised or behind another window, even while typing elsewhere); typing keys or Tab then Enter does not approve; a click within 500 ms of appearing is ignored; Allow click starts recording and returns the file name; Deny returns `The user denied the request`; waiting 60 s returns `No answer from the user within 60 s`; Claude Code does not time out first (otherwise raise `timeout`).
 - [ ] Recording started with REC or F12, then agent `stop_recording` is refused; with "Agents may stop my recordings" on it stops.

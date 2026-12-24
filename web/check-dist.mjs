@@ -6,8 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const web = fileURLToPath(new URL(".", import.meta.url));
-const scratch = existsSync("/home/claude-tmp") ? "/home/claude-tmp" : tmpdir();
-const built = mkdtempSync(join(scratch, "web-dist-"));
+const built = mkdtempSync(join(tmpdir(), "web-dist-"));
 const files = (dir) =>
   readdirSync(dir, { recursive: true })
     .filter((name) => statSync(join(dir, name)).isFile())

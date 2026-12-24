@@ -691,19 +691,34 @@ pub fn show_if_current(h: &dyn AgentHost, gen: &AtomicU64, g0: u64, lines: Vec<S
 /// The Claude Code command that registers `recorder-mcp` (`.exe` on Windows) in `exe_dir` for the user (not just this folder); it
 /// holds no secret. Options come before the server name, the command after `--` (code.claude.com/docs/en/mcp).
 pub fn copy_command_text(exe_dir: &Path) -> Result<String, String> {
-    let exe = exe_dir.join(format!("recorder-mcp{}", crate::platform::exe_suffix()));
+    add_line(&exe_dir.join(format!("recorder-mcp{}", crate::platform::exe_suffix())), "")
+}
+
+/// `exe` quoted for the platform's shell, followed by `args`.
+fn add_line(exe: &Path, args: &str) -> Result<String, String> {
     let exe = exe.to_str().ok_or("The program folder is not valid UTF-8, so the setup command cannot be copied safely")?;
     #[cfg(windows)]
     let arg = format!("\"{exe}\"");
     // single quotes: a shell expands nothing inside them; an embedded `'` is closed, escaped and reopened
     #[cfg(not(windows))]
     let arg = format!("'{}'", exe.replace('\'', r"'\''"));
-    Ok(format!("claude mcp add --transport stdio --scope user recorder -- {arg}"))
+    Ok(format!("claude mcp add --transport stdio --scope user recorder -- {arg}{args}"))
+}
+
+/// Inside an AppImage the program folder is a mount that is gone when the app exits: the command then names the
+/// AppImage file, whose AppRun starts the server for `--mcp`. `appimage` and `appdir` are the runtime's `APPIMAGE` and
+/// `APPDIR`; they are inherited by child processes, so they count only when `exe` is inside `appdir`.
+fn command_for(exe: &Path, appimage: Option<PathBuf>, appdir: Option<PathBuf>) -> Result<String, String> {
+    match (appimage, appdir) {
+        (Some(image), Some(dir)) if exe.starts_with(&dir) => add_line(&image, " --mcp"),
+        _ => copy_command_text(exe.parent().ok_or("Cannot find this program's folder")?),
+    }
 }
 
 pub fn copy_command_for_this_exe() -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| format!("Cannot find this program: {e}"))?;
-    copy_command_text(exe.parent().ok_or("Cannot find this program's folder")?)
+    let var = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    command_for(&exe, var("APPIMAGE"), var("APPDIR"))
 }
 
 impl Mcp {
@@ -1175,6 +1190,7 @@ mod tests {
         assert!(HELD.with(|x| x.borrow().is_empty()), "nobody is asked");
     }
 
+    #[cfg(feature = "remote")]
     /// Runs the copied command's argument through a real shell: it must come back as exactly the path, with no
     /// expansion and no injected command.
     #[cfg(unix)]
@@ -1186,6 +1202,7 @@ mod tests {
     }
 
 
+    #[cfg(feature = "remote")]
     #[test]
     fn copy_command_text_is_the_claude_mcp_add_line() {
         #[cfg(windows)]
@@ -1201,6 +1218,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "remote")]
     #[cfg(unix)]
     #[test]
     fn copy_command_survives_a_shell_for_hostile_folder_names() {
@@ -1223,7 +1241,23 @@ mod tests {
         assert!(!marker.exists(), "a folder name ran a command");
     }
 
+    #[cfg(feature = "remote")]
     #[cfg(unix)]
+    #[cfg(unix)]
+    #[test]
+    fn copy_command_names_the_appimage_not_its_mount() {
+        let (exe, image) = (Path::new("/tmp/.mount_x/usr/bin/recorder-gpui"), PathBuf::from("/home/u/Apps/recorder rs.AppImage"));
+        assert_eq!(
+            command_for(exe, Some(image.clone()), Some("/tmp/.mount_x".into())).unwrap(),
+            "claude mcp add --transport stdio --scope user recorder -- '/home/u/Apps/recorder rs.AppImage' --mcp"
+        );
+        // APPIMAGE inherited from some other AppImage that started us
+        for dir in [Some(PathBuf::from("/tmp/.mount_other")), None] {
+            assert_eq!(command_for(exe, Some(image.clone()), dir), copy_command_text(exe.parent().unwrap()));
+        }
+    }
+
+    #[cfg(feature = "remote")]
     #[test]
     fn copy_command_refuses_a_non_utf8_folder() {
         use std::os::unix::ffi::OsStrExt;

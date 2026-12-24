@@ -868,13 +868,13 @@ mod tests {
     fn whisper_args_escape_windows_path() {
         let a = whisper_args(
             Path::new("in.mp4"),
-            Path::new(r"C:\Users\Bang Ngo\m.bin"),
+            Path::new(r"C:\Users\Jo Doe\m.bin"),
             "en",
             true,
-            Path::new(r"C:\Users\Bang Ngo\it's.srt"),
+            Path::new(r"C:\Users\Jo Doe\it's.srt"),
         );
-        assert!(a[5].contains(r"model='C\:/Users/Bang Ngo/m.bin':"), "{}", a[5]);
-        assert!(a[5].contains(r"destination='C\:/Users/Bang Ngo/it\'\''s.srt':"), "{}", a[5]);
+        assert!(a[5].contains(r"model='C\:/Users/Jo Doe/m.bin':"), "{}", a[5]);
+        assert!(a[5].contains(r"destination='C\:/Users/Jo Doe/it\'\''s.srt':"), "{}", a[5]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# One AppImage holding the app, ffmpeg and ffprobe. Downloads nothing: every input is a local file, and the
+# One AppImage holding the app, recorder-mcp (`<AppImage> --mcp` starts it), ffmpeg and ffprobe. Downloads nothing: every input is a local file, and the
 # downloaded programs and the fonts must match SHA256SUMS beside this script.
-#   RUNTIME=runtime-x86_64 FONTS_DIR=dir NOTICES=file [PACTL=.. PAREC=.. GLIBC_MAX=2.35] appimage.sh APP FFMPEG FFPROBE APPIMAGETOOL OUT
+#   MCP=recorder-mcp RUNTIME=runtime-x86_64 FONTS_DIR=dir NOTICES=file [PACTL=.. PAREC=.. GLIBC_MAX=2.35] appimage.sh APP FFMPEG FFPROBE APPIMAGETOOL OUT
 # NOTICES is the file packaging/notices.py writes. GLIBC_MAX stops the build if anything inside needs a newer glibc.
 # FONTS_DIR holds NotoSans-Regular.ttf, NotoSansThai-Regular.ttf, NotoSansCJK-Regular.ttc and OFL.txt (captions).
 # FFMPEG must be built with --enable-libass (the ass filter burns captions); verify.sh checks it.
@@ -14,6 +14,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 # appimagetool downloads the runtime when it is not given one
 [ -f "${RUNTIME:-}" ] || { echo "set RUNTIME to a local type2 runtime file" >&2; exit 2; }
 [ -d "${FONTS_DIR:-}" ] || { echo "set FONTS_DIR to a local folder with the fonts listed in SHA256SUMS" >&2; exit 2; }
+[ -f "${MCP:-}" ] || { echo "set MCP to the recorder-mcp built with the app" >&2; exit 2; }
 [ -s "${NOTICES:-}" ] || { echo "set NOTICES to the file packaging/notices.py wrote" >&2; exit 2; }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 dir="$t/AppDir"; bin="$dir/usr/bin"; lib="$dir/usr/lib"
@@ -22,6 +23,7 @@ mkdir -p "$bin" "$lib" "$libexec"
 name=$(basename "$app")
 copied=() # distribution files that end up inside: their licences go into the notices
 install -m755 "$app" "$bin/$name"
+install -m755 "$MCP" "$bin/recorder-mcp"
 # helper NAME SOURCE: the program goes to usr/libexec; usr/bin/NAME (where the app looks first, src/platform/tools.rs)
 # gives it the bundled libraries, so the app itself can hand host programs the host's LD_LIBRARY_PATH.
 helper() {
@@ -51,7 +53,7 @@ done
 # Libraries that must be the host's: glibc, the C++ runtime, GPU drivers and loaders, the display server, PipeWire
 # (it has to match the host daemon and load its plugins) and fontconfig/freetype (the host's fonts).
 host='^(ld-linux|lib(c|m|mvec|dl|rt|pthread|resolv|gcc_s|stdc\+\+|GL|GLX|GLdispatch|EGL|OpenGL|vulkan|drm|gbm|va|va-drm|va-x11|wayland-[a-z]+|pipewire-0\.3|X11|X11-xcb|xcb|fontconfig|freetype|z)\.so|libnvidia)'
-for b in "$bin/$name" "$libexec"/*; do
+for b in "$bin/$name" "$bin/recorder-mcp" "$libexec"/*; do
   # a static binary or a script has no list: ldd then fails, which is fine
   while read -r so path; do
     [[ $so =~ $host ]] && continue
@@ -77,6 +79,8 @@ sed "s/^Exec=.*/Exec=$name/" "$here/rs.recorder.Gpui.desktop" > "$dir/rs.recorde
 cat > "$dir/AppRun" <<RUN
 #!/bin/sh
 d=\$(dirname "\$(readlink -f "\$0")")
+# the MCP server for AI agents (stdio): nothing but protocol goes to stdout
+if [ "\${1-}" = --mcp ]; then shift; exec "\$d/usr/bin/recorder-mcp" "\$@"; fi
 if [ -n "\$(ls -A "\$d/usr/lib")" ]; then
   export RECORDER_HOST_LD_LIBRARY_PATH="\${LD_LIBRARY_PATH-}" # the app restores it for the programs it starts
   export LD_LIBRARY_PATH="\$d/usr/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
