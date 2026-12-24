@@ -38,14 +38,15 @@ pub fn classify(chunk_size: usize, flags: u32, expected: usize) -> FrameCheck {
 }
 
 /// The part of `f` the window covers (`SPA_META_VideoCrop`), clamped to the buffer, with rows packed at `w * 4`. An
-/// empty or fully outside rect returns `f` unchanged.
+/// empty or fully outside rect, or rows narrower than `f.w * 4`, returns `f` unchanged.
 fn crop_frame(f: Frame, x: i32, y: i32, w: u32, h: u32) -> Frame {
     let clamp = |v: i64, max: u32| v.clamp(0, i64::from(max)) as u32;
     let (x0, x1) = (clamp(x.into(), f.w), clamp(i64::from(x) + i64::from(w), f.w));
     let (y0, y1) = (clamp(y.into(), f.h), clamp(i64::from(y) + i64::from(h), f.h));
     let (cw, ch) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
     let row = cw as usize * 4;
-    if cw == 0 || ch == 0 || (cw == f.w && ch == f.h && f.stride == row) {
+    // short rows cannot be sliced, and a panic here is inside the PipeWire callback
+    if f.stride < f.w as usize * 4 || cw == 0 || ch == 0 || (cw == f.w && ch == f.h && f.stride == row) {
         return f;
     }
     let mut data = Vec::with_capacity(row * ch as usize);
@@ -351,6 +352,15 @@ mod tests {
         assert_eq!((over.w, over.h), (1, 2));
         assert_eq!(crop_frame(f(), 9, 9, 2, 2).w, 4);
         assert_eq!(crop_frame(f(), 0, 0, 0, 0).w, 4);
+    }
+
+    #[test]
+    fn crop_leaves_a_frame_with_short_rows_alone() {
+        // a stride narrower than the row would slice past each line inside the PipeWire callback
+        for stride in [0, 8] {
+            let c = crop_frame(Frame { w: 4, h: 2, stride, format: PixFmt::Bgrx, data: (0..16).collect() }, 1, 0, 2, 1);
+            assert_eq!((c.w, c.h, c.stride, c.data.len()), (4, 2, stride, 16));
+        }
     }
 
     #[test]
