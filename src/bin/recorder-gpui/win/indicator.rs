@@ -19,8 +19,8 @@ use recorder::meeting::win::Rect;
 use super::Call;
 use crate::theme;
 
-const W: f32 = 400.;
-const H: f32 = 40.;
+pub(super) const W: f32 = 400.;
+pub(super) const H: f32 = 40.;
 const TOP: i32 = 8;
 
 pub struct Strip {
@@ -28,7 +28,7 @@ pub struct Strip {
     pub elapsed: SharedString,
     pub on_stop: Option<Rc<dyn Fn()>>,
     /// The language's font; empty: the theme's.
-    font: SharedString,
+    pub(super) font: SharedString,
 }
 
 impl Strip {

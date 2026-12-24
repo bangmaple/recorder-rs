@@ -156,11 +156,11 @@ fn failed(why: String) -> String {
 }
 
 /// The display `id` as ScreenCaptureKit knows it.
-fn sc_display(id: u32) -> Result<Retained<SCDisplay>, String> {
+fn sc_display(id: u32) -> Result<(Retained<SCShareableContent>, Retained<SCDisplay>), String> {
     let content = content()?;
     // SAFETY: plain property reads.
     let found = unsafe { content.displays().iter().find(|d| d.displayID() == id) };
-    found.ok_or_else(|| crate::i18n::tr(NO_DISPLAY).into_owned())
+    found.map(|d| (content, d)).ok_or_else(|| crate::i18n::tr(NO_DISPLAY).into_owned())
 }
 
 /// The window `id` as ScreenCaptureKit knows it.
@@ -171,10 +171,16 @@ fn sc_window(id: u64) -> Result<Retained<SCWindow>, String> {
     found.ok_or_else(|| crate::i18n::tr(NO_WINDOW).into_owned())
 }
 
-/// Everything on `display`, or the one `window` wherever it is.
-fn whole_display(display: &SCDisplay) -> Retained<SCContentFilter> {
-    // SAFETY: a valid display and an empty list of windows to leave out.
-    unsafe { SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), display, &NSArray::new()) }
+/// Everything on `display` but the recording strip.
+fn whole_display(content: &SCShareableContent, display: &SCDisplay) -> Retained<SCContentFilter> {
+    let strip = windows::left_out();
+    // SAFETY: plain property reads.
+    let out: Vec<Retained<SCWindow>> = unsafe { content.windows().iter().filter(|w| w.windowID() == strip).collect() };
+    if strip != 0 && out.is_empty() {
+        eprintln!("recording indicator: cannot be excluded from capture; it may appear in the video");
+    }
+    // SAFETY: a valid display and windows of the same snapshot.
+    unsafe { SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), display, &NSArray::from_retained_slice(&out)) }
 }
 
 fn wait(call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<(), String> {
@@ -296,13 +302,13 @@ pub fn screen_source(source: &CaptureSource, fps: u32) -> Result<FrameCapture, S
                 _ => (display::main_id(), [0; 4]),
             };
             permission()?;
-            let shown = sc_display(id)?;
+            let (content, shown) = sc_display(id)?;
             let (rect, scale) = display::geometry(id);
             let SourceRect { x, y, w, h, out } = source_rect(crop, (rect.w as u32, rect.h as u32), scale).ok_or_else(|| crate::i18n::tr(NO_DISPLAY).into_owned())?;
             let config = video_config(out, fps);
             // SAFETY: a plain setter.
             unsafe { config.setSourceRect(CGRect::new(CGPoint::new(x, y), CGSize::new(w, h))) };
-            (whole_display(&shown), config, out, None)
+            (whole_display(&content, &shown), config, out, None)
         }
         _ => return Err(crate::engine::video_input::NO_CAPTURE_BACKEND.into()),
     };
@@ -330,7 +336,7 @@ impl Stream for Loopback {
 /// Everything the Mac plays, except this app. Blocking.
 pub(crate) fn system_sound() -> Result<Box<dyn Stream>, String> {
     permission()?;
-    let shown = sc_display(display::main_id())?;
+    let (content, shown) = sc_display(display::main_id())?;
     // SAFETY: plain setters on a fresh configuration. No screen output is added: the tiny, slow video is discarded.
     let config = unsafe {
         let c = SCStreamConfiguration::new();
@@ -344,6 +350,6 @@ pub(crate) fn system_sound() -> Result<Box<dyn Stream>, String> {
         c
     };
     let (tx, rx) = mpsc::sync_channel(100);
-    let running = Running::start(&whole_display(&shown), &config, Sink::Audio(tx), SCStreamOutputType::Audio)?;
+    let running = Running::start(&whole_display(&content, &shown), &config, Sink::Audio(tx), SCStreamOutputType::Audio)?;
     Ok(Box::new(Loopback { rx, _running: running }))
 }

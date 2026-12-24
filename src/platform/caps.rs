@@ -87,10 +87,10 @@ pub fn support(c: Capability) -> Support {
     }
 }
 
-/// macOS records one window and, with the GPUI selector, an area; the Slint app has no selector there and was never
-/// tried with either, so only a build with the GPUI UI says so.
+/// macOS records one window and, with the GPUI selector, an area, and the GPUI app has the recording strip; the Slint
+/// app has no selector there and was never tried with any of them, so only a build with the GPUI UI says so.
 fn mac_has(c: Capability) -> bool {
-    cfg!(all(target_os = "macos", feature = "gpui-ui")) && matches!(c, Capability::AreaCapture | Capability::WindowCapture)
+    cfg!(all(target_os = "macos", feature = "gpui-ui")) && matches!(c, Capability::AreaCapture | Capability::WindowCapture | Capability::RecIndicator)
 }
 
 #[cfg(test)]
@@ -110,6 +110,11 @@ mod tests {
             let Support::No(why) = support(Capability::RecIndicator) else { panic!("no strip on Linux") };
             assert!(why.contains("asked first") && why.contains("browser"), "{why}");
         }
+    }
+
+    #[test]
+    fn the_gpui_app_on_macos_has_a_recording_strip() {
+        assert_eq!(mac_has(Capability::RecIndicator), cfg!(all(target_os = "macos", feature = "gpui-ui")));
     }
 
     #[test]

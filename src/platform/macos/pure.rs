@@ -162,9 +162,46 @@ pub fn access(g: Grants) -> Access {
     a
 }
 
+/// What is known right after the recording strip was put up.
+#[derive(Clone, Copy, Debug)]
+pub struct Seen {
+    /// (the screen is locked, this session is the one on the screen); `None`: no desktop session.
+    pub session: Option<(bool, bool)>,
+    pub asleep: bool,
+    /// The window server lists the strip on screen.
+    pub on_screen: bool,
+}
+
+/// Why the strip cannot be counted on to be seen; `None`: it is on screen.
+pub fn strip_unseen(s: Seen) -> Option<&'static str> {
+    match s {
+        Seen { session: None, .. } => Some("there is no desktop session"),
+        Seen { session: Some((true, _)), .. } => Some("the screen is locked"),
+        Seen { session: Some((_, false)), .. } => Some("another user's session is on screen"),
+        Seen { asleep: true, .. } => Some("the display is asleep"),
+        Seen { on_screen: false, .. } => Some("its window is not on screen"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_strip_counts_as_seen_only_on_an_unlocked_awake_console_session() {
+        let ok = Seen { session: Some((false, true)), asleep: false, on_screen: true };
+        assert_eq!(strip_unseen(ok), None);
+        for (bad, why) in [
+            (Seen { session: None, ..ok }, "desktop"),
+            (Seen { session: Some((true, true)), ..ok }, "locked"),
+            (Seen { session: Some((false, false)), ..ok }, "another user"),
+            (Seen { asleep: true, ..ok }, "asleep"),
+            (Seen { on_screen: false, ..ok }, "not on screen"),
+        ] {
+            assert!(strip_unseen(bad).is_some_and(|w| w.contains(why)), "{bad:?}");
+        }
+    }
 
     #[test]
     fn sound_becomes_interleaved_stereo() {
