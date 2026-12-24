@@ -53,6 +53,7 @@ fn stretches(stderr: &str, name: &str, duration_s: f64) -> Vec<(f64, f64)> {
 }
 
 /// The (still, silent) stretches of a `detect_args` run.
+#[allow(clippy::type_complexity)]
 pub fn parse_detect(stderr: &str, duration_s: f64) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
     (stretches(stderr, "freeze", duration_s), stretches(stderr, "silence", duration_s))
 }

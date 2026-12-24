@@ -686,7 +686,7 @@ fn consent_and_meeting_prompts_activate_and_notify(cx: &mut TestAppContext) {
     let title = ui.get(|s| s.agents.consent.texts.borrow().as_ref().map(|t| t.title.clone())).expect("asked");
     let state = ui.fx.state.clone();
     ui.cx.update(|_, cx| with_host(&state, cx, |_, _| {}));
-    assert_eq!(notified(), [title.clone()]);
+    assert_eq!(notified(), std::slice::from_ref(&title));
     ui.click("consent-deny");
 
     ui.cx.deactivate_window();

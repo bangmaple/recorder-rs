@@ -142,7 +142,7 @@ impl Export {
         };
         let (cancel, working) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(true)));
         self.run = Some(Run { cancel: cancel.clone(), working: working.clone() });
-        self.view = ExportView { exporting: true, stage: crate::i18n::trf("Exporting {0} %", &[&0]).into(), blocked: self.view.blocked, ..ExportView::default() };
+        self.view = ExportView { exporting: true, stage: crate::i18n::trf("Exporting {0} %", &[&0]), blocked: self.view.blocked, ..ExportView::default() };
         let job = Box::new(move || {
             let flow = std::panic::catch_unwind(AssertUnwindSafe(|| {
                 let (p, t) = (post.clone(), post.clone());
@@ -192,7 +192,7 @@ impl Export {
                 return Some(text);
             }
             Err(e) if e == "export cancelled" => {
-                self.view.result = crate::i18n::tr("Export cancelled").into_owned().into();
+                self.view.result = crate::i18n::tr("Export cancelled").into_owned();
                 self.view.warning.clear();
                 self.view.failed = false;
                 self.view.can_reveal = false;
@@ -206,7 +206,7 @@ impl Export {
     pub fn cancel(&mut self) {
         if let Some(r) = &self.run {
             r.cancel.store(true, Ordering::SeqCst);
-            self.view.stage = crate::i18n::tr("Cancelling\u{2026}").into_owned().into();
+            self.view.stage = crate::i18n::tr("Cancelling\u{2026}").into_owned();
             self.view.cancelling = true;
         }
     }

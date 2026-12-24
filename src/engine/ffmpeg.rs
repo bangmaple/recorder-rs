@@ -824,7 +824,7 @@ pub fn start(s: &Settings, out: &Path) -> Result<FfmpegRecorder, String> {
     r.add_note(note.as_deref());
     r.add_note(slow);
     r.add_note(rate);
-    r.add_note(gdi.map(|n| crate::i18n::tr(n)).as_deref());
+    r.add_note(gdi.map(crate::i18n::tr).as_deref());
     Ok(r)
 }
 
@@ -1139,6 +1139,7 @@ impl Recorder for FfmpegRecorder {
 impl FfmpegRecorder {
     /// `stop`, with `before` run under the same kill watchdog: a writer that feeds ffmpeg is joined there, so that an
     /// ffmpeg that no longer reads is killed (which frees the writer) instead of hanging Stop.
+    #[allow(clippy::boxed_local)] // callers hand over the Box they got from `start`
     pub(crate) fn stop_after(mut self: Box<Self>, before: impl FnOnce()) -> Result<(), String> {
         let had_audio = self.audio.is_some();
         let audio = self.audio.take();
@@ -1458,11 +1459,12 @@ pub(crate) mod tests {
         extern "system" {
             fn GetPriorityClass(process: *mut std::ffi::c_void) -> u32;
         }
+        let default = crate::editor::cmd::default_child_priority();
         let mut c = sleeper();
         let got = unsafe { GetPriorityClass(c.as_raw_handle()) };
         let _ = c.kill();
         let _ = c.wait();
-        assert_eq!(got, 0x20, "NORMAL_PRIORITY_CLASS");
+        assert_eq!(got, default, "the parent's default priority, no lowering flag");
     }
 
     #[test]

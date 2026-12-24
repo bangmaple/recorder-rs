@@ -211,6 +211,7 @@ impl Drop for AudioPipeline {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn capture_thread(
     dev: Device,
     mic: Option<String>,
