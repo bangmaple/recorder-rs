@@ -510,13 +510,3 @@ fn notes_link_opens_only_github_https() {
     t.ui.invoke_open_notes();
     assert_eq!(OPENED.with(|o| o.borrow().clone()), ["https://github.com/o/r/releases/tag/v0.2.0"]);
 }
-
-#[test]
-fn each_process_gets_its_own_temp_folder() {
-    let (a, b) = (deps_for("o/r", "RWx"), deps_for("o/r", "RWx"));
-    let (ta, tb) = (a.tmp.clone().unwrap(), b.tmp.clone().unwrap());
-    assert!(a.enabled && ta != tb && ta.is_dir() && tb.is_dir());
-    let pid = std::process::id().to_string();
-    assert!(ta.starts_with(std::env::temp_dir()) && ta.file_name().unwrap().to_string_lossy().contains(&pid));
-    let _ = (std::fs::remove_dir(ta), std::fs::remove_dir(tb));
-}

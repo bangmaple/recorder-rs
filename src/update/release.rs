@@ -117,7 +117,7 @@ mod tests {
 
     macro_rules! fx {
         ($n:literal) => {
-            include_str!(concat!("../../tests/fixtures/update/", $n, ".json"))
+            &*Box::leak(include_str!(concat!("../../tests/fixtures/update/", $n, ".json")).replace("recorder-rs.exe", EXE_ASSET).into_boxed_str())
         };
     }
     const CUR: Ver = (0, 1, 0);
@@ -143,7 +143,7 @@ mod tests {
         assert!(r.assets[0].digest.is_some() && r.assets[1].digest.is_none());
         let (e, s) = pick_assets(&r).unwrap();
         assert_eq!((e.name.as_str(), s.name.as_str()), (EXE_ASSET, SIG_ASSET));
-        assert_eq!(e.url, "https://github.com/o/r/releases/download/v0.2.0/recorder-rs.exe");
+        assert_eq!(e.url, format!("https://github.com/o/r/releases/download/v0.2.0/{EXE_ASSET}"));
         assert!(offer(r, CUR).is_some());
     }
 
@@ -187,13 +187,13 @@ mod tests {
     #[test]
     fn missing_sig_and_oversize_sig() {
         let s = fx!("newer");
-        let no_sig = s.replace("recorder-rs.exe.minisig", "other.minisig");
+        let no_sig = s.replace(SIG_ASSET, "other.minisig");
         assert_eq!(bad(&no_sig), UpdateError::NoAsset);
         let big = s.replace("\"size\":330", "\"size\":4097");
         assert_eq!(bad(&big), UpdateError::TooLarge);
-        let edge = s.replace("\"size\":330", "\"size\":4096").replace("9000000", "67108864");
+        let edge = s.replace("\"size\":330", "\"size\":4096").replace("9000000", "536870912");
         assert!(parse_release(&edge).is_ok(), "caps are inclusive");
-        let over = s.replace("9000000", "67108865");
+        let over = s.replace("9000000", "536870913");
         assert_eq!(bad(&over), UpdateError::TooLarge);
     }
 
@@ -305,6 +305,19 @@ mod tests {
 
     #[test]
     fn caps_match_constants() {
-        assert_eq!((MAX_EXE, MAX_SIG), (67_108_864, 4096));
+        assert_eq!((MAX_EXE, MAX_SIG), (536_870_912, 4096));
+    }
+
+    #[test]
+    fn a_250_mib_program_asset_is_accepted() {
+        let sized = |n: u64| fx!("newer").replace("9000000", &n.to_string());
+        assert_eq!(pick_assets(&parse_release(&sized(262_144_000)).unwrap()).unwrap().0.size, 262_144_000);
+        assert_eq!(bad(&sized(MAX_EXE + 1)), UpdateError::TooLarge);
+    }
+
+    #[test]
+    fn asset_names_match_the_platform_package() {
+        let exe = if cfg!(target_os = "linux") { "recorder-rs-x86_64.AppImage" } else { "recorder-rs.exe" };
+        assert_eq!((EXE_ASSET, SIG_ASSET), (exe, format!("{exe}.minisig").as_str()));
     }
 }

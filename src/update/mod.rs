@@ -17,9 +17,16 @@ pub use install::{cleanup_stale, DetachedRelauncher, FileInstaller, Installer, R
 
 pub const UPDATE_REPO: &str = "";
 pub const UPDATE_PUBKEY: &str = "";
+#[cfg(target_os = "linux")]
+pub const EXE_ASSET: &str = "recorder-rs-x86_64.AppImage";
+#[cfg(target_os = "linux")]
+pub const SIG_ASSET: &str = "recorder-rs-x86_64.AppImage.minisig";
+#[cfg(not(target_os = "linux"))]
 pub const EXE_ASSET: &str = "recorder-rs.exe";
+#[cfg(not(target_os = "linux"))]
 pub const SIG_ASSET: &str = "recorder-rs.exe.minisig";
-pub const MAX_EXE: u64 = 67_108_864;
+/// The Windows program is already over 200 MB.
+pub const MAX_EXE: u64 = 536_870_912;
 pub const MAX_SIG: u64 = 4096;
 
 pub type Ver = (u64, u64, u64);

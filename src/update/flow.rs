@@ -188,6 +188,24 @@ fn discard(exe: &Path) {
     let _ = std::fs::remove_file(new_path(exe));
 }
 
+/// Says "no write access" before the download, not as a curl write error in the middle of it.
+#[cfg(unix)]
+fn writable(exe: &Path) -> Result<(), UpdateError> {
+    use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
+    let part = part_path(exe);
+    match std::fs::File::create_new(&part) {
+        Err(e) if matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem) => {
+            Err(UpdateError::NoWriteAccess(exe.parent().unwrap_or(Path::new(".")).display().to_string()))
+        }
+        r => {
+            if r.is_ok() {
+                let _ = std::fs::remove_file(part);
+            }
+            Ok(())
+        }
+    }
+}
+
 fn io_err(_: std::io::Error) -> UpdateError {
     UpdateError::Install("cannot read the download".into())
 }
@@ -260,6 +278,8 @@ fn download_inner(
     // The signed comment must name exactly the version that passed `is_newer`.
     let ver = ver_string(r.version);
     discard(exe);
+    #[cfg(unix)]
+    writable(exe)?;
     cancelled(cancel)?;
     let sig = fetch_text(dl, &sig_a.url, exe, cancel)?;
     let want = match &exe_a.digest {

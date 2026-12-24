@@ -15,6 +15,31 @@ pub const DETACHED_PROCESS: u32 = 0x0000_0008;
 pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 pub const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
+/// First bytes of a program for this system.
+#[cfg(target_os = "linux")]
+pub const MAGIC: &[u8] = b"\x7fELF";
+#[cfg(not(target_os = "linux"))]
+pub const MAGIC: &[u8] = b"MZ";
+
+/// The file an update replaces, or None when this copy must not update itself. In an AppImage that is the image,
+/// not the program inside its mount; `APPIMAGE` inherited from another AppImage that started us is not ours.
+pub fn update_target(current_exe: &Path, appimage: Option<PathBuf>, appdir: Option<PathBuf>) -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return Some(current_exe.to_path_buf());
+    }
+    let (image, dir) = (appimage?, appdir?);
+    if dir.as_os_str().is_empty() {
+        return None;
+    }
+    let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+    (current_exe.starts_with(dir) && image.is_file()).then_some(image)
+}
+
+pub fn self_update_target() -> Option<PathBuf> {
+    let var = |n| std::env::var_os(n).map(PathBuf::from);
+    update_target(&std::env::current_exe().ok()?, var("APPIMAGE"), var("APPDIR"))
+}
+
 const OLD_SLOTS: u32 = 9;
 const RETRIES: u32 = 3;
 const RETRY_WAIT: Duration = Duration::from_millis(200);
@@ -48,7 +73,7 @@ pub fn cleanup_stale(exe: &Path) {
     }
 }
 
-fn check_exe(path: &Path) -> Result<(), UpdateError> {
+fn check_exe(path: &Path, magic: &[u8]) -> Result<(), UpdateError> {
     let bad = |m: &str| UpdateError::Install(m.to_string());
     let md = std::fs::symlink_metadata(path).map_err(|e| UpdateError::Install(format!("update file missing: {e}")))?;
     if !md.file_type().is_file() {
@@ -59,9 +84,9 @@ fn check_exe(path: &Path) -> Result<(), UpdateError> {
     if len > MAX_EXE {
         return Err(bad("update file has a bad size"));
     }
-    let mut mz = [0u8; 2];
-    if f.read_exact(&mut mz).is_err() || &mz != b"MZ" {
-        return Err(bad("update file is not a Windows program"));
+    let mut head = vec![0u8; magic.len()];
+    if f.read_exact(&mut head).is_err() || head != magic {
+        return Err(bad("update file is not a program for this system"));
     }
     Ok(())
 }
@@ -82,9 +107,14 @@ fn retry(op: &mut dyn FnMut() -> io::Result<()>, sleep: &mut dyn FnMut(Duration)
 
 pub struct FileInstaller {
     pub exe: PathBuf,
+    pub magic: &'static [u8],
 }
 
 impl FileInstaller {
+    pub fn new(exe: PathBuf) -> Self {
+        Self { exe, magic: MAGIC }
+    }
+
     pub fn install_with(
         &self,
         new: &Path,
@@ -95,7 +125,7 @@ impl FileInstaller {
         if new != new_path(exe) {
             return Err(UpdateError::Install("update file is not next to the app".into()));
         }
-        check_exe(new)?;
+        check_exe(new, self.magic)?;
         let dir = exe.parent().unwrap_or(Path::new("."));
         let old = (0..=OLD_SLOTS)
             .map(|n| old_path(exe, n))
@@ -167,7 +197,41 @@ mod real {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod real {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    impl Installer for FileInstaller {
+        fn install(&self, new_exe: &Path) -> Result<(), UpdateError> {
+            // a download is not executable; never chmod through a link (`install_with` refuses it)
+            if std::fs::symlink_metadata(new_exe).is_ok_and(|m| m.is_file()) {
+                std::fs::set_permissions(new_exe, std::fs::Permissions::from_mode(0o755))
+                    .map_err(|e| UpdateError::Install(format!("cannot make the new version executable: {e}")))?;
+            }
+            self.install_with(new_exe, &mut |a, b| std::fs::rename(a, b), &mut std::thread::sleep)
+        }
+    }
+
+    impl Relauncher for DetachedRelauncher {
+        fn relaunch(&self, exe: &Path) -> Result<(), UpdateError> {
+            let mut c = Command::new(exe);
+            if let Some(dir) = exe.parent() {
+                c.current_dir(dir);
+            }
+            // the new AppImage sets its own; `harden_startup` already gave this process the host's library path
+            for v in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
+                c.env_remove(v);
+            }
+            c.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            c.spawn().map(drop).map_err(|e| UpdateError::Install(format!("restart failed: {e}")))
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod real {
     use super::*;
 
@@ -207,12 +271,12 @@ mod tests {
     }
 
     fn inst(exe: &Path) -> FileInstaller {
-        FileInstaller { exe: exe.to_path_buf() }
+        FileInstaller { exe: exe.to_path_buf(), magic: b"MZ" }
     }
 
     fn no_sleep(_: Duration) {}
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn install_swaps_and_keeps_old() {
         let (d, exe) = setup("swap");
@@ -270,7 +334,7 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn install_uses_numbered_old_when_old_locked() {
         let (d, exe) = setup("numbered");
@@ -283,7 +347,7 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn stale_old_file_is_replaced() {
         let (d, exe) = setup("stale-old");
@@ -294,7 +358,7 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn all_old_slots_blocked_fails_before_touching_exe() {
         let (d, exe) = setup("slots");
@@ -362,7 +426,7 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn rejects_empty_non_mz_and_oversize() {
         let (d, exe) = setup("sanity");
@@ -404,7 +468,7 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn rejects_file_not_next_to_exe() {
         let (d, exe) = setup("elsewhere");
@@ -417,7 +481,7 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn second_install_fails_cleanly() {
         let (d, exe) = setup("twice");
@@ -503,7 +567,89 @@ mod tests {
         assert_eq!(seen, [0x0100_0208]);
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_our_own_appimage_is_a_target() {
+        let (d, _) = setup("target");
+        let (mnt, image) = (d.join("mnt"), d.join("recorder-rs.AppImage"));
+        fs::create_dir_all(mnt.join("usr/bin")).unwrap();
+        fs::write(&image, b"\x7fELF").unwrap();
+        let ours = mnt.join("usr/bin/recorder-gpui");
+        assert_eq!(update_target(&ours, Some(image.clone()), Some(mnt.clone())), Some(image.clone()));
+        // APPIMAGE inherited from another AppImage that started us
+        assert_eq!(update_target(Path::new("/usr/bin/recorder-gpui"), Some(image.clone()), Some(mnt.clone())), None);
+        assert_eq!(update_target(Path::new("/usr/bin/recorder-gpui"), None, None), None);
+        assert_eq!(update_target(&ours, Some(image.clone()), Some(PathBuf::new())), None);
+        assert_eq!(update_target(&ours, Some(image), None), None);
+        assert_eq!(update_target(&ours, Some(d.clone()), Some(mnt)), None, "not a file");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_install_is_executable_and_rejects_a_windows_program() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, exe) = setup("elf");
+        let inst = FileInstaller::new(exe.clone());
+        assert!(inst.install(&new_path(&exe)).is_err(), "an MZ file is refused");
+        assert_eq!(fs::read(&exe).unwrap(), OLD);
+        fs::write(new_path(&exe), b"\x7fELFnew").unwrap();
+        fs::set_permissions(new_path(&exe), fs::Permissions::from_mode(0o600)).unwrap();
+        inst.install(&new_path(&exe)).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"\x7fELFnew");
+        assert_eq!(fs::metadata(&exe).unwrap().permissions().mode() & 0o777, 0o755);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_install_does_not_chmod_through_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, exe) = setup("elf-link");
+        let target = d.join("elsewhere");
+        fs::write(&target, b"\x7fELF").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::remove_file(new_path(&exe)).unwrap();
+        std::os::unix::fs::symlink(&target, new_path(&exe)).unwrap();
+        assert!(FileInstaller::new(exe.clone()).install(&new_path(&exe)).is_err());
+        assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read(&exe).unwrap(), OLD);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_relaunch_starts_the_program_without_the_old_appimage_variables() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, _) = setup("relaunch");
+        let (script, out) = (d.join("app.sh"), d.join("out"));
+        fs::write(&script, format!("#!/bin/sh\necho \"${{APPIMAGE-unset}} ${{APPDIR-unset}} ${{ARGV0-unset}} ${{OWD-unset}}\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n", out.display())).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        for v in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
+            std::env::set_var(v, "stale");
+        }
+        // another test's fork can hold the just written script open for a moment (ETXTBSY)
+        let mut r = DetachedRelauncher.relaunch(&script);
+        for _ in 0..50 {
+            if r.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            r = DetachedRelauncher.relaunch(&script);
+        }
+        for v in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
+            std::env::remove_var(v);
+        }
+        r.unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !out.exists() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(fs::read_to_string(&out).unwrap(), "unset unset unset unset\n");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     #[test]
     fn self_update_is_unavailable_off_windows() {
         let (d, exe) = setup("unavailable");
