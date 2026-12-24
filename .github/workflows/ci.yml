@@ -139,7 +139,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ${{ env.LP_DIR }}/target
-          key: cross-win-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cross-win-
+          key: cross-win-v2-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cross-win-v2-
       - run: scripts/lp-gate.sh win
       - run: scripts/lp-gate.sh winlink

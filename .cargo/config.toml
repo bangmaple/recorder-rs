@@ -3,6 +3,8 @@
 SLINT_BUNDLE_TRANSLATIONS = { value = "i18n", relative = true }
 # whisper.cpp: never tune for the CPU that happens to build (ggml then targets AVX2/FMA on x86-64).
 GGML_NATIVE = "OFF"
+# windows-gnu only: keeps the lib prefix on ggml's static libraries, without which the link fails.
+CMAKE_PROJECT_INCLUDE = { value = "packaging/windows/mingw-ggml.cmake", relative = true }
 
 # Windows (MSVC): link the C runtime into the exe. A plain build otherwise needs VCRUNTIME140.dll, and /DEPENDENTLOADFLAG:0x800
 # (build.rs) loads it from System32 only, so a copy beside the exe is not used. A set RUSTFLAGS replaces this line.
