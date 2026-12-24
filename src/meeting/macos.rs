@@ -1,8 +1,6 @@
 //! macOS: who records from the microphone, from CoreAudio's process objects (`kAudioHardwarePropertyProcessObjectList`
 //! and `kAudioProcessPropertyIsRunningInput`, present in the macOS 14 SDKs and later). Reading them captures nothing
 //! and asks for no permission. On an older system the list query fails and nobody is seen.
-//!
-//! Not reached by the app yet: `Capability::MeetingCapture` is off on macOS until there is a capture backend.
 
 use super::{Capture, Sources};
 use std::ffi::{c_char, c_void, CStr};

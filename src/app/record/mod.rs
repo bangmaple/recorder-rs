@@ -681,7 +681,8 @@ fn start_with(h: &dyn Host, c: &Ctx, origin: Origin, max_seconds: Option<u32>, g
 }
 
 /// The `show_start_indicator` of a front end with a strip window: puts the strip up (`on_stop` is its Stop button) and
-/// notifies. `has_strip` false: a phone is refused, an agent (whose start was allowed by a click) gets the notification.
+/// notifies. `has_strip` false: a phone is refused, an agent (whose start was allowed by a click) gets the notification,
+/// except on Linux, where it is refused too.
 pub fn unattended_indicator(origin: Origin, c: &Ctx, has_strip: bool, on_stop: indicator::Stop, notify: fn(&str, &str)) -> Result<(), String> {
     let what = match origin {
         Origin::Remote => StripFor::Remote(lock(&c.strip_name).clone()),
@@ -690,7 +691,8 @@ pub fn unattended_indicator(origin: Origin, c: &Ctx, has_strip: bool, on_stop: i
     };
     if has_strip {
         indicator::show(what.clone(), on_stop)?;
-    } else if origin == Origin::Remote {
+    } else if origin == Origin::Remote || cfg!(target_os = "linux") {
+        // on Linux an agent's recording must not be invisible either
         return Err(crate::i18n::tr(NO_REMOTE_STRIP).into_owned());
     }
     notify(&indicator::indicator_text(0, &what, false).0, "");
@@ -1458,13 +1460,19 @@ pub(crate) mod host_tests {
     }
 
     #[test]
-    fn without_a_strip_on_this_system_a_phone_is_refused_and_an_agent_is_announced() {
+    fn without_a_strip_on_this_system_a_phone_is_refused_and_an_agent_only_off_linux() {
         let h = Mem::new();
         h.st.borrow_mut().no_strip_here = true;
         let (engine, counts) = testkit::engine();
         let c = Ctx::with_engine(engine, testkit::no_persist);
         assert_eq!(start_from(&h, &c, Origin::Remote, None, None, None), Err(NO_REMOTE_STRIP.into()));
         assert_eq!((counts.starts(), c.is_busy()), (0, false));
+        if cfg!(target_os = "linux") {
+            assert_eq!(start_from(&h, &c, Origin::Agent, None, None, None), Err(NO_REMOTE_STRIP.into()));
+            assert_eq!((counts.starts(), c.is_busy()), (0, false));
+            assert!(NOTES.with(|n| n.borrow().is_empty()));
+            return;
+        }
         start_from(&h, &c, Origin::Agent, None, None, None).unwrap();
         h.pump(|s| !s.busy);
         assert!(h.st.borrow().recording && indicator::fake::log().is_empty());

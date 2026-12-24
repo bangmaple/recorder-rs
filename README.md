@@ -23,7 +23,8 @@
 | Mouse highlights and text overlays | yes | no | no |
 | Region screenshot, game library | yes | no | no |
 | Record only one app's sound | yes | yes | yes, new and little tested |
-| Meeting detection and recording | yes | yes (always asks first) | no |
+| Meeting detection and recording | yes | yes (asks first) | yes, macOS 14.2+, new and little tested |
+| On-screen strip while recording | yes | GNOME only | yes |
 | Global shortcuts (F12 family) | yes | through the desktop's shortcut portal | no |
 | Editor: cuts, join, scale, frame rate, subtitles export | yes | yes | yes |
 | After-recording steps (trim idle time, title card, shrink, narrate) | yes | yes | yes |
