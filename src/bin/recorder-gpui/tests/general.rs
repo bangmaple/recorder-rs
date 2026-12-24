@@ -298,3 +298,17 @@ fn no_region(c: Capability) -> Support {
         other => yes(other),
     }
 }
+
+#[gpui::test]
+fn long_linux_notes_wrap_inside_the_window(cx: &mut TestAppContext) {
+    let mut ui = general(cx, "general-wrap", Settings::default());
+    ui.set(|s, _| {
+        s.portal_available = true;
+        s.shortcuts_text = "Global shortcuts are off. Put a rs.recorder.Gpui.desktop file in ~/.local/share/applications whose Exec line starts this app, then restart it.".into();
+    });
+    let width = ui.cx.update(|window, _| window.viewport_size().width);
+    for id in ["shortcuts-text", "screen-sharing-note"] {
+        let b = ui.cx.debug_bounds(id).unwrap();
+        assert!(b.right() <= width, "{id} ends at {:?}, the window at {width:?}", b.right());
+    }
+}
