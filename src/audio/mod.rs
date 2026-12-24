@@ -8,6 +8,8 @@ pub mod preview;
 pub(crate) mod unsupported;
 #[cfg(target_os = "linux")]
 pub mod pulse;
+#[cfg(target_os = "linux")]
+mod pulse_app;
 #[cfg(windows)]
 pub(crate) mod wasapi;
 

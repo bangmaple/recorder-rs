@@ -75,16 +75,20 @@ fn reason(c: Capability) -> &'static str {
     }
 }
 
-/// Windows supports everything; Linux also detects meetings; elsewhere each feature answers with its reason. Later tasks narrow this per OS
+/// Windows supports everything; Linux also detects meetings and records one app's audio (PipeWire); elsewhere each feature answers with its reason. Later tasks narrow this per OS
 /// (for example a Linux backend that implements `AreaCapture`) by changing this one function.
 pub fn support(c: Capability) -> Support {
-    if cfg!(windows) || (cfg!(target_os = "linux") && c == Capability::MeetingCapture) || mac_has(c) {
+    if cfg!(windows) || (cfg!(target_os = "linux") && linux_has(c)) || mac_has(c) {
         Support::Yes
     } else if cfg!(target_os = "macos") {
         Support::No(super::macos::caps_reason(c))
     } else {
         Support::No(reason(c))
     }
+}
+
+fn linux_has(c: Capability) -> bool {
+    matches!(c, Capability::MeetingCapture | Capability::PerAppAudio)
 }
 
 /// macOS records one window and, with the GPUI selector, an area; the Slint app has no selector there and was never
@@ -98,10 +102,6 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    fn linux_has(c: Capability) -> bool {
-        cfg!(target_os = "linux") && c == Capability::MeetingCapture
-    }
-
     #[test]
     fn meeting_capture_works_on_linux_but_not_on_macos() {
         assert_eq!(support(Capability::MeetingCapture) == Support::Yes, !cfg!(target_os = "macos"));
@@ -110,6 +110,11 @@ mod tests {
             let Support::No(why) = support(Capability::RecIndicator) else { panic!("no strip on Linux") };
             assert!(why.contains("asked first") && why.contains("browser"), "{why}");
         }
+    }
+
+    #[test]
+    fn per_app_audio_works_on_linux_but_not_on_macos() {
+        assert_eq!(support(Capability::PerAppAudio) == Support::Yes, !cfg!(target_os = "macos"));
     }
 
     #[test]
@@ -126,7 +131,7 @@ mod tests {
     fn others_give_a_non_empty_reason_each() {
         for c in ALL {
             match support(c) {
-                Support::Yes => assert!(cfg!(windows) || linux_has(c) || mac_has(c), "{c:?} is Yes off Windows"),
+                Support::Yes => assert!(cfg!(windows) || (cfg!(target_os = "linux") && linux_has(c)) || mac_has(c), "{c:?} is Yes off Windows"),
                 Support::No(r) => {
                     assert!(!cfg!(windows), "{c:?} is No on Windows");
                     assert!(!r.trim().is_empty(), "{c:?}");
