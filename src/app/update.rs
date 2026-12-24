@@ -40,14 +40,20 @@ pub struct Deps {
 /// Not configurable at runtime: only the front ends' real dependencies (the compiled constants) and tests call this.
 /// An empty repo and key give the disabled updater: no folder, no thread, no network.
 pub fn deps_for(repo: &str, pubkey: &'static str) -> Deps {
-    let exe = std::env::current_exe().unwrap_or_default();
+    // macOS stays a manual download
+    let target = if cfg!(target_os = "macos") { None } else { up::install::self_update_target() };
+    deps_with(repo, pubkey, target)
+}
+
+fn deps_with(repo: &str, pubkey: &'static str, target: Option<PathBuf>) -> Deps {
     // disabled: no folder, no thread, no network
-    let tmp = if up::enabled(repo, pubkey) { private_tmp() } else { None };
+    let tmp = if up::enabled(repo, pubkey) && target.is_some() { private_tmp() } else { None };
+    let exe = target.unwrap_or_default();
     Deps {
         source: Arc::new(GithubSource::new(repo.to_string(), tmp.clone().unwrap_or_default())),
         dl: Arc::new(CurlDownloader::default()),
         verifier: Arc::new(MinisignVerifier { pubkey }),
-        installer: Arc::new(FileInstaller { exe: exe.clone() }),
+        installer: Arc::new(FileInstaller::new(exe.clone())),
         exe,
         enabled: tmp.is_some(),
         tmp,
@@ -221,6 +227,10 @@ impl Updater {
     }
 
     fn shutdown_with(&self, limit: Duration) {
+        // nothing to replace: there is no download to cancel or `.part` to remove
+        if self.deps.exe.as_os_str().is_empty() {
+            return;
+        }
         if self.handle.state() != UpdateState::RestartRequired {
             self.cancel();
         }
@@ -279,6 +289,23 @@ mod tests {
         assert_eq!(busy_reason(&a), Some("Wait for the workflow to finish"));
         a.workflow = false;
         assert_eq!(busy_reason(&a), None);
+    }
+
+    #[test]
+    fn each_process_gets_its_own_temp_folder() {
+        let target = || Some(PathBuf::from("app"));
+        let (a, b) = (deps_with("o/r", "RWx", target()), deps_with("o/r", "RWx", target()));
+        let (ta, tb) = (a.tmp.clone().unwrap(), b.tmp.clone().unwrap());
+        assert!(a.enabled && ta != tb && ta.is_dir() && tb.is_dir());
+        let pid = std::process::id().to_string();
+        assert!(ta.starts_with(std::env::temp_dir()) && ta.file_name().unwrap().to_string_lossy().contains(&pid));
+        let _ = (std::fs::remove_dir(ta), std::fs::remove_dir(tb));
+    }
+
+    #[test]
+    fn nothing_to_replace_means_disabled() {
+        let d = deps_with("o/r", "RWx", None);
+        assert!(!d.enabled && d.tmp.is_none() && d.exe.as_os_str().is_empty());
     }
 
     #[test]

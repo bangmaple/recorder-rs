@@ -15,11 +15,19 @@ pub mod flow;
 pub mod card;
 pub use install::{cleanup_stale, DetachedRelauncher, FileInstaller, Installer, Relauncher};
 
-pub const UPDATE_REPO: &str = "";
-pub const UPDATE_PUBKEY: &str = "";
+pub const UPDATE_REPO: &str = "bangmaple/recorder-rs";
+/// The minisign (Ed25519) public key every release is signed with.
+pub const UPDATE_PUBKEY: &str = "RWSytdmWjwqJ9L4koy26M34EvnQZNKVgSrvrfZH9417Dv0bKPasml8jA";
+#[cfg(target_os = "linux")]
+pub const EXE_ASSET: &str = "recorder-rs-x86_64.AppImage";
+#[cfg(target_os = "linux")]
+pub const SIG_ASSET: &str = "recorder-rs-x86_64.AppImage.minisig";
+#[cfg(not(target_os = "linux"))]
 pub const EXE_ASSET: &str = "recorder-rs.exe";
+#[cfg(not(target_os = "linux"))]
 pub const SIG_ASSET: &str = "recorder-rs.exe.minisig";
-pub const MAX_EXE: u64 = 67_108_864;
+/// The Windows program is already over 200 MB.
+pub const MAX_EXE: u64 = 536_870_912;
 pub const MAX_SIG: u64 = 4096;
 
 pub type Ver = (u64, u64, u64);
@@ -73,8 +81,9 @@ pub enum UpdateError {
     Install(String),
     /// The app folder is not writable; the text holds the folder path and is never shown.
     NoWriteAccess(String),
-    /// Both renames failed and the old exe could not be put back; the text names both files and is never shown.
-    RestoreFailed(String),
+    /// Both renames failed and the old program could not be put back. Only the two file names are shown; `why` and
+    /// the folders are for logs.
+    RestoreFailed { backup: std::path::PathBuf, target: std::path::PathBuf, why: String },
     Cancelled,
     NotNewer,
 }
@@ -88,6 +97,7 @@ mod tests {
         assert!(!enabled("", "RWx"));
         assert!(!enabled("o/r", ""));
         assert!(enabled("o/r", "RWx"));
-        assert!(!enabled(UPDATE_REPO, UPDATE_PUBKEY), "ships disabled");
+        assert_eq!(UPDATE_REPO, "bangmaple/recorder-rs");
+        assert!(UPDATE_PUBKEY.starts_with("RW") && enabled(UPDATE_REPO, UPDATE_PUBKEY));
     }
 }

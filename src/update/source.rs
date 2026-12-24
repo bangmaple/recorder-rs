@@ -25,7 +25,7 @@ const MAX_LINE: usize = 8192;
 const MAX_HEADERS: u64 = 64 * 1024;
 const MAX_HOPS: usize = 3;
 const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
-const CURL_MISSING: &str = "curl.exe not found";
+const CURL_MISSING: &str = if cfg!(windows) { "curl.exe not found" } else { "curl not found" };
 const CURLE_FILESIZE_EXCEEDED: i32 = 63;
 
 fn os<const N: usize>(a: [&str; N]) -> Vec<OsString> {
@@ -55,11 +55,12 @@ pub fn api_curl_args(url: &str, hdr: &Path, body: &Path) -> Vec<OsString> {
     a
 }
 
-/// Download hops carry only the `User-Agent`: the API headers are not sent to the signed asset hosts.
+/// Download hops carry only the `User-Agent`: the API headers are not sent to the signed asset hosts. A stalled
+/// transfer ends through the speed limit; the total cap only stops a trickle (512 MiB at 37 KiB/s still fits).
 pub fn download_curl_args(url: &str, max: u64, dest: &Path, hdr: &Path) -> Vec<OsString> {
     let mut a = os(["-q", "--fail", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0", "--tlsv1.2"]);
     a.extend(["--max-filesize".into(), max.to_string().into()]);
-    a.extend(os(["--speed-limit", "1024", "--speed-time", "30", "--connect-timeout", "15", "--max-time", "1800", "-H", &user_agent(), "-D"]));
+    a.extend(os(["--speed-limit", "1024", "--speed-time", "30", "--connect-timeout", "15", "--max-time", "14400", "-H", &user_agent(), "-D"]));
     a.extend([hdr.into(), "-w".into(), "%{url_effective}".into(), "-o".into(), dest.into(), url.into()]);
     a
 }
@@ -550,7 +551,7 @@ mod tests {
         let got = s(&download_curl_args(EXE_URL, 67_108_864, Path::new("x.new.part"), Path::new("x.new.hdr")));
         let want = [
             "-q", "--fail", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0", "--tlsv1.2", "--max-filesize", "67108864",
-            "--speed-limit", "1024", "--speed-time", "30", "--connect-timeout", "15", "--max-time", "1800", "-H", &ua, "-D", "x.new.hdr", "-w", "%{url_effective}", "-o", "x.new.part", EXE_URL,
+            "--speed-limit", "1024", "--speed-time", "30", "--connect-timeout", "15", "--max-time", "14400", "-H", &ua, "-D", "x.new.hdr", "-w", "%{url_effective}", "-o", "x.new.part", EXE_URL,
         ];
         assert_eq!(got, want);
     }
@@ -617,7 +618,7 @@ mod tests {
 
     #[test]
     fn classify_by_status() {
-        let ok = classify(&head(200, None, None, None), NEWER, 0).unwrap();
+        let ok = classify(&head(200, None, None, None), &NEWER.replace("recorder-rs.exe", crate::update::EXE_ASSET), 0).unwrap();
         assert_eq!(ok.version, (0, 2, 0));
         assert!(matches!(classify(&head(200, None, None, None), "{", 0), Err(UpdateError::Malformed(_))));
         assert_eq!(classify(&head(404, None, None, None), "", 0), Err(UpdateError::NoRelease));
@@ -647,7 +648,7 @@ mod tests {
 
     #[test]
     fn mock_source_returns_what_it_holds() {
-        let r = parse_release(NEWER).unwrap();
+        let r = parse_release(&NEWER.replace("recorder-rs.exe", crate::update::EXE_ASSET)).unwrap();
         assert_eq!(MockSource(Ok(r.clone())).latest(), Ok(r));
         assert_eq!(MockSource(Err(UpdateError::NoRelease)).latest(), Err(UpdateError::NoRelease));
         for f in ["same", "older", "prerelease", "draft", "missing_exe", "bad_digest", "oversize", "wrong_name", "evil_host", "malformed"] {
@@ -676,7 +677,9 @@ mod tests {
         let no = AtomicBool::new(false);
         let m = mock(b"hello", "https://github.com/x");
         assert_eq!(m.fetch(EXE_URL, 4, &dest, &no, &|_| {}), Err(UpdateError::TooLarge));
-        assert_eq!(mock(&vec![0; MAX_EXE as usize + 1], "https://github.com/x").fetch(EXE_URL, u64::MAX, &dest, &no, &|_| {}), Err(UpdateError::TooLarge), "the global cap holds whatever max says");
+        // built in place: `mock` would copy half a gigabyte of zero pages
+        let huge = MockDownloader::new(HashMap::from([(EXE_URL.to_string(), vec![0; MAX_EXE as usize + 1])]), "https://github.com/x");
+        assert_eq!(huge.fetch(EXE_URL, u64::MAX, &dest, &no, &|_| {}), Err(UpdateError::TooLarge), "the global cap holds whatever max says");
         assert!(matches!(m.fetch("https://github.com/other", 9, &dest, &no, &|_| {}), Err(UpdateError::Network(_))));
         assert_eq!(mock(b"hello", "https://evil.example/x").fetch(EXE_URL, 9, &dest, &no, &|_| {}), Err(UpdateError::BadHost("final url".into())));
         assert!(!part_path(&dest).exists(), "nothing written on refusal");
@@ -777,6 +780,11 @@ mod tests {
         }
         assert_eq!(f(63).0, UpdateError::TooLarge);
     }
+    #[test]
+    fn the_missing_curl_text_names_the_platform_program() {
+        assert_eq!(CURL_MISSING, if cfg!(windows) { "curl.exe not found" } else { "curl not found" });
+    }
+
     #[cfg(windows)]
     #[test]
     fn default_curl_is_the_system32_copy() {

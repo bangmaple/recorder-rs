@@ -140,8 +140,11 @@ fn to_ready(ui: &mut Ui) {
 }
 
 #[test]
-fn production_deps_are_disabled() {
+fn tests_never_reach_the_network() {
+    use recorder::update::{UPDATE_PUBKEY, UPDATE_REPO};
     assert!(!update_card::production_deps().enabled);
+    assert_eq!(UPDATE_REPO, "bangmaple/recorder-rs");
+    assert!(UPDATE_PUBKEY.starts_with("RW"));
 }
 
 #[gpui::test]

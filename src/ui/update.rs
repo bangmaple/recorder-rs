@@ -36,13 +36,9 @@ impl std::ops::Deref for Deps {
     }
 }
 
+/// This Slint app never updates itself: the released program is the GPUI one, which would replace it.
 pub fn real_deps() -> Deps {
-    // an OS whose updates come from the package manager gets the disabled card (no folder, thread or network);
-    // its reason is shown by the card through `ui_caps`
-    if matches!(recorder::platform::caps::support(recorder::platform::caps::Capability::SelfUpdate), recorder::platform::caps::Support::No(_)) {
-        return deps_for("", "");
-    }
-    deps_for(up::UPDATE_REPO, up::UPDATE_PUBKEY)
+    deps_for("", "")
 }
 
 /// Not configurable at runtime: only `real_deps` (the compiled constants) and tests call this.

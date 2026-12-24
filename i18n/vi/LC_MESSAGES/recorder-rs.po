@@ -2243,6 +2243,10 @@ msgid "No releases published yet"
 msgstr "Chưa có bản phát hành nào"
 
 msgctxt "rs"
+msgid "Release has no Linux build"
+msgstr "Bản phát hành không có bản dựng cho Linux"
+
+msgctxt "rs"
 msgid "Release has no Windows build"
 msgstr "Bản phát hành không có bản dựng cho Windows"
 
@@ -2263,8 +2267,8 @@ msgid "Install failed: no write access to the app folder; download manually"
 msgstr "Cài đặt thất bại: không có quyền ghi vào thư mục ứng dụng; hãy tải thủ công"
 
 msgctxt "rs"
-msgid "Install failed; rename recorder-rs.exe.old back to recorder-rs.exe"
-msgstr "Cài đặt thất bại; hãy đổi tên recorder-rs.exe.old thành recorder-rs.exe"
+msgid "Install failed; rename {0} back to {1}"
+msgstr "Cài đặt thất bại; hãy đổi tên {0} thành {1}"
 
 msgctxt "rs"
 msgid "Install failed"

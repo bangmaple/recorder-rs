@@ -31,7 +31,7 @@ pub const CONSUMERS: &[Consumer] = &[
     Consumer { cap: Capability::MeetingCapture, control: "Meetings page: Detect meetings switch and reason" },
     Consumer { cap: Capability::PerAppAudio, control: "Meetings page: Record only the meeting app's audio" },
     Consumer { cap: Capability::GameLibrary, control: "Home tile and toolbar segment: Game recording" },
-    Consumer { cap: Capability::SelfUpdate, control: "General page update card text; `update::real_deps` turns the updater off" },
+    Consumer { cap: Capability::SelfUpdate, control: "General page update card text; `update::real_deps` keeps the updater off" },
     Consumer { cap: Capability::RecIndicator, control: "Meetings page note; `indicator::open_real` refuses with the reason" },
 ];
 

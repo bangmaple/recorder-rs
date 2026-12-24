@@ -1,5 +1,6 @@
 use super::*;
 use crate::update::install::FileInstaller;
+use crate::update::{EXE_ASSET, SIG_ASSET};
 use crate::update::verify::{sha256_hex, MinisignVerifier};
 use crate::update::{parse_release, Asset, MockDownloader, MockSource};
 use std::collections::HashMap;
@@ -28,8 +29,8 @@ fn env(name: &str) -> (PathBuf, PathBuf) {
 
 fn files(exe: &[u8], sig: &str, sums: &str) -> HashMap<String, Vec<u8>> {
     HashMap::from([
-        (format!("{BASE}recorder-rs.exe"), exe.to_vec()),
-        (format!("{BASE}recorder-rs.exe.minisig"), sig.as_bytes().to_vec()),
+        (format!("{BASE}{EXE_ASSET}"), exe.to_vec()),
+        (format!("{BASE}{SIG_ASSET}"), sig.as_bytes().to_vec()),
         (format!("{BASE}SHA256SUMS"), sums.as_bytes().to_vec()),
     ])
 }
@@ -46,7 +47,7 @@ fn release_v(ver: Ver, size: u64, digest: Option<String>) -> Release {
         html_url: "https://github.com/o/r/releases/tag/v0.2.0".into(),
         prerelease: false,
         draft: false,
-        assets: vec![asset("recorder-rs.exe", size, digest), asset("recorder-rs.exe.minisig", 300, None), asset("SHA256SUMS", 100, None)],
+        assets: vec![asset(EXE_ASSET, size, digest), asset(SIG_ASSET, 300, None), asset("SHA256SUMS", 100, None)],
     }
 }
 
@@ -117,10 +118,8 @@ fn clock(t: i64) -> TestClock {
 }
 
 fn no_files(exe: &Path) {
-    for suffix in [".new", ".new.part"] {
-        let mut p = exe.as_os_str().to_owned();
-        p.push(suffix);
-        assert!(!PathBuf::from(&p).exists(), "{suffix} left behind");
+    for p in [new_path(exe), part_path(exe)] {
+        assert!(!p.exists(), "{} left behind", p.display());
     }
 }
 
@@ -166,19 +165,19 @@ fn happy_path_end_to_end_with_real_signature() {
     assert_eq!((ver.as_str(), sha.as_str()), ("0.2.0", sha256_hex(EXE_BYTES).unwrap().as_str()));
     assert_eq!(std::fs::read(new_path(&exe)).unwrap(), EXE_BYTES);
     assert!(!part_path(&exe).exists());
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
-        h.run_install(&not_busy, &FileInstaller { exe: exe.clone() }, &exe, CUR).unwrap();
+        h.run_install(&not_busy, &FileInstaller { exe: exe.clone(), magic: b"MZ" }, &exe, CUR).unwrap();
         assert_eq!(h.state(), UpdateState::RestartRequired);
         assert_eq!(std::fs::read(&exe).unwrap(), EXE_BYTES);
         let mut old = exe.as_os_str().to_owned();
-        old.push(".old");
+        old.push(if cfg!(windows) { ".old" } else { ".recorder-update-old" });
         assert_eq!(std::fs::read(PathBuf::from(old)).unwrap(), OLD);
     }
-    // off Windows the app does not replace itself: the installer is a stub that says updates come from the package manager
-    #[cfg(not(windows))]
+    // macOS does not replace itself: the installer is a stub
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
-        h.run_install(&not_busy, &FileInstaller { exe: exe.clone() }, &exe, CUR).unwrap();
+        h.run_install(&not_busy, &FileInstaller { exe: exe.clone(), magic: b"MZ" }, &exe, CUR).unwrap();
         assert!(matches!(h.state(), UpdateState::Error { kind: ErrKind::Install, .. }), "{:?}", h.state());
         assert_eq!(std::fs::read(&exe).unwrap(), OLD, "the running exe is untouched");
         let _ = std::fs::remove_file(new_path(&exe));
@@ -251,10 +250,10 @@ fn rollback_signature_for_older_version_rejected() {
 #[test]
 fn older_and_equal_versions_are_not_offered_or_downloaded() {
     for (name, json) in [
-        ("same", include_str!("../../../tests/fixtures/update/same.json")),
-        ("older", include_str!("../../../tests/fixtures/update/older.json")),
+        ("same", include_str!("../../../tests/fixtures/update/same.json").replace("recorder-rs.exe", EXE_ASSET)),
+        ("older", include_str!("../../../tests/fixtures/update/older.json").replace("recorder-rs.exe", EXE_ASSET)),
     ] {
-        let src = MockSource(Ok(parse_release(json).unwrap()));
+        let src = MockSource(Ok(parse_release(&json).unwrap()));
         assert_eq!(check(&src, CUR), Ok(None), "{name}");
         let h = Handle::new(true, None);
         h.run_check(&src, &clock(1), CUR, true).unwrap();
@@ -279,7 +278,7 @@ fn digest_mismatch_deleted() {
 }
 
 fn sums(hash: &str) -> String {
-    format!("{hash}  recorder-rs.exe\n")
+    format!("{hash}  {EXE_ASSET}\n")
 }
 
 #[test]
@@ -297,10 +296,10 @@ fn missing_digest_uses_sha256sums_and_never_skips() {
     assert_eq!(dl_err(&r, &wrong, &ver(), &exe), UpdateError::BadDigest);
     let none = MockDownloader::new(files(EXE_BYTES, SIG_NEW, &format!("{good}  other.exe\n")), OBJ);
     assert_eq!(dl_err(&r, &none, &ver(), &exe), UpdateError::BadDigest);
-    let star = MockDownloader::new(files(EXE_BYTES, SIG_NEW, &format!("{good} *recorder-rs.exe\n")), OBJ);
+    let star = MockDownloader::new(files(EXE_BYTES, SIG_NEW, &format!("{good} *{EXE_ASSET}\n")), OBJ);
     assert!(ok(&star).is_ok());
     discard(&exe);
-    let dup = MockDownloader::new(files(EXE_BYTES, SIG_NEW, &format!("{good}  recorder-rs.exe\n{bad}  recorder-rs.exe\n")), OBJ);
+    let dup = MockDownloader::new(files(EXE_BYTES, SIG_NEW, &format!("{good}  {EXE_ASSET}\n{bad}  {EXE_ASSET}\n")), OBJ);
     assert!(matches!(dl_err(&r, &dup, &ver(), &exe), UpdateError::Malformed(_)));
     let mut no_sums = release(None);
     no_sums.assets.retain(|a| a.name != "SHA256SUMS");
@@ -349,7 +348,7 @@ fn evil_redirect_deleted() {
     impl Downloader for Split {
         fn fetch(&self, url: &str, m: u64, d: &Path, c: &AtomicBool, p: &(dyn Fn(u64) + Sync)) -> Result<String, UpdateError> {
             let r = self.0.fetch(url, m, d, c, p)?;
-            Ok(if url.ends_with(".exe") { "https://evil.example/x".into() } else { r })
+            Ok(if url.ends_with(EXE_ASSET) { "https://evil.example/x".into() } else { r })
         }
     }
     let dl = Split(Raw(files(EXE_BYTES, SIG_NEW, ""), OBJ.into()));
@@ -382,7 +381,7 @@ fn part_that_is_a_symlink_is_not_trusted() {
     struct Link(PathBuf, HashMap<String, Vec<u8>>);
     impl Downloader for Link {
         fn fetch(&self, url: &str, _: u64, dest: &Path, _: &AtomicBool, _: &(dyn Fn(u64) + Sync)) -> Result<String, UpdateError> {
-            if url.ends_with(".exe") {
+            if url.ends_with(EXE_ASSET) {
                 symlink_file(&self.0, part_path_of(dest)).map_err(|_| UpdateError::Network("no symlink".into()))?;
             } else {
                 std::fs::write(part_path_of(dest), &self.1[url]).unwrap();
@@ -412,7 +411,7 @@ fn cancel_raised_during_the_final_rename_still_discards_the_file() {
     impl Downloader for Lock {
         fn fetch(&self, u: &str, m: u64, d: &Path, c: &AtomicBool, p: &(dyn Fn(u64) + Sync)) -> Result<String, UpdateError> {
             let r = good_dl().fetch(u, m, d, c, p)?;
-            if u.ends_with(".exe") {
+            if u.ends_with(EXE_ASSET) {
                 *self.0.lock().unwrap() = Some(std::fs::OpenOptions::new().read(true).share_mode(3).open(part_path_of(d)).unwrap());
             }
             Ok(r)
@@ -449,8 +448,7 @@ fn caps_handed_to_the_downloader() {
     struct Rec(Mutex<Vec<(String, u64)>>);
     let rec = Rec(Mutex::new(vec![]));
     let sums = sha256_hex(EXE_BYTES).unwrap();
-    let dl = MockDownloader::new(files(EXE_BYTES, SIG_NEW, &format!("{sums}  recorder-rs.exe
-")), OBJ);
+    let dl = MockDownloader::new(files(EXE_BYTES, SIG_NEW, &format!("{sums}  {EXE_ASSET}\n")), OBJ);
     struct Wrap<'a>(&'a Rec, MockDownloader);
     impl Downloader for Wrap<'_> {
         fn fetch(&self, u: &str, m: u64, dest: &Path, c: &AtomicBool, p: &(dyn Fn(u64) + Sync)) -> Result<String, UpdateError> {
@@ -463,7 +461,7 @@ fn caps_handed_to_the_downloader() {
     let max = crate::update::MAX_SIG;
     assert_eq!(
         got,
-        [("recorder-rs.exe.minisig".to_string(), max), ("SHA256SUMS".to_string(), max), ("recorder-rs.exe".to_string(), EXE_BYTES.len() as u64)]
+        [(SIG_ASSET.to_string(), max), ("SHA256SUMS".to_string(), max), (EXE_ASSET.to_string(), EXE_BYTES.len() as u64)]
     );
     std::fs::remove_dir_all(d).unwrap();
 }
@@ -599,7 +597,25 @@ fn disabled_makes_no_calls() {
     assert!(!h.auto_check_due(Utc::now()));
     let v = h.view("0.1.0");
     assert_eq!((v.text.as_str(), v.action), ("Updates: no update source configured", 0));
-    assert!(!crate::update::enabled(crate::update::UPDATE_REPO, crate::update::UPDATE_PUBKEY));
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_not_writable_says_so_and_leaves_the_app_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let (d, exe) = env("ro-folder");
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // root writes anywhere: nothing to check there
+    if std::fs::write(d.join("probe"), b"").is_err() {
+        let h = Handle::new(true, None);
+        h.run_check(&MockSource(Ok(good_release())), &clock(1), CUR, true).unwrap();
+        h.run_download(&good_dl(), &ver(), &exe, CUR, &NoSleep).unwrap();
+        let UpdateState::Error { message, kind } = h.state() else { panic!("{:?}", h.state()) };
+        assert!(matches!(kind, ErrKind::Install) && message.contains("no write access"), "{message}");
+        assert_eq!(std::fs::read(&exe).unwrap(), OLD);
+    }
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::remove_dir_all(d).unwrap();
 }
 
@@ -666,7 +682,7 @@ fn cancel_at_every_stage_cleans_up() {
     h.run_check(&MockSource(Ok(good_release())), &clock(1), CUR, true).unwrap();
     assert!(matches!(h.state(), UpdateState::Available { .. }), "check restarts after a cancel");
     // downloading: during the signature fetch, during the exe fetch, during verification (before the rename)
-    for at in [".minisig", ".exe"] {
+    for at in [".minisig", EXE_ASSET] {
         let h = Handle::new(true, None);
         h.run_check(&MockSource(Ok(good_release())), &clock(1), CUR, true).unwrap();
         h.run_download(&CancelDl(&h, exe.clone(), at), &ver(), &exe, CUR, &NoSleep).unwrap();
@@ -760,7 +776,7 @@ fn symlinked_new_file_is_refused_by_the_real_installer() {
         return;
     }
     // same content as the verified file, so the re-hash passes and only the installer can refuse it
-    h.run_install(&not_busy, &FileInstaller { exe: exe.clone() }, &exe, CUR).unwrap();
+    h.run_install(&not_busy, &FileInstaller { exe: exe.clone(), magic: b"MZ" }, &exe, CUR).unwrap();
     assert!(matches!(h.state(), UpdateState::Error { kind: ErrKind::Install, .. }), "{:?}", h.state());
     assert_eq!(std::fs::read(&exe).unwrap(), OLD);
     assert!(target.exists(), "the link target must survive cleanup");
@@ -806,7 +822,7 @@ fn rename_retries_a_transiently_locked_download() {
     impl Downloader for Lock {
         fn fetch(&self, u: &str, m: u64, d: &Path, c: &AtomicBool, p: &(dyn Fn(u64) + Sync)) -> Result<String, UpdateError> {
             let r = self.0.fetch(u, m, d, c, p)?;
-            if u.ends_with(".exe") {
+            if u.ends_with(EXE_ASSET) {
                 *self.1.lock().unwrap() = Some(std::fs::OpenOptions::new().read(true).share_mode(3).open(part_path_of(d)).unwrap());
             }
             Ok(r)
@@ -843,7 +859,7 @@ fn install_error_text_never_reaches_the_user_copy() {
         UpdateError::Install(format!("cannot move the running app aside: x in {secret}")),
         UpdateError::Install(format!("read {secret}\\a.new: oops")),
         UpdateError::NoWriteAccess(secret.into()),
-        UpdateError::RestoreFailed(format!("restore failed: r; rename {secret}\\a.old to {secret}\\a.exe")),
+        UpdateError::RestoreFailed { backup: Path::new(secret).join("a.old"), target: Path::new(secret).join("a.exe"), why: format!("x in {secret}") },
     ];
     for e in all {
         let m = format!("{e:?}");
@@ -885,20 +901,20 @@ fn failed_install_with_missing_exe_keeps_new_for_recovery() {
     impl Installer for Breaks {
         fn install(&self, _: &Path) -> Result<(), UpdateError> {
             std::fs::remove_file(&self.0).unwrap();
-            Err(UpdateError::RestoreFailed("x".into()))
+            Err(UpdateError::RestoreFailed { backup: "app.bak".into(), target: "app".into(), why: "x".into() })
         }
     }
     h.run_install(&not_busy, &Breaks(exe.clone()), &exe, CUR).unwrap();
     assert!(new_path(&exe).exists());
     let UpdateState::Error { message, .. } = h.state() else { panic!() };
-    assert!(message.contains("recorder-rs.exe.old"));
+    assert_eq!(message, "Install failed; rename app.bak back to app");
     std::fs::remove_dir_all(d).unwrap();
 }
 
 #[test]
 fn check_requires_assets_and_returns_errors() {
     let mut r = good_release();
-    r.assets.retain(|a| a.name != "recorder-rs.exe.minisig");
+    r.assets.retain(|a| a.name != SIG_ASSET);
     assert_eq!(check(&MockSource(Ok(r)), CUR), Err(UpdateError::NoAsset));
     assert_eq!(check(&MockSource(Err(UpdateError::NoRelease)), CUR), Err(UpdateError::NoRelease));
     assert_eq!(check(&MockSource(Ok(good_release())), CUR).unwrap().unwrap().version, (0, 2, 0));
@@ -1023,8 +1039,9 @@ fn error_texts_are_exact() {
     assert_eq!(t(UpdateError::Network("m".into())), "Update check failed: m");
     assert_eq!(t(UpdateError::RateLimited { reset_epoch: 1 }), "GitHub rate limit reached; try again later");
     assert_eq!(t(UpdateError::NoRelease), "No releases published yet");
-    assert_eq!(t(UpdateError::Malformed("x".into())), "Release has no Windows build");
-    assert_eq!(t(UpdateError::NoAsset), "Release has no Windows build");
+    let none = if cfg!(target_os = "linux") { "Release has no Linux build" } else { "Release has no Windows build" };
+    assert_eq!(t(UpdateError::Malformed("x".into())), none);
+    assert_eq!(t(UpdateError::NoAsset), none);
     assert_eq!(t(UpdateError::TooLarge), "Update is too large");
     for e in [UpdateError::BadHost("h".into()), UpdateError::BadSize, UpdateError::BadDigest, UpdateError::BadSignature] {
         assert_eq!(t(e), "Update failed verification and was deleted");

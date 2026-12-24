@@ -251,9 +251,17 @@ fn a_stale_part_file_is_replaced_not_appended() {
     assert_eq!(std::fs::metadata(e.part()).unwrap().len(), 10);
 }
 
+/// The release fixtures name the Windows program; each system looks for its own package.
+fn release_body(name: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("recorder-test-{}-{name}", std::process::id()));
+    let text = std::fs::read_to_string(fixture(name)).unwrap();
+    std::fs::write(&p, text.replace("recorder-rs.exe", recorder::update::EXE_ASSET)).unwrap();
+    p
+}
+
 fn api(e: &Env, hdr: &str, body: &str, url: &str) -> Result<recorder::update::Release, UpdateError> {
     std::env::set_var("RS_FAKE_HDR", fixture(hdr));
-    std::env::set_var("RS_FAKE_BODY", fixture(body));
+    std::env::set_var("RS_FAKE_BODY", release_body(body));
     std::env::set_var("RS_FAKE_URL", url);
     e.gh().latest()
 }
@@ -470,7 +478,7 @@ fn an_unexpected_effective_url_on_a_later_hop_is_refused() {
 
 fn the_api_call_follows_only_api_host_redirects_with_api_headers() {
     let e = Env::new("api-redir");
-    std::env::set_var("RS_FAKE_BODY", fixture("newer.json"));
+    std::env::set_var("RS_FAKE_BODY", release_body("newer.json"));
     hop(1, &redir(301, "/repositories/1/releases/latest"), 0);
     hop(2, "HTTP/2 200 \r\nx-ratelimit-remaining: 50\r\n\r\n", 0);
     assert_eq!(e.gh().latest().unwrap().version, (0, 2, 0));
@@ -482,7 +490,7 @@ fn the_api_call_follows_only_api_host_redirects_with_api_headers() {
     }
     for evil in ["https://github.com/o/r/releases/latest", "https://evil.example/x", "http://api.github.com/x", "//evil.example/x"] {
         let e = Env::new("api-evil-hop");
-        std::env::set_var("RS_FAKE_BODY", fixture("newer.json"));
+        std::env::set_var("RS_FAKE_BODY", release_body("newer.json"));
         hop(1, &redir(302, evil), 0);
         assert_eq!(e.gh().latest().err(), Some(UpdateError::BadHost("redirect".into())), "{evil}");
         assert_eq!(e.urls().len(), 1, "{evil}");

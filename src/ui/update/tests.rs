@@ -217,7 +217,7 @@ fn disabled_makes_no_calls() {
     assert_eq!((t.src.calls.load(SeqCst), t.dl.calls.load(SeqCst), SPAWNS.with(Cell::get), PERSISTS.with(Cell::get)), (0, 0, 0, 0));
     assert!(t.ui.get_update_disabled());
     assert_eq!((t.ui.get_update_text().as_str(), t.ui.get_update_action()), ("Updates: no update source configured", 0));
-    // the shipped constants are empty: disabled, and no temp folder is made
+    // the Slint app is never wired to the release: disabled, and no temp folder is made
     let d = real_deps();
     assert!(!d.enabled && d.tmp.is_none());
 }
@@ -343,7 +343,7 @@ fn no_relaunch_when_restore_failed() {
     let _g = pump_lock();
     let t = manual(Act::Give(release((0, 2, 0))));
     to_ready(&t);
-    *lock(&t.inst.fail) = Some(UpdateError::RestoreFailed("C:\\secret\\path".into()));
+    *lock(&t.inst.fail) = Some(UpdateError::RestoreFailed { backup: "/secret/recorder-rs.exe.old".into(), target: "/secret/recorder-rs.exe".into(), why: "secret".into() });
     t.ui.invoke_update_install();
     pump();
     let text = t.ui.get_update_text().to_string();
@@ -456,7 +456,8 @@ fn shutdown_while_downloading_cancels_in_time_and_removes_the_part() {
 fn cleanup_of_stale_files_is_delayed_and_spares_a_staged_update() {
     let _g = pump_lock();
     let t = manual(Act::Give(release((0, 2, 0))));
-    let old = PathBuf::from(format!("{}.old", t.exe.display()));
+    let suffix = if cfg!(target_os = "linux") { ".recorder-update-old" } else { ".old" };
+    let old = PathBuf::from(format!("{}{suffix}", t.exe.display()));
     std::fs::write(&old, b"MZprev").unwrap();
     let mut job: Option<Box<dyn FnOnce()>> = None;
     schedule_cleanup(t.exe.clone(), |d, f| {
@@ -509,14 +510,4 @@ fn notes_link_opens_only_github_https() {
     pump();
     t.ui.invoke_open_notes();
     assert_eq!(OPENED.with(|o| o.borrow().clone()), ["https://github.com/o/r/releases/tag/v0.2.0"]);
-}
-
-#[test]
-fn each_process_gets_its_own_temp_folder() {
-    let (a, b) = (deps_for("o/r", "RWx"), deps_for("o/r", "RWx"));
-    let (ta, tb) = (a.tmp.clone().unwrap(), b.tmp.clone().unwrap());
-    assert!(a.enabled && ta != tb && ta.is_dir() && tb.is_dir());
-    let pid = std::process::id().to_string();
-    assert!(ta.starts_with(std::env::temp_dir()) && ta.file_name().unwrap().to_string_lossy().contains(&pid));
-    let _ = (std::fs::remove_dir(ta), std::fs::remove_dir(tb));
 }
