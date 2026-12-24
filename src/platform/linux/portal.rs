@@ -188,17 +188,41 @@ pub struct InteractiveShot(pub bool);
 
 impl crate::capture::screenshot::ScreenshotPortal for InteractiveShot {
     fn screenshot(&mut self) -> Result<String, String> {
-        use crate::capture::screenshot::{SHOT_CANCELLED, SHOT_NO_IMAGE};
-        use crate::i18n::tr;
         let res = pollster::block_on(async {
             ashpd::desktop::screenshot::Screenshot::request().interactive(self.0).modal(false).send().await.map_err(map_err)?.response().map_err(map_err)
         });
         match res {
             Ok(s) => Ok(s.uri().to_string()),
-            Err(PortalError::Cancelled) => Err(tr(SHOT_CANCELLED).into_owned()),
-            Err(PortalError::Other(_)) => Err(tr(SHOT_NO_IMAGE).into_owned()),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(shot_error(self.0, e)),
         }
+    }
+}
+
+/// The translated reason of a failed shot. With the desktop's picker up, "other" is how GNOME reports Esc.
+fn shot_error(interactive: bool, e: PortalError) -> String {
+    use crate::capture::screenshot::{SHOT_CANCELLED, SHOT_NO_IMAGE};
+    use crate::i18n::tr;
+    match e {
+        PortalError::Cancelled => tr(SHOT_CANCELLED).into_owned(),
+        PortalError::Other(_) if interactive => tr(SHOT_CANCELLED).into_owned(),
+        PortalError::Other(_) => tr(SHOT_NO_IMAGE).into_owned(),
+        e => e.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod shot_tests {
+    use super::*;
+    use crate::capture::screenshot::{SHOT_CANCELLED, SHOT_NO_IMAGE};
+    use crate::i18n::tr;
+
+    #[test]
+    fn esc_in_the_desktops_picker_reads_as_a_cancel() {
+        // GNOME answers Esc with response code 2 ("other"), not 1 ("cancelled")
+        let other = || PortalError::Other("Portal request didn't succeed: Other".into());
+        assert_eq!(shot_error(true, other()), tr(SHOT_CANCELLED));
+        assert_eq!(shot_error(true, PortalError::Cancelled), tr(SHOT_CANCELLED));
+        assert_eq!(shot_error(false, other()), tr(SHOT_NO_IMAGE));
     }
 }
 
