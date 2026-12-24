@@ -3737,3 +3737,7 @@ msgstr "Le port est un nombre de 1024 à 65535."
 msgctxt "rs"
 msgid "Use the recorder from your phone or another computer through Tailscale. It listens on this PC only until Tailscale serves it."
 msgstr "Utilisez l’enregistreur depuis votre téléphone ou un autre ordinateur via Tailscale. Il n’écoute que sur ce PC tant que Tailscale ne le relaie pas."
+
+msgctxt "rs"
+msgid "a different screen area"
+msgstr "une autre zone de l’écran"

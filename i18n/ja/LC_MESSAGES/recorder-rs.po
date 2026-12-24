@@ -3737,3 +3737,7 @@ msgstr "ポートは 1024 から 65535 までの数値です。"
 msgctxt "rs"
 msgid "Use the recorder from your phone or another computer through Tailscale. It listens on this PC only until Tailscale serves it."
 msgstr "Tailscale を使って、電話や別のパソコンからレコーダーを操作します。Tailscale が中継するまでは、この PC 内でのみ待ち受けます。"
+
+msgctxt "rs"
+msgid "a different screen area"
+msgstr "別の画面領域"

@@ -3737,3 +3737,7 @@ msgstr "Cổng là một số từ 1024 đến 65535."
 msgctxt "rs"
 msgid "Use the recorder from your phone or another computer through Tailscale. It listens on this PC only until Tailscale serves it."
 msgstr "Dùng trình ghi từ điện thoại hoặc máy khác qua Tailscale. Nó chỉ lắng nghe trên máy này cho đến khi Tailscale chuyển tiếp."
+
+msgctxt "rs"
+msgid "a different screen area"
+msgstr "một vùng màn hình khác"

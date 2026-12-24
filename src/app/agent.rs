@@ -1105,6 +1105,7 @@ mod tests {
         assert_eq!(w.lines().len(), 4, "{:?}", w.lines());
     }
 
+    #[cfg(feature = "remote")]
     #[test]
     fn a_network_read_is_logged_once_a_minute_per_token_and_kind() {
         let w = world();
@@ -1122,6 +1123,7 @@ mod tests {
         assert!(l[2].contains("agent:laptop"), "{l:?}");
     }
 
+    #[cfg(feature = "remote")]
     #[test]
     fn a_phones_reads_are_not_logged() {
         let w = world();

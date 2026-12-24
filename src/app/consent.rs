@@ -4,7 +4,7 @@
 
 use crate::i18n::{tr, trf};
 use crate::control::activity::sanitize;
-use crate::control::{names, policy::same_file_name, AudioArg, Request, DENIED, TIMED_OUT};
+use crate::control::{names, policy::same_file_name, Request, DENIED, TIMED_OUT};
 use crate::settings::AudioSource;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -78,12 +78,21 @@ pub fn texts(req: &Request, current_audio: AudioSource, editor_name: Option<&str
         ),
         // asked only when the patch turns a microphone or camera on (`policy::decide_for`)
         Request::SetSettings(p) => {
-            let mic = matches!(p.audio, Some(AudioArg::Mic | AudioArg::Both));
-            let what = match (mic, p.webcam == Some(true)) {
-                (true, true) => tr("Microphone and webcam"),
-                (false, true) => tr("Webcam"),
-                _ => tr("Microphone"),
+            // every capture the patch can turn on (`SettingsPatch::enables_capture`): Allow applies all of it
+            let audio = p.audio.map(AudioSource::from);
+            let mic = p.mic.is_some() || matches!(audio, Some(AudioSource::Mic | AudioSource::Both));
+            let system = matches!(audio, Some(AudioSource::System | AudioSource::Both));
+            let devices = match (mic, p.webcam == Some(true)) {
+                (true, true) => Some(tr("Microphone and webcam")),
+                (true, false) => Some(tr("Microphone")),
+                (false, true) => Some(tr("Webcam")),
+                (false, false) => None,
             };
+            let what: Vec<_> = [devices, system.then(|| tr("System sound")), p.record_mode.map(|_| tr("a different screen area"))]
+                .into_iter()
+                .flatten()
+                .collect();
+            let what = what.join(", ");
             t(&tr("An agent wants to change the recording settings"), trf("Turn on: {0}. Later recordings will include it.", &[&what]), "")
         }
         Request::Status
@@ -200,6 +209,7 @@ impl<A> ConsentCore<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::AudioArg;
     use crate::control::ExportArgs;
 
     fn delete(name: &str) -> Request {
@@ -317,8 +327,11 @@ mod tests {
         let t = |v: serde_json::Value| texts(&Request::SetSettings(serde_json::from_value(v).unwrap()), AudioSource::None, None);
         let x = t(serde_json::json!({"audio": "both"}));
         assert_eq!(x.title, "An agent wants to change the recording settings");
-        assert_eq!(x.detail, "Turn on: Microphone. Later recordings will include it.");
+        assert_eq!(x.detail, "Turn on: Microphone, System sound. Later recordings will include it.");
         assert_eq!(t(serde_json::json!({"webcam": true})).detail, "Turn on: Webcam. Later recordings will include it.");
         assert_eq!(t(serde_json::json!({"webcam": true, "audio": "mic"})).detail, "Turn on: Microphone and webcam. Later recordings will include it.");
+        let all = serde_json::json!({"webcam": true, "audio": "both", "record_mode": "fullscreen"});
+        assert_eq!(t(all).detail, "Turn on: Microphone and webcam, System sound, a different screen area. Later recordings will include it.");
+        assert_eq!(t(serde_json::json!({"audio": "system"})).detail, "Turn on: System sound. Later recordings will include it.");
     }
 }

@@ -3737,3 +3737,7 @@ msgstr "端口是 1024 到 65535 之间的数字。"
 msgctxt "rs"
 msgid "Use the recorder from your phone or another computer through Tailscale. It listens on this PC only until Tailscale serves it."
 msgstr "通过 Tailscale 在手机或其他电脑上使用录屏工具。在 Tailscale 转发之前，它只在本机监听。"
+
+msgctxt "rs"
+msgid "a different screen area"
+msgstr "另一个屏幕区域"
