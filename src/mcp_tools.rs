@@ -172,6 +172,8 @@ pub trait Backend: Send + Sync + 'static {
     fn videos_dir(&self) -> PathBuf;
     /// The settings resource. Take it from `public_settings`, so nothing outside the allow-list leaves.
     fn settings_json(&self) -> serde_json::Value;
+    /// A read that does not go through `call`, so whoever keeps a log hears of it.
+    fn read(&self, _req: &Request) {}
 }
 
 /// The settings an agent may see.
@@ -287,6 +289,7 @@ impl RecorderMcp {
     }
 
     async fn recordings_json(&self, limit: u32) -> Result<serde_json::Value, String> {
+        self.backend().read(&Request::ListRecordings { limit: Some(limit) });
         let dir = self.backend().videos_dir();
         let list = tokio::task::spawn_blocking(move || names::list(&dir, limit)).await.map_err(|_| "internal error".to_string())?;
         Ok(serde_json::json!({ "recordings": list }))
@@ -436,6 +439,7 @@ impl RecorderMcp {
         description = "Technical facts about one recording (duration_s, width, height, fps, video_codec, audio_codec, size_bytes). `name` is a bare file name from list_recordings: a file inside the Videos folder, never a path. Works even when the Recorder app is closed. Read-only."
     )]
     async fn get_recording_info(&self, Parameters(a): Parameters<InfoArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, String> {
+        self.backend().read(&Request::GetRecordingInfo { name: a.name.clone() });
         let dir = self.backend().videos_dir();
         let r = queued_probe(&PROBES, ctx.ct.cancelled(), move |gone| names::info_until(&dir, &a.name, gone)).await?;
         tool_ok(r?)
@@ -581,7 +585,10 @@ impl ServerHandler for RecorderMcp {
     async fn read_resource(&self, r: ReadResourceRequestParams, _c: RequestContext<RoleServer>) -> Result<ReadResourceResponse, ErrorData> {
         let v = match r.uri.as_str() {
             RECORDINGS_URI => self.recordings_json(DEFAULT_LIMIT).await.map_err(|e| ErrorData::internal_error(e, None))?,
-            SETTINGS_URI => self.backend().settings_json(),
+            SETTINGS_URI => {
+                self.backend().read(&Request::GetSettings);
+                self.backend().settings_json()
+            }
             _ => return Err(ErrorData::resource_not_found("unknown resource", None)),
         };
         let text = serde_json::to_string(&v).map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
@@ -621,9 +628,31 @@ mod tests {
     }
     use rmcp::ServiceExt;
 
+    static READS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    #[tokio::test]
+    async fn reads_that_skip_the_app_are_still_reported() {
+        let (server_io, client_io) = tokio::io::duplex(1 << 16);
+        let server = tokio::spawn(async move { RecorderMcp::with_backend(Arc::new(Fake)).serve(server_io).await.unwrap().waiting().await });
+        let client = ().serve(client_io).await.unwrap();
+        let args = |v: serde_json::Value| v.as_object().unwrap().clone();
+        client.call_tool(rmcp::model::CallToolRequestParams::new("list_recordings")).await.unwrap();
+        let _ = client.call_tool(rmcp::model::CallToolRequestParams::new("get_recording_info").with_arguments(args(serde_json::json!({"name": "nope.mp4"})))).await;
+        for uri in [RECORDINGS_URI, SETTINGS_URI] {
+            client.read_resource(rmcp::model::ReadResourceRequestParams::new(uri)).await.unwrap();
+        }
+        client.cancel().await.unwrap();
+        server.abort();
+        let ops: Vec<String> = READS.lock().unwrap().clone();
+        assert_eq!(ops, ["list_recordings", "get_recording_info", "list_recordings", "get_settings"]);
+    }
+
     struct Fake;
 
     impl Backend for Fake {
+        fn read(&self, req: &Request) {
+            READS.lock().unwrap().push(serde_json::to_value(req).unwrap()["op"].as_str().unwrap().into());
+        }
         fn call(&self, req: Request, _cancel: Arc<AtomicBool>) -> Result<Reply, String> {
             assert!(matches!(req, Request::Status), "{req:?}");
             Ok(Ok(Response::Status(control::Status {

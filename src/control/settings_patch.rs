@@ -28,10 +28,17 @@ pub struct SettingsPatch {
 }
 
 impl SettingsPatch {
-    /// The patch turns on the microphone or the webcam, which `now` does not use. Callers ask for the start-recording right.
+    /// The patch would make the next recording capture something `now` does not: a sound source, another microphone,
+    /// the webcam, or another area of the screen. Callers ask for the start-recording right.
     pub fn enables_capture(&self, now: &Settings) -> bool {
         let has_mic = |a| matches!(a, AudioSource::Mic | AudioSource::Both);
-        self.audio.is_some_and(|a| has_mic(a.into()) && !has_mic(now.audio)) || (self.webcam == Some(true) && !now.webcam)
+        let has_system = |a| matches!(a, AudioSource::System | AudioSource::Both);
+        let more_sound = |a: AudioSource| (has_mic(a) && !has_mic(now.audio)) || (has_system(a) && !has_system(now.audio));
+        self.audio.is_some_and(|a| more_sound(a.into()))
+            || self.mic.as_deref().is_some_and(|id| id != now.mic.as_ref().map_or("", |m| m.id.as_str()))
+            || (self.webcam == Some(true) && !now.webcam)
+            // any other mode may show more than the chosen one (the stored area, window or device is not known here)
+            || self.record_mode.is_some_and(|m| m != now.record_mode)
     }
 }
 
@@ -144,6 +151,21 @@ mod tests {
     }
 
     #[test]
+    fn widening_the_capture_counts_as_enabling_it() {
+        let now = Settings { audio: AudioSource::None, webcam: false, record_mode: RecordMode::Window, ..Settings::default() };
+        for p in [json!({"audio": "system"}), json!({"mic": "usb"}), json!({"record_mode": "fullscreen"}), json!({"record_mode": "area"})] {
+            assert!(patch(p.clone()).enables_capture(&now), "{p}");
+        }
+        for p in [json!({"audio": "none"}), json!({"mic": ""}), json!({"record_mode": "window"}), json!({"fps": 30})] {
+            assert!(!patch(p.clone()).enables_capture(&now), "{p}");
+        }
+        let both = Settings { audio: AudioSource::Both, ..now };
+        for to in ["system", "mic", "none", "both"] {
+            assert!(!patch(json!({"audio": to})).enables_capture(&both), "{to}");
+        }
+    }
+
+    #[test]
     fn turning_on_mic_or_webcam_enables_capture() {
         let at = |audio, webcam| Settings { audio, webcam, ..Settings::default() };
         for now in [AudioSource::None, AudioSource::System] {
@@ -152,13 +174,11 @@ mod tests {
             }
         }
         assert!(patch(json!({"webcam": true})).enables_capture(&at(AudioSource::None, false)));
-        for now in [AudioSource::Mic, AudioSource::Both] {
-            for to in ["mic", "both", "system", "none"] {
-                assert!(!patch(json!({"audio": to})).enables_capture(&at(now, true)), "{now:?} -> {to}");
-            }
+        for to in ["mic", "none"] {
+            assert!(!patch(json!({"audio": to})).enables_capture(&at(AudioSource::Mic, true)), "Mic -> {to}");
         }
         assert!(!patch(json!({"webcam": true})).enables_capture(&at(AudioSource::None, true)));
         assert!(!patch(json!({"webcam": false})).enables_capture(&at(AudioSource::None, true)));
-        assert!(!patch(json!({"audio": "system", "clicks": true})).enables_capture(&at(AudioSource::None, false)));
+        assert!(!patch(json!({"clicks": true})).enables_capture(&at(AudioSource::None, false)));
     }
 }
