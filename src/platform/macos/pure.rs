@@ -162,6 +162,92 @@ pub fn access(g: Grants) -> Access {
     a
 }
 
+/// A process as the app audio tap needs it.
+#[derive(Clone, Debug)]
+pub struct Proc {
+    pub ppid: u32,
+    /// The process macOS holds responsible for it: itself, or the app an XPC service or helper works for.
+    pub responsible: u32,
+    /// Its executable.
+    pub path: String,
+}
+
+/// The outermost `.app` directory of `path`.
+fn bundle(path: &str) -> Option<&str> {
+    path.find(".app/").map(|i| &path[..i + 4])
+}
+
+/// Whether `p` is a helper of the app `root`: a service (`.xpc`) or an executable inside the same bundle.
+fn part_of(p: &Proc, root: &Proc) -> bool {
+    p.path.contains(".xpc/") || bundle(&p.path).is_some_and(|b| Some(b) == bundle(&root.path))
+}
+
+/// The app `pid` belongs to (a meeting is seen as whichever of its processes holds the microphone).
+pub fn app_root(pid: u32, look: impl Fn(u32) -> Option<Proc>) -> u32 {
+    let Some(p) = look(pid) else { return pid };
+    let responsible = look(p.responsible).filter(|r| p.responsible != pid && bundle(&r.path).is_some() && part_of(&p, r));
+    if responsible.is_some() {
+        return p.responsible;
+    }
+    let (mut root, mut at) = (pid, p.clone());
+    while at.ppid > 1 && at.ppid != root {
+        match look(at.ppid) {
+            Some(parent) if bundle(&p.path).is_some() && bundle(&parent.path) == bundle(&p.path) => (root, at) = (at.ppid, parent),
+            _ => break,
+        }
+    }
+    root
+}
+
+/// Whether `pid` is `root`, one of its descendants, or a helper macOS started for it.
+pub fn in_app(pid: u32, root: u32, look: impl Fn(u32) -> Option<Proc>) -> bool {
+    let mut at = pid;
+    // bounded: a reused pid could close a loop
+    for _ in 0..64 {
+        if at == root {
+            return true;
+        }
+        match look(at) {
+            Some(p) if p.ppid > 1 => at = p.ppid,
+            _ => break,
+        }
+    }
+    matches!((look(pid), look(root)), (Some(p), Some(r)) if p.responsible == root && part_of(&p, &r))
+}
+
+/// Interleaved stereo from one sample rate to another, piece by piece.
+// ponytail: linear interpolation, fine for speech from a 44.1 kHz output; AudioConverter if music ever matters
+pub struct Resampler {
+    step: f64,
+    pos: f64,
+    held: Vec<f32>,
+}
+
+impl Resampler {
+    pub fn new(from: f64, to: f64) -> Resampler {
+        Resampler { step: from / to, pos: 0.0, held: Vec::new() }
+    }
+
+    pub fn push(&mut self, data: &[f32]) -> Vec<f32> {
+        self.held.extend_from_slice(data);
+        let frames = self.held.len() / 2;
+        let mut out = Vec::new();
+        loop {
+            let (i, frac) = (self.pos as usize, self.pos.fract() as f32);
+            if i >= frames || (frac > 0.0 && i + 1 >= frames) {
+                break;
+            }
+            let next = (i + 1).min(frames - 1);
+            out.extend((0..2).map(|c| self.held[2 * i + c] + (self.held[2 * next + c] - self.held[2 * i + c]) * frac));
+            self.pos += self.step;
+        }
+        let done = (self.pos as usize).min(frames);
+        self.held.drain(..2 * done);
+        self.pos -= done as f64;
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,5 +360,63 @@ mod tests {
     fn a_screen_grant_made_while_running_asks_for_a_restart() {
         let g = Grants { screen: true, screen_at_start: false, screen_asked: true, mic: 3 };
         assert_eq!(access(g), Access { screen: None, mic: None, notes: vec![ALLOWED_RESTART] });
+    }
+
+    fn table(pid: u32) -> Option<Proc> {
+        let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+        let helper = "/Applications/Google Chrome.app/Contents/Frameworks/F.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper";
+        let webkit = "/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU";
+        let p = |ppid, responsible, path: &str| Some(Proc { ppid, responsible, path: path.into() });
+        match pid {
+            10 => p(1, 10, chrome),
+            11 => p(10, 10, helper),
+            12 => p(11, 10, helper),
+            20 => p(1, 20, "/Applications/Safari.app/Contents/MacOS/Safari"),
+            21 => p(1, 20, webkit),
+            // a shell in Terminal: Terminal is responsible for everything below it
+            30 => p(1, 30, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"),
+            31 => p(30, 30, "/bin/sh"),
+            32 => p(31, 30, "/usr/bin/afplay"),
+            33 => p(31, 30, "/usr/bin/afplay"),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_helper_pid_stands_for_its_whole_app() {
+        for pid in [10, 11, 12] {
+            assert_eq!(app_root(pid, table), 10, "{pid}");
+        }
+        assert_eq!(app_root(21, table), 20, "a WebKit service belongs to Safari");
+        assert_eq!(app_root(32, table), 32, "Terminal is responsible, but the tool is not part of it");
+        assert_eq!(app_root(99, table), 99);
+    }
+
+    #[test]
+    fn an_app_is_its_children_and_services_and_nothing_else() {
+        let of = |root| [10, 11, 12, 20, 21, 30, 31, 32, 33].into_iter().filter(|&p| in_app(p, root, table)).collect::<Vec<u32>>();
+        assert_eq!(of(10), [10, 11, 12]);
+        assert_eq!(of(20), [20, 21]);
+        assert_eq!(of(31), [31, 32, 33]);
+        assert_eq!(of(32), [32], "the other tone's process is left out");
+    }
+
+    #[test]
+    fn a_tap_at_48k_is_left_alone() {
+        let mut r = Resampler::new(48_000.0, 48_000.0);
+        assert_eq!(r.push(&[1., -1., 2., -2.]), [1., -1., 2., -2.]);
+    }
+
+    #[test]
+    fn a_44k1_tap_comes_out_at_48k_without_seams() {
+        let mut r = Resampler::new(44_100.0, 48_000.0);
+        // one second of a ramp, in the small pieces a device delivers
+        let input: Vec<f32> = (0..44_100).flat_map(|i| [i as f32, -(i as f32)]).collect();
+        let out: Vec<f32> = input.chunks(2 * 471).flat_map(|c| r.push(c)).collect();
+        assert!((out.len() as i64 / 2 - 48_000).abs() <= 2, "{}", out.len() / 2);
+        for (n, f) in out.chunks(2).enumerate() {
+            let want = n as f64 * 44_100.0 / 48_000.0;
+            assert!((f64::from(f[0]) - want).abs() < 0.01 && f[0] == -f[1], "frame {n}: {f:?} want {want}");
+        }
     }
 }
