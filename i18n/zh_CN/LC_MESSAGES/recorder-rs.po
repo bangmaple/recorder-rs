@@ -43,6 +43,10 @@ msgid "Recording a single window is only available on Windows"
 msgstr "单个窗口录制仅在 Windows 上可用"
 
 msgctxt "rs"
+msgid "Recording a single window needs a Wayland session"
+msgstr "录制单个窗口需要 Wayland 会话"
+
+msgctxt "rs"
 msgid "Recording an area is only available on Windows"
 msgstr "区域录制仅在 Windows 上可用"
 

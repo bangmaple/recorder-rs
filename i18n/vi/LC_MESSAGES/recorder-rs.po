@@ -43,6 +43,10 @@ msgid "Recording a single window is only available on Windows"
 msgstr "Ghi riêng một cửa sổ chỉ khả dụng trên Windows"
 
 msgctxt "rs"
+msgid "Recording a single window needs a Wayland session"
+msgstr "Ghi một cửa sổ riêng cần phiên Wayland"
+
+msgctxt "rs"
 msgid "Recording an area is only available on Windows"
 msgstr "Ghi một vùng màn hình chỉ khả dụng trên Windows"
 

@@ -50,6 +50,7 @@ const R_TEXT_OVERLAY: &str = "Text overlays are only available on Windows"; // t
 const R_AREA_CAPTURE: &str = "Recording an area is only available on Windows"; // tr
 const R_WINDOW_CAPTURE: &str = "Recording a single window is only available on Windows"; // tr
 const R_REGION_SCREENSHOT: &str = "Region screenshots are not available in this app"; // tr
+const R_WINDOW_WAYLAND: &str = "Recording a single window needs a Wayland session"; // tr
 const R_MEETING_CAPTURE: &str = "Meeting recording is only available on Windows"; // tr
 const R_PER_APP_AUDIO: &str = "Per-app audio is only available on Windows"; // tr
 const R_GAME_LIBRARY: &str = "The game library is only available on Windows"; // tr
@@ -75,6 +76,11 @@ fn reason(c: Capability) -> &'static str {
     }
 }
 
+/// The reason on Linux: on X11 a window cannot be picked at all (the portal only answers in a Wayland session).
+fn linux_reason(c: Capability, wayland: bool) -> &'static str {
+    if c == Capability::WindowCapture && !wayland { R_WINDOW_WAYLAND } else { reason(c) }
+}
+
 /// Where the X11 strip (`recorder-gpui`'s `strip_x11`) was seen on top: GNOME, through XWayland or a plain X session.
 fn linux_strip(desktop: Option<&str>, display: Option<&str>) -> bool {
     desktop.is_some_and(|d| d.split(':').any(|p| p == "GNOME")) && display.is_some_and(|d| !d.is_empty())
@@ -93,22 +99,34 @@ pub fn support(c: Capability) -> Support {
         Support::Yes
     } else if cfg!(target_os = "macos") {
         Support::No(super::macos::caps_reason(c))
+    } else if cfg!(target_os = "linux") {
+        Support::No(linux_reason(c, crate::engine::video_input::wayland_session()))
     } else {
         Support::No(reason(c))
     }
 }
 
 fn linux_has(c: Capability) -> bool {
-    matches!(c, Capability::MeetingCapture | Capability::PerAppAudio) || (c == Capability::RecIndicator && strip_here())
+    let gpui = cfg!(feature = "gpui-ui");
+    match c {
+        Capability::MeetingCapture | Capability::PerAppAudio => true,
+        Capability::RecIndicator => strip_here(),
+        // the portal picks the window, so only a Wayland session has one to ask for
+        Capability::WindowCapture => gpui && crate::engine::video_input::wayland_session(),
+        Capability::RegionScreenshot => gpui,
+        // only an AppImage can replace itself; rpm and source builds are updated by their package manager
+        Capability::SelfUpdate => crate::update::install::self_update_target().is_some(),
+        _ => false,
+    }
 }
 
-/// macOS records one window and, with the GPUI selector, an area, and the GPUI app has the recording strip; the Slint
+/// macOS records one window and, with the GPUI selector, an area; the GPUI app takes region screenshots and has the recording strip; the Slint
 /// app has no selector there and was never tried with any of them, so only a build with the GPUI UI says so. Meeting
 /// recording needs that strip and macOS 14.2 (who uses the microphone is read from CoreAudio's process objects); one
 /// app's sound needs only macOS 14.2 (process taps), in either UI.
 fn mac_has(c: Capability) -> bool {
     let gpui = cfg!(all(target_os = "macos", feature = "gpui-ui"));
-    gpui && matches!(c, Capability::AreaCapture | Capability::WindowCapture | Capability::RecIndicator)
+    gpui && matches!(c, Capability::AreaCapture | Capability::WindowCapture | Capability::RegionScreenshot | Capability::RecIndicator)
         || gpui && c == Capability::MeetingCapture && mac_taps()
         || c == Capability::PerAppAudio && mac_taps()
 }
@@ -170,6 +188,26 @@ mod tests {
         for c in ALL {
             assert_eq!(support(c), Support::Yes, "{c:?}");
         }
+    }
+
+    #[test]
+    fn wave1_capabilities() {
+        let gpui = cfg!(feature = "gpui-ui");
+        if cfg!(target_os = "linux") {
+            assert_eq!(linux_has(Capability::WindowCapture), gpui && crate::engine::video_input::wayland_session());
+            assert_eq!(linux_has(Capability::RegionScreenshot), gpui);
+            assert_eq!(linux_has(Capability::SelfUpdate), crate::update::install::self_update_target().is_some());
+        }
+        assert_eq!(mac_has(Capability::RegionScreenshot), cfg!(all(target_os = "macos", feature = "gpui-ui")));
+        assert!(!mac_has(Capability::SelfUpdate));
+    }
+
+    #[test]
+    fn linux_off_wayland_says_a_window_needs_it() {
+        assert_eq!(linux_reason(Capability::WindowCapture, false), "Recording a single window needs a Wayland session");
+        assert_eq!(linux_reason(Capability::WindowCapture, true), reason(Capability::WindowCapture));
+        // no longer true anywhere: Linux and macOS take region shots
+        assert!(!reason(Capability::RegionScreenshot).contains("Windows"));
     }
 
     #[test]

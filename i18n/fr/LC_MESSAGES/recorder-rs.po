@@ -43,6 +43,10 @@ msgid "Recording a single window is only available on Windows"
 msgstr "L'enregistrement d'une seule fenêtre n'est disponible que sous Windows"
 
 msgctxt "rs"
+msgid "Recording a single window needs a Wayland session"
+msgstr "L’enregistrement d’une seule fenêtre nécessite une session Wayland"
+
+msgctxt "rs"
 msgid "Recording an area is only available on Windows"
 msgstr "L'enregistrement d'une zone n'est disponible que sous Windows"
 

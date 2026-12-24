@@ -312,13 +312,11 @@ mod tests {
 
     #[test]
     fn region_screenshot_is_disabled_with_reason() {
-        match region_blocked() {
-            None => assert!(cfg!(windows)),
-            Some(r) => {
-                assert!(!cfg!(windows));
-                assert!(!r.trim().is_empty());
-            }
-        }
+        // Windows grabs the rect itself; on Linux and macOS the desktop does, offered by the GPUI app
+        let offered = cfg!(windows) || cfg!(all(feature = "gpui-ui", any(target_os = "linux", target_os = "macos")));
+        let why = region_blocked();
+        assert_eq!(why.is_none(), offered, "{why:?}");
+        assert!(why.is_none_or(|r| !r.trim().is_empty()));
     }
 
     fn r(x: i32, y: i32, w: i32, h: i32) -> RectPx {

@@ -17,11 +17,14 @@
 |---|:---:|:---:|:---:|
 | Record the full screen | yes | yes | yes |
 | System sound and microphone | yes | yes | yes |
-| Pause, resume, screenshot | yes | yes | yes |
-| Record a window or an area | yes | no (the Wayland share dialog decides what is shared) | yes |
+| Pause, resume, screenshot | yes | yes | yes (screenshot not tried) |
+| Record a window | yes | Wayland only; tested in a virtual machine only | yes |
+| Record an area | yes | no | yes |
 | Webcam bubble, camera and HDMI capture | yes | no | no |
 | Mouse highlights and text overlays | yes | no | no |
-| Region screenshot, game library | yes | no | no |
+| Region screenshot | yes | yes; tested in a virtual machine only (Wayland) | not tried |
+| Game library | yes | no | no |
+| In-app updates (not tried yet) | yes | AppImage only | no (download by hand) |
 | Record only one app's sound | yes | yes | yes, new and little tested |
 | Meeting detection and recording | yes | yes (asks first) | yes, macOS 14.2+, new and little tested |
 | On-screen strip while recording | yes | GNOME only | yes |
@@ -39,6 +42,7 @@ This is early software (version 0.1.0). "yes" above means the code is there, not
 
 - **Linux**: a packaged build was run on Fedora in a virtual machine: recording with sound, the saved file, notifications and copy. Other distributions and desktops are untested. Stock GNOME has no tray.
 - **Windows**: a build was run in a Windows 11 virtual machine and recorded video. **System sound capture was not verified** there. Real hardware encoders, webcams, HDMI devices and games have had little or no testing.
+- **Newer additions**: recording one window and region screenshots on Linux were tried only on Fedora (GNOME, Wayland) in a virtual machine. Screenshots on macOS and region screenshots on Linux X11 or KDE were never run. In-app updating has not yet updated a real install on any system.
 - **macOS**: experimental. It compiles and parts were tried on one Intel Mac; it is not signed or notarised and no package is published.
 
 Please expect bugs, and check a short test recording before you rely on it.
@@ -150,7 +154,7 @@ Agents never receive video bytes, transcript text or folder paths, and cannot ap
 
 ## Network and privacy
 
-There is no account and no telemetry, and recordings are not uploaded. The in-app updater is switched off. The app goes online only for things you ask for or that a feature needs: downloading speech models (Hugging Face) or an ffmpeg build, and game artwork (Steam) for the Windows game library. Your AI agent sends what the MCP tools return to its own service, as with any tool.
+There is no account and no telemetry, and recordings are not uploaded. The Windows program and the Linux AppImage check this repository's GitHub releases for a new version (turn off **Check automatically** to stop that) and install one only when you ask and its signature matches; the RPM, macOS and source builds do not update themselves. Otherwise the app goes online only for things you ask for or that a feature needs: downloading speech models (Hugging Face) or an ffmpeg build, and game artwork (Steam) for the Windows game library. Your AI agent sends what the MCP tools return to its own service, as with any tool.
 
 ## Licence
 
