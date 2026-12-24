@@ -65,7 +65,7 @@ impl Drop for Gui {
 }
 
 fn status_reply(recording: bool) -> Status {
-    Status { gui_running: true, recording, elapsed_s: 7, engine: "ffmpeg".into(), output_name: recording.then(|| "rec_x.mp4".to_string()), started_by_agent: recording, game: None, recording_game: false }
+    Status { gui_running: true, recording, elapsed_s: 7, engine: "ffmpeg".into(), output_name: recording.then(|| "rec_x.mp4".to_string()), started_by_agent: recording, game: None, recording_game: false, busy: false }
 }
 
 fn happy(r: &Request) -> Reply {

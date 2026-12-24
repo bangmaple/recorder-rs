@@ -81,11 +81,7 @@ impl Store {
             return Err("a phone can be paired only through Tailscale".into());
         }
         let token = new_token()?;
-        let clean: String = name.chars().filter(|&c| !is_invisible(c)).collect();
-        let mut name: String = clean.trim().chars().take(MAX_NAME).collect();
-        if name.is_empty() {
-            name = "Unnamed".into();
-        }
+        let name = clean_name(name);
         // random, so a removed device's id is not handed to the next one while its request is still in flight
         let id = u64::from_le_bytes(random()?) >> 11;
         self.devices.push(Device { id, kind, name, token_sha256: hash(&token)?, created_unix: now_unix, last_used_unix: now_unix, may_start: false, login });
@@ -124,17 +120,47 @@ impl Store {
     }
 }
 
+/// A code a phone has sent, waiting for the owner's answer on the PC.
+struct Asked {
+    code: String,
+    name: String,
+    login: String,
+    code4: String,
+    at: Instant,
+    wall: SystemTime,
+    /// The dialog has been asked for.
+    claimed: bool,
+}
+
+fn expired(at: Instant, wall: SystemTime, now: Instant, now_wall: SystemTime) -> bool {
+    now.saturating_duration_since(at) >= CODE_LIFE || now_wall.duration_since(wall).unwrap_or_default() >= CODE_LIFE
+}
+
+/// A device name fit for a dialog and a log line.
+fn clean_name(name: &str) -> String {
+    let clean: String = name.chars().filter(|&c| !is_invisible(c)).collect();
+    let name: String = clean.trim().chars().take(MAX_NAME).collect();
+    if name.is_empty() {
+        "Unnamed".into()
+    } else {
+        name
+    }
+}
+
 /// One live code. It dies after two minutes by `Instant` (a clock set back cannot lengthen its life) or by the wall
 /// clock (`Instant` stands still while the PC sleeps).
 #[derive(Default)]
 pub struct Pairing {
     live: Option<(String, Instant, SystemTime)>,
+    asked: Option<Asked>,
 }
 
 impl Pairing {
-    /// Drops the live code.
+    /// Drops the live code and the request waiting for the owner: nothing pairs with either afterwards. On "Remove all"
+    /// call it before removing the devices, and never while holding the store's lock.
     pub fn cancel(&mut self) {
         self.live = None;
+        self.asked = None;
     }
 
     /// A new code replaces the old one.
@@ -144,6 +170,7 @@ impl Pairing {
 
     fn begin_at(&mut self, now: Instant, wall: SystemTime) -> Result<String, String> {
         let code = new_token()?;
+        self.asked = None;
         self.live = Some((code.clone(), now, wall));
         Ok(code)
     }
@@ -155,7 +182,7 @@ impl Pairing {
 
     fn take_at(&mut self, code: &str, now: Instant, wall: SystemTime) -> Option<String> {
         let (live, at, at_wall) = self.live.as_ref()?;
-        if now.saturating_duration_since(*at) >= CODE_LIFE || wall.duration_since(*at_wall).unwrap_or_default() >= CODE_LIFE {
+        if expired(*at, *at_wall, now, wall) {
             self.live = None;
             return None;
         }
@@ -165,6 +192,38 @@ impl Pairing {
         self.live = None;
         let n = u32::from_le_bytes(random().ok()?);
         Some(format!("{:04}", n % 10_000))
+    }
+
+    /// `take`, keeping who asked until the owner answers: the 4 digits.
+    pub(super) fn offer(&mut self, code: &str, name: &str, login: &str, now: Instant) -> Option<String> {
+        let (_, at, wall) = *self.live.as_ref()?;
+        let code4 = self.take(code, now)?;
+        self.asked = Some(Asked { code: code.into(), name: clean_name(name), login: login.into(), code4: code4.clone(), at, wall, claimed: false });
+        Some(code4)
+    }
+
+    /// Once per offered code, in time and from the same login: the name and digits to ask the owner about.
+    pub(super) fn claim(&mut self, code: &str, login: &str, now: Instant) -> Option<(String, String)> {
+        let a = self.asked.as_mut()?;
+        if a.claimed || !token_eq(&a.code, code) || a.login != login || expired(a.at, a.wall, now, SystemTime::now()) {
+            return None;
+        }
+        a.claimed = true;
+        Some((a.name.clone(), a.code4.clone()))
+    }
+
+    /// Nobody has cancelled the request made with `code`.
+    pub(super) fn open(&self, code: &str) -> bool {
+        self.asked.as_ref().is_some_and(|a| token_eq(&a.code, code))
+    }
+
+    /// Ends the request made with `code`; false if it was cancelled.
+    pub(super) fn finish(&mut self, code: &str) -> bool {
+        let open = self.open(code);
+        if open {
+            self.asked = None;
+        }
+        open
     }
 }
 
