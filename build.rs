@@ -23,6 +23,7 @@ fn main() {
 
     embed_ffmpeg();
     embed_notices();
+    embed_web();
 
     println!("cargo:rerun-if-changed=i18n");
     let mut singles: std::collections::BTreeMap<String, [String; 4]> = Default::default();
@@ -57,6 +58,35 @@ fn main() {
     }
     out.push_str("];\n");
     std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("catalog.rs"), out).unwrap();
+}
+
+/// Feature `remote`: `$OUT_DIR/web_assets.rs` includes every file of the committed phone page, `web/dist`.
+fn embed_web() {
+    if std::env::var_os("CARGO_FEATURE_REMOTE").is_none() {
+        return;
+    }
+    println!("cargo:rerun-if-changed=web/dist");
+    let root = std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("web").join("dist");
+    let mut files = Vec::new();
+    let mut dirs = vec![root.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let mut out = String::from("static FILES: &[(&str, &[u8])] = &[\n");
+    for path in &files {
+        let parts: Vec<_> = path.strip_prefix(&root).unwrap().iter().map(|p| p.to_str().expect("web/dist names must be UTF-8")).collect();
+        writeln!(out, "    ({:?}, include_bytes!({path:?})),", format!("/{}", parts.join("/"))).unwrap();
+    }
+    out.push_str("];\n");
+    std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("web_assets.rs"), out).unwrap();
 }
 
 /// The names that may be embedded (the same list as `packaging/windows/build.sh`).

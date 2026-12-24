@@ -763,11 +763,19 @@ fn a_phone_start_is_on_the_strip_and_notified_until_stopped(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn without_a_strip_a_phone_is_refused_and_an_agent_is_notified(cx: &mut TestAppContext) {
+fn without_a_strip_a_phone_is_refused_and_on_linux_an_agent_too(cx: &mut TestAppContext) {
     let (mut ui, counts, _out) = unattended(cx, "no-strip", false);
     assert!(start_as(&mut ui, Origin::Remote).is_err());
     assert_eq!(counts.starts(), 0);
     assert!(NOTIFIED.with(|n| n.borrow().is_empty()));
+    // Linux: an agent's recording must not be invisible either, the strip or nothing
+    if cfg!(target_os = "linux") {
+        indicator::fake::fail_to_open(true);
+        assert!(start_as(&mut ui, Origin::Agent).is_err());
+        assert_eq!(counts.starts(), 0);
+        assert!(NOTIFIED.with(|n| n.borrow().is_empty()));
+        return;
+    }
     start_as(&mut ui, Origin::Agent).expect("start");
     pump(&mut ui, "started", |s| settled(s) && s.recording);
     assert!(indicator::fake::log().is_empty());

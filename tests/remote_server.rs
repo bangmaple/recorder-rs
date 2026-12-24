@@ -1,7 +1,8 @@
 //! The loopback server and `/mcp` over real sockets, with a fake app behind the gate.
 #![cfg(feature = "remote")]
 
-use recorder::control::{Caller, Gate, Reply, Request, Response, Status};
+use recorder::control::{Caller, Gate, RecInfo, Reply, Request, Response, Status, BUSY, RATE};
+use recorder::control::policy::REMOTE_NO_START;
 use recorder::remote::server::{serve, PairingUi, Running};
 use recorder::remote::store::{Kind, Store};
 use serde_json::{json, Value};
@@ -24,6 +25,8 @@ struct Fake {
     /// Token names that came with calls, and the refusals reported.
     tokens: Mutex<Vec<String>>,
     refused: Mutex<Vec<(u16, &'static str, u64)>>,
+    /// Answer every call with this.
+    force: Mutex<Option<Reply>>,
 }
 
 impl Gate for Fake {
@@ -37,7 +40,16 @@ impl Gate for Fake {
             self.left.store(gone.load(SeqCst), SeqCst);
             return Err("gone".into());
         }
-        Ok(Response::Status(Status { gui_running: true, recording: false, elapsed_s: 0, engine: "fake".into(), output_name: None, started_by_agent: false, game: None, recording_game: false }))
+        if let Some(r) = self.force.lock().unwrap().clone() {
+            return r;
+        }
+        Ok(match req {
+            Request::ListRecordings { .. } => Response::Recordings(vec![RecInfo { name: "a.mp4".into(), size_bytes: 9, modified_unix: 5 }]),
+            Request::StartRecording { .. } => Response::Started { name: "new.mp4".into() },
+            Request::StopRecording => Response::Stopped { name: "old.mp4".into() },
+            Request::GetSettings | Request::SetSettings(_) => Response::Settings(json!({"settings": {"fps": 30}, "mics": []})),
+            _ => Response::Status(Status { gui_running: true, recording: false, elapsed_s: 0, engine: "fake".into(), output_name: None, started_by_agent: false, game: None, recording_game: false, busy: false }),
+        })
     }
     fn call_network(&self, token: &str, req: Request, gone: &Arc<AtomicBool>) -> Reply {
         self.tokens.lock().unwrap().push(token.into());
@@ -467,4 +479,350 @@ fn refusals_are_reported_once_per_status_and_never_hold_what_was_sent() {
         r.mcp(&[("Host", "evil.example")], &status_call());
     }
     assert_eq!(*r.gate.refused.lock().unwrap(), [(401, "no valid token", 0), (403, "bad host", 0)]);
+}
+
+// The phone's `/api`, pairing and the embedded page.
+
+/// The PC's "Pair *name*?" dialog.
+#[derive(Default)]
+struct Dialog {
+    allow: AtomicBool,
+    /// Do not answer until the phone leaves (or `release`).
+    hold: AtomicBool,
+    release: AtomicBool,
+    left: AtomicBool,
+    asked: Mutex<Vec<(String, String)>>,
+}
+
+impl PairingUi for Dialog {
+    fn confirm(&self, name: &str, code4: &str, gone: &Arc<AtomicBool>) -> bool {
+        self.asked.lock().unwrap().push((name.into(), code4.into()));
+        let end = Instant::now() + Duration::from_secs(20);
+        while self.hold.load(SeqCst) && !self.release.load(SeqCst) && Instant::now() < end {
+            if gone.load(SeqCst) {
+                self.left.store(true, SeqCst);
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.allow.load(SeqCst)
+    }
+}
+
+/// `rig` with the web page on and a dialog that can say yes.
+fn web() -> (Rig, Arc<Dialog>) {
+    let mut r = rig();
+    r.server.take().unwrap().stop();
+    r.store.lock().unwrap().web_on = true;
+    let dialog = Arc::new(Dialog::default());
+    let server = serve(r.store.clone(), r.file.clone(), r.gate.clone(), dialog.clone()).expect("serve");
+    r.port = server.addr().port();
+    r.server = Some(server);
+    (r, dialog)
+}
+
+impl Rig {
+    /// A request the phone's page would make through Tailscale Serve; `change` as in `mcp`.
+    fn api(&self, method: &str, path: &str, change: &[(&str, &str)], body: &str) -> Answer {
+        let cookie = format!("rr={}", self.phone);
+        let mut h = vec![("Host", PUBLIC), ("Tailscale-User-Login", "me@x"), ("Cookie", cookie.as_str()), ("Content-Type", "application/json")];
+        for &(n, v) in change {
+            h.retain(|(have, _)| *have != n);
+            if !v.is_empty() {
+                h.push((n, v));
+            }
+        }
+        send(self.port, method, path, &h, body.as_bytes())
+    }
+
+    fn begin(&self) -> String {
+        self.server.as_ref().unwrap().pairing().lock().unwrap().begin(Instant::now()).unwrap()
+    }
+
+    /// `POST /api/pair` or `/api/pair/wait` from a phone without a cookie.
+    fn pair(&self, path: &str, body: Value) -> Answer {
+        self.api("POST", path, &[("Cookie", "")], &body.to_string())
+    }
+
+    fn devices(&self) -> usize {
+        self.store.lock().unwrap().devices.len()
+    }
+
+    fn seen(&self) -> Vec<(Caller, Request)> {
+        std::mem::take(&mut self.gate.calls.lock().unwrap())
+    }
+}
+
+fn parse(a: &Answer) -> Value {
+    serde_json::from_str(&a.body).unwrap_or_else(|e| panic!("{e}: {}", a.body))
+}
+
+fn phone(may_start: bool) -> Caller {
+    Caller::Remote { device: "Pixel".into(), may_start }
+}
+
+#[test]
+fn every_route_reaches_the_app_as_the_phone() {
+    let (r, _) = web();
+    let ok = |a: Answer| {
+        assert_eq!(a.status, 200, "{}", a.body);
+        parse(&a)
+    };
+    let s = ok(r.api("GET", "/api/status", &[], ""));
+    assert_eq!(s, json!({"recording": false, "busy": false, "elapsed_s": 0, "name": null, "may_start": false, "can_start_here": cfg!(windows)}));
+    assert_eq!(ok(r.api("POST", "/api/record/start", &[], "{}")), json!({"name": "new.mp4"}));
+    assert_eq!(ok(r.api("POST", "/api/record/stop", &[], "{}")), json!({"name": "old.mp4"}));
+    assert_eq!(ok(r.api("GET", "/api/files", &[], "")), json!({"recordings": [{"name": "a.mp4", "size_bytes": 9, "modified_unix": 5}]}));
+    assert_eq!(ok(r.api("GET", "/api/settings", &[], "")), json!({"settings": {"fps": 30}, "mics": []}));
+    ok(r.api("PATCH", "/api/settings", &[], r#"{"fps":60}"#));
+    let want = [
+        Request::Status,
+        Request::StartRecording { audio: None, max_seconds: None },
+        Request::StopRecording,
+        Request::ListRecordings { limit: None },
+        Request::GetSettings,
+        Request::SetSettings(serde_json::from_value(json!({"fps": 60})).unwrap()),
+    ];
+    assert_eq!(r.seen(), want.map(|q| (phone(false), q)));
+    assert!(r.gate.tokens.lock().unwrap().is_empty(), "never the agent's way in");
+}
+
+#[test]
+fn the_right_to_start_is_read_at_each_request() {
+    let (r, _) = web();
+    let id = r.store.lock().unwrap().devices[1].id;
+    r.store.lock().unwrap().set_may_start(id, true);
+    assert_eq!(parse(&r.api("GET", "/api/status", &[], ""))["may_start"], true);
+    r.store.lock().unwrap().set_may_start(id, false);
+    r.api("POST", "/api/record/start", &[], "{}");
+    assert_eq!(r.seen().pop().unwrap().0, phone(false));
+}
+
+#[test]
+fn api_refusals_happen_before_the_app_hears_of_it() {
+    let (r, _) = web();
+    // as pairing leaves it
+    r.store.lock().unwrap().owner_login = Some("me@x".into());
+    let bearer = format!("Bearer {}", r.phone);
+    let mcp = format!("rr={}", r.token);
+    let cases: [(&str, &[(&str, &str)], u16); 9] = [
+        ("no cookie", &[("Cookie", "")], 401),
+        ("bearer instead", &[("Cookie", ""), ("Authorization", &bearer)], 401),
+        ("mcp token", &[("Cookie", &mcp)], 401),
+        ("two cookies", &[("Cookie", "rr=a; rr=b")], 401),
+        ("no login", &[("Tailscale-User-Login", "")], 403),
+        ("other login", &[("Tailscale-User-Login", "eve@x")], 403),
+        ("loopback without a login", &[("Host", &r.local()), ("Tailscale-User-Login", "")], 403),
+        ("bad host", &[("Host", "evil.example")], 403),
+        ("foreign origin", &[("Origin", "https://evil.example")], 403),
+    ];
+    for (what, change, want) in cases {
+        for (method, path, body) in [("GET", "/api/status", ""), ("POST", "/api/record/stop", "{}")] {
+            let a = r.api(method, path, change, body);
+            assert_eq!(a.status, want, "{what} {path}: {}", a.body);
+            assert!(!a.head.contains("access-control-"), "{what}");
+        }
+    }
+    assert_eq!(r.calls(), 0);
+}
+
+#[test]
+fn a_change_needs_json_and_known_keys() {
+    let (r, _) = web();
+    for (method, path) in [("POST", "/api/record/start"), ("POST", "/api/record/stop"), ("PATCH", "/api/settings"), ("POST", "/api/pair"), ("POST", "/api/pair/wait")] {
+        for kind in ["", "text/plain", "application/x-www-form-urlencoded"] {
+            assert_eq!(r.api(method, path, &[("Content-Type", kind)], "{}").status, 400, "{path} {kind}");
+        }
+    }
+    for bad in [r#"{"output_dir":"/tmp"}"#, r#"{"fps":"x"}"#, "[", ""] {
+        assert_eq!(r.api("PATCH", "/api/settings", &[], bad).status, 400, "{bad}");
+    }
+    assert_eq!(r.api("PATCH", "/api/settings", &[], &" ".repeat(65 * 1024)).status, 413);
+    for (method, path) in [("GET", "/api/record/stop"), ("POST", "/api/status"), ("DELETE", "/api/files"), ("GET", "/api/nothing")] {
+        assert_eq!(r.api(method, path, &[], "{}").status, 404, "{method} {path}");
+    }
+    assert_eq!(r.calls(), 0);
+}
+
+#[test]
+fn the_apps_refusals_have_their_status() {
+    let (r, _) = web();
+    for (error, want) in [(BUSY, 409), (RATE, 429), (REMOTE_NO_START, 403), ("Not recording", 409)] {
+        *r.gate.force.lock().unwrap() = Some(Err(error.into()));
+        let a = r.api("POST", "/api/record/start", &[], "{}");
+        assert_eq!((a.status, parse(&a)), (want, json!({"error": error})), "{}", a.body);
+    }
+}
+
+#[test]
+fn switching_the_web_page_off_ends_it() {
+    let (r, _) = web();
+    assert_eq!(r.api("GET", "/api/status", &[], "").status, 200);
+    r.store.lock().unwrap().web_on = false;
+    for path in ["/", "/index.html", "/api/status"] {
+        assert_eq!(r.api("GET", path, &[], "").status, 404, "{path}");
+    }
+    assert_eq!(r.pair("/api/pair", json!({"code": r.begin(), "name": "x"})).status, 404);
+}
+
+#[test]
+fn a_removed_phone_is_dropped_while_its_request_is_in_flight() {
+    let (r, _) = web();
+    r.gate.hold.store(true, SeqCst);
+    let cookie = format!("rr={}", r.phone);
+    let mut c = open(r.port, "POST", "/api/record/start", &[("Host", PUBLIC), ("Tailscale-User-Login", "me@x"), ("Cookie", &cookie), ("Content-Type", "application/json")], b"{}");
+    wait_until("the call never arrived", || r.calls() == 1);
+    r.store.lock().unwrap().remove_all();
+    wait_until("gone never turned true", || r.gate.left.load(SeqCst));
+    let mut got = [0u8; 12];
+    c.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"HTTP/1.1 401");
+}
+
+/// Four hanging calls fill the blocking pool; the phone's Stop must not queue behind them, nor be rate limited.
+#[test]
+fn the_phones_stop_has_its_own_way() {
+    let (r, _) = web();
+    r.gate.hold.store(true, SeqCst);
+    let cookie = format!("rr={}", r.phone);
+    let held: Vec<_> = (0..4)
+        .map(|_| open(r.port, "GET", "/api/status", &[("Host", PUBLIC), ("Tailscale-User-Login", "me@x"), ("Cookie", &cookie)], b""))
+        .collect();
+    wait_until("the calls never arrived", || r.calls() == 4);
+    let from = Instant::now();
+    assert_eq!(r.api("POST", "/api/record/stop", &[], "{}").status, 200);
+    assert!(from.elapsed() < Duration::from_secs(5), "{:?}", from.elapsed());
+    drop(held);
+    r.gate.hold.store(false, SeqCst);
+    assert!((0..200).any(|_| r.api("GET", "/api/files", &[], "").status == 429), "never limited");
+    assert_eq!(r.api("POST", "/api/record/stop", &[], "{}").status, 200);
+}
+
+#[test]
+fn pairing_stores_a_device_only_after_the_owner_says_yes() {
+    let (r, dialog) = web();
+    let code = r.begin();
+    assert_eq!(r.pair("/api/pair", json!({"code": "0".repeat(64), "name": "x"})).status, 403);
+    assert_eq!(r.pair("/api/pair/wait", json!({"code": code})).status, 403, "nobody asked yet");
+    let a = r.pair("/api/pair", json!({"code": code, "name": " Ta\u{202e}b "}));
+    assert_eq!(a.status, 200, "{}", a.body);
+    let digits = parse(&a)["confirm"].as_str().unwrap().to_string();
+    assert_eq!(digits.len(), 4);
+    assert_eq!(r.pair("/api/pair", json!({"code": code, "name": "y"})).status, 403, "one use");
+    assert_eq!(r.devices(), 2);
+    assert!(dialog.asked.lock().unwrap().is_empty());
+    dialog.allow.store(true, SeqCst);
+    let a = r.pair("/api/pair/wait", json!({"code": code}));
+    assert_eq!(a.status, 204, "{}", a.body);
+    assert_eq!(*dialog.asked.lock().unwrap(), [("Tab".to_string(), digits)]);
+    let cookie = a.head.lines().find_map(|l| l.strip_prefix("set-cookie: ")).expect("cookie");
+    for part in ["; path=/api", "; max-age=2592000", "; httponly", "; secure", "; samesite=strict"] {
+        assert!(cookie.contains(part), "{cookie}");
+    }
+    let token = cookie.strip_prefix("rr=").unwrap().split(';').next().unwrap();
+    let saved = Store::load(&r.file);
+    let d = saved.devices.last().unwrap();
+    assert_eq!((d.kind, d.name.as_str(), d.may_start, d.login.as_deref()), (Kind::Phone, "Tab", false, Some("me@x")));
+    assert_eq!(saved.owner_login.as_deref(), Some("me@x"));
+    assert!(!std::fs::read_to_string(&r.file).unwrap().contains(token));
+    assert_eq!(r.api("GET", "/api/status", &[("Cookie", &format!("other=1; rr={token}"))], "").status, 200);
+    assert_eq!(r.pair("/api/pair/wait", json!({"code": code})).status, 403, "one cookie a code");
+}
+
+#[test]
+fn a_no_on_the_pc_stores_nothing() {
+    let (r, _) = web();
+    let code = r.begin();
+    assert_eq!(r.pair("/api/pair", json!({"code": code, "name": "x"})).status, 200);
+    let a = r.pair("/api/pair/wait", json!({"code": code}));
+    assert_eq!(a.status, 403);
+    assert!(!a.head.contains("set-cookie"), "{}", a.head);
+    assert_eq!(r.devices(), 2);
+}
+
+#[test]
+fn pairing_needs_a_tailscale_login() {
+    let (r, _) = web();
+    let code = r.begin();
+    let body = json!({"code": code, "name": "x"}).to_string();
+    assert_eq!(r.api("POST", "/api/pair", &[("Cookie", ""), ("Tailscale-User-Login", ""), ("Host", &r.local())], &body).status, 403);
+    assert_eq!(r.api("POST", "/api/pair", &[("Cookie", "")], &body).status, 200, "the code was not used up");
+}
+
+/// A dialog that is open, and the phone's request waiting for it.
+fn waiting(r: &Rig, dialog: &Dialog) -> TcpStream {
+    let code = r.begin();
+    assert_eq!(r.pair("/api/pair", json!({"code": code, "name": "x"})).status, 200);
+    dialog.hold.store(true, SeqCst);
+    dialog.allow.store(true, SeqCst);
+    let body = json!({"code": code}).to_string();
+    let c = open(r.port, "POST", "/api/pair/wait", &[("Host", PUBLIC), ("Tailscale-User-Login", "me@x"), ("Content-Type", "application/json")], body.as_bytes());
+    wait_until("never asked", || dialog.asked.lock().unwrap().len() == 1);
+    c
+}
+
+#[test]
+fn a_phone_that_leaves_takes_the_question_down() {
+    let (r, dialog) = web();
+    drop(waiting(&r, &dialog));
+    wait_until("gone never turned true", || dialog.left.load(SeqCst));
+    assert_eq!(r.devices(), 2);
+}
+
+#[test]
+fn a_yes_after_cancel_or_switch_off_pairs_nothing() {
+    for off in [false, true] {
+        let (r, dialog) = web();
+        let mut c = waiting(&r, &dialog);
+        if off {
+            r.store.lock().unwrap().web_on = false;
+        } else {
+            r.server.as_ref().unwrap().pairing().lock().unwrap().cancel();
+        }
+        wait_until("the question stayed up", || dialog.left.load(SeqCst));
+        let mut got = [0u8; 12];
+        c.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"HTTP/1.1 403", "off {off}");
+        assert_eq!(r.devices(), 2);
+    }
+}
+
+#[test]
+fn the_page_is_the_embedded_one_and_nothing_else() {
+    let (r, _) = web();
+    let get = |path: &str| send(r.port, "GET", path, &[("Host", &r.local())], b"");
+    let index = include_str!("../web/dist/index.html");
+    for path in ["/", "/index.html"] {
+        let a = get(path);
+        assert_eq!((a.status, a.body.as_str()), (200, index), "{path}");
+        assert!(a.head.contains("content-type: text/html; charset=utf-8"), "{}", a.head);
+    }
+    let assets: Vec<&str> = index.split('"').filter(|p| p.starts_with("/assets/")).collect();
+    assert_eq!(assets.len(), 2, "{index}");
+    for path in assets {
+        let a = get(path);
+        assert_eq!(a.status, 200, "{path}");
+        let kind = if path.ends_with(".js") { "content-type: text/javascript" } else { "content-type: text/css" };
+        assert!(a.head.contains(kind), "{path}: {}", a.head);
+    }
+    for a in [get("/"), r.api("GET", "/api/status", &[], ""), r.api("GET", "/api/status", &[("Cookie", "")], "")] {
+        assert!(a.head.contains("content-security-policy: default-src 'self'; frame-ancestors 'none'"), "{}", a.head);
+        assert!(a.head.contains("referrer-policy: no-referrer") && a.head.contains("cache-control: no-store"), "{}", a.head);
+    }
+    for path in ["/../Cargo.toml", "/%2e%2e/Cargo.toml", "/assets/../index.html", "/assets", "/Cargo.toml"] {
+        assert_eq!(get(path).status, 404, "{path}");
+    }
+}
+
+#[test]
+fn polling_does_not_write_the_device_list() {
+    let (r, _) = web();
+    r.store.lock().unwrap().owner_login = Some("me@x".into());
+    r.store.lock().unwrap().save(&r.file).unwrap();
+    let before = std::fs::metadata(&r.file).unwrap().modified().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    for _ in 0..100 {
+        r.api("GET", "/api/status", &[], "");
+    }
+    assert_eq!(std::fs::metadata(&r.file).unwrap().modified().unwrap(), before);
 }

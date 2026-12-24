@@ -11,6 +11,8 @@ License:        LicenseRef-proprietary
 BuildArch:      x86_64
 Requires:       ffmpeg
 Requires:       xdg-desktop-portal
+# pw-dump and pw-link: recording only the meeting app's audio (without them, all system sound)
+Recommends:     pipewire-utils
 # caption fonts: the rpm uses the host's copies (appimage.sh bundles the static ones)
 Requires:       google-noto-sans-vf-fonts
 Requires:       google-noto-sans-thai-vf-fonts

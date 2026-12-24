@@ -420,6 +420,7 @@ fn act_as(h: &dyn AgentHost, d: &Dispatcher, caller: &Caller, req: Request, rt: 
                 started_by_agent: d.ctx.origin() == Some(Origin::Agent),
                 game: h.status_game(&d.ctx),
                 recording_game: d.ctx.origin() == Some(Origin::Game),
+                busy: h.busy() || d.ctx.is_busy() || h.exporting() || d.agent_job.load(SeqCst),
             })))
         }
         Request::ListRecordings { limit } => {
@@ -1058,6 +1059,15 @@ mod tests {
     }
 
     #[cfg(feature = "remote")]
+    #[test]
+    fn status_says_when_the_app_is_busy() {
+        let w = world();
+        let busy = || matches!(w.call(phone(false), Request::Status), Ok(Response::Status(s)) if s.busy);
+        assert!(!busy());
+        DISPATCHER.with(|d| d.borrow().as_ref().unwrap().agent_job.store(true, SeqCst));
+        assert!(busy());
+    }
+
     #[test]
     fn settings_from_a_phone_are_applied_and_logged() {
         let w = world();

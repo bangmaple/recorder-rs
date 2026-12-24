@@ -75,10 +75,21 @@ fn reason(c: Capability) -> &'static str {
     }
 }
 
-/// Windows supports everything; Linux also detects meetings; elsewhere each feature answers with its reason. Later tasks narrow this per OS
+/// Where the X11 strip (`recorder-gpui`'s `strip_x11`) was seen on top: GNOME, through XWayland or a plain X session.
+fn linux_strip(desktop: Option<&str>, display: Option<&str>) -> bool {
+    desktop.is_some_and(|d| d.split(':').any(|p| p == "GNOME")) && display.is_some_and(|d| !d.is_empty())
+}
+
+/// Only the GPUI app has that strip.
+fn strip_here() -> bool {
+    let var = |n| std::env::var(n).ok();
+    cfg!(all(target_os = "linux", feature = "gpui-ui")) && linux_strip(var("XDG_CURRENT_DESKTOP").as_deref(), var("DISPLAY").as_deref())
+}
+
+/// Windows supports everything; Linux also detects meetings and records one app's audio (PipeWire); elsewhere each feature answers with its reason. Later tasks narrow this per OS
 /// (for example a Linux backend that implements `AreaCapture`) by changing this one function.
 pub fn support(c: Capability) -> Support {
-    if cfg!(windows) || (cfg!(target_os = "linux") && c == Capability::MeetingCapture) || mac_has(c) {
+    if cfg!(windows) || (cfg!(target_os = "linux") && linux_has(c)) || mac_has(c) {
         Support::Yes
     } else if cfg!(target_os = "macos") {
         Support::No(super::macos::caps_reason(c))
@@ -87,10 +98,29 @@ pub fn support(c: Capability) -> Support {
     }
 }
 
-/// macOS records one window and, with the GPUI selector, an area; the Slint app has no selector there and was never
-/// tried with either, so only a build with the GPUI UI says so.
+fn linux_has(c: Capability) -> bool {
+    matches!(c, Capability::MeetingCapture | Capability::PerAppAudio) || (c == Capability::RecIndicator && strip_here())
+}
+
+/// macOS records one window and, with the GPUI selector, an area, and the GPUI app has the recording strip; the Slint
+/// app has no selector there and was never tried with any of them, so only a build with the GPUI UI says so. Meeting
+/// recording needs that strip and macOS 14.2 (who uses the microphone is read from CoreAudio's process objects); one
+/// app's sound needs only macOS 14.2 (process taps), in either UI.
 fn mac_has(c: Capability) -> bool {
-    cfg!(all(target_os = "macos", feature = "gpui-ui")) && matches!(c, Capability::AreaCapture | Capability::WindowCapture)
+    let gpui = cfg!(all(target_os = "macos", feature = "gpui-ui"));
+    gpui && matches!(c, Capability::AreaCapture | Capability::WindowCapture | Capability::RecIndicator)
+        || gpui && c == Capability::MeetingCapture && mac_taps()
+        || c == Capability::PerAppAudio && mac_taps()
+}
+
+#[cfg(target_os = "macos")]
+fn mac_taps() -> bool {
+    super::macos::tap::available()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mac_taps() -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -98,18 +128,38 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    fn linux_has(c: Capability) -> bool {
-        cfg!(target_os = "linux") && c == Capability::MeetingCapture
-    }
-
     #[test]
-    fn meeting_capture_works_on_linux_but_not_on_macos() {
-        assert_eq!(support(Capability::MeetingCapture) == Support::Yes, !cfg!(target_os = "macos"));
+    fn meeting_capture_on_macos_needs_the_strip_and_process_objects() {
+        let mac = cfg!(all(target_os = "macos", feature = "gpui-ui")) && mac_taps();
+        assert_eq!(support(Capability::MeetingCapture) == Support::Yes, !cfg!(target_os = "macos") || mac);
         // no strip there, and the page says what that and a browser call mean
-        if cfg!(target_os = "linux") {
+        if cfg!(target_os = "linux") && !strip_here() {
             let Support::No(why) = support(Capability::RecIndicator) else { panic!("no strip on Linux") };
             assert!(why.contains("asked first") && why.contains("browser"), "{why}");
         }
+    }
+
+    #[test]
+    fn per_app_audio_works_on_linux_and_on_a_mac_with_process_taps() {
+        let expected = !cfg!(target_os = "macos") || mac_taps();
+        assert_eq!(support(Capability::PerAppAudio) == Support::Yes, expected);
+    }
+
+    #[test]
+    fn the_gpui_app_on_macos_has_a_recording_strip() {
+        assert_eq!(mac_has(Capability::RecIndicator), cfg!(all(target_os = "macos", feature = "gpui-ui")));
+    }
+
+    #[test]
+    fn a_linux_strip_needs_the_gpui_app_on_gnome_with_an_x_server() {
+        assert!(linux_strip(Some("GNOME"), Some(":0")));
+        assert!(linux_strip(Some("ubuntu:GNOME"), Some(":1")));
+        // never seen covering anything there, so not offered: unattended starts are refused
+        assert!(!linux_strip(Some("KDE"), Some(":0")));
+        assert!(!linux_strip(Some("sway"), Some(":0")));
+        assert!(!linux_strip(None, Some(":0")));
+        assert!(!linux_strip(Some("GNOME"), None));
+        assert!(!linux_strip(Some("GNOME"), Some("")));
     }
 
     #[test]
@@ -126,7 +176,7 @@ mod tests {
     fn others_give_a_non_empty_reason_each() {
         for c in ALL {
             match support(c) {
-                Support::Yes => assert!(cfg!(windows) || linux_has(c) || mac_has(c), "{c:?} is Yes off Windows"),
+                Support::Yes => assert!(cfg!(windows) || (cfg!(target_os = "linux") && linux_has(c)) || mac_has(c), "{c:?} is Yes off Windows"),
                 Support::No(r) => {
                     assert!(!cfg!(windows), "{c:?} is No on Windows");
                     assert!(!r.trim().is_empty(), "{c:?}");

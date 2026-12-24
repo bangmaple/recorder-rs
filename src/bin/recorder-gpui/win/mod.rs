@@ -3,8 +3,9 @@
 // macOS uses the selector and its own outline (AppKit calls): the Win32-call helpers stay unused there
 #![cfg_attr(target_os = "macos", allow(dead_code, unused_imports))]
 
-#[cfg(not(target_os = "macos"))]
 pub mod indicator;
+#[cfg(target_os = "macos")]
+pub mod indicator_mac;
 #[cfg_attr(target_os = "macos", path = "outline_mac.rs")]
 pub mod outline;
 pub mod select;
@@ -23,11 +24,13 @@ pub fn install(cx: &mut App) {
     recorder::app::area_select::use_opener(select::open);
 }
 
-/// Startup (macOS): the area selector and the outline. No recording strip there: the screen capture would record it.
+/// Startup (macOS): the recording strip, the area selector and the outline.
 #[cfg(target_os = "macos")]
 pub fn install(cx: &mut App) {
+    indicator_mac::prepare(cx);
     outline::prepare(cx);
     select::install(cx);
+    recorder::app::indicator::use_opener(indicator_mac::open);
     recorder::app::area_select::use_outline(outline::open);
     recorder::app::area_select::use_opener(select::open);
 }
@@ -100,9 +103,13 @@ pub enum Call {
     ShowNoActivate,
     ShowAndFocus,
     Hide,
+    /// Asks whether the window still exists.
+    Exists,
+    /// Asks whether the window is shown.
+    Visible,
 }
 
-/// Makes the call; false only when the OS refuses `Exclude`.
+/// Makes the call; false only when the OS refuses `Exclude`, or the answer to `Exists`/`Visible` is no.
 #[cfg(windows)]
 pub fn run(h: isize, call: Call) -> bool {
     use recorder::platform::win_overlay as os;
@@ -122,6 +129,8 @@ pub fn run(h: isize, call: Call) -> bool {
         Call::ShowNoActivate => os::show_no_activate(h),
         Call::ShowAndFocus => os::show_and_focus(h),
         Call::Hide => os::hide(h),
+        Call::Exists => return os::is_window(h),
+        Call::Visible => return os::is_visible(h),
     }
     true
 }
@@ -148,11 +157,12 @@ pub mod fake {
     thread_local! {
         static LOG: RefCell<Vec<(isize, Call)>> = const { RefCell::new(Vec::new()) };
         static REFUSE: Cell<bool> = const { Cell::new(false) };
+        static FAIL: Cell<Option<Call>> = const { Cell::new(None) };
     }
 
     pub fn run(h: isize, call: Call) -> bool {
         LOG.with(|l| l.borrow_mut().push((h, call)));
-        !(call == Call::Exclude && REFUSE.with(Cell::get))
+        !(call == Call::Exclude && REFUSE.with(Cell::get) || FAIL.with(Cell::get) == Some(call))
     }
 
     pub fn dpi(_h: isize) -> u32 {
@@ -167,6 +177,12 @@ pub mod fake {
     pub fn reset(refuse: bool) {
         LOG.with(|l| l.borrow_mut().clear());
         REFUSE.with(|r| r.set(refuse));
+        FAIL.with(|f| f.set(None));
+    }
+
+    /// This call answers no from now on.
+    pub fn fail(call: Option<Call>) {
+        FAIL.with(|f| f.set(call));
     }
 
     pub fn log() -> Vec<(isize, Call)> {

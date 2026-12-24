@@ -1,5 +1,5 @@
 //! The microphone through AudioQueue (plain C): the queue converts whatever the device delivers to 48 kHz mono float.
-//! System sound comes from ScreenCaptureKit (`sck`).
+//! System sound comes from ScreenCaptureKit (`sck`), one app's sound from a process tap (`tap`).
 use super::pure::{mic_access, stereo};
 use crate::audio::capture::{Device, Opener, Stream};
 use block2::RcBlock;
@@ -10,7 +10,6 @@ use std::ptr::{null, null_mut};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-const NO_PER_APP: &str = "per-app audio capture is not available on macOS";
 const MIC_FAILED: &str = "Cannot open the microphone (CoreAudio error {0})"; // tr
 /// 10 ms of 48 kHz mono float.
 const BUFFER_BYTES: u32 = 480 * 4;
@@ -161,7 +160,7 @@ impl Opener for MacOpener {
         match d {
             Device::Loopback => super::sck::system_sound(),
             Device::Mic => open_input(None),
-            Device::Process(_) => Err(NO_PER_APP.into()),
+            Device::Process(pid) => super::tap::app_sound(pid),
         }
     }
 

@@ -17,6 +17,12 @@ pub fn set_app_name(name: &'static str) -> bool {
     APP_NAME.set(name).is_ok()
 }
 
+/// The folders (and so the socket or pipe, token file and settings) of the shipped app, `recorder-gpui`. Both it and
+/// its bridge `recorder-mcp` call this before anything reads `app_name`, so that they meet; the cutover removes it.
+pub fn use_gpui_app_name() {
+    set_app_name("recorder-gpui");
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {
     Windows,

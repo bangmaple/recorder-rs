@@ -3595,6 +3595,10 @@ msgid "A phone can only start a recording where the recording strip is available
 msgstr "Un téléphone ne peut lancer un enregistrement que là où le bandeau d’enregistrement est disponible"
 
 msgctxt "rs"
+msgid "This PC is locked: a phone or an agent cannot record while its screen is hidden"
+msgstr "Ce PC est verrouillé : un téléphone ou un agent ne peut pas enregistrer tant que son écran est masqué"
+
+msgctxt "rs"
 msgid "Recording, started from {0}"
 msgstr "Enregistrement, lancé depuis {0}"
 

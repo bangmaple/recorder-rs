@@ -106,8 +106,8 @@ fn is_teams_exe(exe: &str) -> bool {
     matches!(exe, "ms-teams.exe" | "teams.exe") || (exe.starts_with("rusty-teams") && exe.ends_with(".exe"))
 }
 
-/// The system's microphone users. Empty where meeting recording is not offered (macOS has no capture backend yet),
-/// so detection can never offer a recording that would fail.
+/// The system's microphone users. Empty where meeting recording is not offered (the Slint app on macOS, or a macOS
+/// without process objects), so detection can never offer a recording that would fail.
 pub fn system_sources() -> Arc<dyn Sources + Send + Sync> {
     use crate::platform::caps::{support, Capability, Support};
     if support(Capability::MeetingCapture) == Support::Yes {
@@ -194,5 +194,16 @@ pub fn decide_action(s: &crate::settings::Settings, app: MeetingApp, g: Gui) -> 
         Action::AutoStart
     } else {
         Action::Prompt
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::*;
+
+    #[test]
+    fn macos_asks_core_audio_where_meeting_capture_is_on() {
+        use crate::platform::caps::{support, Capability, Support};
+        assert_eq!(system_sources().captures().is_some(), support(Capability::MeetingCapture) == Support::Yes);
     }
 }

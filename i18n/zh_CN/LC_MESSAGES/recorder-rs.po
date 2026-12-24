@@ -3595,6 +3595,10 @@ msgid "A phone can only start a recording where the recording strip is available
 msgstr "只有在支持录制指示条的系统上，手机才能开始录制"
 
 msgctxt "rs"
+msgid "This PC is locked: a phone or an agent cannot record while its screen is hidden"
+msgstr "此电脑已锁定：屏幕不可见时，手机或代理无法录制"
+
+msgctxt "rs"
 msgid "Recording, started from {0}"
 msgstr "录制中，由 {0} 发起"
 

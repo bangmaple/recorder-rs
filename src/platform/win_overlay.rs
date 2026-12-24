@@ -3,9 +3,13 @@
 
 use crate::capture::RectPx;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT};
+use windows::core::PWSTR;
+use windows::Win32::System::RemoteDesktop::{
+    WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_UNLOCK,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongPtrW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+    GetCursorPos, GetWindowLongPtrW, IsWindow, IsWindowVisible, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WS_CLIPSIBLINGS, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
@@ -83,6 +87,31 @@ pub fn show_and_focus(h: isize) {
 pub fn hide(h: isize) {
     unsafe {
         let _ = ShowWindow(hwnd(h), SW_HIDE);
+    }
+}
+
+pub fn is_window(h: isize) -> bool {
+    unsafe { IsWindow(Some(hwnd(h))) }.as_bool()
+}
+
+/// Shown (`WS_VISIBLE`); false for a destroyed window too.
+pub fn is_visible(h: isize) -> bool {
+    unsafe { IsWindowVisible(hwnd(h)) }.as_bool()
+}
+
+/// The session's screen is locked, so no window of ours can be seen. Fails closed: a failed query counts as locked.
+pub fn session_locked() -> bool {
+    let (mut buf, mut len) = (PWSTR::null(), 0u32);
+    unsafe {
+        if WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut buf, &mut len).is_err() {
+            return true;
+        }
+        let info = buf.0 as *const WTSINFOEXW;
+        let unlocked = len as usize >= std::mem::size_of::<WTSINFOEXW>()
+            && (*info).Level == 1
+            && (*info).Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_UNLOCK as i32;
+        WTSFreeMemory(buf.0 as _);
+        !unlocked
     }
 }
 

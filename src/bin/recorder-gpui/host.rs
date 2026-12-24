@@ -357,6 +357,12 @@ impl Host for UiHost<'_> {
     fn strip_required(&self) -> bool {
         self.0.borrow().reasons.get(recorder::platform::caps::Capability::RecIndicator).is_empty()
     }
+    fn session_locked(&self) -> bool {
+        #[cfg(windows)]
+        return recorder::platform::win_overlay::session_locked();
+        #[cfg(not(windows))]
+        false
+    }
     fn indicator_shown(&self) -> bool {
         indicator::is_shown()
     }
