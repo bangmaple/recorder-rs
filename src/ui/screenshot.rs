@@ -91,7 +91,7 @@ pub fn take(ui: &App, region: bool) {
         }
     }
     // tests keep the rect pipeline and its `GRAB` seam: they must never reach the real portal
-    let sys = ShotSys { grab, settle, portal: cfg!(all(target_os = "linux", not(test))) };
+    let sys = ShotSys { grab, settle, portal: cfg!(all(target_os = "linux", not(test))), desktop: recorder::app::screenshot::desktop };
     recorder::app::screenshot::take(ui, region, sys);
 }
 

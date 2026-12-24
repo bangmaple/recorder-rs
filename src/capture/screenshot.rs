@@ -37,10 +37,12 @@ pub const WINDOW_FALLBACK: &str = "The window is minimised or off screen: showin
 pub const SHOT_CANCELLED: &str = "The screenshot was cancelled"; // tr
 pub const SHOT_NO_IMAGE: &str = "The screenshot service returned no usable image"; // tr
 
-/// A source of one full-screen PNG that the desktop makes itself (the Linux portal `Screenshot` call): it answers
-/// with the `file://` URI of the new image, or the translated reason it could not.
+/// A source of one PNG that the desktop makes itself (the Linux portal `Screenshot` call, macOS `screencapture`): it
+/// answers with the `file://` URI of the new image, or the translated reason it could not.
 pub trait ScreenshotPortal {
     fn screenshot(&mut self) -> Result<String, String>;
+    /// The image at `shot` has been read: a source that made a temporary file removes it here.
+    fn discard(&mut self, _shot: &Path) {}
 }
 
 /// Why region screenshots are off here (`Capability::RegionScreenshot`), None when they work.
@@ -76,16 +78,23 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(if drive { &path[1..] } else { &path[..] }))
 }
 
-/// Asks the desktop for a full-screen shot and files it in `dir` as `shot_<time>.png` (never replacing a file). The
-/// image the desktop wrote stays where it is; only a real PNG of a sane size is accepted.
+/// Asks the desktop for a shot and files it in `dir` as `shot_<time>.png` (never replacing a file). The
+/// image the desktop wrote stays where it is unless the source discards it; only a real PNG of a sane size is accepted.
 pub fn take_via_portal(p: &mut dyn ScreenshotPortal, dir: &Path, now: SystemTime) -> Result<PathBuf, String> {
     let bad = || tr(SHOT_NO_IMAGE).into_owned();
     let src = uri_to_path(&p.screenshot()?).ok_or_else(bad)?;
-    let len = std::fs::metadata(&src).map_err(|_| bad())?.len();
+    let filed = file_shot(&src, dir, now);
+    p.discard(&src);
+    filed
+}
+
+fn file_shot(src: &Path, dir: &Path, now: SystemTime) -> Result<PathBuf, String> {
+    let bad = || tr(SHOT_NO_IMAGE).into_owned();
+    let len = std::fs::metadata(src).map_err(|_| bad())?.len();
     if len == 0 || len > MAX_BYTES as u64 {
         return Err(bad());
     }
-    let bytes = std::fs::read(&src).map_err(|_| bad())?;
+    let bytes = std::fs::read(src).map_err(|_| bad())?;
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err(bad());
     }
