@@ -45,11 +45,12 @@ Please expect bugs, and check a short test recording before you rely on it.
 
 ## Install
 
-Downloads, when published, are on the [releases page](https://github.com/bangmaple/recorder-rs/releases). The programs are not code-signed.
+Downloads are on the [releases page](https://github.com/bangmaple/recorder-rs/releases). The programs are not code-signed.
 
 - **Windows**: `recorder-rs.exe` (ffmpeg is inside). For AI agents also download `recorder-mcp.exe` from the same release.
 - **Linux**: `recorder-rs-x86_64.AppImage` (ffmpeg and the MCP server are inside). `chmod +x` it and run it.
-- **macOS**: build from source.
+- **Linux (RPM)**: `recorder-rs-0.1.0-1.fc45.x86_64.rpm` for Fedora.
+- **macOS** (Intel, not signed): `recorder-rs-macos-x86_64.zip`. ffmpeg is not inside: download it from the About page in the app.
 
 ## Build from source
 
