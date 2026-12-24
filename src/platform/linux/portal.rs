@@ -189,7 +189,7 @@ pub struct InteractiveShot(pub bool);
 impl crate::capture::screenshot::ScreenshotPortal for InteractiveShot {
     fn screenshot(&mut self) -> Result<String, String> {
         let res = pollster::block_on(async {
-            ashpd::desktop::screenshot::Screenshot::request().interactive(self.0).modal(false).send().await.map_err(map_err)?.response().map_err(map_err)
+            ashpd::desktop::screenshot::Screenshot::request().interactive(self.0).modal(false).send().await?.response()
         });
         match res {
             Ok(s) => Ok(s.uri().to_string()),
@@ -199,12 +199,15 @@ impl crate::capture::screenshot::ScreenshotPortal for InteractiveShot {
 }
 
 /// The translated reason of a failed shot. With the desktop's picker up, "other" is how GNOME reports Esc.
-fn shot_error(interactive: bool, e: PortalError) -> String {
+fn shot_error(interactive: bool, e: ashpd::Error) -> String {
     use crate::capture::screenshot::{SHOT_CANCELLED, SHOT_NO_IMAGE};
     use crate::i18n::tr;
-    match e {
+    // only the bare response: `map_err` folds real failures into `Other` too
+    if interactive && matches!(e, ashpd::Error::Response(ashpd::desktop::ResponseError::Other)) {
+        return tr(SHOT_CANCELLED).into_owned();
+    }
+    match map_err(e) {
         PortalError::Cancelled => tr(SHOT_CANCELLED).into_owned(),
-        PortalError::Other(_) if interactive => tr(SHOT_CANCELLED).into_owned(),
         PortalError::Other(_) => tr(SHOT_NO_IMAGE).into_owned(),
         e => e.to_string(),
     }
@@ -219,10 +222,26 @@ mod shot_tests {
     #[test]
     fn esc_in_the_desktops_picker_reads_as_a_cancel() {
         // GNOME answers Esc with response code 2 ("other"), not 1 ("cancelled")
-        let other = || PortalError::Other("Portal request didn't succeed: Other".into());
-        assert_eq!(shot_error(true, other()), tr(SHOT_CANCELLED));
-        assert_eq!(shot_error(true, PortalError::Cancelled), tr(SHOT_CANCELLED));
-        assert_eq!(shot_error(false, other()), tr(SHOT_NO_IMAGE));
+        use ashpd::desktop::ResponseError;
+        let response = ashpd::Error::Response;
+        assert_eq!(shot_error(true, response(ResponseError::Other)), tr(SHOT_CANCELLED));
+        assert_eq!(shot_error(true, response(ResponseError::Cancelled)), tr(SHOT_CANCELLED));
+        assert_eq!(shot_error(false, response(ResponseError::Other)), tr(SHOT_NO_IMAGE));
+    }
+
+    #[test]
+    fn a_real_failure_with_the_picker_up_is_not_a_cancel() {
+        let failures = [
+            ashpd::Error::Portal(ashpd::PortalError::NotAllowed("no".into())),
+            ashpd::Error::Portal(ashpd::PortalError::Failed("broke".into())),
+            ashpd::Error::IO(std::io::Error::other("io")),
+            ashpd::Error::NoResponse,
+            ashpd::Error::ParseError("bad"),
+        ];
+        for e in failures {
+            let shown = format!("{e:?}");
+            assert_eq!(shot_error(true, e), tr(SHOT_NO_IMAGE), "{shown}");
+        }
     }
 }
 

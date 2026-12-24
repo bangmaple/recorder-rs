@@ -29,13 +29,13 @@ pub fn args(region: bool, out: &Path) -> Vec<OsString> {
 fn capture(program: &Path, region: bool, tmp: &Path) -> Result<String, String> {
     let failed = || tr(SHOT_NO_IMAGE).into_owned();
     let out = private_dir(tmp).ok_or_else(failed)?.join("shot.png");
-    // the exit status says nothing reliable about Esc: the file does
+    // the exit status says nothing reliable about Esc: the file does. Only a region shot can be cancelled
     let ran = std::process::Command::new(program).args(args(region, &out)).stdin(std::process::Stdio::null()).status();
     if ran.is_ok() && out.is_file() {
         return Ok(format!("file://{}", out.to_string_lossy().replace('%', "%25")));
     }
     remove(&out);
-    Err(if ran.is_ok() { tr(SHOT_CANCELLED).into_owned() } else { failed() })
+    Err(if ran.is_ok() && region { tr(SHOT_CANCELLED).into_owned() } else { failed() })
 }
 
 /// A new folder only this user can open; `create` fails on an existing one, so nothing planted there is used.
@@ -99,7 +99,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn no_file_is_a_cancel_and_the_image_is_private_and_removed_after_filing() {
-        use crate::capture::screenshot::{take_via_portal, uri_to_path};
+        use crate::capture::screenshot::{take_via_portal, uri_to_path, SHOT_NO_IMAGE};
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("rr-sc-{}", std::process::id()));
         let tmp = dir.join("50% full");
@@ -109,6 +109,7 @@ mod tests {
         let none = fake(&dir, "exit 1");
         assert_eq!(capture(&none, true, &tmp), Err(tr(SHOT_CANCELLED).into_owned()));
         assert_eq!(entries(), 0, "a cancel leaves nothing behind");
+        assert_eq!(capture(&none, false, &tmp), Err(tr(SHOT_NO_IMAGE).into_owned()), "a full shot has nothing to cancel");
 
         let png = fake(&dir, "printf '\\211PNG\\r\\n\\032\\n' > \"$out\"");
         let uri = capture(&png, false, &tmp).unwrap();
