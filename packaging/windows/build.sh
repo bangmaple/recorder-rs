@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One recorder .exe with ffmpeg and ffprobe inside and a static C runtime. Downloads nothing.
+# One recorder .exe with ffmpeg and ffprobe inside and a static C runtime, and recorder-mcp.exe (for AI agents) beside it. Downloads nothing.
 #   NOTICES=file [BIN=recorder-gpui|recorder-rs] [TARGET=x86_64-pc-windows-msvc] build.sh PAYLOAD_DIR
 # NOTICES is the file packaging/notices.py wrote for this target; it is compiled into the exe (About, Licences).
 # PAYLOAD_DIR holds ffmpeg.exe, ffprobe.exe and, for a shared ffmpeg build, its DLLs: every file in it is embedded, so each must
@@ -28,6 +28,12 @@ bin=${BIN:-recorder-gpui}
 features=embed-ffmpeg
 [ "$bin" != recorder-gpui ] || features=gpui-ui,embed-ffmpeg
 cd "$here/../.."
-RECORDER_FFMPEG_PAYLOAD="$payload" RECORDER_NOTICES="$notices" RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static" \
+. "$here/../remap.sh"
+RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
+remap_paths "$(pwd)"
+RECORDER_FFMPEG_PAYLOAD="$payload" RECORDER_NOTICES="$notices" \
   ${CARGO:-cargo} build --release --locked --target "$target" --bin "$bin" --features "$features"
 echo "built: ${CARGO_TARGET_DIR:-target}/$target/release/$bin.exe"
+# the MCP server of the same build, shipped next to the app; built alone so it does not embed ffmpeg
+${CARGO:-cargo} build --release --locked --target "$target" --bin recorder-mcp --features mcp
+echo "built: ${CARGO_TARGET_DIR:-target}/$target/release/recorder-mcp.exe"

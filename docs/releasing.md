@@ -12,13 +12,22 @@ The in-app updater downloads `recorder-rs.exe`, `recorder-rs.exe.minisig` and `S
 5. Enable immutable releases in the repo settings, so a published release's assets cannot be swapped.
 6. Copy `docs/releasing/release.yml.example` to `.github/workflows/release.yml`, pin the actions to commit SHAs, and pin the minisign zip SHA-256.
 
-`SHA256SUMS` must be ASCII: one line `<64 hex>  recorder-rs.exe`. The example writes it with `-Encoding ascii`; keep that if you change the step.
+`SHA256SUMS` must be ASCII with a line `<64 hex>  recorder-rs.exe` (the example writes it with `sha256sum`).
 
 ## Release
 
 1. Set `version` in `Cargo.toml` to `X.Y.Z` and commit.
 2. Tag `vX.Y.Z` and push the tag. The workflow fails if the tag and `Cargo.toml` differ.
-3. The workflow builds, signs (trusted comment `recorder-rs X.Y.Z`) and creates the release.
+3. The workflow builds the GPUI app (as `recorder-rs.exe`) and `recorder-mcp.exe`, signs (trusted comment `recorder-rs X.Y.Z`) and creates a **draft** release. The Slint app is never published.
+4. Attach the ffmpeg source archives to the draft ([releasing/ffmpeg-source.md](releasing/ffmpeg-source.md)), then publish. Publishing a binary without them breaks the GPL.
+
+## Other packages
+
+Built by hand; each carries `THIRD-PARTY-NOTICES.txt` from `packaging/notices.py` and `recorder-mcp`. Release builds keep the builder's folders out of the binary with `packaging/remap.sh` (the Windows and container scripts do it; for another `cargo build --release` run `. packaging/remap.sh; remap_paths "$PWD"` first).
+
+- AppImage: `packaging/linux/container-build.sh` (or `appimage.sh`, see its header).
+- macOS: build as in the README (`--features gpui-ui,mcp,mac-runtime-shaders` without Xcode, after `. packaging/remap.sh; remap_paths "$PWD"`), then `MCP=target/release/recorder-mcp NOTICES=notices.txt packaging/macos/app.sh target/release/recorder-gpui FFMPEG FFPROBE OUT_DIR` with static ffmpeg builds.
+- macOS is not ready to publish: unsigned, not notarised, little testing.
 
 ## Key rotation
 

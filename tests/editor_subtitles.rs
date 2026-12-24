@@ -2,7 +2,7 @@
 //! `RECORDER_TEST_SPEECH_WAV=... RECORDER_TEST_WHISPER_MODEL=... cargo test --test editor_subtitles -- --ignored --test-threads=1 --nocapture`.
 //! Without both variables the test FAILS, unless `RECORDER_TEST_ALLOW_SKIP=1` (then it prints a note and passes).
 //! The CPU is used unless `RECORDER_TEST_WHISPER_GPU=1`.
-//! The fixture is the 8-sentence SAPI recording from `docs/research/whisper-trial.md` (`whisper-trial/speech.wav`).
+//! The fixture is the 8-sentence SAPI recording.
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
