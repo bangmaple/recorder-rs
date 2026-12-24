@@ -328,6 +328,11 @@ mod tests {
         }
     }
 
+    /// The H.264 CPU encoder this ffmpeg has (distro builds differ: libx264 or libopenh264).
+    fn h264() -> &'static str {
+        crate::engine::ffmpeg::software_encoder(crate::settings::Codec::H264).unwrap()
+    }
+
     /// Real ffmpeg, synthetic pictures, no sound: the paused second is not in the file.
     #[test]
     fn a_paused_span_is_not_in_the_saved_file() {
@@ -337,7 +342,7 @@ mod tests {
             let out = d.join(format!("p{stop_paused}.mp4"));
             let cap = PortalCapture { frames: Box::new(Moving(Default::default())), size: (64, 48), first: Some(frame(64, 48, 1)), note: None, keepalive: Box::new(()) };
             let s = Settings { audio: crate::settings::AudioSource::None, fps: 30, codec: crate::settings::Codec::H264, ..Settings::default() };
-            let mut rec = crate::engine::ffmpeg_args::with_software("libopenh264", || start_with("ffmpeg", Encoder::Software, &s, &out, cap)).unwrap();
+            let mut rec = crate::engine::ffmpeg_args::with_software(h264(), || start_with("ffmpeg", Encoder::Software, &s, &out, cap)).unwrap();
             std::thread::sleep(Duration::from_millis(1500));
             rec.pause().unwrap();
             std::thread::sleep(Duration::from_millis(1500));
@@ -365,7 +370,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let out = d.join("av.mp4");
         let s = Settings { fps: 30, codec: crate::settings::Codec::H264, capture_size: Some((64, 48)), ..Settings::default() };
-        let args = crate::engine::ffmpeg_args::with_software("libopenh264", || {
+        let args = crate::engine::ffmpeg_args::with_software(h264(), || {
             crate::engine::ffmpeg_args::build_args_piped(&s, Encoder::Software, true, &out, crate::engine::video_input::pipe::args()).unwrap()
         });
         let mut cmd = std::process::Command::new("ffmpeg");
@@ -375,8 +380,13 @@ mod tests {
         fd3.close_read_end();
         let (gate, cuts, stop) = (Arc::new(OnceLock::new()), Arc::new(Cuts::default()), Arc::new(AtomicBool::new(false)));
         let (err, g) = (child.stderr.take().unwrap(), gate.clone());
+        let video_open = Arc::new(OnceLock::new());
+        let opened = video_open.clone();
         let reader = std::thread::spawn(move || {
             for l in BufReader::new(err).split(b'\n').map_while(Result::ok) {
+                if l.starts_with(b"Input #0") {
+                    let _ = opened.set(Instant::now());
+                }
                 if l.starts_with(b"Stream mapping:") {
                     let _ = g.set(Instant::now());
                 }
@@ -390,10 +400,16 @@ mod tests {
         let sound = {
             let (pipe, gate, cuts, stop) = (std::sync::Mutex::new(child.stdin.take()), gate.clone(), cuts.clone(), stop.clone());
             std::thread::spawn(move || {
-                let mut sent = None;
+                let (mut sent, spawned) = (None, Instant::now());
                 while !stop.load(SeqCst) {
                     std::thread::sleep(Duration::from_millis(5));
-                    let Some(zero) = gate.get() else { continue };
+                    let Some(zero) = gate.get() else {
+                        // as the app: ffmpeg 8.0 prints "Stream mapping:" only once sound has arrived
+                        if ffmpeg::sound_may_flow(&gate, &video_open, spawned) {
+                            ffmpeg::write_samples(&pipe, &cuts, &[0.1f32; 960]);
+                        }
+                        continue;
+                    };
                     // 10 ms blocks of 48 kHz stereo, as many as the clock says are due
                     let due = zero.elapsed().as_millis() as u64 / 10;
                     for _ in sent.replace(due).unwrap_or(0)..due {

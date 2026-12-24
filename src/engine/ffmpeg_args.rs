@@ -421,6 +421,11 @@ fn build_args_with(windows: bool, display: Option<&str>, s: &Settings, enc: Enco
         if s.game.is_some() {
             a.extend(["-thread_queue_size", "1024"].map(String::from));
         }
+        // raw samples need no probing; without this ffmpeg 8.0 reads 5 s of sound before it starts (the picture froze).
+        // Windows keeps its argv: the ffmpeg it uses does not.
+        if !windows {
+            a.extend(["-probesize", "32", "-analyzeduration", "0"].map(String::from));
+        }
         a.extend(input_args(&CaptureSource::AudioOnly, s.fps, caps)?);
     }
     a.extend(["-map", "0:v"].map(String::from));
@@ -537,7 +542,8 @@ mod tests {
             assert!(child.wait().unwrap().success());
             let secs = crate::editor::probe::probe_lenient(&out).map(|m| m.duration_s);
             let _ = std::fs::remove_dir_all(&d);
-            assert!(secs.as_ref().is_ok_and(|s| (7.0..9.5).contains(s)), "{codec:?}: 8 s recorded, file is {secs:?}");
+            // ffmpeg 8.0 ends HEVC up to 2 s past the sound here (9 ends within 1.5 s); the held-back stall is 10 s
+            assert!(secs.as_ref().is_ok_and(|s| (7.0..10.5).contains(s)), "{codec:?}: 8 s recorded, file is {secs:?}");
         }
     }
 
@@ -928,7 +934,7 @@ mod tests {
         let piped = |enc, audio| build_args_with(false, None, &s, enc, audio, Path::new("out.mp4"), &GFX, Some(pipe_in.clone())).unwrap();
         let a = piped(Encoder::Nvenc, true);
         let j = a.join(" ");
-        assert!(j.starts_with("-y -probesize 32 -analyzeduration 0 -fpsprobesize 0 -f matroska -i pipe:3 -f f32le"), "{j}");
+        assert!(j.starts_with("-y -probesize 32 -analyzeduration 0 -fpsprobesize 0 -f matroska -i pipe:3 -probesize 32 -analyzeduration 0 -f f32le"), "{j}");
         assert!(j.contains("-fps_mode cfr -r 60"), "uneven frame times become a constant rate: {j}");
         assert!(in_order(&a, &["-i pipe:3", "-i pipe:0", "-map 0:v", "-map 1:a", "-c:v hevc_nvenc", "-bf 0", "-delay 0", "-c:a aac", "-shortest"]), "{j}");
         assert!(!j.contains("ddagrab") && !j.contains("x11grab"), "{j}");

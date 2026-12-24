@@ -961,12 +961,14 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
     // comes ~0.3 s later (input/encoder init). Without a gate that is a constant 0.3 s lag of sound behind picture.
     // ffmpeg prints "Stream mapping:" right before it starts pulling frames, so audio is dropped until then.
     let gate = Arc::new(OnceLock::new());
+    let video_open = Arc::new(OnceLock::new());
     let dropped = Arc::new(AtomicBool::new(false));
     let lagged = Arc::new(AtomicBool::new(false));
     let cuts = Arc::new(Cuts::default());
     let stderr_thread = child.stderr.take().map(|e| {
         let (lagged, cuts) = (lagged.clone(), cuts.clone());
         let (tail, gate, dropped) = (stderr_tail.clone(), gate.clone(), dropped.clone());
+        let video_open = video_open.clone();
         std::thread::spawn(move || {
             let mut r = BufReader::new(e);
             let mut buf = Vec::new();
@@ -987,6 +989,9 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
                 if is_dropped_line(&line) {
                     dropped.store(true, Ordering::SeqCst);
                 }
+                if line.starts_with("Input #0") {
+                    let _ = video_open.set(Instant::now());
+                }
                 if line.starts_with("Stream mapping:") {
                     let _ = gate.set(Instant::now());
                 }
@@ -1002,10 +1007,9 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
 
     let audio = if with_audio {
         let (pipe, started, cuts) = (stdin.clone(), gate.clone(), cuts.clone());
-        let spawned = Instant::now();
+        let (spawned, sound_only) = (Instant::now(), s.source == CaptureSource::AudioOnly);
         let sink = Box::new(move |samples: &[f32]| {
-            // shortcut: if the marker line never shows (different ffmpeg wording), fall back to ungated audio after 5 s.
-            if started.get().is_none() && spawned.elapsed() < AUDIO_GATE_FALLBACK {
+            if !sound_only && !sound_may_flow(&started, &video_open, spawned) {
                 return;
             }
             write_samples(&pipe, &cuts, samples);
@@ -1070,7 +1074,15 @@ pub fn concat(list: &Path, out: &Path, bytes: u64) -> Result<(), String> {
     }
 }
 
-const AUDIO_GATE_FALLBACK: Duration = Duration::from_secs(5);
+pub(crate) const AUDIO_GATE_FALLBACK: Duration = Duration::from_secs(5);
+/// How long after the video input is open "Stream mapping:" may take before sound is sent anyway. ffmpeg 8.0 (Ubuntu
+/// 26.04) prints that line only once it has read the first sound, so waiting for it alone cost the first seconds.
+const MAPPING_WAIT: Duration = Duration::from_millis(500);
+
+/// Whether sound goes to ffmpeg yet. The last arm covers an ffmpeg whose lines read differently.
+pub(crate) fn sound_may_flow(gate: &OnceLock<Instant>, video_open: &OnceLock<Instant>, spawned: Instant) -> bool {
+    gate.get().is_some() || video_open.get().is_some_and(|t| t.elapsed() >= MAPPING_WAIT) || spawned.elapsed() >= AUDIO_GATE_FALLBACK
+}
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Runs `steps` (which may block on a wedged child, e.g. a full stdin pipe) then waits for exit.
@@ -1465,6 +1477,19 @@ pub(crate) mod tests {
         let _ = c.kill();
         let _ = c.wait();
         assert_eq!(got, default, "the parent's default priority, no lowering flag");
+    }
+
+    #[test]
+    fn sound_waits_for_the_mapping_line_only_briefly_once_the_video_input_is_open() {
+        let (gate, video_open) = (OnceLock::new(), OnceLock::new());
+        let now = Instant::now();
+        assert!(!sound_may_flow(&gate, &video_open, now));
+        video_open.set(now).unwrap();
+        assert!(!sound_may_flow(&gate, &video_open, now), "ffmpeg 7 and 9 map at once: sound still waits for it");
+        std::thread::sleep(MAPPING_WAIT);
+        assert!(sound_may_flow(&gate, &video_open, now), "ffmpeg 8.0 waits for sound");
+        gate.set(now).unwrap();
+        assert!(sound_may_flow(&gate, &OnceLock::new(), now));
     }
 
     #[test]
