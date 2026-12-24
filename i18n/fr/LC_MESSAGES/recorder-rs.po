@@ -1707,12 +1707,12 @@ msgid "Moved {0} to the {1}"
 msgstr "{0} déplacé vers {1}"
 
 msgctxt "rs"
-msgid "No images in {}"
-msgstr "Aucune image dans {}"
+msgid "No images in {0}"
+msgstr "Aucune image dans {0}"
 
 msgctxt "rs"
-msgid "No audio files in {}"
-msgstr "Aucun fichier audio dans {}"
+msgid "No audio files in {0}"
+msgstr "Aucun fichier audio dans {0}"
 
 msgctxt "rs"
 msgid "No recordings in {0}"
@@ -3605,3 +3605,15 @@ msgstr "Enregistrement, lancé par un agent"
 msgctxt "rs"
 msgid "This request comes over the network."
 msgstr "Cette demande arrive par le réseau."
+
+msgctxt "rs"
+msgid "Wait for the workflow to finish"
+msgstr "Attendez la fin du processus"
+
+msgctxt "rs"
+msgid "Privacy: everything stays on this computer. Detection reads which programs are using the microphone (never stored)."
+msgstr "Confidentialité : tout reste sur cet appareil. La détection lit quels programmes utilisent le microphone (jamais enregistré)."
+
+msgctxt "rs"
+msgid "Detection only asks you before anything is recorded. It reads which programs are using the microphone. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording."
+msgstr "La détection vous demande toujours avant d’enregistrer quoi que ce soit. Elle lit quels programmes utilisent le microphone. Rien n’est enregistré sans votre clic, sauf si vous choisissez Démarrer automatiquement pour une application.\n\nVous devez informer les autres participants que vous enregistrez."

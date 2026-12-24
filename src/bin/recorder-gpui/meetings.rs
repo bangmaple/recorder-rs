@@ -243,6 +243,21 @@ impl MeetingsPage {
     }
 }
 
+/// The page note and the first-time notice: what detection reads differs by system.
+fn privacy_texts(windows: bool) -> [&'static str; 2] {
+    if windows {
+        [
+            "Privacy: everything stays on this computer. Detection reads whether the microphone is in use, the names of running programs and window titles (never stored).", // tr
+            "Detection only asks you before anything is recorded. It reads whether the microphone is in use and the names of running programs and open window titles; titles are never stored. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording.", // tr
+        ]
+    } else {
+        [
+            "Privacy: everything stays on this computer. Detection reads which programs are using the microphone (never stored).", // tr
+            "Detection only asks you before anything is recorded. It reads which programs are using the microphone. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording.", // tr
+        ]
+    }
+}
+
 fn translated(s: &'static str) -> gpui::SharedString {
     tr(s).into_owned().into()
 }
@@ -285,7 +300,7 @@ impl Render for MeetingsPage {
             .when(!why.is_empty(), |d| d.child(note(why.clone().into())))
             .when(why.is_empty() && !strip.is_empty(), |d| d.child(note(strip.clone().into())))
             .child(note(translated("Off by default. When on, the app only asks you; it never records on its own unless you choose Start automatically for an app below."))) // tr
-            .child(note(translated("Privacy: everything stays on this computer. Detection reads whether the microphone is in use, the names of running programs and window titles (never stored)."))) // tr
+            .child(note(translated(privacy_texts(cfg!(windows))[0])))
             .child(row("Teams", "meeting-teams", &self.choices[0]))
             .child(row("Zoom", "meeting-zoom", &self.choices[1]))
             .child(row("Google Meet", "meeting-meet", &self.choices[2]))
@@ -310,7 +325,7 @@ pub fn notice(state: &Entity<AppState>, ok: &FocusHandle, dialog: &FocusHandle, 
         .flex_col()
         .gap(px(12.))
         .child(modal::title(tr("Meeting detection is on").into_owned()))
-        .child(modal::text(tr("Detection only asks you before anything is recorded. It reads whether the microphone is in use and the names of running programs and open window titles; titles are never stored. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording.").into_owned(), t))
+        .child(modal::text(tr(privacy_texts(cfg!(windows))[1]).into_owned(), t))
         .child(modal::buttons().child(button("notice-ok", "OK", Look::Primary, true, Some(ok), t, done.clone())));
     Some(modal::modal("meeting-notice", dialog, card, done, t))
 }
@@ -398,4 +413,17 @@ pub fn banner(state: &Entity<AppState>, cx: &App, t: &Tokens) -> Option<AnyEleme
             .child(button("capture-dismiss", tr("Dismiss").into_owned(), Look::Outline, true, None, t, dismiss))
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    /// Only Windows detection reads window titles; the sound server says who records elsewhere.
+    #[test]
+    fn privacy_text_mentions_window_titles_on_windows_only() {
+        for (windows, texts) in [(true, super::privacy_texts(true)), (false, super::privacy_texts(false))] {
+            for t in texts {
+                assert_eq!(t.contains("window titles"), windows, "{t}");
+            }
+        }
+    }
 }

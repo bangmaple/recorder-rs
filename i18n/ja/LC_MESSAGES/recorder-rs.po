@@ -1707,12 +1707,12 @@ msgid "Moved {0} to the {1}"
 msgstr "{0} を{1}に移動しました"
 
 msgctxt "rs"
-msgid "No images in {}"
-msgstr "{} に画像はありません"
+msgid "No images in {0}"
+msgstr "{0} に画像はありません"
 
 msgctxt "rs"
-msgid "No audio files in {}"
-msgstr "{} に音声ファイルはありません"
+msgid "No audio files in {0}"
+msgstr "{0} に音声ファイルはありません"
 
 msgctxt "rs"
 msgid "No recordings in {0}"
@@ -3605,3 +3605,15 @@ msgstr "録画中（エージェントが開始）"
 msgctxt "rs"
 msgid "This request comes over the network."
 msgstr "このリクエストはネットワーク経由で届いています。"
+
+msgctxt "rs"
+msgid "Wait for the workflow to finish"
+msgstr "ワークフローの完了をお待ちください"
+
+msgctxt "rs"
+msgid "Privacy: everything stays on this computer. Detection reads which programs are using the microphone (never stored)."
+msgstr "プライバシー: すべてこのコンピューター内に保持されます。検出ではマイクを使用しているプログラムを確認します(保存されません)。"
+
+msgctxt "rs"
+msgid "Detection only asks you before anything is recorded. It reads which programs are using the microphone. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording."
+msgstr "検出機能は、録画する前に必ず確認します。マイクを使用しているプログラムを確認します。アプリを「自動的に開始」に設定しない限り、クリックしないと何も録画されません。\n\n録画していることを他の参加者に伝える責任はあなたにあります。"

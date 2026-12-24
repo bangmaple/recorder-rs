@@ -75,6 +75,7 @@ pub struct Activity {
     pub agent_job: bool,
     pub model_download: bool,
     pub transcript: bool,
+    pub workflow: bool,
 }
 
 /// Why Install must wait, or None. Re-checked in Rust on every click; the disabled button is only a hint.
@@ -89,6 +90,8 @@ pub fn busy_reason(a: &Activity) -> Option<&'static str> {
         Some("Wait for the model download to finish") // tr
     } else if a.transcript {
         Some("Wait for the transcript to finish") // tr
+    } else if a.workflow {
+        Some("Wait for the workflow to finish") // tr
     } else {
         None
     }
@@ -262,7 +265,7 @@ mod tests {
 
     #[test]
     fn busy_reason_order() {
-        let mut a = Activity { recording: true, exporting: true, agent_job: true, model_download: true, transcript: true };
+        let mut a = Activity { recording: true, exporting: true, agent_job: true, model_download: true, transcript: true, workflow: true };
         assert_eq!(busy_reason(&a), Some("Finish the recording first"));
         a.recording = false;
         assert_eq!(busy_reason(&a), Some("Wait for the export to finish"));
@@ -273,6 +276,8 @@ mod tests {
         a.model_download = false;
         assert_eq!(busy_reason(&a), Some("Wait for the transcript to finish"));
         a.transcript = false;
+        assert_eq!(busy_reason(&a), Some("Wait for the workflow to finish"));
+        a.workflow = false;
         assert_eq!(busy_reason(&a), None);
     }
 
