@@ -20,6 +20,13 @@ the window did not answer
 No such {what}
 recording indicator: no native window
 recording indicator: cannot create the window
+recording indicator: the window is not shown
+recording indicator: the screen is locked or blanked
+recording indicator: cannot tell whether the screen is locked
+unsupported screen depth
+Xft.dpi:
+recorder-rs recording strip
+GetActive
 no Wayland or X11 display
 handled above
 reader thread blocked
