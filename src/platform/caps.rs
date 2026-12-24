@@ -92,9 +92,21 @@ fn linux_has(c: Capability) -> bool {
 }
 
 /// macOS records one window and, with the GPUI selector, an area; the Slint app has no selector there and was never
-/// tried with either, so only a build with the GPUI UI says so.
+/// tried with either, so only a build with the GPUI UI says so. One app's sound needs only macOS 14.2 (process taps),
+/// in either UI.
 fn mac_has(c: Capability) -> bool {
     cfg!(all(target_os = "macos", feature = "gpui-ui")) && matches!(c, Capability::AreaCapture | Capability::WindowCapture)
+        || c == Capability::PerAppAudio && mac_taps()
+}
+
+#[cfg(target_os = "macos")]
+fn mac_taps() -> bool {
+    super::macos::tap::available()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mac_taps() -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -113,8 +125,9 @@ mod tests {
     }
 
     #[test]
-    fn per_app_audio_works_on_linux_but_not_on_macos() {
-        assert_eq!(support(Capability::PerAppAudio) == Support::Yes, !cfg!(target_os = "macos"));
+    fn per_app_audio_works_on_linux_and_on_a_mac_with_process_taps() {
+        let expected = !cfg!(target_os = "macos") || mac_taps();
+        assert_eq!(support(Capability::PerAppAudio) == Support::Yes, expected);
     }
 
     #[test]

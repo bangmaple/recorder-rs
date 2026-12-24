@@ -36,6 +36,8 @@ cat > "$c/Info.plist" <<PLIST
   <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>Recorder records your microphone when you choose it as an audio source.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Recorder records the meeting app's sound, or the system's, when you choose it as an audio source.</string>
 </dict>
 </plist>
 PLIST
