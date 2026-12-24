@@ -94,6 +94,8 @@ fn fake_sys() -> Sys {
         copy_file: |_| Ok(()),
         copy_text: |_| Ok(()),
         authorize: || Ok(()),
+        portal_window: || false,
+        state_dir: || None,
         camera: |_| {},
         preview: |_| {},
     }

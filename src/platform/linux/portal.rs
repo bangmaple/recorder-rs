@@ -69,13 +69,13 @@ pub enum Acquired {
 /// picker shows again; `token_rejected` lets the caller say so); a second rejection is an error, never a loop. A
 /// cancelled picker is its own outcome, not a failure. A new token replaces the saved one.
 pub fn acquire_screen(client: &mut dyn PortalClient, dir: &Path, want: SourceKind) -> Acquired {
-    let mut token = token_store::load(dir);
+    let mut token = token_store::load(dir, want);
     let mut token_rejected = false;
     loop {
         match client.start_screen(want, token.clone()) {
             Ok(session) => {
                 if let Some(t) = &session.new_token {
-                    if let Err(e) = token_store::save(dir, t) {
+                    if let Err(e) = token_store::save(dir, want, t) {
                         eprintln!("recorder-rs: could not save the portal token: {e}");
                     }
                 }
@@ -83,7 +83,7 @@ pub fn acquire_screen(client: &mut dyn PortalClient, dir: &Path, want: SourceKin
             }
             Err(PortalError::Cancelled) => return Acquired::Cancelled,
             Err(PortalError::TokenRejected) => {
-                token_store::forget(dir);
+                token_store::forget(dir, want);
                 if token.take().is_none() {
                     return Acquired::Failed(PortalError::TokenRejected);
                 }
@@ -244,13 +244,13 @@ mod tests {
         let d = scratch("cancel");
         let mut c = Fake::new(vec![Err(PortalError::Cancelled)]);
         assert!(matches!(acquire_screen(&mut c, &d, SourceKind::Monitor), Acquired::Cancelled));
-        assert_eq!(token_store::load(&d), None, "cancel stores nothing");
+        assert_eq!(token_store::load(&d, SourceKind::Monitor), None, "cancel stores nothing");
     }
 
     #[test]
     fn rejected_token_is_dropped_and_picker_shown() {
         let d = scratch("reject");
-        token_store::save(&d, "stale").unwrap();
+        token_store::save(&d, SourceKind::Monitor, "stale").unwrap();
         let mut c = Fake::new(vec![Err(PortalError::TokenRejected), Ok((7, Some("fresh".into())))]);
         match acquire_screen(&mut c, &d, SourceKind::Monitor) {
             Acquired::Session { session, token_rejected } => {
@@ -260,48 +260,48 @@ mod tests {
             other => panic!("expected a session, got {other:?}"),
         }
         assert_eq!(c.seen, vec![Some("stale".to_string()), None], "second try has no token");
-        assert_eq!(token_store::load(&d).as_deref(), Some("fresh"));
+        assert_eq!(token_store::load(&d, SourceKind::Monitor).as_deref(), Some("fresh"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn rejection_twice_fails_without_a_loop() {
         let d = scratch("twice");
-        token_store::save(&d, "stale").unwrap();
+        token_store::save(&d, SourceKind::Monitor, "stale").unwrap();
         let mut c = Fake::new(vec![Err(PortalError::TokenRejected), Err(PortalError::TokenRejected)]);
         assert!(matches!(
             acquire_screen(&mut c, &d, SourceKind::Monitor),
             Acquired::Failed(PortalError::TokenRejected)
         ));
         assert_eq!(c.seen.len(), 2);
-        assert_eq!(token_store::load(&d), None, "the stale token is gone");
+        assert_eq!(token_store::load(&d, SourceKind::Monitor), None, "the stale token is gone");
         std::fs::remove_dir_all(&d).ok();
     }
 
     #[test]
     fn new_token_replaces_old() {
         let d = scratch("replace");
-        token_store::save(&d, "old").unwrap();
+        token_store::save(&d, SourceKind::Monitor, "old").unwrap();
         let mut c = Fake::new(vec![Ok((3, Some("new".into())))]);
         assert!(matches!(
             acquire_screen(&mut c, &d, SourceKind::Monitor),
             Acquired::Session { token_rejected: false, .. }
         ));
         assert_eq!(c.seen, vec![Some("old".to_string())]);
-        assert_eq!(token_store::load(&d).as_deref(), Some("new"));
+        assert_eq!(token_store::load(&d, SourceKind::Monitor).as_deref(), Some("new"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn unavailable_portal_is_reported_and_keeps_token() {
         let d = scratch("unavail");
-        token_store::save(&d, "keep").unwrap();
+        token_store::save(&d, SourceKind::Monitor, "keep").unwrap();
         let mut c = Fake::new(vec![Err(PortalError::Unavailable("no portal".into()))]);
         assert!(matches!(
             acquire_screen(&mut c, &d, SourceKind::Window),
             Acquired::Failed(PortalError::Unavailable(_))
         ));
-        assert_eq!(token_store::load(&d).as_deref(), Some("keep"));
+        assert_eq!(token_store::load(&d, SourceKind::Monitor).as_deref(), Some("keep"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -338,7 +338,7 @@ mod tests {
             }
             c.close();
         }
-        eprintln!("token saved: {}", token_store::load(&d).is_some());
+        eprintln!("token saved: {}", token_store::load(&d, SourceKind::Monitor).is_some());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

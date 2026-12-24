@@ -2,7 +2,7 @@
 
 use crate::capture::windows::{WINDOW_BLOCKS, WINDOW_CLOSED};
 use crate::control::policy::Origin;
-use crate::engine::CaptureSource;
+use crate::engine::{CaptureSource, SourceKindSetting};
 use crate::settings::{AreaSel, AudioSource, RecordMode, Settings};
 
 /// What REC must do for the chosen mode: record now, or open the UI that completes the choice first.
@@ -23,6 +23,10 @@ pub trait SourceSys {
     fn area(&self, a: &AreaSel) -> Option<(u64, [u32; 4])>;
     fn window(&self, exe: Option<&str>) -> Option<u64>;
     fn device_ok(&self, alt: &str) -> bool;
+    /// The system's own dialog picks the window (Wayland portal): the app has no window list there.
+    fn portal_window(&self) -> bool {
+        false
+    }
 }
 
 /// The source for a user recording in `mode`. Every mode resolves here: each arm says what the recording still needs
@@ -35,6 +39,7 @@ pub fn resolve(mode: RecordMode, s: &Settings, sys: &dyn SourceSys) -> Need {
             Some((hmonitor, crop)) => Need::Ready(CaptureSource::Area { hmonitor, crop }),
             None => Need::OpenSelector,
         },
+        RecordMode::Window if sys.portal_window() => Need::Ready(CaptureSource::Portal { kind: SourceKindSetting::Window }),
         RecordMode::Window => match sys.window(s.window_exe.as_deref()) {
             Some(hwnd) => Need::Ready(CaptureSource::Window { hwnd }),
             // never chosen, closed, minimised or its handle reused by another app: choose again
@@ -136,6 +141,30 @@ mod tests {
         assert_eq!(resolve(RecordMode::Window, &s, &Sys(Some(42))), Need::Ready(CaptureSource::Window { hwnd: 42 }));
         assert_eq!(resolve(RecordMode::Window, &s, &Sys(None)), Need::OpenPicker);
         assert_eq!(resolve(RecordMode::Window, &Settings::default(), &Sys(Some(42))), Need::OpenPicker, "never chosen");
+    }
+
+    struct PortalSys;
+    impl SourceSys for PortalSys {
+        fn area(&self, _: &AreaSel) -> Option<(u64, [u32; 4])> {
+            None
+        }
+        fn window(&self, _: Option<&str>) -> Option<u64> {
+            None
+        }
+        fn device_ok(&self, _: &str) -> bool {
+            false
+        }
+        fn portal_window(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn window_mode_uses_the_portal_where_the_system_picks_windows() {
+        assert_eq!(
+            resolve(RecordMode::Window, &Settings::default(), &PortalSys),
+            Need::Ready(CaptureSource::Portal { kind: SourceKindSetting::Window })
+        );
     }
 
     #[test]

@@ -781,3 +781,32 @@ fn without_a_strip_a_phone_is_refused_and_on_linux_an_agent_too(cx: &mut TestApp
     assert!(indicator::fake::log().is_empty());
     assert_eq!(NOTIFIED.with(|n| n.borrow().clone()), ["Recording, started by an agent"]);
 }
+
+#[cfg(target_os = "linux")]
+thread_local!(static TOKEN_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) });
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn choosing_a_window_on_the_portal_only_forgets_that_token(cx: &mut TestAppContext) {
+    use recorder::platform::linux::{portal::SourceKind, token_store};
+    let (mut ui, _counts, out) = rec_ui(cx, "portal-window", Settings::default());
+    let dir = out.0.join("state");
+    token_store::save(&dir, SourceKind::Monitor, "mon").unwrap();
+    token_store::save(&dir, SourceKind::Window, "win").unwrap();
+    TOKEN_DIR.with(|d| *d.borrow_mut() = Some(dir.clone()));
+    ui.set(|s, _| {
+        s.sys.portal_window = || true;
+        s.sys.state_dir = || TOKEN_DIR.with(|d| d.borrow().clone());
+        s.recording = true;
+        s.open_picker();
+    });
+    assert_eq!(token_store::load(&dir, SourceKind::Window).as_deref(), Some("win"), "nothing is forgotten while recording");
+    ui.set(|s, _| {
+        s.recording = false;
+        s.open_picker();
+    });
+    assert_eq!(token_store::load(&dir, SourceKind::Window), None);
+    assert_eq!(token_store::load(&dir, SourceKind::Monitor).as_deref(), Some("mon"));
+    assert!(ui.get(|s| !s.devices.windows.open));
+    ui.set(|s, _| assert!(s.devices.windows.begin_load(), "no window list was asked for"));
+}

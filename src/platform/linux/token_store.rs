@@ -1,10 +1,17 @@
-//! Persisted ScreenCast restore token: `<dir>/portal.token`, file 0600, directory 0700, no symlinks, ours only.
+//! Persisted ScreenCast restore token: `<dir>/portal.token` (monitor) and `<dir>/portal-window.token` (window), file 0600, directory 0700, no symlinks, ours only.
+use crate::platform::linux::portal::SourceKind;
 use std::path::Path;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
-const FILE: &str = "portal.token";
+/// One file per kind, so a monitor token cannot answer a window request.
+fn file(kind: SourceKind) -> &'static str {
+    match kind {
+        SourceKind::Monitor => "portal.token",
+        SourceKind::Window => "portal-window.token",
+    }
+}
 /// Real tokens are short ASCII words; anything bigger or stranger is not ours.
 const MAX_LEN: usize = 256;
 
@@ -18,8 +25,8 @@ fn uid() -> u32 {
 }
 
 /// The saved token, or `None` when absent, malformed, a symlink, not a regular file or not owned by us.
-pub fn load(dir: &Path) -> Option<String> {
-    let path = dir.join(FILE);
+pub fn load(dir: &Path, kind: SourceKind) -> Option<String> {
+    let path = dir.join(file(kind));
     let meta = std::fs::symlink_metadata(&path).ok()?;
     if !meta.file_type().is_file() || meta.uid() != uid() || meta.len() > MAX_LEN as u64 + 1 {
         return None;
@@ -30,7 +37,7 @@ pub fn load(dir: &Path) -> Option<String> {
 }
 
 /// Writes the token through a `create_new` temp file and a rename; creates or tightens the directory to 0700.
-pub fn save(dir: &Path, token: &str) -> Result<(), String> {
+pub fn save(dir: &Path, kind: SourceKind, token: &str) -> Result<(), String> {
     if !valid(token) {
         return Err("the portal token has an unexpected shape".to_string());
     }
@@ -50,13 +57,14 @@ pub fn save(dir: &Path, token: &str) -> Result<(), String> {
         }
         Err(e) => return Err(e.to_string()),
     }
-    let path = dir.join(FILE);
+    let name = file(kind);
+    let path = dir.join(name);
     if let Ok(m) = std::fs::symlink_metadata(&path) {
         if !m.file_type().is_file() || m.uid() != uid() {
             return Err("the token file is a link, not a file, or belongs to another user".to_string());
         }
     }
-    let tmp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
+    let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let written = OpenOptions::new()
         .write(true)
@@ -72,8 +80,8 @@ pub fn save(dir: &Path, token: &str) -> Result<(), String> {
 }
 
 /// Drops the saved token (stale or rejected). Removes a link itself, never what it points to.
-pub fn forget(dir: &Path) {
-    let _ = std::fs::remove_file(dir.join(FILE));
+pub fn forget(dir: &Path, kind: SourceKind) {
+    let _ = std::fs::remove_file(dir.join(file(kind)));
 }
 
 #[cfg(test)]
@@ -91,10 +99,10 @@ mod tests {
     #[test]
     fn token_file_is_0600_and_dir_0700() {
         let d = scratch("modes");
-        save(&d, "tok-1").unwrap();
+        save(&d, SourceKind::Monitor, "tok-1").unwrap();
         assert_eq!(std::fs::metadata(&d).unwrap().mode() & 0o777, 0o700);
         assert_eq!(std::fs::metadata(d.join("portal.token")).unwrap().mode() & 0o777, 0o600);
-        assert_eq!(load(&d).as_deref(), Some("tok-1"));
+        assert_eq!(load(&d, SourceKind::Monitor).as_deref(), Some("tok-1"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -103,7 +111,7 @@ mod tests {
         let d = scratch("loose");
         std::fs::create_dir_all(&d).unwrap();
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
-        save(&d, "tok-2").unwrap();
+        save(&d, SourceKind::Monitor, "tok-2").unwrap();
         assert_eq!(std::fs::metadata(&d).unwrap().mode() & 0o777, 0o700);
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -115,8 +123,8 @@ mod tests {
         let target = d.join("elsewhere");
         std::fs::write(&target, "stolen").unwrap();
         symlink(&target, d.join("portal.token")).unwrap();
-        assert_eq!(load(&d), None, "a symlinked token is not read");
-        assert!(save(&d, "tok-3").is_err(), "a symlinked token is not overwritten");
+        assert_eq!(load(&d, SourceKind::Monitor), None, "a symlinked token is not read");
+        assert!(save(&d, SourceKind::Monitor, "tok-3").is_err(), "a symlinked token is not overwritten");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "stolen");
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -127,7 +135,7 @@ mod tests {
         let real = scratch("dirlink-real");
         std::fs::create_dir_all(&real).unwrap();
         symlink(&real, &d).unwrap();
-        assert!(save(&d, "tok-4").is_err());
+        assert!(save(&d, SourceKind::Monitor, "tok-4").is_err());
         assert!(!real.join("portal.token").exists());
         std::fs::remove_file(&d).unwrap();
         std::fs::remove_dir_all(&real).unwrap();
@@ -136,13 +144,25 @@ mod tests {
     #[test]
     fn malformed_token_is_ignored_and_forget_removes() {
         let d = scratch("bad");
-        save(&d, "good").unwrap();
+        save(&d, SourceKind::Monitor, "good").unwrap();
         std::fs::write(d.join("portal.token"), "bad token\nwith newline").unwrap();
-        assert_eq!(load(&d), None);
-        assert!(save(&d, "has space").is_err());
-        save(&d, "good2").unwrap();
-        forget(&d);
-        assert_eq!(load(&d), None);
+        assert_eq!(load(&d, SourceKind::Monitor), None);
+        assert!(save(&d, SourceKind::Monitor, "has space").is_err());
+        save(&d, SourceKind::Monitor, "good2").unwrap();
+        forget(&d, SourceKind::Monitor);
+        assert_eq!(load(&d, SourceKind::Monitor), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn each_kind_has_its_own_token() {
+        let d = scratch("kinds");
+        save(&d, SourceKind::Monitor, "mon").unwrap();
+        assert_eq!(load(&d, SourceKind::Window), None);
+        save(&d, SourceKind::Window, "win").unwrap();
+        forget(&d, SourceKind::Window);
+        assert_eq!(load(&d, SourceKind::Monitor).as_deref(), Some("mon"));
+        assert!(d.join("portal.token").exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

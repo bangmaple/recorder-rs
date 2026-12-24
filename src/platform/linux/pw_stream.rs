@@ -37,6 +37,24 @@ pub fn classify(chunk_size: usize, flags: u32, expected: usize) -> FrameCheck {
     }
 }
 
+/// The part of `f` the window covers (`SPA_META_VideoCrop`), clamped to the buffer, with rows packed at `w * 4`. An
+/// empty or fully outside rect returns `f` unchanged.
+fn crop_frame(f: Frame, x: i32, y: i32, w: u32, h: u32) -> Frame {
+    let clamp = |v: i64, max: u32| v.clamp(0, i64::from(max)) as u32;
+    let (x0, x1) = (clamp(x.into(), f.w), clamp(i64::from(x) + i64::from(w), f.w));
+    let (y0, y1) = (clamp(y.into(), f.h), clamp(i64::from(y) + i64::from(h), f.h));
+    let (cw, ch) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    let row = cw as usize * 4;
+    if cw == 0 || ch == 0 || (cw == f.w && ch == f.h && f.stride == row) {
+        return f;
+    }
+    let mut data = Vec::with_capacity(row * ch as usize);
+    for line in f.data.chunks_exact(f.stride).skip(y0 as usize).take(ch as usize) {
+        data.extend_from_slice(&line[x0 as usize * 4..][..row]);
+    }
+    Frame { w: cw, h: ch, stride: row, format: f.format, data }
+}
+
 /// Counts consecutive bad frames; `record` returns true once `MAX_BAD_FRAMES` came in a row.
 #[derive(Default)]
 pub struct BadFrameCounter(u32);
@@ -67,15 +85,16 @@ pub struct PwFrames {
 }
 
 impl PwFrames {
-    /// Connects to the portal's PipeWire remote `fd` and starts reading node `node_id`.
-    pub fn open(fd: OwnedFd, node_id: u32) -> Result<PwFrames, String> {
+    /// Connects to the portal's PipeWire remote `fd` and starts reading node `node_id`. With `window` the frames are
+    /// cut to the stream's crop rect and the size reported is that of the window, not of the buffer.
+    pub fn open(fd: OwnedFd, node_id: u32, window: bool) -> Result<PwFrames, String> {
         let (tx, rx) = mpsc::sync_channel(QUEUE_DEPTH);
         let (quit, quit_rx) = pw::channel::channel::<()>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let thread = std::thread::Builder::new()
             .name("pw-frames".into())
             .spawn(move || {
-                if let Err(e) = run(fd, node_id, tx, quit_rx, &ready_tx) {
+                if let Err(e) = run(fd, node_id, window, tx, quit_rx, &ready_tx) {
                     let _ = ready_tx.send(Err(e));
                 }
             })
@@ -111,6 +130,9 @@ impl Drop for PwFrames {
 struct Shared {
     info: spa::param::video::VideoInfoRaw,
     size: (u32, u32),
+    window: bool,
+    /// Window streams: the cropped size last reported.
+    sent: (u32, u32),
     bad: BadFrameCounter,
     tx: SyncSender<FrameEvent>,
     main_loop: pw::main_loop::MainLoopRc,
@@ -119,6 +141,7 @@ struct Shared {
 fn run(
     fd: OwnedFd,
     node_id: u32,
+    window: bool,
     tx: SyncSender<FrameEvent>,
     quit_rx: pw::channel::Receiver<()>,
     ready: &mpsc::Sender<Result<(), String>>,
@@ -144,6 +167,8 @@ fn run(
     let shared = Shared {
         info: Default::default(),
         size: (0, 0),
+        window,
+        sent: (0, 0),
         bad: BadFrameCounter::default(),
         tx,
         main_loop: main_loop.clone(),
@@ -171,11 +196,20 @@ fn run(
             let s = sh.info.size();
             if (s.width, s.height) != sh.size {
                 sh.size = (s.width, s.height);
-                let _ = sh.tx.try_send(FrameEvent::FormatChanged { w: s.width, h: s.height });
+                // a window's size comes with its frames: the buffer's size is not it
+                if !sh.window {
+                    let _ = sh.tx.try_send(FrameEvent::FormatChanged { w: s.width, h: s.height });
+                }
             }
         })
         .process(|stream, sh| {
+            // dropping `buf` queues it back, on every path out
             let Some(mut buf) = stream.dequeue_buffer() else { return };
+            let crop = if sh.window {
+                buf.find_meta::<spa::buffer::meta::MetaVideoCrop>().map(|m| m.meta_region()).filter(|r| r.is_valid()).map(|r| (r.position(), r.size()))
+            } else {
+                None
+            };
             let Some(d) = buf.datas_mut().first_mut() else { return };
             let (w, h) = sh.size;
             let format = match sh.info.format() {
@@ -201,7 +235,16 @@ fn run(
                 return;
             }
             if let Some(data) = data {
-                match sh.tx.try_send(FrameEvent::Frame(Frame { w, h, stride, format, data })) {
+                let mut frame = Frame { w, h, stride, format, data };
+                if let Some((at, size)) = crop {
+                    frame = crop_frame(frame, at.x, at.y, size.width, size.height);
+                }
+                let now = (frame.w, frame.h);
+                if sh.window && now != sh.sent && sh.tx.try_send(FrameEvent::FormatChanged { w: now.0, h: now.1 }).is_ok() {
+                    eprintln!("recorder-rs: window stream {}x{} in a {w}x{h} buffer", now.0, now.1);
+                    sh.sent = now;
+                }
+                match sh.tx.try_send(FrameEvent::Frame(frame)) {
                     Ok(()) | Err(TrySendError::Full(_)) => {} // newest-wins: a slow consumer drops frames
                     Err(TrySendError::Disconnected(_)) => sh.main_loop.quit(),
                 }
@@ -213,7 +256,11 @@ fn run(
     let bytes = format_pod();
     // DONT_RECONNECT: when the node goes (the user stopped sharing) the stream ends, instead of waiting in silence for
     // the session manager to link it to some other video source (a camera).
-    let mut params = [spa::pod::Pod::from_bytes(&bytes).ok_or("format pod")?];
+    let crop = crop_meta_pod();
+    let mut params = vec![spa::pod::Pod::from_bytes(&bytes).ok_or("format pod")?];
+    if window {
+        params.push(spa::pod::Pod::from_bytes(&crop).ok_or("crop pod")?);
+    }
     // No modifier property in the pod: producers then offer SHM/MemFd buffers, never DMA-BUF.
     stream
         .connect(
@@ -264,6 +311,23 @@ fn format_pod() -> Vec<u8> {
         .into_inner()
 }
 
+/// Asks the producer to attach the crop rect to each buffer.
+fn crop_meta_pod() -> Vec<u8> {
+    use spa::pod::{Object, Property, Value};
+    let obj = Object {
+        type_: spa::utils::SpaTypes::ObjectParamMeta.as_raw(),
+        id: spa::param::ParamType::Meta.as_raw(),
+        properties: vec![
+            Property::new(spa::sys::SPA_PARAM_META_type, Value::Id(spa::utils::Id(spa::sys::SPA_META_VideoCrop))),
+            Property::new(spa::sys::SPA_PARAM_META_size, Value::Int(std::mem::size_of::<spa::sys::spa_meta_region>() as i32)),
+        ],
+    };
+    spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(obj))
+        .expect("serialize meta pod")
+        .0
+        .into_inner()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +340,17 @@ mod tests {
         assert_eq!(classify(8, CORRUPTED, 8), FrameCheck::Bad);
         assert_eq!(classify(4, 0, 8), FrameCheck::Bad);
         assert_eq!(classify(12, 0, 8), FrameCheck::Good);
+    }
+
+    #[test]
+    fn crop_keeps_the_window_and_clamps_bad_rects() {
+        let f = || Frame { w: 4, h: 2, stride: 16, format: PixFmt::Bgrx, data: (0..32).collect() };
+        let c = crop_frame(f(), 1, 1, 2, 1);
+        assert_eq!((c.w, c.h, c.stride, c.data), (2, 1, 8, (20..28).collect::<Vec<u8>>()));
+        let over = crop_frame(f(), 3, 0, 10, 10);
+        assert_eq!((over.w, over.h), (1, 2));
+        assert_eq!(crop_frame(f(), 9, 9, 2, 2).w, 4);
+        assert_eq!(crop_frame(f(), 0, 0, 0, 0).w, 4);
     }
 
     #[test]
@@ -317,7 +392,7 @@ mod tests {
         let mut c = AshpdClient::new();
         let s = c.start_screen(SourceKind::Monitor, None).expect("portal session");
         eprintln!("portal: node={} size={:?}", s.node_id, s.size);
-        let pw = PwFrames::open(s.fd, s.node_id).expect("pw open");
+        let pw = PwFrames::open(s.fd, s.node_id, false).expect("pw open");
         let t0 = std::time::Instant::now();
         let (mut frames, mut fmt_changes, mut bytes) = (0u32, 0u32, 0usize);
         let mut first = None;
@@ -354,7 +429,7 @@ mod tests {
         let Ok(id) = std::env::var("RECORDER_PW_NODE") else { return };
         let dir = std::env::var("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR");
         let sock = std::os::unix::net::UnixStream::connect(format!("{dir}/pipewire-0")).expect("pipewire socket");
-        let pw = PwFrames::open(sock.into(), id.parse().unwrap()).expect("pw open");
+        let pw = PwFrames::open(sock.into(), id.parse().unwrap(), false).expect("pw open");
         let t0 = std::time::Instant::now();
         let (mut frames, mut first) = (0u32, None);
         while t0.elapsed() < std::time::Duration::from_secs(3) {
@@ -380,7 +455,7 @@ mod tests {
         let Ok(id) = std::env::var("RECORDER_PW_NODE") else { return };
         let dir = std::env::var("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR");
         let sock = std::os::unix::net::UnixStream::connect(format!("{dir}/pipewire-0")).expect("pipewire socket");
-        let pw = PwFrames::open(sock.into(), id.parse().unwrap()).expect("pw open");
+        let pw = PwFrames::open(sock.into(), id.parse().unwrap(), false).expect("pw open");
         let t0 = std::time::Instant::now();
         let mut frames = 0u32;
         while t0.elapsed() < std::time::Duration::from_secs(12) {

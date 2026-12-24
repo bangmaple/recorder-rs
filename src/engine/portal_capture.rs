@@ -73,8 +73,11 @@ impl From<SourceKindSetting> for SourceKind {
 pub fn portal_source(kind: SourceKindSetting) -> Result<PortalCapture, String> {
     let dir = crate::platform::paths::state_dir().ok_or_else(|| crate::i18n::tr(crate::platform::paths::NO_STATE_DIR).into_owned())?;
     let mut client = AshpdClient::new();
-    let mut cap = open_capture(&mut client, &dir, kind.into(), &|s| PwFrames::open(s.fd, s.node_id).map(|f| Box::new(f) as Box<dyn FrameSource>))?;
-    crate::platform::note_stream_size(cap.size);
+    let mut cap = open_capture(&mut client, &dir, kind.into(), &|s| PwFrames::open(s.fd, s.node_id, kind == SourceKindSetting::Window).map(|f| Box::new(f) as Box<dyn FrameSource>))?;
+    // a window stream is the window's size, not the display's
+    if kind == SourceKindSetting::Monitor {
+        crate::platform::note_stream_size(cap.size);
+    }
     cap.keepalive = Box::new(client);
     Ok(cap)
 }
@@ -155,19 +158,19 @@ mod tests {
         let r = open_capture(&mut c, &d, SourceKind::Monitor, &fake_open(vec![]));
         assert_eq!(r.err().as_deref(), Some(&*crate::i18n::tr(PORTAL_CANCELLED)));
         assert!(!d.join("out.mp4").exists(), "nothing is written before a screen is granted");
-        assert_eq!(token_store::load(&d), None);
+        assert_eq!(token_store::load(&d, SourceKind::Monitor), None);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn stale_token_shows_picker_once_and_stores_new_token() {
         let d = scratch("stale");
-        token_store::save(&d, "old").unwrap();
+        token_store::save(&d, SourceKind::Monitor, "old").unwrap();
         let mut c = FakeClient::new(vec![Err(PortalError::TokenRejected), Ok(Some("fresh"))]);
         let cap = open_capture(&mut c, &d, SourceKind::Monitor, &fake_open(vec![FrameEvent::FormatChanged { w: 64, h: 48 }])).ok().unwrap();
         assert_eq!(cap.note, Some(PORTAL_TOKEN_STALE));
         assert_eq!(c.seen, vec![Some("old".to_string()), None], "the picker is asked for once, without the stale token");
-        assert_eq!(token_store::load(&d).as_deref(), Some("fresh"));
+        assert_eq!(token_store::load(&d, SourceKind::Monitor).as_deref(), Some("fresh"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
