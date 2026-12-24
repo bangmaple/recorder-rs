@@ -97,7 +97,8 @@ impl Sys {
             shot: ShotSys {
                 grab: shot::capture_rect,
                 settle: std::thread::sleep,
-                portal: cfg!(target_os = "linux"),
+                portal: cfg!(any(target_os = "linux", target_os = "macos")),
+                desktop: recorder::app::screenshot::desktop,
             },
             monitors: recorder::capture::area::monitors,
             display: recorder::platform::primary_size,

@@ -17,8 +17,30 @@ use std::time::{Duration, SystemTime};
 pub struct ShotSys {
     pub grab: fn(RectPx) -> Result<Vec<u8>, String>,
     pub settle: fn(Duration),
-    /// Take whole-screen shots through the desktop portal (Linux only).
+    /// Take whole-screen and region shots with the desktop's own tool (Linux portal, macOS `screencapture`).
     pub portal: bool,
+    /// The desktop's own shot tool; the argument is true for a region.
+    pub desktop: fn(bool) -> Box<dyn shot::ScreenshotPortal>,
+}
+
+/// The desktop's own shot tool of this system.
+pub fn desktop(region: bool) -> Box<dyn shot::ScreenshotPortal> {
+    #[cfg(target_os = "linux")]
+    return Box::new(crate::platform::linux::portal::InteractiveShot(region));
+    #[cfg(target_os = "macos")]
+    return Box::new(crate::platform::macos::screencapture::ScreenCapture { region });
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        // never reached: `ShotSys::portal` is false here
+        struct NoDesktop;
+        impl shot::ScreenshotPortal for NoDesktop {
+            fn screenshot(&mut self) -> Result<String, String> {
+                Err(tr(shot::SHOT_NO_IMAGE).into_owned())
+            }
+        }
+        let _ = region;
+        Box::new(NoDesktop)
+    }
 }
 
 /// Work for the UI thread that needs the screenshot side of the front end.
@@ -103,14 +125,13 @@ fn window_frame(hwnd: u64) -> (Option<RectPx>, bool) {
 
 /// Ctrl+F12, the camera button (`region` false) and Ctrl+Shift+F12 / Shift+click (`region` true). UI thread.
 pub fn take(h: &dyn ShotHost, region: bool, sys: ShotSys) {
+    if sys.portal {
+        return take_portal(h, region, sys.desktop);
+    }
     if region {
         return pick_region(h, sys);
     }
     let s = h.settings();
-    #[cfg(target_os = "linux")]
-    if sys.portal {
-        return take_portal(h);
-    }
     let mons = h.monitors();
     let Some(mon) = cursor_monitor(&mons) else { return h.set_status(tr("No display found").into_owned()) };
     let area = s.area.as_ref().and_then(|a| h.saved_area(a));
@@ -128,8 +149,7 @@ pub fn take(h: &dyn ShotHost, region: bool, sys: ShotSys) {
     }
 }
 
-/// The portal hands back a PNG file; the clipboard wants pixels. `None`: the shot is kept, just not copied.
-#[cfg(target_os = "linux")]
+/// The desktop hands back a PNG file; the clipboard wants pixels. `None`: the shot is kept, just not copied.
 fn png_payload(path: &std::path::Path) -> Option<Vec<u8>> {
     let mut dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).ok()?));
     dec.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
@@ -146,7 +166,6 @@ fn png_payload(path: &std::path::Path) -> Option<Vec<u8>> {
     Some(crate::platform::clipboard::image_payload(info.width, info.height, &px))
 }
 
-#[cfg(target_os = "linux")]
 fn portal_work(p: &mut dyn shot::ScreenshotPortal, dir: PathBuf, copy: bool) -> Result<Shot, String> {
     ensure_output_dir(&dir)?;
     let path = shot::take_via_portal(p, &dir, SystemTime::now())?;
@@ -154,16 +173,38 @@ fn portal_work(p: &mut dyn shot::ScreenshotPortal, dir: PathBuf, copy: bool) -> 
     Ok(Shot { path, dib, black: false, fallback: false })
 }
 
-/// Linux: the desktop portal takes the whole-screen shot; it is filed in the output folder under the usual name.
-#[cfg(target_os = "linux")]
-fn take_portal(h: &dyn ShotHost) {
+/// Linux and macOS: the desktop takes the shot; it is filed in the output folder under the usual name. A region shot
+/// holds `Selecting` until the worker has reported.
+fn take_portal(h: &dyn ShotHost, region: bool, desktop: fn(bool) -> Box<dyn shot::ScreenshotPortal>) {
+    let guard = if region {
+        let Some(g) = Selecting::take() else { return };
+        Some(g)
+    } else {
+        None
+    };
     let dir = effective_dir(h.out_dir());
     let copy = h.screenshot_copy();
-    finish(h, move || portal_work(&mut crate::platform::linux::portal::AshpdClient::new(), dir, copy));
+    finish(h, guard, move || portal_work(&mut *desktop(region), dir, copy));
 }
 
 /// A second request while the selector is open does nothing.
 static SELECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The desktop's selector is open; dropping it lets the next region shot in, also when the worker never started.
+struct Selecting;
+
+impl Selecting {
+    fn take() -> Option<Selecting> {
+        // `then`, not `then_some`: an unused `Selecting` would release the other request's hold when dropped
+        (!SELECTING.swap(true, std::sync::atomic::Ordering::SeqCst)).then(|| Selecting)
+    }
+}
+
+impl Drop for Selecting {
+    fn drop(&mut self) {
+        SELECTING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 /// One compose tick: the selector windows are hidden before `done` runs, the desktop needs a frame to repaint.
 #[doc(hidden)]
@@ -212,27 +253,30 @@ fn work(r: RectPx, dir: PathBuf, copy: bool, wait: bool, fallback: bool, sys: Sh
 fn start(h: &dyn ShotHost, r: RectPx, wait: bool, fallback: bool, sys: ShotSys) {
     let dir = effective_dir(h.out_dir());
     let copy = h.screenshot_copy();
-    finish(h, move || work(r, dir, copy, wait, fallback, sys));
+    finish(h, None, move || work(r, dir, copy, wait, fallback, sys));
 }
 
 /// Runs `job` on a worker, then copies and reports on the UI thread.
-fn finish(h: &dyn ShotHost, job: impl FnOnce() -> Result<Shot, String> + Send + 'static) {
+fn finish(h: &dyn ShotHost, guard: Option<Selecting>, job: impl FnOnce() -> Result<Shot, String> + Send + 'static) {
     let post = h.shot_post();
     let ok = crate::videos_state::run_off_thread("screenshot", job, move |res| {
-        let _ = post(Box::new(move |h| match res {
-            Err(e) => h.set_status(e),
-            Ok(s) => {
-                let copied = s.dib.is_some_and(|d| h.put_on_clipboard(&d).is_ok());
-                let name = s.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let mut msg = if copied { trf("Screenshot saved {0} (copied)", &[&name]) } else { trf("Screenshot saved {0}", &[&name]) };
-                if s.black {
-                    msg = format!("{msg} · {}", tr(shot::SHOT_BLACK));
+        let _ = post(Box::new(move |h| {
+            drop(guard); // the desktop's selector is closed
+            match res {
+                Err(e) => h.set_status(e),
+                Ok(s) => {
+                    let copied = s.dib.is_some_and(|d| h.put_on_clipboard(&d).is_ok());
+                    let name = s.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let mut msg = if copied { trf("Screenshot saved {0} (copied)", &[&name]) } else { trf("Screenshot saved {0}", &[&name]) };
+                    if s.black {
+                        msg = format!("{msg} · {}", tr(shot::SHOT_BLACK));
+                    }
+                    if s.fallback {
+                        msg = format!("{msg} · {}", tr(shot::WINDOW_FALLBACK));
+                    }
+                    h.set_status(msg);
+                    h.refresh_videos(None);
                 }
-                if s.fallback {
-                    msg = format!("{msg} · {}", tr(shot::WINDOW_FALLBACK));
-                }
-                h.set_status(msg);
-                h.refresh_videos(None);
             }
         }));
     });
@@ -297,7 +341,7 @@ mod tests {
     }
 
     fn sys() -> ShotSys {
-        ShotSys { grab: black, settle: |_| {}, portal: false }
+        ShotSys { grab: black, settle: |_| {}, portal: false, desktop: |_| unreachable!("no desktop in this test") }
     }
 
     #[cfg(target_os = "linux")]
@@ -319,8 +363,50 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_region_shot_asks_the_desktop_and_a_cancel_frees_the_shortcut() {
+        static SEEN: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+        struct Desk;
+        impl shot::ScreenshotPortal for Desk {
+            fn screenshot(&mut self) -> Result<String, String> {
+                if SEEN.lock().unwrap().len() == 1 {
+                    return Err(tr(shot::SHOT_CANCELLED).into_owned());
+                }
+                let f = std::env::temp_dir().join(format!("rr-region-{}.png", std::process::id()));
+                std::fs::write(&f, shot::encode_png(1, 1, &mut [1, 2, 3, 255])).unwrap();
+                Ok(format!("file://{}", f.display()))
+            }
+        }
+        let _serial = serial();
+        let h = Mem::new();
+        let out = h.settings().output_dir;
+        let sys = ShotSys {
+            portal: true,
+            desktop: |region| {
+                SEEN.lock().unwrap().push(region);
+                Box::new(Desk)
+            },
+            ..sys()
+        };
+        take(&h, true, sys);
+        pump(&h, || h.st.borrow().status.contains("cancelled"));
+        assert_eq!(std::fs::read_dir(&out).map(|d| d.count()).unwrap_or(0), 0);
+        take(&h, true, sys);
+        pump(&h, || h.st.borrow().status.starts_with("Screenshot saved "));
+        assert_eq!(*SEEN.lock().unwrap(), [true, true]);
+        std::fs::remove_file(std::env::temp_dir().join(format!("rr-region-{}.png", std::process::id()))).unwrap();
+    }
+
+    /// `JOBS` and `SELECTING` are process-wide: the tests that use them run one at a time.
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static SERIAL: Mutex<()> = Mutex::new(());
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn a_black_shot_says_so_and_only_one_selector_opens() {
+        let _serial = serial();
         let h = Mem::new();
         take(&h, false, sys());
         pump(&h, || h.st.borrow().status.starts_with("Screenshot saved "));

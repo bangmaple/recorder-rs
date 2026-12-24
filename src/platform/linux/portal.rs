@@ -182,13 +182,16 @@ impl PortalClient for AshpdClient {
     }
 }
 
-/// Full-screen shot through the portal (no picker when the desktop allows it). The URI is the file the desktop wrote.
-impl crate::capture::screenshot::ScreenshotPortal for AshpdClient {
+/// A shot through the portal; the URI is the file the desktop wrote. `true`: the desktop's own picker (region,
+/// window or screen); `false`: the whole screen, with no dialog when the desktop allows it.
+pub struct InteractiveShot(pub bool);
+
+impl crate::capture::screenshot::ScreenshotPortal for InteractiveShot {
     fn screenshot(&mut self) -> Result<String, String> {
         use crate::capture::screenshot::{SHOT_CANCELLED, SHOT_NO_IMAGE};
         use crate::i18n::tr;
         let res = pollster::block_on(async {
-            ashpd::desktop::screenshot::Screenshot::request().interactive(false).modal(false).send().await.map_err(map_err)?.response().map_err(map_err)
+            ashpd::desktop::screenshot::Screenshot::request().interactive(self.0).modal(false).send().await.map_err(map_err)?.response().map_err(map_err)
         });
         match res {
             Ok(s) => Ok(s.uri().to_string()),

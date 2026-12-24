@@ -78,6 +78,7 @@ fn fake_sys() -> Sys {
             grab: fake_grab,
             settle: |_| {},
             portal: false,
+            desktop: recorder::app::screenshot::desktop,
         },
         monitors: || {
             vec![Monitor {

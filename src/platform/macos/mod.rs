@@ -4,6 +4,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 use super::caps::Capability;
 pub mod pure;
+pub mod screencapture;
 #[cfg(target_os = "macos")]
 pub mod display;
 #[cfg(target_os = "macos")]
