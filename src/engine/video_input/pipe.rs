@@ -316,7 +316,9 @@ mod tests {
             let f = Frame { w: 640, h: 360, stride: 2560, format: PixFmt::Bgra, data: vec![90; 640 * 360 * 4] };
             pipe.writer.write_all(&crate::capture::mkv::header(640, 360, 30)).unwrap();
             crate::capture::mkv::write_frame(&mut pipe.writer, &f, 0).unwrap();
-            start.recv_timeout(Duration::from_secs(10)).expect("ffmpeg started");
+            // As the app: sound starts at "Stream mapping:" or after its fallback. ffmpeg 8.0 (Ubuntu 26.04) prints that
+            // line only once the first sound has arrived.
+            let _ = start.recv_timeout(crate::engine::ffmpeg::AUDIO_GATE_FALLBACK);
             let zero = Instant::now();
             let mut sound = child.stdin.take().unwrap();
             // the app's stop: whatever was not yet taken is not written afterwards

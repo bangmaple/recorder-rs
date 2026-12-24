@@ -22,6 +22,11 @@ export CARGO_TARGET_DIR="$LOGDIR/target" CARGO_INCREMENTAL=0
 STAMP=$(date +%Y%m%d-%H%M%S)
 FAILED=0
 
+# show_failures <log>: CI keeps no log files, so a failed run prints what failed.
+show_failures() {
+    grep -E -A12 '^(error|warning)|^---- |panicked at' "$1" | head -n 200 || true
+}
+
 # run_cargo <name> <cargo args...>: logs, scans for warnings/errors, prints wall time and the last line.
 run_cargo() {
     local name=$1; shift
@@ -35,6 +40,7 @@ run_cargo() {
     echo "   log:  $log"
     if [ "$rc" -ne 0 ] || [ "$bad" -ne 0 ]; then
         FAILED=1
+        show_failures "$log"
         return 1
     fi
 }
@@ -70,7 +76,10 @@ gate_linuxtest() {
         nice -n 10 cargo test --locked --no-fail-fast $line >"$log" 2>&1 || rc=$?
         echo "   wall: $(( $(date +%s) - start )) s, exit: $rc, $(grep -E '^test result' "$log" | awk '{p+=$4; f+=$6; i+=$8} END{printf "passed %d failed %d ignored %d", p, f, i}')"
         echo "   log:  $log"
-        [ "$rc" -eq 0 ] || FAILED=1
+        if [ "$rc" -ne 0 ]; then
+            FAILED=1
+            show_failures "$log"
+        fi
     done < scripts/lp-linux-tests.txt
 }
 

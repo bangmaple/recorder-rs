@@ -776,7 +776,7 @@ mod tests {
         let (_, part) = reserve_output(&d.join("a.mp4")).unwrap_or_default();
         let bat = d.join("fake-ffmpeg.bat");
         // arguments: -hide_banner, then the five that run_export_owned adds, then the output path (%7)
-        let script = "@echo off\r\npowershell -NoProfile -Command \"(Get-Process -Id $PID).PriorityClass\" > \"%~7\"\r\n";
+        let script = "@echo off\r\n\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -Command \"(Get-Process -Id $PID).PriorityClass\" > \"%~7\"\r\n";
         assert!(std::fs::write(&bat, script).is_ok());
         let args = vec!["-hide_banner".to_string(), part.to_string_lossy().into_owned()];
         let r = run_export_owned(&bat.to_string_lossy(), args, 1.0, &part, &mut |_| {}, &AtomicBool::new(false));
@@ -986,7 +986,11 @@ mod tests {
             .arg(&src)
             .status();
         assert!(made.is_ok_and(|s| s.success()));
-        let done = export_report_fallback(&project_of(&src, 20), &|_| (Encoder::Amf, None), None, &mut |_| {}, &AtomicBool::new(false))
+        // an encoder ffmpeg has but this machine cannot open: AMF where it is built in (no AMD runtime), else NVENC
+        // (Ubuntu's ffmpeg has no AMF, and CI runners have no NVIDIA card)
+        let help = std::process::Command::new("ffmpeg").args(["-hide_banner", "-h", "encoder=hevc_amf"]).output().unwrap();
+        let hw = if String::from_utf8_lossy(&help.stdout).starts_with("Encoder hevc_amf") { Encoder::Amf } else { Encoder::Nvenc };
+        let done = export_report_fallback(&project_of(&src, 20), &|_| (hw, None), None, &mut |_| {}, &AtomicBool::new(false))
             .expect("software takes over");
         assert!(done.path.is_file());
         assert_eq!(done.note, Some(crate::engine::ENCODER_FALLBACK));

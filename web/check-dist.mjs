@@ -12,6 +12,9 @@ const files = (dir) =>
     .filter((name) => statSync(join(dir, name)).isFile())
     .sort();
 
+// .gitattributes stores *.txt with LF; some packages ship CRLF licence files, which vite copies into licences.txt.
+const content = (path) => (path.endsWith(".txt") ? Buffer.from(readFileSync(path, "latin1").replaceAll("\r\n", "\n"), "latin1") : readFileSync(path));
+
 let different;
 try {
   execFileSync(process.execPath, [join(web, "node_modules/vite/bin/vite.js"), "build", "--outDir", built, "--emptyOutDir", "--logLevel", "warn"], {
@@ -21,7 +24,7 @@ try {
   const dist = join(web, "dist");
   const names = new Set([...files(dist), ...files(built)]);
   different = [...names].filter(
-    (name) => !existsSync(join(dist, name)) || !existsSync(join(built, name)) || !readFileSync(join(dist, name)).equals(readFileSync(join(built, name))),
+    (name) => !existsSync(join(dist, name)) || !existsSync(join(built, name)) || !content(join(dist, name)).equals(content(join(built, name))),
   );
 } finally {
   rmSync(built, { recursive: true, force: true });

@@ -143,7 +143,7 @@ pub fn ffmpeg_card(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> Option
             .min_w_0()
             .child(div().text_size(px(14.)).child(build.name))
             .child(div().debug_selector(|| format!("{}-facts-{facts}", build.id)).child(small(facts.clone())))
-            .child(small(tr(build.contents).into_owned().into()));
+            .child(small(tr(build.contents).into_owned()));
         if let Some((_, done, _)) = running {
             text = text.child(small(trf("Downloading… {0} of {1} MB", &[&megabytes(*done), &megabytes(build.download_size())])));
         }

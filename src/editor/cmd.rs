@@ -149,6 +149,27 @@ pub(crate) fn run_limited(
     Ok((status?, out, err))
 }
 
+/// Test support: the class a child started with no priority flag gets from this process. Windows passes IDLE and
+/// BELOW_NORMAL on to children, and CI runners start the test process below normal, so raise it first (best effort)
+/// and expect what is really inherited.
+#[cfg(all(test, windows))]
+pub(crate) fn default_child_priority() -> u32 {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn GetPriorityClass(process: *mut std::ffi::c_void) -> u32;
+        fn SetPriorityClass(process: *mut std::ffi::c_void, class: u32) -> i32;
+    }
+    const IDLE: u32 = 0x40;
+    const NORMAL: u32 = 0x20;
+    // SAFETY: the pseudo handle of this process; both calls only read or set its priority class.
+    let own = unsafe {
+        SetPriorityClass(GetCurrentProcess(), NORMAL);
+        GetPriorityClass(GetCurrentProcess())
+    };
+    if own == IDLE || own == BELOW_NORMAL_PRIORITY_CLASS { own } else { NORMAL }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,8 +208,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn below_normal_priority_only_for_export_children() {
-        const NORMAL_PRIORITY_CLASS: u32 = 0x20;
-        assert_eq!(priority_of_sleeper(command("ping")), NORMAL_PRIORITY_CLASS, "a plain child must keep the default priority");
+        let default = default_child_priority();
+        assert_eq!(priority_of_sleeper(command("ping")), default, "a plain child must keep the default priority");
         assert_eq!(priority_of_sleeper(export_command("ping")), BELOW_NORMAL_PRIORITY_CLASS, "an export child runs below normal");
     }
 

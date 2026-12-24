@@ -416,7 +416,7 @@ fn the_consent_is_above_the_replace_question(cx: &mut TestAppContext) {
     dirty_session(&mut a);
     a.ui.set(|s, cx| s.open_editor(vec!["/v/third.mp4".into()], cx));
     a.wait(Duration::from_secs(1));
-    assert!(a.ui.cx.update(|window, cx| gpui_component::WindowExt::has_active_dialog(window, cx)));
+    assert!(a.ui.cx.update(gpui_component::WindowExt::has_active_dialog));
     let reply = a.ask(start());
     a.wait(Duration::from_secs(1));
     a.ui.click("consent-deny");

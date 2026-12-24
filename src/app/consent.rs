@@ -150,6 +150,7 @@ impl<A> ConsentCore<A> {
     /// Opens the question. `withdrawn` is polled by `tick`: true once nobody is waiting for the answer any more.
     /// `Err`: one is already open (`BUSY`), the answer comes straight back.
     /// `network`: the agent is not on this PC's own pipe, and the dialog says so.
+    #[allow(clippy::too_many_arguments)]
     pub fn ask(&mut self, req: &Request, network: bool, audio: AudioSource, editor_name: Option<&str>, answer: A, withdrawn: Rc<dyn Fn() -> bool>, now: Instant) -> Result<Texts, A> {
         if self.pending.is_some() {
             return Err(answer);

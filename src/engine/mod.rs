@@ -221,7 +221,7 @@ mod tests {
     fn encoder_order_table() {
         use ffmpeg_args::Encoder::*;
         #[cfg(windows)]
-        assert_eq!(encoder_order(EncoderPref::Auto), [Nvenc, Amf, Software]);
+        assert_eq!(encoder_order(EncoderPref::Auto), [Nvenc, Amf, Qsv, Software]);
         #[cfg(target_os = "linux")]
         assert_eq!(encoder_order(EncoderPref::Auto), [Nvenc, Vaapi, Software]);
         #[cfg(target_os = "macos")]
