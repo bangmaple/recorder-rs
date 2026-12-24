@@ -362,6 +362,8 @@ fn socket_commands_drive_the_app_without_a_window(cx: &mut TestAppContext) {
         }
         h.join().expect("client").expect("reply")
     };
+    let idle = call(Cmd::Pause);
+    assert!(idle.starts_with(r#"{"Err""#), "nothing records, so the pause is refused: {idle}");
     assert_eq!(call(Cmd::Toggle), r#"{"Ok":"toggle requested"}"#);
     pump_app(app.clone(), &state, |s| !s.busy && s.recording);
     assert_eq!(call(Cmd::Pause), r#"{"Ok":"pause requested"}"#);

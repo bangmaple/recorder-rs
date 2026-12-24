@@ -24,9 +24,7 @@ use crate::{
 pub fn on_ui_thread(h: &UiHost, c: &Ctx, cmd: Cmd) -> Result<String, String> {
     match cmd {
         Cmd::Toggle => toggle(h, c),
-        Cmd::Pause => {
-            let _ = pause_toggle(h, c); // the status line says why not
-        }
+        Cmd::Pause => pause_toggle(h, c)?,
         Cmd::Screenshot => h.take_shot(false),
         // the window is the app's, not the borrowed state's: `with_host` shows it
         Cmd::Show => h.0.borrow_mut().show_requested = true,
