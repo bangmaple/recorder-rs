@@ -1,5 +1,8 @@
 # Copy to .github/workflows/release.yml. Pin every action to a full commit SHA at setup time (replace <sha>).
-# Asset names must match EXE_ASSET / SIG_ASSET in src/update/mod.rs and SUMS_ASSET in src/update/flow.rs.
+# Builds the GPUI app (recorder-gpui, published as recorder-rs.exe) and recorder-mcp.exe. The Slint app is never built:
+# do not add a plain `cargo build`, it would ship it. Asset names must match EXE_ASSET / SIG_ASSET in src/update/mod.rs
+# and SUMS_ASSET in src/update/flow.rs. The release is created as a DRAFT: attach the ffmpeg source archives
+# (docs/releasing/ffmpeg-source.md) before publishing it.
 name: release
 on:
   push:
@@ -9,31 +12,52 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      # the ffmpeg build named in packaging/windows/SHA256SUMS (build.sh checks every file against it)
+      FFMPEG_DIR: ffmpeg-n9.1-7-gb19b76de55-win64-gpl-shared-9.1
+      FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-win64-gpl-shared-9.1.zip
+      FFMPEG_SHA256: 65b78c3dd8e2885e1ac98f8ff39ae04fde4d88e9373fe30f24b87a4644ff3df4
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@<sha> # v5
-      - name: Version check
-        shell: pwsh
+      - name: Version and ffmpeg check
         run: |
-          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if ("v$v" -ne "${{ github.ref_name }}") { throw "Cargo.toml $v != tag ${{ github.ref_name }}" }
-          "VER=$v" >> $env:GITHUB_ENV
-      - run: cargo build --release --locked
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Cargo.toml $v != tag $GITHUB_REF_NAME"; exit 1; }
+          echo "VER=$v" >> "$GITHUB_ENV"
+          # sources are offered for the BtbN builds only: refuse to release any other bundled ffmpeg
+          grep -q "BtbN $FFMPEG_DIR.zip" packaging/windows/SHA256SUMS || { echo "packaging/windows/SHA256SUMS does not pin $FFMPEG_DIR (see docs/releasing/ffmpeg-source.md)"; exit 1; }
+      - name: ffmpeg payload
+        run: |
+          curl -fsSL --proto =https -o ffmpeg.zip "$FFMPEG_URL"
+          echo "$FFMPEG_SHA256 *ffmpeg.zip" | sha256sum -c -
+          mkdir dl payload && unzip -q ffmpeg.zip -d dl
+          cp "dl/$FFMPEG_DIR"/bin/*.dll "dl/$FFMPEG_DIR"/bin/ffmpeg.exe "dl/$FFMPEG_DIR"/bin/ffprobe.exe payload/
+      - name: Build
+        run: |
+          cargo fetch --locked
+          python packaging/notices.py --target x86_64-pc-windows-msvc --features gpui-ui,mcp,embed-ffmpeg --ffmpeg-dir "dl/$FFMPEG_DIR" --out notices.txt
+          NOTICES=notices.txt packaging/windows/build.sh payload
+          out=target/x86_64-pc-windows-msvc/release
+          cp "$out/recorder-gpui.exe" recorder-rs.exe
+          cp "$out/recorder-mcp.exe" notices.txt .
+          mv notices.txt THIRD-PARTY-NOTICES.txt
       - name: Sign
-        shell: pwsh
         env:
           MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
         run: |
-          Copy-Item target/release/recorder-rs.exe recorder-rs.exe
-          Invoke-WebRequest https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-win64.zip -OutFile ms.zip
-          # Pin the minisign zip SHA-256: compare (Get-FileHash ms.zip -Algorithm SHA256).Hash with a value you checked, and throw on a mismatch.
-          Expand-Archive ms.zip ms
-          Set-Content -Path key.txt -Value $env:MINISIGN_KEY -NoNewline
-          $env:MINISIGN_PASSWORD | ms/minisign-win64/minisign.exe -S -s key.txt -m recorder-rs.exe -t "recorder-rs $env:VER"
-          Remove-Item key.txt
-          # ASCII on purpose: Windows PowerShell 5 would otherwise write UTF-16 or ANSI and the app rejects the file.
-          (Get-FileHash recorder-rs.exe -Algorithm SHA256).Hash.ToLower() + "  recorder-rs.exe" | Set-Content SHA256SUMS -Encoding ascii
-      - name: Release
+          curl -fsSL --proto =https -o ms.zip https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-win64.zip
+          # Pin the minisign zip: fill in a SHA-256 you checked; the step fails until then.
+          echo "<minisign zip sha256> *ms.zip" | sha256sum -c -
+          unzip -q ms.zip -d ms
+          printf '%s' "$MINISIGN_KEY" > key.txt
+          printf '%s\n' "$MINISIGN_PASSWORD" | ms/minisign-win64/minisign.exe -S -s key.txt -m recorder-rs.exe -t "recorder-rs $VER"
+          rm key.txt
+          sha256sum recorder-rs.exe recorder-mcp.exe | sed 's/ \*/  /' > SHA256SUMS
+      - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create ${{ github.ref_name }} recorder-rs.exe recorder-rs.exe.minisig SHA256SUMS --title "${{ github.ref_name }}" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" recorder-rs.exe recorder-rs.exe.minisig recorder-mcp.exe SHA256SUMS LICENSE THIRD-PARTY-NOTICES.txt --draft --title "$GITHUB_REF_NAME" --generate-notes

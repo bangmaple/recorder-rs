@@ -4,7 +4,7 @@
   <name>recorder-rs</name>
   <summary>Screen, window, audio and webcam recorder</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>LicenseRef-proprietary</project_license>
+  <project_license>LicenseRef-PolyForm-Strict-1.0.0=https://polyformproject.org/licenses/strict/1.0.0</project_license>
   <description>
     <p>recorder-rs records the screen, a window, system and microphone audio and a webcam, then edits and exports the result with ffmpeg.</p>
     <p>On Linux it records through X11 (ffmpeg x11grab) and on Wayland through the xdg-desktop-portal ScreenCast interface.</p>

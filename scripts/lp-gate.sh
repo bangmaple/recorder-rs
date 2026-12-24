@@ -11,12 +11,12 @@
 #   gpui   The GPUI UI: clippy (release and test code), the library and headless UI tests on Linux, then check for
 #          x86_64-pc-windows-gnu (compile only).
 # Every cargo run is logged to $LP_DIR/gate-<name>-<timestamp>.log and fails the gate
-# (LP_DIR defaults to /home/claude-tmp/recorder-rs-linux and is created if missing; the cargo target is $LP_DIR/target).
+# (LP_DIR defaults to $TMPDIR/recorder-rs-linux and is created if missing; the cargo target is $LP_DIR/target).
 # on a non-zero exit, a `warning:` line or an `error` line.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-LOGDIR=${LP_DIR:-/home/claude-tmp/recorder-rs-linux}
+LOGDIR=${LP_DIR:-${TMPDIR:-/tmp}/recorder-rs-linux}
 mkdir -p "$LOGDIR"
 export CARGO_TARGET_DIR="$LOGDIR/target" CARGO_INCREMENTAL=0
 STAMP=$(date +%Y%m%d-%H%M%S)
