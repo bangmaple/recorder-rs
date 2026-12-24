@@ -5,7 +5,7 @@
 use crate::editor::flow::claim_srt;
 use crate::editor::output_ui::model_present_in;
 use crate::editor::probe::{probe_lenient as probe, MediaInfo};
-use crate::editor::subtitles::{effective_language, model_dir, transcribe, ModelChoice};
+use crate::editor::subtitles::{effective_language, model_dir, transcribe, transcribe_with_progress, ModelChoice};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -34,6 +34,12 @@ pub trait Deps: Send + Sync {
     fn probe(&self, video: &Path) -> Result<MediaInfo, String>;
     fn claim_srt(&self, video: &Path) -> Result<PathBuf, String>;
     fn transcribe(&self, video: &Path, model: &Path, language: &str, use_gpu: bool, srt: &Path, cancel: &AtomicBool) -> Result<(), String>;
+    /// `transcribe` reporting `0..=1`; an engine with nothing to report leaves `progress` alone.
+    #[allow(clippy::too_many_arguments)]
+    fn transcribe_with_progress(&self, video: &Path, model: &Path, language: &str, use_gpu: bool, srt: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Result<(), String> {
+        let _ = progress;
+        self.transcribe(video, model, language, use_gpu, srt, cancel)
+    }
 }
 
 pub struct Real;
@@ -69,6 +75,9 @@ impl Deps for Real {
     fn transcribe(&self, video: &Path, model: &Path, language: &str, use_gpu: bool, srt: &Path, cancel: &AtomicBool) -> Result<(), String> {
         transcribe(video, model, language, use_gpu, srt, cancel)
     }
+    fn transcribe_with_progress(&self, video: &Path, model: &Path, language: &str, use_gpu: bool, srt: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Result<(), String> {
+        transcribe_with_progress(video, model, language, use_gpu, srt, cancel, progress)
+    }
 }
 
 pub enum Outcome {
@@ -95,6 +104,11 @@ pub struct Transcriber {
 
 /// Writes a new `<stem>[_N].srt` next to `video`. Short and silent videos, and a missing model, are skipped.
 pub fn transcribe_sidecar(deps: &dyn Deps, video: &Path, cancel: &AtomicBool) -> Outcome {
+    transcribe_sidecar_with_progress(deps, video, cancel, &mut |_| {})
+}
+
+/// `transcribe_sidecar` reporting how far the engine is (it restarts at 0 for the CPU retry).
+pub fn transcribe_sidecar_with_progress(deps: &dyn Deps, video: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Outcome {
     let Ok(info) = deps.probe(video) else { return Outcome::Skipped };
     if info.duration_s < MIN_SECONDS || info.acodec.is_none() {
         return Outcome::Skipped;
@@ -105,9 +119,9 @@ pub fn transcribe_sidecar(deps: &dyn Deps, video: &Path, cancel: &AtomicBool) ->
     let Some((model, lang)) = deps.model() else { return Outcome::Skipped };
     let Ok(srt) = deps.claim_srt(video) else { return Outcome::Failed };
     // GPU first; a machine without a usable GPU for whisper gets one more try on the CPU (a cancel is not retried)
-    let mut made = deps.transcribe(video, &model, &lang, true, &srt, cancel);
+    let mut made = deps.transcribe_with_progress(video, &model, &lang, true, &srt, cancel, progress);
     if made.is_err() && !cancel.load(SeqCst) {
-        made = deps.transcribe(video, &model, &lang, false, &srt, cancel);
+        made = deps.transcribe_with_progress(video, &model, &lang, false, &srt, cancel, progress);
     }
     match made {
         Ok(()) => Outcome::Saved(srt.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),

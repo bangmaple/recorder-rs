@@ -1707,12 +1707,12 @@ msgid "Moved {0} to the {1}"
 msgstr "{0} を{1}に移動しました"
 
 msgctxt "rs"
-msgid "No images in {}"
-msgstr "{} に画像はありません"
+msgid "No images in {0}"
+msgstr "{0} に画像はありません"
 
 msgctxt "rs"
-msgid "No audio files in {}"
-msgstr "{} に音声ファイルはありません"
+msgid "No audio files in {0}"
+msgstr "{0} に音声ファイルはありません"
 
 msgctxt "rs"
 msgid "No recordings in {0}"
@@ -2918,77 +2918,77 @@ msgstr ""
 #: src/workflow/title.rs:291
 msgctxt "rs"
 msgid "Build: {0}"
-msgstr ""
+msgstr "ビルド: {0}"
 
 #: src/workflow/title.rs:295
 msgctxt "rs"
 msgid "Result: Pass"
-msgstr ""
+msgstr "結果: 合格"
 
 #: src/workflow/title.rs:296
 msgctxt "rs"
 msgid "Result: Fail"
-msgstr ""
+msgstr "結果: 不合格"
 
 #: src/workflow/runner.rs:181
 msgctxt "rs"
 msgid "The step failed"
-msgstr ""
+msgstr "ステップに失敗しました"
 
 #: src/workflow/runner.rs:220
 msgctxt "rs"
 msgid "This step needs a newer version"
-msgstr ""
+msgstr "このステップには新しいバージョンが必要です"
 
 #: src/workflow/runner.rs:308
 msgctxt "rs"
 msgid "File: {0} ({1}, {2} MB)"
-msgstr ""
+msgstr "ファイル: {0}（{1}、{2} MB）"
 
 #: src/workflow/steps.rs:71
 msgctxt "rs"
 msgid "No transcript: the recording has no audio"
-msgstr ""
+msgstr "文字起こしなし: 録画に音声がありません"
 
 #: src/workflow/steps.rs:73
 msgctxt "rs"
 msgid "No transcript: the model is not downloaded"
-msgstr ""
+msgstr "文字起こしなし: モデルがダウンロードされていません"
 
 #: src/workflow/steps.rs:80
 msgctxt "rs"
 msgid "No transcript: the recording is too short"
-msgstr ""
+msgstr "文字起こしなし: 録画が短すぎます"
 
 #: src/workflow/steps.rs:81
 msgctxt "rs"
 msgid "Transcript failed"
-msgstr ""
+msgstr "文字起こしに失敗しました"
 
 #: src/workflow/steps.rs:112
 msgctxt "rs"
 msgid "Already under the limit"
-msgstr ""
+msgstr "すでに上限内です"
 
 #: src/workflow/steps.rs:112
 msgctxt "rs"
 msgid "Nothing to add to the video"
-msgstr ""
+msgstr "動画に追加するものはありません"
 
 #: src/workflow/steps.rs:177
 msgctxt "rs"
 msgid "Could not save the subtitle file: {0}"
-msgstr ""
+msgstr "字幕ファイルを保存できませんでした: {0}"
 
 #: src/workflow/steps.rs:209
 msgctxt "rs"
 msgid "Cannot fit in {0} MB: the result is {1} MB"
-msgstr ""
+msgstr "{0} MB に収まりません: 結果は {1} MB です"
 
 #: src/workflow/steps.rs:218
 msgctxt "rs"
 msgid "Nothing to trim"
-msgstr ""
+msgstr "カットする部分はありません"
 
 msgid "The microphone preview stopped"
 msgstr "マイクのプレビューが停止しました"
@@ -3605,3 +3605,15 @@ msgstr "録画中（エージェントが開始）"
 msgctxt "rs"
 msgid "This request comes over the network."
 msgstr "このリクエストはネットワーク経由で届いています。"
+
+msgctxt "rs"
+msgid "Wait for the workflow to finish"
+msgstr "ワークフローの完了をお待ちください"
+
+msgctxt "rs"
+msgid "Privacy: everything stays on this computer. Detection reads which programs are using the microphone (never stored)."
+msgstr "プライバシー: すべてこのコンピューター内に保持されます。検出ではマイクを使用しているプログラムを確認します(保存されません)。"
+
+msgctxt "rs"
+msgid "Detection only asks you before anything is recorded. It reads which programs are using the microphone. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording."
+msgstr "検出機能は、録画する前に必ず確認します。マイクを使用しているプログラムを確認します。アプリを「自動的に開始」に設定しない限り、クリックしないと何も録画されません。\n\n録画していることを他の参加者に伝える責任はあなたにあります。"

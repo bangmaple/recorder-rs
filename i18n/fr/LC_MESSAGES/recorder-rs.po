@@ -1707,12 +1707,12 @@ msgid "Moved {0} to the {1}"
 msgstr "{0} déplacé vers {1}"
 
 msgctxt "rs"
-msgid "No images in {}"
-msgstr "Aucune image dans {}"
+msgid "No images in {0}"
+msgstr "Aucune image dans {0}"
 
 msgctxt "rs"
-msgid "No audio files in {}"
-msgstr "Aucun fichier audio dans {}"
+msgid "No audio files in {0}"
+msgstr "Aucun fichier audio dans {0}"
 
 msgctxt "rs"
 msgid "No recordings in {0}"
@@ -2918,77 +2918,77 @@ msgstr ""
 #: src/workflow/title.rs:291
 msgctxt "rs"
 msgid "Build: {0}"
-msgstr ""
+msgstr "Version : {0}"
 
 #: src/workflow/title.rs:295
 msgctxt "rs"
 msgid "Result: Pass"
-msgstr ""
+msgstr "Résultat : réussi"
 
 #: src/workflow/title.rs:296
 msgctxt "rs"
 msgid "Result: Fail"
-msgstr ""
+msgstr "Résultat : échec"
 
 #: src/workflow/runner.rs:181
 msgctxt "rs"
 msgid "The step failed"
-msgstr ""
+msgstr "L'étape a échoué"
 
 #: src/workflow/runner.rs:220
 msgctxt "rs"
 msgid "This step needs a newer version"
-msgstr ""
+msgstr "Cette étape nécessite une version plus récente"
 
 #: src/workflow/runner.rs:308
 msgctxt "rs"
 msgid "File: {0} ({1}, {2} MB)"
-msgstr ""
+msgstr "Fichier : {0} ({1}, {2} Mo)"
 
 #: src/workflow/steps.rs:71
 msgctxt "rs"
 msgid "No transcript: the recording has no audio"
-msgstr ""
+msgstr "Pas de transcription : l'enregistrement n'a pas de son"
 
 #: src/workflow/steps.rs:73
 msgctxt "rs"
 msgid "No transcript: the model is not downloaded"
-msgstr ""
+msgstr "Pas de transcription : le modèle n'est pas téléchargé"
 
 #: src/workflow/steps.rs:80
 msgctxt "rs"
 msgid "No transcript: the recording is too short"
-msgstr ""
+msgstr "Pas de transcription : l'enregistrement est trop court"
 
 #: src/workflow/steps.rs:81
 msgctxt "rs"
 msgid "Transcript failed"
-msgstr ""
+msgstr "Échec de la transcription"
 
 #: src/workflow/steps.rs:112
 msgctxt "rs"
 msgid "Already under the limit"
-msgstr ""
+msgstr "Déjà sous la limite"
 
 #: src/workflow/steps.rs:112
 msgctxt "rs"
 msgid "Nothing to add to the video"
-msgstr ""
+msgstr "Rien à ajouter à la vidéo"
 
 #: src/workflow/steps.rs:177
 msgctxt "rs"
 msgid "Could not save the subtitle file: {0}"
-msgstr ""
+msgstr "Impossible d'enregistrer le fichier de sous-titres : {0}"
 
 #: src/workflow/steps.rs:209
 msgctxt "rs"
 msgid "Cannot fit in {0} MB: the result is {1} MB"
-msgstr ""
+msgstr "Impossible de tenir dans {0} Mo : le résultat fait {1} Mo"
 
 #: src/workflow/steps.rs:218
 msgctxt "rs"
 msgid "Nothing to trim"
-msgstr ""
+msgstr "Rien à couper"
 
 msgid "The microphone preview stopped"
 msgstr "L’aperçu du microphone s’est arrêté"
@@ -3605,3 +3605,15 @@ msgstr "Enregistrement, lancé par un agent"
 msgctxt "rs"
 msgid "This request comes over the network."
 msgstr "Cette demande arrive par le réseau."
+
+msgctxt "rs"
+msgid "Wait for the workflow to finish"
+msgstr "Attendez la fin du processus"
+
+msgctxt "rs"
+msgid "Privacy: everything stays on this computer. Detection reads which programs are using the microphone (never stored)."
+msgstr "Confidentialité : tout reste sur cet appareil. La détection lit quels programmes utilisent le microphone (jamais enregistré)."
+
+msgctxt "rs"
+msgid "Detection only asks you before anything is recorded. It reads which programs are using the microphone. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording."
+msgstr "La détection vous demande toujours avant d’enregistrer quoi que ce soit. Elle lit quels programmes utilisent le microphone. Rien n’est enregistré sans votre clic, sauf si vous choisissez Démarrer automatiquement pour une application.\n\nVous devez informer les autres participants que vous enregistrez."

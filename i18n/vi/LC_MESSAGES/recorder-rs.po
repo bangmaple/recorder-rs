@@ -1707,12 +1707,12 @@ msgid "Moved {0} to the {1}"
 msgstr "Đã chuyển {0} vào {1}"
 
 msgctxt "rs"
-msgid "No images in {}"
-msgstr "Không có hình ảnh trong {}"
+msgid "No images in {0}"
+msgstr "Không có hình ảnh trong {0}"
 
 msgctxt "rs"
-msgid "No audio files in {}"
-msgstr "Không có tệp âm thanh trong {}"
+msgid "No audio files in {0}"
+msgstr "Không có tệp âm thanh trong {0}"
 
 msgctxt "rs"
 msgid "No recordings in {0}"
@@ -2918,77 +2918,77 @@ msgstr ""
 #: src/workflow/title.rs:291
 msgctxt "rs"
 msgid "Build: {0}"
-msgstr ""
+msgstr "Bản dựng: {0}"
 
 #: src/workflow/title.rs:295
 msgctxt "rs"
 msgid "Result: Pass"
-msgstr ""
+msgstr "Kết quả: Đạt"
 
 #: src/workflow/title.rs:296
 msgctxt "rs"
 msgid "Result: Fail"
-msgstr ""
+msgstr "Kết quả: Không đạt"
 
 #: src/workflow/runner.rs:181
 msgctxt "rs"
 msgid "The step failed"
-msgstr ""
+msgstr "Bước này thất bại"
 
 #: src/workflow/runner.rs:220
 msgctxt "rs"
 msgid "This step needs a newer version"
-msgstr ""
+msgstr "Bước này cần phiên bản mới hơn"
 
 #: src/workflow/runner.rs:308
 msgctxt "rs"
 msgid "File: {0} ({1}, {2} MB)"
-msgstr ""
+msgstr "Tệp: {0} ({1}, {2} MB)"
 
 #: src/workflow/steps.rs:71
 msgctxt "rs"
 msgid "No transcript: the recording has no audio"
-msgstr ""
+msgstr "Không có bản chép lời: bản ghi không có âm thanh"
 
 #: src/workflow/steps.rs:73
 msgctxt "rs"
 msgid "No transcript: the model is not downloaded"
-msgstr ""
+msgstr "Không có bản chép lời: chưa tải mô hình"
 
 #: src/workflow/steps.rs:80
 msgctxt "rs"
 msgid "No transcript: the recording is too short"
-msgstr ""
+msgstr "Không có bản chép lời: bản ghi quá ngắn"
 
 #: src/workflow/steps.rs:81
 msgctxt "rs"
 msgid "Transcript failed"
-msgstr ""
+msgstr "Chép lời thất bại"
 
 #: src/workflow/steps.rs:112
 msgctxt "rs"
 msgid "Already under the limit"
-msgstr ""
+msgstr "Đã nằm trong giới hạn"
 
 #: src/workflow/steps.rs:112
 msgctxt "rs"
 msgid "Nothing to add to the video"
-msgstr ""
+msgstr "Không có gì để thêm vào video"
 
 #: src/workflow/steps.rs:177
 msgctxt "rs"
 msgid "Could not save the subtitle file: {0}"
-msgstr ""
+msgstr "Không lưu được tệp phụ đề: {0}"
 
 #: src/workflow/steps.rs:209
 msgctxt "rs"
 msgid "Cannot fit in {0} MB: the result is {1} MB"
-msgstr ""
+msgstr "Không thể vừa trong {0} MB: kết quả là {1} MB"
 
 #: src/workflow/steps.rs:218
 msgctxt "rs"
 msgid "Nothing to trim"
-msgstr ""
+msgstr "Không có gì để cắt"
 
 msgid "The microphone preview stopped"
 msgstr "Bản xem trước micrô đã dừng"
@@ -3605,3 +3605,15 @@ msgstr "Đang ghi, do tác nhân bắt đầu"
 msgctxt "rs"
 msgid "This request comes over the network."
 msgstr "Yêu cầu này đến qua mạng."
+
+msgctxt "rs"
+msgid "Wait for the workflow to finish"
+msgstr "Hãy đợi quy trình chạy xong"
+
+msgctxt "rs"
+msgid "Privacy: everything stays on this computer. Detection reads which programs are using the microphone (never stored)."
+msgstr "Quyền riêng tư: mọi thứ đều nằm trên máy tính này. Tính năng phát hiện chỉ đọc chương trình nào đang dùng micrô (không bao giờ lưu)."
+
+msgctxt "rs"
+msgid "Detection only asks you before anything is recorded. It reads which programs are using the microphone. Nothing is recorded without your click unless you set an app to Start automatically.\n\nYou are responsible for telling the other participants that you are recording."
+msgstr "Tính năng phát hiện chỉ hỏi bạn trước khi ghi bất cứ thứ gì. Nó đọc chương trình nào đang dùng micrô. Không có gì được ghi nếu bạn không bấm, trừ khi bạn đặt một ứng dụng là Tự động bắt đầu.\n\nBạn có trách nhiệm báo cho những người tham gia khác biết bạn đang ghi."

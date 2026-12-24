@@ -263,7 +263,9 @@ pub fn summary_text(s: &Settings, size: Option<(u32, u32)>, extra: &SummaryExtra
         Codec::H264 => "H.264",
         Codec::Av1 => "AV1",
     };
-    let fps = trf("{0} fps", &[&s.fps]);
+    // what `engine::ffmpeg::tune_software` records then
+    let rate = if s.fps_auto && extra.hevc_on_cpu { s.fps.min(30) } else { s.fps };
+    let fps = trf("{0} fps", &[&rate]);
     match s.record_mode {
         RecordMode::Fullscreen => {
             let dims = size.map(|(w, h)| format!(" · {w}×{h}")).unwrap_or_default();
@@ -490,12 +492,22 @@ mod tests {
     fn summary_names_the_codec_that_records_without_a_hardware_encoder() {
         let cpu = SummaryExtra { hevc_on_cpu: true, ..SummaryExtra::default() };
         let mut s = Settings::default();
-        assert_eq!(summary_text(&s, None, &cpu), "Fullscreen · 60 fps · H.264");
+        assert_eq!(summary_text(&s, None, &cpu), "Fullscreen · 30 fps · H.264");
         s.record_mode = RecordMode::Game;
-        assert_eq!(summary_text(&s, None, &cpu), "Game · 60 fps · H.264");
+        assert_eq!(summary_text(&s, None, &cpu), "Game · 30 fps · H.264");
         // a picked HEVC records HEVC, on the CPU if need be
         s.codec_auto = false;
-        assert_eq!(summary_text(&s, None, &cpu), "Game · 60 fps · HEVC");
+        assert_eq!(summary_text(&s, None, &cpu), "Game · 30 fps · HEVC");
+    }
+
+    #[test]
+    fn summary_names_the_frame_rate_that_records_without_a_hardware_encoder() {
+        let cpu = SummaryExtra { hevc_on_cpu: true, ..SummaryExtra::default() };
+        let mut s = Settings::default();
+        assert_eq!(summary_text(&s, None, &cpu), "Fullscreen · 30 fps · H.264");
+        // a picked rate is recorded as picked
+        s.fps_auto = false;
+        assert_eq!(summary_text(&s, None, &cpu), "Fullscreen · 60 fps · H.264");
     }
 
     #[test]
@@ -505,7 +517,7 @@ mod tests {
         let none = SummaryExtra { av1_unavailable: true, ..SummaryExtra::default() };
         assert_eq!(summary_text(&s, None, &none), "Fullscreen · 60 fps · HEVC");
         let cpu = SummaryExtra { hevc_on_cpu: true, ..none };
-        assert_eq!(summary_text(&s, None, &cpu), "Fullscreen · 60 fps · H.264");
+        assert_eq!(summary_text(&s, None, &cpu), "Fullscreen · 30 fps · H.264");
     }
 
     #[test]

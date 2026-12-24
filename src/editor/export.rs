@@ -318,7 +318,17 @@ fn encoder_works_with(program: &str, codec: Codec, enc: Encoder) -> bool {
     }
 }
 
-/// First working of NVENC, AMF, software. A hardware hit is cached per codec for the process.
+/// The hardware encoders Automatic tries, in order.
+fn hw_candidates(macos: bool) -> &'static [Encoder] {
+    if macos { &[Encoder::Videotoolbox] } else { &[Encoder::Nvenc, Encoder::Amf, Encoder::Qsv] }
+}
+
+/// ffmpeg's words for an encoder that never started (no driver, session limit), as opposed to a failure of the run.
+fn encoder_failed(err: &str) -> bool {
+    err.contains("Error while opening encoder") || err.contains("Could not open encoder")
+}
+
+/// First working of `hw_candidates`, then software. A hardware hit is cached per codec for the process.
 fn pick_encoder(codec: Codec) -> Encoder {
     static HEVC: OnceLock<Encoder> = OnceLock::new();
     static H264: OnceLock<Encoder> = OnceLock::new();
@@ -345,7 +355,7 @@ fn pick_encoder_with(cell: &OnceLock<Encoder>, works: impl Fn(Encoder) -> bool) 
     if let Some(e) = cell.get() {
         return *e;
     }
-    for enc in [Encoder::Nvenc, Encoder::Amf, Encoder::Qsv] {
+    for &enc in hw_candidates(cfg!(target_os = "macos")) {
         if works(enc) {
             let _ = cell.set(enc);
             return enc;
@@ -429,12 +439,21 @@ pub fn export_report_fallback(
     cancel: &AtomicBool,
 ) -> Result<Exported, String> {
     let note = std::cell::Cell::new(None);
+    let used = std::cell::Cell::new(Encoder::Software);
     let pick = |c| {
         let (e, n) = choose(c);
         note.set(n);
+        used.set(e);
         e
     };
-    let mut done = export_report_in(p, &pick, fallback, &create_part, on_progress, cancel)?;
+    let mut done = match export_report_in(p, &pick, fallback, &create_part, on_progress, cancel) {
+        // a hardware encoder that passed its probe can still refuse the real job
+        Err(e) if used.get() != Encoder::Software && !cancel.load(Ordering::Relaxed) && encoder_failed(&e) => {
+            note.set(Some(crate::engine::ENCODER_FALLBACK));
+            export_report_in(p, &|_| Encoder::Software, fallback, &create_part, on_progress, cancel)?
+        }
+        done => done?,
+    };
     done.note = note.get();
     Ok(done)
 }
@@ -941,6 +960,36 @@ mod tests {
         assert_eq!(names, ["a.mp4"], "a failed run must leave no part or final file");
         assert_eq!(std::fs::read(&src).unwrap_or_default(), b"source bytes", "the original was changed");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn automatic_export_tries_videotoolbox_on_macos_only() {
+        assert_eq!(hw_candidates(true), [Encoder::Videotoolbox]);
+        assert_eq!(hw_candidates(false), [Encoder::Nvenc, Encoder::Amf, Encoder::Qsv]);
+    }
+
+    #[test]
+    fn only_an_encoder_that_did_not_open_is_retried_in_software() {
+        assert!(encoder_failed("ffmpeg exited with 1: Error while opening encoder - maybe incorrect parameters"));
+        assert!(encoder_failed("[h264_nvenc] Could not open encoder before EOF"));
+        assert!(!encoder_failed("No space left on device"));
+    }
+
+    /// AMF does not exist on this machine, so the chosen encoder fails when ffmpeg opens it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_hardware_encoder_that_fails_to_open_is_replaced_by_software() {
+        let d = temp_dir("hw_retry");
+        let src = d.join("a.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=3", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&src)
+            .status();
+        assert!(made.is_ok_and(|s| s.success()));
+        let done = export_report_fallback(&project_of(&src, 20), &|_| (Encoder::Amf, None), None, &mut |_| {}, &AtomicBool::new(false))
+            .expect("software takes over");
+        assert!(done.path.is_file());
+        assert_eq!(done.note, Some(crate::engine::ENCODER_FALLBACK));
     }
 
     #[test]

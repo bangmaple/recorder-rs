@@ -372,6 +372,14 @@ pub fn codec_caps() -> CodecCaps {
     }
 }
 
+/// What the status line and "Encoder in use" say when a recording starts.
+fn start_info(s: &Settings, enc: Encoder) -> String {
+    if s.source == CaptureSource::AudioOnly {
+        return "ffmpeg · aac".into();
+    }
+    info_text(s.codec, enc, s.fps)
+}
+
 fn info_text(codec: Codec, enc: Encoder, fps: u32) -> String {
     let mut t = format!("ffmpeg · {} · {fps} fps", encoder_name(codec, enc));
     if enc == Encoder::Software {
@@ -1014,7 +1022,7 @@ fn start_inner(program: &str, enc: Encoder, s: &Settings, out: &Path, video_in: 
         None
     };
 
-    let info = with_note(info_text(s.codec, enc, s.fps), audio.as_ref().and_then(AudioPipeline::note));
+    let info = with_note(start_info(s, enc), audio.as_ref().and_then(AudioPipeline::note));
     let child = Arc::new(Mutex::new(child));
     #[cfg(unix)]
     let writer = fd3.map(|p| p.writer);
@@ -1485,6 +1493,13 @@ pub(crate) mod tests {
         let hw = crate::engine::encoder_order(crate::settings::EncoderPref::Auto)[0];
         assert_eq!(probe_cached(&cell, "hevc", |e| Ok(e == hw)), Ok(hw));
         assert_eq!(probe_cached(&cell, "hevc", |_| panic!("must use cache")), Ok(hw));
+    }
+
+    #[test]
+    fn an_audio_only_recording_names_no_video_encoder() {
+        let audio = Settings { source: CaptureSource::AudioOnly, ..Settings::default() };
+        assert_eq!(start_info(&audio, Encoder::Software), "ffmpeg · aac");
+        assert!(start_info(&Settings::default(), Encoder::Software).contains("fps"));
     }
 
     #[test]
