@@ -81,6 +81,7 @@ pub fn error_text(e: &UpdateError) -> String {
         UpdateError::Network(m) => crate::i18n::trf("Update check failed: {0}", &[m]),
         UpdateError::RateLimited { .. } => crate::i18n::tr("GitHub rate limit reached; try again later").into_owned(),
         UpdateError::NoRelease => crate::i18n::tr("No releases published yet").into_owned(),
+        UpdateError::Malformed(_) | UpdateError::NoAsset if cfg!(target_os = "linux") => crate::i18n::tr("Release has no Linux build").into_owned(),
         UpdateError::Malformed(_) | UpdateError::NoAsset => crate::i18n::tr("Release has no Windows build").into_owned(),
         UpdateError::TooLarge => crate::i18n::tr("Update is too large").into_owned(),
         UpdateError::BadHost(_) | UpdateError::BadSize | UpdateError::BadDigest | UpdateError::BadSignature => {
@@ -88,7 +89,10 @@ pub fn error_text(e: &UpdateError) -> String {
         }
         UpdateError::Busy => crate::i18n::tr("Finish recording, export and agent jobs first").into_owned(),
         UpdateError::NoWriteAccess(_) => crate::i18n::tr("Install failed: no write access to the app folder; download manually").into_owned(),
-        UpdateError::RestoreFailed(_) => crate::i18n::tr("Install failed; rename recorder-rs.exe.old back to recorder-rs.exe").into_owned(),
+        UpdateError::RestoreFailed { backup, target, .. } => {
+            let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            crate::i18n::trf("Install failed; rename {0} back to {1}", &[&name(backup), &name(target)])
+        }
         UpdateError::Install(_) => crate::i18n::tr("Install failed").into_owned(),
         UpdateError::Cancelled => crate::i18n::tr("Update cancelled").into_owned(),
         UpdateError::NotNewer => crate::i18n::tr("This version is already installed or newer").into_owned(),
@@ -100,7 +104,7 @@ fn kind_of(e: &UpdateError) -> ErrKind {
         UpdateError::Network(_) => ErrKind::Network,
         UpdateError::RateLimited { reset_epoch } => ErrKind::RateLimited { until: *reset_epoch },
         UpdateError::BadHost(_) | UpdateError::BadSize | UpdateError::BadDigest | UpdateError::BadSignature => ErrKind::Verify,
-        UpdateError::Install(_) | UpdateError::NoWriteAccess(_) | UpdateError::RestoreFailed(_) => ErrKind::Install,
+        UpdateError::Install(_) | UpdateError::NoWriteAccess(_) | UpdateError::RestoreFailed { .. } => ErrKind::Install,
         _ => ErrKind::Other,
     }
 }
@@ -356,7 +360,7 @@ pub fn install(
         inst.install(&new)
     })();
     if let Err(e) = &res {
-        if !(matches!(e, UpdateError::Install(_) | UpdateError::RestoreFailed(_)) && std::fs::symlink_metadata(exe).is_err()) {
+        if !(matches!(e, UpdateError::Install(_) | UpdateError::RestoreFailed { .. }) && std::fs::symlink_metadata(exe).is_err()) {
             discard(exe);
         }
     }

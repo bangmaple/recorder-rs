@@ -343,7 +343,7 @@ fn no_relaunch_when_restore_failed() {
     let _g = pump_lock();
     let t = manual(Act::Give(release((0, 2, 0))));
     to_ready(&t);
-    *lock(&t.inst.fail) = Some(UpdateError::RestoreFailed("C:\\secret\\path".into()));
+    *lock(&t.inst.fail) = Some(UpdateError::RestoreFailed { backup: "/secret/recorder-rs.exe.old".into(), target: "/secret/recorder-rs.exe".into(), why: "secret".into() });
     t.ui.invoke_update_install();
     pump();
     let text = t.ui.get_update_text().to_string();
@@ -456,7 +456,8 @@ fn shutdown_while_downloading_cancels_in_time_and_removes_the_part() {
 fn cleanup_of_stale_files_is_delayed_and_spares_a_staged_update() {
     let _g = pump_lock();
     let t = manual(Act::Give(release((0, 2, 0))));
-    let old = PathBuf::from(format!("{}.old", t.exe.display()));
+    let suffix = if cfg!(target_os = "linux") { ".recorder-update-old" } else { ".old" };
+    let old = PathBuf::from(format!("{}{suffix}", t.exe.display()));
     std::fs::write(&old, b"MZprev").unwrap();
     let mut job: Option<Box<dyn FnOnce()>> = None;
     schedule_cleanup(t.exe.clone(), |d, f| {

@@ -118,10 +118,8 @@ fn clock(t: i64) -> TestClock {
 }
 
 fn no_files(exe: &Path) {
-    for suffix in [".new", ".new.part"] {
-        let mut p = exe.as_os_str().to_owned();
-        p.push(suffix);
-        assert!(!PathBuf::from(&p).exists(), "{suffix} left behind");
+    for p in [new_path(exe), part_path(exe)] {
+        assert!(!p.exists(), "{} left behind", p.display());
     }
 }
 
@@ -173,7 +171,7 @@ fn happy_path_end_to_end_with_real_signature() {
         assert_eq!(h.state(), UpdateState::RestartRequired);
         assert_eq!(std::fs::read(&exe).unwrap(), EXE_BYTES);
         let mut old = exe.as_os_str().to_owned();
-        old.push(".old");
+        old.push(if cfg!(windows) { ".old" } else { ".recorder-update-old" });
         assert_eq!(std::fs::read(PathBuf::from(old)).unwrap(), OLD);
     }
     // macOS does not replace itself: the installer is a stub
@@ -861,7 +859,7 @@ fn install_error_text_never_reaches_the_user_copy() {
         UpdateError::Install(format!("cannot move the running app aside: x in {secret}")),
         UpdateError::Install(format!("read {secret}\\a.new: oops")),
         UpdateError::NoWriteAccess(secret.into()),
-        UpdateError::RestoreFailed(format!("restore failed: r; rename {secret}\\a.old to {secret}\\a.exe")),
+        UpdateError::RestoreFailed { backup: Path::new(secret).join("a.old"), target: Path::new(secret).join("a.exe"), why: format!("x in {secret}") },
     ];
     for e in all {
         let m = format!("{e:?}");
@@ -903,13 +901,13 @@ fn failed_install_with_missing_exe_keeps_new_for_recovery() {
     impl Installer for Breaks {
         fn install(&self, _: &Path) -> Result<(), UpdateError> {
             std::fs::remove_file(&self.0).unwrap();
-            Err(UpdateError::RestoreFailed("x".into()))
+            Err(UpdateError::RestoreFailed { backup: "app.bak".into(), target: "app".into(), why: "x".into() })
         }
     }
     h.run_install(&not_busy, &Breaks(exe.clone()), &exe, CUR).unwrap();
     assert!(new_path(&exe).exists());
     let UpdateState::Error { message, .. } = h.state() else { panic!() };
-    assert!(message.contains("recorder-rs.exe.old"));
+    assert_eq!(message, "Install failed; rename app.bak back to app");
     std::fs::remove_dir_all(d).unwrap();
 }
 
@@ -1041,8 +1039,9 @@ fn error_texts_are_exact() {
     assert_eq!(t(UpdateError::Network("m".into())), "Update check failed: m");
     assert_eq!(t(UpdateError::RateLimited { reset_epoch: 1 }), "GitHub rate limit reached; try again later");
     assert_eq!(t(UpdateError::NoRelease), "No releases published yet");
-    assert_eq!(t(UpdateError::Malformed("x".into())), "Release has no Windows build");
-    assert_eq!(t(UpdateError::NoAsset), "Release has no Windows build");
+    let none = if cfg!(target_os = "linux") { "Release has no Linux build" } else { "Release has no Windows build" };
+    assert_eq!(t(UpdateError::Malformed("x".into())), none);
+    assert_eq!(t(UpdateError::NoAsset), none);
     assert_eq!(t(UpdateError::TooLarge), "Update is too large");
     for e in [UpdateError::BadHost("h".into()), UpdateError::BadSize, UpdateError::BadDigest, UpdateError::BadSignature] {
         assert_eq!(t(e), "Update failed verification and was deleted");

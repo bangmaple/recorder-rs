@@ -81,8 +81,9 @@ pub enum UpdateError {
     Install(String),
     /// The app folder is not writable; the text holds the folder path and is never shown.
     NoWriteAccess(String),
-    /// Both renames failed and the old exe could not be put back; the text names both files and is never shown.
-    RestoreFailed(String),
+    /// Both renames failed and the old program could not be put back. Only the two file names are shown; `why` and
+    /// the folders are for logs.
+    RestoreFailed { backup: std::path::PathBuf, target: std::path::PathBuf, why: String },
     Cancelled,
     NotNewer,
 }

@@ -41,6 +41,10 @@ pub fn self_update_target() -> Option<PathBuf> {
 }
 
 const OLD_SLOTS: u32 = 9;
+/// On Linux the files sit beside the user's AppImage, where `.old` or `.new` may be the user's own copy, and cleanup
+/// deletes these names: only ones nobody else would pick. `source::part_path` adds `.part` to the new one.
+const OLD_SUFFIX: &str = if cfg!(target_os = "linux") { ".recorder-update-old" } else { ".old" };
+const NEW_SUFFIX: &str = if cfg!(target_os = "linux") { ".recorder-update-new" } else { ".new" };
 const RETRIES: u32 = 3;
 const RETRY_WAIT: Duration = Duration::from_millis(200);
 
@@ -51,22 +55,22 @@ fn with_suffix(exe: &Path, suffix: &str) -> PathBuf {
 }
 
 pub fn new_path(exe: &Path) -> PathBuf {
-    with_suffix(exe, ".new")
+    with_suffix(exe, NEW_SUFFIX)
 }
 
 pub fn part_path(exe: &Path) -> PathBuf {
-    with_suffix(exe, ".new.part")
+    with_suffix(&new_path(exe), ".part")
 }
 
 fn old_path(exe: &Path, n: u32) -> PathBuf {
     if n == 0 {
-        with_suffix(exe, ".old")
+        with_suffix(exe, OLD_SUFFIX)
     } else {
-        with_suffix(exe, &format!(".old.{n}"))
+        with_suffix(exe, &format!("{OLD_SUFFIX}.{n}"))
     }
 }
 
-/// Best effort: removes `<exe>.old`, `<exe>.old.1..=9`, `.new`, `.new.part`. Never the exe, never a directory.
+/// Best effort: removes this updater's own old copies, `.new` and `.new.part`. Never the exe, never a directory.
 pub fn cleanup_stale(exe: &Path) {
     for p in [part_path(exe), new_path(exe)].into_iter().chain((0..=OLD_SLOTS).map(|n| old_path(exe, n))) {
         let _ = std::fs::remove_file(p);
@@ -144,7 +148,7 @@ impl FileInstaller {
         if let Err(e) = retry(&mut || rename(new, exe), sleep) {
             return Err(match retry(&mut || rename(&old, exe), sleep) {
                 Ok(()) => UpdateError::Install(format!("cannot place the new version: {e}")),
-                Err(r) => UpdateError::RestoreFailed(format!("cannot place the new version: {e}; restore failed: {r}; rename {} to {}", old.display(), exe.display())),
+                Err(r) => UpdateError::RestoreFailed { why: format!("cannot place the new version: {e}; restore failed: {r}"), backup: old, target: exe.clone() },
             });
         }
         Ok(())
@@ -329,8 +333,8 @@ mod tests {
             },
             &mut no_sleep,
         );
-        let Err(UpdateError::RestoreFailed(m)) = r else { panic!("{r:?}") };
-        assert!(m.contains(&old_path(&exe, 0).display().to_string()), "{m}");
+        let Err(UpdateError::RestoreFailed { backup, target, .. }) = r else { panic!("{r:?}") };
+        assert_eq!((backup, target), (old_path(&exe, 0), exe.clone()));
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -527,6 +531,50 @@ mod tests {
         want.sort();
         assert_eq!(left, want);
         assert_eq!(fs::read(&exe).unwrap(), OLD);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_failed_restore_names_the_real_backup_and_target() {
+        let (d, _) = setup("restore-names");
+        let exe = d.join("My Recorder.AppImage");
+        fs::write(&exe, OLD).unwrap();
+        fs::write(new_path(&exe), NEW).unwrap();
+        let mut calls = 0;
+        let e = inst(&exe)
+            .install_with(
+                &new_path(&exe),
+                &mut |a, b| {
+                    calls += 1;
+                    if calls == 1 { real(a, b) } else { Err(io::Error::from(io::ErrorKind::Other)) }
+                },
+                &mut no_sleep,
+            )
+            .unwrap_err();
+        let backup = old_path(&exe, 0).file_name().unwrap().to_string_lossy().into_owned();
+        assert!(old_path(&exe, 0).exists(), "that is where the app is now");
+        assert_eq!(crate::update::flow::error_text(&e), format!("Install failed; rename {backup} back to My Recorder.AppImage"));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cleanup_leaves_the_users_own_copies_beside_the_appimage() {
+        let (d, _) = setup("users-copies");
+        let exe = d.join("recorder-rs-x86_64.AppImage");
+        let theirs = ["", ".old", ".old.1", ".old.9", ".new", ".new.part"].map(|s| with_suffix(&exe, s));
+        for p in &theirs {
+            fs::write(p, b"mine").unwrap();
+        }
+        let ours = [new_path(&exe), part_path(&exe), old_path(&exe, 0), old_path(&exe, OLD_SLOTS)];
+        for p in &ours {
+            assert!(!theirs.contains(p), "{p:?}");
+            fs::write(p, b"ours").unwrap();
+        }
+        cleanup_stale(&exe);
+        assert!(theirs.iter().all(|p| p.exists()), "the user's files stay");
+        assert!(ours.iter().all(|p| !p.exists()));
+        assert_eq!(part_path(&exe), crate::update::source::part_path(&new_path(&exe)), "the downloader writes the same file");
         fs::remove_dir_all(d).unwrap();
     }
 

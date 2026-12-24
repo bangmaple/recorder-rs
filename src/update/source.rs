@@ -55,11 +55,12 @@ pub fn api_curl_args(url: &str, hdr: &Path, body: &Path) -> Vec<OsString> {
     a
 }
 
-/// Download hops carry only the `User-Agent`: the API headers are not sent to the signed asset hosts.
+/// Download hops carry only the `User-Agent`: the API headers are not sent to the signed asset hosts. A stalled
+/// transfer ends through the speed limit; the total cap only stops a trickle (512 MiB at 37 KiB/s still fits).
 pub fn download_curl_args(url: &str, max: u64, dest: &Path, hdr: &Path) -> Vec<OsString> {
     let mut a = os(["-q", "--fail", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0", "--tlsv1.2"]);
     a.extend(["--max-filesize".into(), max.to_string().into()]);
-    a.extend(os(["--speed-limit", "1024", "--speed-time", "30", "--connect-timeout", "15", "--max-time", "1800", "-H", &user_agent(), "-D"]));
+    a.extend(os(["--speed-limit", "1024", "--speed-time", "30", "--connect-timeout", "15", "--max-time", "14400", "-H", &user_agent(), "-D"]));
     a.extend([hdr.into(), "-w".into(), "%{url_effective}".into(), "-o".into(), dest.into(), url.into()]);
     a
 }
@@ -550,7 +551,7 @@ mod tests {
         let got = s(&download_curl_args(EXE_URL, 67_108_864, Path::new("x.new.part"), Path::new("x.new.hdr")));
         let want = [
             "-q", "--fail", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0", "--tlsv1.2", "--max-filesize", "67108864",
-            "--speed-limit", "1024", "--speed-time", "30", "--connect-timeout", "15", "--max-time", "1800", "-H", &ua, "-D", "x.new.hdr", "-w", "%{url_effective}", "-o", "x.new.part", EXE_URL,
+            "--speed-limit", "1024", "--speed-time", "30", "--connect-timeout", "15", "--max-time", "14400", "-H", &ua, "-D", "x.new.hdr", "-w", "%{url_effective}", "-o", "x.new.part", EXE_URL,
         ];
         assert_eq!(got, want);
     }
