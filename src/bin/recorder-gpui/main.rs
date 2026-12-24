@@ -27,6 +27,8 @@ mod shutter;
 mod simple;
 mod state;
 mod status;
+#[cfg(target_os = "linux")]
+mod strip_x11;
 #[cfg(all(test, feature = "gpui-test", target_os = "linux"))]
 mod tests;
 mod theme;
@@ -104,6 +106,8 @@ fn main() {
         local_ctl::wire(&state, cx);
         #[cfg(any(windows, target_os = "macos"))]
         win::install(cx);
+        #[cfg(target_os = "linux")]
+        strip_x11::install(cx);
         let window = shell::open(state.clone(), cx);
         state.update(cx, |s, _| s.opening = true);
         cx.spawn(async move |cx| match window.await {

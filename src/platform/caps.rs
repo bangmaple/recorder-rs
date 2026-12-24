@@ -75,10 +75,21 @@ fn reason(c: Capability) -> &'static str {
     }
 }
 
+/// Where the X11 strip (`recorder-gpui`'s `strip_x11`) was seen on top: GNOME, through XWayland or a plain X session.
+fn linux_strip(desktop: Option<&str>, display: Option<&str>) -> bool {
+    desktop.is_some_and(|d| d.split(':').any(|p| p == "GNOME")) && display.is_some_and(|d| !d.is_empty())
+}
+
+/// Only the GPUI app has that strip.
+fn strip_here() -> bool {
+    let var = |n| std::env::var(n).ok();
+    cfg!(all(target_os = "linux", feature = "gpui-ui")) && linux_strip(var("XDG_CURRENT_DESKTOP").as_deref(), var("DISPLAY").as_deref())
+}
+
 /// Windows supports everything; Linux also detects meetings; elsewhere each feature answers with its reason. Later tasks narrow this per OS
 /// (for example a Linux backend that implements `AreaCapture`) by changing this one function.
 pub fn support(c: Capability) -> Support {
-    if cfg!(windows) || (cfg!(target_os = "linux") && c == Capability::MeetingCapture) || mac_has(c) {
+    if cfg!(windows) || (cfg!(target_os = "linux") && c == Capability::MeetingCapture) || (c == Capability::RecIndicator && strip_here()) || mac_has(c) {
         Support::Yes
     } else if cfg!(target_os = "macos") {
         Support::No(super::macos::caps_reason(c))
@@ -99,17 +110,29 @@ mod tests {
     use std::collections::HashSet;
 
     fn linux_has(c: Capability) -> bool {
-        cfg!(target_os = "linux") && c == Capability::MeetingCapture
+        cfg!(target_os = "linux") && (c == Capability::MeetingCapture || (c == Capability::RecIndicator && strip_here()))
     }
 
     #[test]
     fn meeting_capture_works_on_linux_but_not_on_macos() {
         assert_eq!(support(Capability::MeetingCapture) == Support::Yes, !cfg!(target_os = "macos"));
         // no strip there, and the page says what that and a browser call mean
-        if cfg!(target_os = "linux") {
+        if cfg!(target_os = "linux") && !strip_here() {
             let Support::No(why) = support(Capability::RecIndicator) else { panic!("no strip on Linux") };
             assert!(why.contains("asked first") && why.contains("browser"), "{why}");
         }
+    }
+
+    #[test]
+    fn a_linux_strip_needs_the_gpui_app_on_gnome_with_an_x_server() {
+        assert!(linux_strip(Some("GNOME"), Some(":0")));
+        assert!(linux_strip(Some("ubuntu:GNOME"), Some(":1")));
+        // never seen covering anything there, so not offered: unattended starts are refused
+        assert!(!linux_strip(Some("KDE"), Some(":0")));
+        assert!(!linux_strip(Some("sway"), Some(":0")));
+        assert!(!linux_strip(None, Some(":0")));
+        assert!(!linux_strip(Some("GNOME"), None));
+        assert!(!linux_strip(Some("GNOME"), Some("")));
     }
 
     #[test]
