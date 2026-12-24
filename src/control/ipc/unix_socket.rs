@@ -704,7 +704,7 @@ mod tests {
         Arc::new(AtomicBool::new(false))
     }
     fn status() -> Reply {
-        Ok(Response::Status(Status { gui_running: true, recording: false, elapsed_s: 0, engine: "t".into(), output_name: None, started_by_agent: false, game: None, recording_game: false }))
+        Ok(Response::Status(Status { gui_running: true, recording: false, elapsed_s: 0, engine: "t".into(), output_name: None, started_by_agent: false, game: None, recording_game: false, busy: false }))
     }
     fn counting(n: Arc<AtomicUsize>) -> Handler {
         Arc::new(move |_| {

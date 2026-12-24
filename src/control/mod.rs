@@ -114,6 +114,9 @@ pub struct Status {
     /// Title (from the local library, untrusted text) of the game being recorded, else None.
     pub game: Option<String>,
     pub recording_game: bool,
+    /// Starting, stopping, exporting or running an agent job: no start or settings change now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub busy: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -223,7 +226,7 @@ mod tests {
 
     #[test]
     fn replies_round_trip_and_pin_result_shape() {
-        let st = Status { gui_running: true, recording: true, elapsed_s: 3, engine: "ffmpeg".into(), output_name: Some("x".into()), started_by_agent: false, game: Some("Portal 2".into()), recording_game: true };
+        let st = Status { gui_running: true, recording: true, elapsed_s: 3, engine: "ffmpeg".into(), output_name: Some("x".into()), started_by_agent: false, game: Some("Portal 2".into()), recording_game: true, busy: false };
         let all: Vec<Reply> = vec![
             Ok(Response::Status(st)),
             Ok(Response::Recordings(vec![RecInfo { name: "a.mp4".into(), size_bytes: 9, modified_unix: -1 }])),
