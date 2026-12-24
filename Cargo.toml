@@ -2,6 +2,9 @@
 name = "recorder-rs"
 version = "0.1.0"
 edition = "2021"
+license-file = "LICENSE"
+repository = "https://github.com/bangmaple/recorder-rs"
+publish = false
 
 [lib]
 name = "recorder"

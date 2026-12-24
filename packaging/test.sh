@@ -13,6 +13,7 @@ touch "$t/runtime"
 # the fonts stand in for the Noto files and their licence text
 mkdir "$t/fonts"; for f in NotoSans-Regular.ttf NotoSansThai-Regular.ttf NotoSansCJK-Regular.ttc OFL.txt; do echo "$f" > "$t/fonts/$f"; done
 export FONTS_DIR="$t/fonts"
+fake "$t/recorder-mcp" 'echo recorder-mcp "$@"'; export MCP="$t/recorder-mcp"
 echo "the notices" > "$t/notices.txt"; export NOTICES="$t/notices.txt"
 python3 -I -B "$here/test_notices.py" 2>/dev/null || { python3 -I -B "$here/test_notices.py"; exit 1; }
 # the scripts run from a copy, so its SHA256SUMS can list the fakes
@@ -34,6 +35,7 @@ for f in NotoSans-Regular.ttf NotoSansThai-Regular.ttf NotoSansCJK-Regular.ttc O
 test -f "$t/AppDir/rs.recorder.Gpui.desktop"; test -f "$t/AppDir/recorder-rs.svg"; test -f "$t/out.AppImage"
 grep -q -- "--runtime-file $t/runtime" "$t/tool.args"
 [ "$("$t/AppDir/AppRun" --status)" = "recorder-gpui --status" ]
+[ "$("$t/AppDir/AppRun" --mcp --x)" = "recorder-mcp --x" ]
 [ "$("$t/AppDir/usr/bin/ffmpeg" -version)" = "ffmpeg -version" ]
 grep -q "the notices" "$t/AppDir/usr/share/recorder-rs/THIRD-PARTY-NOTICES.txt"
 # without the licence notices nothing is built
@@ -74,6 +76,8 @@ if (. "$here/verify.sh"; verify_filters "$t/ffmpeg-noass") 2>/dev/null; then ech
 "$here/macos/app.sh" "$t/recorder-gpui" "$t/ffmpeg" "$t/ffprobe" "$t"
 app="$t/Recorder.app/Contents"
 for f in recorder-gpui ffmpeg ffprobe; do test -x "$app/MacOS/$f"; done
+grep -q "the notices" "$app/Resources/THIRD-PARTY-NOTICES.txt"
+if env -u NOTICES "$here/macos/app.sh" "$t/recorder-gpui" "$t/ffmpeg" "$t/ffprobe" "$t/mac0" >/dev/null 2>&1; then echo "macOS: no NOTICES was accepted"; exit 1; fi
 for bad in 'exit 1' 'printf "x:\n\t/opt/homebrew/lib/a.dylib (v)\n"'; do
   fake "$t/otool" "$bad"; mkdir "$t/mac"
   if "$here/macos/app.sh" "$t/recorder-gpui" "$t/ffmpeg" "$t/ffprobe" "$t/mac" >/dev/null 2>&1; then echo "bad dependencies accepted: $bad"; exit 1; fi
@@ -83,7 +87,7 @@ if OTOOL="$t/none" "$here/macos/app.sh" "$t/recorder-gpui" "$t/ffmpeg" "$t/ffpro
 grep -A1 CFBundleExecutable "$app/Info.plist" | grep -q '<string>recorder-gpui</string>'
 
 mkdir "$t/payload"; touch "$t/payload/ffmpeg.exe" "$t/payload/ffprobe.exe"
-fake "$t/cargo" 'echo "$@" > '"$t"'/cargo.args; echo "$RECORDER_FFMPEG_PAYLOAD|$RUSTFLAGS|$RECORDER_NOTICES" > '"$t"'/cargo.env'
+fake "$t/cargo" 'echo "$@" >> '"$t"'/cargo.args; echo "$RECORDER_FFMPEG_PAYLOAD|$CARGO_ENCODED_RUSTFLAGS|$RECORDER_NOTICES" >> '"$t"'/cargo.env'
 refused() { if CARGO="$t/cargo" "$here/windows/build.sh" "$t/payload" >/dev/null 2>&1; then echo "accepted: $1"; exit 1; fi; test ! -e "$t/cargo.args"; }
 refused "a placeholder hash"
 for f in ffmpeg.exe ffprobe.exe; do sum "$t/payload/$f"; done > "$here/windows/SHA256SUMS"
@@ -96,7 +100,9 @@ echo changed > "$t/payload/ffprobe.exe"; refused "a changed file"
 if env -u NOTICES CARGO="$t/cargo" "$here/windows/build.sh" "$t/payload" >/dev/null 2>&1; then echo "windows: no NOTICES was accepted"; exit 1; fi; test ! -e "$t/cargo.args"
 CARGO="$t/cargo" TARGET=x86_64-pc-windows-msvc "$here/windows/build.sh" "$t/payload"
 grep -q -- '--release --locked --target x86_64-pc-windows-msvc --bin recorder-gpui --features gpui-ui,embed-ffmpeg' "$t/cargo.args"
+grep -q -- '--release --locked --target x86_64-pc-windows-msvc --bin recorder-mcp --features mcp' "$t/cargo.args"
 grep -q "payload|.*+crt-static|.*notices.txt" "$t/cargo.env"
+grep -q -- "--remap-path-prefix=.*=/src" "$t/cargo.env"
 if CARGO="$t/cargo" "$here/windows/build.sh" "$t" 2>/dev/null; then echo "a folder without ffmpeg.exe was accepted"; exit 1; fi
 # the old-distribution build never downloads an image unasked
 fake "$t/podman" 'echo "$@" >> '"$t"'/podman.args; [ "$1 $2" != "image exists" ]'

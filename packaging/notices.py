@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Writes THIRD-PARTY-NOTICES.txt for one artifact. Every licence text is copied from a file on disk.
 
-  notices.py --target TRIPLE --features F --ffmpeg-dir DIR --source-url URL|none [--bin NAME] [--fonts-dir DIR]
+  notices.py --target TRIPLE --features F --ffmpeg-dir DIR|none [--source-url URL|none] [--bin NAME] [--fonts-dir DIR]
              [--font-licence FILE]... --out FILE
-DIR is the extracted ffmpeg download. Run it in the repository; cargo stays offline."""
+DIR is the extracted ffmpeg download (none: the package uses the system's ffmpeg). --source-url defaults to the
+release of this version, where the ffmpeg source archives are attached (docs/releasing/ffmpeg-source.md). Run it in the repository; cargo stays offline."""
 import argparse
 import hashlib
 import json
@@ -14,6 +15,10 @@ import sys
 
 LICENCE_NAME = re.compile(r"(licen[sc]e|copying|copyright|notice|unlicense|patents)([-._].*)?$", re.I)
 SOURCE_SUFFIXES = {".rs", ".c", ".h", ".py", ".toml", ".json"}
+
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+RELEASES = "https://github.com/bangmaple/recorder-rs/releases/tag/v"
 
 
 def heading(title):
@@ -62,6 +67,18 @@ def crate_section(crates):
     return out
 
 
+def own_section():
+    """This project's licence, and the icon and theme licences of ui/ (compiled into the program, not crates)."""
+    out = heading("recorder-rs itself: PolyForm Strict License 1.0.0") + read(ROOT / "LICENSE")
+    for name, rel in (("Lucide icons", "ui/icons/LICENSE-lucide"), ("slintcn theme", "ui/theme/LICENSE-slintcn")):
+        out += heading(name) + read(ROOT / rel)
+    return out
+
+
+def default_source_url():
+    return RELEASES + re.search(r'^version = "([^"]+)"', read(ROOT / "Cargo.toml"), re.M)[1]
+
+
 def ffmpeg_section(directory, source_url):
     licence = next((directory / n for n in ("LICENSE.txt", "LICENSE", "COPYING.GPLv3") if (directory / n).is_file()), None)
     if licence is None or "GNU GENERAL PUBLIC LICENSE" not in read(licence):
@@ -92,7 +109,7 @@ def cargo(*args):
 
 
 def cargo_crates(target, features):
-    meta = json.loads(cargo("metadata", "--format-version", "1", "--features", features))
+    meta = json.loads(cargo("metadata", "--format-version", "1", "--filter-platform", target, "--features", features))
     packages = {(p["name"], p["version"]): p for p in meta["packages"] if p["source"]}
     listed = cargo("tree", "-e", "normal", "--target", target, "--features", features, "--prefix", "none", "--format", "{p}")
     keys = {(m[1], m[2]) for m in (re.match(r"(\S+) v(\S+)", line) for line in listed.splitlines()) if m}
@@ -120,14 +137,16 @@ def main():
     ap.add_argument("--target", required=True)
     ap.add_argument("--features", required=True)
     ap.add_argument("--bin", default="recorder-gpui")
-    ap.add_argument("--ffmpeg-dir", required=True, type=pathlib.Path)
-    ap.add_argument("--source-url", required=True)
+    ap.add_argument("--ffmpeg-dir", required=True)
+    ap.add_argument("--source-url", default=default_source_url())
     ap.add_argument("--fonts-dir", type=pathlib.Path)
     ap.add_argument("--font-licence", action="append", default=[], type=pathlib.Path)
     ap.add_argument("--out", required=True, type=pathlib.Path)
     a = ap.parse_args()
     out = "recorder-rs: third-party software in this program, and its licences\n"
-    out += ffmpeg_section(a.ffmpeg_dir.resolve(), a.source_url)
+    out += own_section()
+    if a.ffmpeg_dir != "none":
+        out += ffmpeg_section(pathlib.Path(a.ffmpeg_dir).resolve(), a.source_url)
     fonts = ([a.fonts_dir / "OFL.txt"] if a.fonts_dir else []) + a.font_licence
     for f in fonts:
         out += heading(f"Caption fonts (Noto): {f.parent.name}/{f.name}") + read(f)

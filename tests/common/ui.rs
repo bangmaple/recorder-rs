@@ -58,7 +58,7 @@ impl Shot {
     }
 
     /// Writes `<name>.png` under CARGO_TARGET_TMPDIR/ui-renders. With UI_RENDER_SAVE=1 it also copies
-    /// the PNG to docs/research/ui-renders/ (the tracked reference renders; machine-font dependent).
+    /// the PNG to target/ui-renders/ (machine-font dependent).
     pub fn save_png(&self, name: &str) {
         let raw: Vec<u8> = self.rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
         let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-renders");
@@ -69,9 +69,9 @@ impl Shot {
         enc.set_depth(png::BitDepth::Eight);
         enc.write_header().and_then(|mut w| w.write_image_data(&raw)).expect("write png");
         if std::env::var("UI_RENDER_SAVE").is_ok_and(|v| v == "1") {
-            let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/research/ui-renders");
-            std::fs::create_dir_all(&docs).expect("create docs png dir");
-            std::fs::copy(&path, docs.join(format!("{name}.png"))).expect("copy png to docs");
+            let copy = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/ui-renders");
+            std::fs::create_dir_all(&copy).expect("create png copy dir");
+            std::fs::copy(&path, copy.join(format!("{name}.png"))).expect("copy png");
         }
     }
 }

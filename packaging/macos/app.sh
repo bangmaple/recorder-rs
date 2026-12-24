@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # Recorder.app holding the app, ffmpeg and ffprobe (static builds). Downloads nothing.
-#   app.sh APP FFMPEG FFPROBE OUT_DIR
+#   MCP=recorder-mcp NOTICES=file app.sh APP FFMPEG FFPROBE OUT_DIR
+# NOTICES is the file packaging/notices.py wrote for this target.
 set -euo pipefail
-[ $# -eq 4 ] || { sed -n '2,3p' "$0" >&2; exit 2; }
+[ $# -eq 4 ] || { sed -n '2,4p' "$0" >&2; exit 2; }
 app=$1 ffmpeg=$2 ffprobe=$3 out=$4
+[ -f "${MCP:-}" ] || { echo "set MCP to the recorder-mcp built with the app" >&2; exit 2; }
+[ -s "${NOTICES:-}" ] || { echo "set NOTICES to the file packaging/notices.py wrote" >&2; exit 2; }
 name=$(basename "$app")
 c="$out/Recorder.app/Contents"
 [ ! -e "$out/Recorder.app" ] || { echo "$out/Recorder.app already exists" >&2; exit 2; }
-mkdir -p "$c/MacOS"
+mkdir -p "$c/MacOS" "$c/Resources"
+install -m644 "$NOTICES" "$c/Resources/THIRD-PARTY-NOTICES.txt"
 install -m755 "$app" "$c/MacOS/$name"
+install -m755 "$MCP" "$c/MacOS/recorder-mcp"
 install -m755 "$ffmpeg" "$c/MacOS/ffmpeg"
 install -m755 "$ffprobe" "$c/MacOS/ffprobe"
 # a dynamic ffmpeg (Homebrew) would not start on a Mac without it

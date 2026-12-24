@@ -60,6 +60,12 @@ class Notices(unittest.TestCase):
         self.assertIn("Do not give this program to anyone", out)
         self.assertIn("libx264 1", out)
 
+    def test_own_licences_and_the_default_source_address(self):
+        out = notices.own_section()
+        self.assertIn("PolyForm Strict License 1.0.0", out)
+        self.assertIn("Lucide", out)
+        self.assertRegex(notices.default_source_url(), r"^https://github\.com/bangmaple/recorder-rs/releases/tag/v\d")
+
     def test_a_folder_without_the_gpl_text_stops_the_build(self):
         with self.assertRaises(SystemExit):
             notices.ffmpeg_section(tree(self.t / "x", {"README.txt": "hi"}), "none")
