@@ -47,8 +47,8 @@ msgid "Recording an area is only available on Windows"
 msgstr "Ghi một vùng màn hình chỉ khả dụng trên Windows"
 
 msgctxt "rs"
-msgid "Region screenshots are only available on Windows"
-msgstr "Chụp ảnh một vùng màn hình chỉ khả dụng trên Windows"
+msgid "Region screenshots are not available in this app"
+msgstr "Ứng dụng này không hỗ trợ chụp màn hình theo vùng"
 
 msgctxt "rs"
 msgid "Text overlays are only available on Windows"
@@ -210,10 +210,6 @@ msgstr "Ghi một vùng chưa khả dụng trên macOS"
 msgctxt "rs"
 msgid "Recording a single window is not available on macOS yet"
 msgstr "Ghi một cửa sổ riêng chưa khả dụng trên macOS"
-
-msgctxt "rs"
-msgid "Region screenshots are not available on macOS yet"
-msgstr "Chụp màn hình theo vùng chưa khả dụng trên macOS"
 
 msgctxt "rs"
 msgid "Meeting recording is not available on macOS yet"

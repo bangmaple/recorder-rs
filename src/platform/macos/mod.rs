@@ -75,7 +75,7 @@ pub fn caps_reason(c: Capability) -> &'static str {
         Capability::TextOverlay => "Text overlays are not available on macOS yet", // tr
         Capability::AreaCapture => "Recording an area is not available on macOS yet", // tr
         Capability::WindowCapture => "Recording a single window is not available on macOS yet", // tr
-        Capability::RegionScreenshot => "Region screenshots are not available on macOS yet", // tr
+        Capability::RegionScreenshot => "Region screenshots are not available in this app", // tr
         Capability::MeetingCapture => "Meeting recording is not available on macOS yet", // tr
         Capability::PerAppAudio => "Per-app audio is not available on macOS yet", // tr
         Capability::GameLibrary => "The game library is not available on macOS", // tr

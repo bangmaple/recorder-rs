@@ -47,8 +47,8 @@ msgid "Recording an area is only available on Windows"
 msgstr "領域の録画は Windows でのみ利用できます"
 
 msgctxt "rs"
-msgid "Region screenshots are only available on Windows"
-msgstr "領域のスクリーンショットは Windows でのみ利用できます"
+msgid "Region screenshots are not available in this app"
+msgstr "このアプリでは範囲指定のスクリーンショットは使用できません"
 
 msgctxt "rs"
 msgid "Text overlays are only available on Windows"
@@ -210,10 +210,6 @@ msgstr "範囲の録画は macOS ではまだ利用できません"
 msgctxt "rs"
 msgid "Recording a single window is not available on macOS yet"
 msgstr "単一ウィンドウの録画は macOS ではまだ利用できません"
-
-msgctxt "rs"
-msgid "Region screenshots are not available on macOS yet"
-msgstr "範囲のスクリーンショットは macOS ではまだ利用できません"
 
 msgctxt "rs"
 msgid "Meeting recording is not available on macOS yet"

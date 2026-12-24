@@ -47,8 +47,8 @@ msgid "Recording an area is only available on Windows"
 msgstr "L'enregistrement d'une zone n'est disponible que sous Windows"
 
 msgctxt "rs"
-msgid "Region screenshots are only available on Windows"
-msgstr "Les captures d'une région ne sont disponibles que sous Windows"
+msgid "Region screenshots are not available in this app"
+msgstr "Les captures d’écran d’une zone ne sont pas disponibles dans cette application"
 
 msgctxt "rs"
 msgid "Text overlays are only available on Windows"
@@ -210,10 +210,6 @@ msgstr "L'enregistrement d'une zone n'est pas encore disponible sous macOS"
 msgctxt "rs"
 msgid "Recording a single window is not available on macOS yet"
 msgstr "L'enregistrement d'une seule fenêtre n'est pas encore disponible sous macOS"
-
-msgctxt "rs"
-msgid "Region screenshots are not available on macOS yet"
-msgstr "Les captures d'écran d'une zone ne sont pas encore disponibles sous macOS"
 
 msgctxt "rs"
 msgid "Meeting recording is not available on macOS yet"

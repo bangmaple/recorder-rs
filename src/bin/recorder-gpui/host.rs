@@ -277,7 +277,7 @@ impl<'a> UiHost<'a> {
             let why = s.reasons.get(Capability::RegionScreenshot);
             ((region && !why.is_empty()).then(|| why.to_owned()), s.sys.shot)
         };
-        // Wayland has no region grab
+        // no region grab of our own on Linux: the desktop asks, where the capability says so
         match blocked {
             Some(why) => self.set_status(why),
             None => recorder::app::screenshot::take(self, region, sys),
