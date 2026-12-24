@@ -1,6 +1,7 @@
 //! The loopback server and `/mcp` over real sockets, with a fake app behind the gate.
 #![cfg(feature = "remote")]
 
+use recorder::platform::caps::{support, Capability, Support};
 use recorder::control::{Caller, Gate, RecInfo, Reply, Request, Response, Status, BUSY, RATE};
 use recorder::control::policy::REMOTE_NO_START;
 use recorder::remote::server::{serve, PairingUi, Running};
@@ -569,7 +570,7 @@ fn every_route_reaches_the_app_as_the_phone() {
         parse(&a)
     };
     let s = ok(r.api("GET", "/api/status", &[], ""));
-    assert_eq!(s, json!({"recording": false, "busy": false, "elapsed_s": 0, "name": null, "may_start": false, "can_start_here": cfg!(windows)}));
+    assert_eq!(s, json!({"recording": false, "busy": false, "elapsed_s": 0, "name": null, "may_start": false, "can_start_here": support(Capability::RecIndicator) == Support::Yes}));
     assert_eq!(ok(r.api("POST", "/api/record/start", &[], "{}")), json!({"name": "new.mp4"}));
     assert_eq!(ok(r.api("POST", "/api/record/stop", &[], "{}")), json!({"name": "old.mp4"}));
     assert_eq!(ok(r.api("GET", "/api/files", &[], "")), json!({"recordings": [{"name": "a.mp4", "size_bytes": 9, "modified_unix": 5}]}));

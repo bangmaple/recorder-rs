@@ -439,8 +439,8 @@ pub fn page(state: &Entity<AppState>, s: &AppState, t: &Tokens) -> AnyElement {
     let recorded = selected.as_ref().is_some_and(|(_, e)| v.lib.active.as_ref() == Some(&e.path));
     let deleting = selected.as_ref().is_some_and(|(_, e)| v.lib.deleting.contains(&e.path));
     let empty = match kind {
-        MediaKind::Image => recorder::i18n::trf("No images in {}", &[&dir]),
-        MediaKind::Audio => recorder::i18n::trf("No audio files in {}", &[&dir]),
+        MediaKind::Image => recorder::i18n::trf("No images in {0}", &[&dir]),
+        MediaKind::Audio => recorder::i18n::trf("No audio files in {0}", &[&dir]),
         MediaKind::Video => trf("No recordings in {0}", &[&dir]),
     };
     let keys = state.clone();

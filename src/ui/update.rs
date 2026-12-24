@@ -99,6 +99,7 @@ pub fn busy_for_update(ui: &App) -> Option<&'static str> {
         agent_job: super::mcp::agent_job_running(),
         model_download: ui.get_sub_downloading(),
         transcript: super::transcript::running() || super::transcript::queued(),
+        workflow: false,
     })
 }
 

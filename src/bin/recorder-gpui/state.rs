@@ -618,6 +618,10 @@ impl AppState {
         let before = self.controls.clone();
         f(&mut self.controls);
         if self.controls != before {
+            let video = |c: &Controls| (c.engine_index, c.codec_index, c.encoder_index, c.quality_index, c.fps_index);
+            if video(&before) != video(&self.controls) && !self.recording {
+                self.encoder_line.clear();
+            }
             self.changed(cx);
         }
     }

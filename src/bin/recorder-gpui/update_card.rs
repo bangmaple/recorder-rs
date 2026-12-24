@@ -74,6 +74,7 @@ fn activity(s: &AppState) -> Activity {
         agent_job: s.agent_job_running(),
         model_download: s.downloads.job().is_some(),
         transcript: s.transcriber.is_running() || s.transcriber.queued() > 0,
+        workflow: s.runner.busy(),
     }
 }
 

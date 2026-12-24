@@ -195,3 +195,49 @@ fn hostile_notes_stay_inside_the_card(cx: &mut TestAppContext) {
     ui.click("update-link");
     assert_eq!(*OPENED.lock().unwrap(), ["https://github.com/o/r/releases/tag/v99.0.0"]);
 }
+
+/// Never finishes by itself: the workflow stays busy until it is cancelled.
+struct Stuck;
+impl recorder::workflow::runner::Exec for Stuck {
+    fn exec(
+        &self,
+        _: &recorder::workflow::Job,
+        run: recorder::workflow::runner::Run,
+        cancel: &AtomicBool,
+        _: &mut dyn FnMut(f64),
+    ) -> Result<recorder::workflow::runner::Run, String> {
+        for _ in 0..500 {
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok(run)
+    }
+}
+
+#[gpui::test]
+fn install_waits_while_a_workflow_runs(cx: &mut TestAppContext) {
+    let (mut ui, counted) = open(cx, "upd-workflow", "fixes");
+    to_ready(&mut ui);
+    ui.set(|s, cx| {
+        s.runner = recorder::workflow::runner::Runner::new(Arc::new(Stuck));
+        s.runner.enqueue(vec![recorder::workflow::Job::Transcribe], PathBuf::from("a.mp4"), Default::default());
+        s.update_refresh(cx);
+    });
+    ui.click("update-main");
+    assert_eq!(counted.installs.load(Ordering::SeqCst), 0);
+    ui.set(|s, _| s.runner.cancel_all());
+}
+
+#[gpui::test]
+fn a_changed_video_setting_forgets_the_encoder_of_the_last_recording(cx: &mut TestAppContext) {
+    let (mut ui, _) = open(cx, "upd-encoder-line", "fixes");
+    ui.set(|s, cx| {
+        s.encoder_line = "ffmpeg · hevc_nvenc · 30 fps".into();
+        s.edit(cx, |c| c.clicks = !c.clicks);
+    });
+    assert!(ui.get(|s| !s.encoder_line.is_empty()), "an unrelated setting keeps it");
+    ui.set(|s, cx| s.edit(cx, |c| c.codec_index = (c.codec_index + 1) % 2));
+    assert_eq!(ui.get(|s| s.encoder_line.clone()), "");
+}
