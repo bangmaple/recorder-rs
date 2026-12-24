@@ -398,7 +398,10 @@ impl Render for GeneralPage {
                     .child(self.model.clone()),
             )
             .children(
-                (!shortcuts.is_empty()).then(|| setting_row(translated(tr("Shortcuts")), note(shortcuts.clone(), &t))),
+                (!shortcuts.is_empty()).then(|| {
+                    let text = div().min_w_0().debug_selector(|| "shortcuts-text".into()).child(note(shortcuts.clone(), &t));
+                    setting_row(translated(tr("Shortcuts")), text)
+                }),
             )
             .children(portal.then(|| {
                 let state = self.state.clone();
@@ -412,18 +415,19 @@ impl Render for GeneralPage {
                 setting_row(
                     translated(tr("Screen sharing")),
                     div()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .items_start()
                         .gap(px(6.))
                         .child(hinted("select-screen", lock.clone(), select))
-                        .child(note(
+                        .child(div().w_full().debug_selector(|| "screen-sharing-note".into()).child(note(
                             translated(tr(
                                 "Your desktop asks which screen to share. Choose it once here and recordings \
                                  reuse the choice.",
                             )),
                             &t,
-                        )),
+                        ))),
                 )
             }))
             // no hotkey backend on macOS: promise no key there
