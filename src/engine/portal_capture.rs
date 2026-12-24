@@ -73,7 +73,7 @@ impl From<SourceKindSetting> for SourceKind {
 pub fn portal_source(kind: SourceKindSetting) -> Result<PortalCapture, String> {
     let dir = crate::platform::paths::state_dir().ok_or_else(|| crate::i18n::tr(crate::platform::paths::NO_STATE_DIR).into_owned())?;
     let mut client = AshpdClient::new();
-    let mut cap = open_capture(&mut client, &dir, kind.into(), &|s| PwFrames::open(s.fd, s.node_id).map(|f| Box::new(f) as Box<dyn FrameSource>))?;
+    let mut cap = open_capture(&mut client, &dir, kind.into(), &|s| PwFrames::open(s.fd, s.node_id, kind == SourceKindSetting::Window).map(|f| Box::new(f) as Box<dyn FrameSource>))?;
     // a window stream is the window's size, not the display's
     if kind == SourceKindSetting::Monitor {
         crate::platform::note_stream_size(cap.size);
