@@ -121,7 +121,7 @@ def ffmpeg_section(directory, source_url):
 
 
 def cargo(*args):
-    return subprocess.run(["cargo", *args, "--offline", "--locked"], check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["cargo", *args, "--offline", "--locked"], check=True, capture_output=True, encoding="utf-8").stdout
 
 
 def cargo_crates(target, features):
@@ -137,7 +137,7 @@ def cargo_crates(target, features):
 
 
 def rust_std_section():
-    sysroot = subprocess.run(["rustc", "--print", "sysroot"], check=True, capture_output=True, text=True).stdout.strip()
+    sysroot = subprocess.run(["rustc", "--print", "sysroot"], check=True, capture_output=True, encoding="utf-8").stdout.strip()
     doc = pathlib.Path(sysroot) / "share/doc/rust"
     files = sorted((doc / "licenses").glob("*")) if (doc / "licenses").is_dir() else []
     if not files:
