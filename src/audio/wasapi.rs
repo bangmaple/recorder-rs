@@ -1,5 +1,7 @@
 use super::capture::{Device, Opener, Stream};
 use std::collections::VecDeque;
+use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
 use wasapi::{
     initialize_mta, AudioClient, DeviceState, Direction, SampleType, StreamMode, WaveFormat,
 };
@@ -52,6 +54,10 @@ fn open(dev: Device, mic: Option<&str>) -> Result<WasapiStream, String> {
     let format = WaveFormat::new(32, 32, &SampleType::Float, 48_000, 2, None);
     let (client, what) = match dev {
         Device::Process(pid) => {
+            // Activation succeeds for a pid that is gone and then delivers only silence, with no fallback.
+            if !running(pid) {
+                return Err("app audio target is not running".into());
+            }
             let mut c = AudioClient::new_application_loopback_client(pid, true)
                 .map_err(|e| format!("app audio activation failed: {e}"))?;
             let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: PROCESS_BUFFER_HNS };
@@ -103,6 +109,21 @@ fn open(dev: Device, mic: Option<&str>) -> Result<WasapiStream, String> {
     Ok(WasapiStream { client, event, capture, queue: VecDeque::new() })
 }
 
+/// False only when the pid is certainly gone: a process we may not open counts as running.
+fn running(pid: u32) -> bool {
+    // SAFETY: the handle comes from OpenProcess and is closed here.
+    unsafe {
+        match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            Ok(h) => {
+                let exited = WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+                let _ = CloseHandle(h);
+                !exited
+            }
+            Err(e) => e.code() != ERROR_INVALID_PARAMETER.to_hresult(),
+        }
+    }
+}
+
 fn bytes_to_samples(bytes: &[u8]) -> Vec<f32> {
     bytes
         .chunks_exact(4)
@@ -129,14 +150,18 @@ mod tests {
     }
 
     #[test]
-    fn bogus_pids_fail_or_open_without_hanging() {
-        for pid in [0u32, u32::MAX - 3] {
+    fn a_gone_pid_fails_to_open() {
+        // Windows activates loopback for a pid nobody has and delivers silence, so there would be no fallback note.
+        let mut child = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().expect("spawn cmd");
+        child.wait().expect("wait cmd");
+        // `child` still holds the process handle: the pid exists, the process has exited
+        for pid in [0u32, u32::MAX - 3, child.id()] {
             let (tx, rx) = mpsc::channel();
             thread::spawn(move || {
                 let _ = tx.send(open(Device::Process(pid), None).map(|_| ()));
             });
-            // Err or Ok are both fine; a hang or panic (dropped sender) is not.
-            let _ = rx.recv_timeout(Duration::from_secs(20)).expect("activation hung or panicked");
+            let r = rx.recv_timeout(Duration::from_secs(20)).expect("activation hung or panicked");
+            assert!(r.is_err(), "pid {pid} opened");
         }
     }
 }

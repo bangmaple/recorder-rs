@@ -52,7 +52,7 @@ fn main() {
         return;
     }
     // first, so the folders (config, state, runtime) are this app's own and never the Slint app's
-    recorder::platform::paths::set_app_name("recorder-gpui");
+    recorder::platform::paths::use_gpui_app_name();
     // --help and usage errors still reach the terminal that started us
     // SAFETY: no pointer arguments; it fails harmlessly without a parent console
     #[cfg(windows)]

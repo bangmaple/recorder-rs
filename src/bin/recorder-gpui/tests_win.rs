@@ -130,11 +130,39 @@ fn prepared_strip_is_excluded_before_it_is_shown(cx: &mut TestAppContext) {
     let (w, h) = (600, 60);
     let x = (recorder::platform::primary_size().map_or(0, |s| s.0 as i32) - w).max(0) / 2;
     let placed = Call::Place(RectPx { x, y: 8, w, h });
-    assert_eq!(calls, [Call::Frame, Call::ExStrip, Call::Exclude, placed, Call::ShowNoActivate]);
+    assert_eq!(calls, [Call::Frame, Call::ExStrip, Call::Exclude, Call::Exists, placed, Call::ShowNoActivate, Call::Visible]);
     assert_eq!(app_indicator::rect().map(|r| (r.left, r.top, r.right, r.bottom)), Some((x, 8, x + w, 8 + h)));
     app_indicator::hide();
     cx.run_until_parked();
     assert_eq!(fake::log().last().map(|c| c.1), Some(Call::Hide));
+}
+
+#[gpui::test]
+fn a_strip_that_is_not_on_screen_after_the_show_stops_the_recording(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    native(false);
+    cx.update(indicator::prepare);
+    cx.run_until_parked();
+    app_indicator::use_opener(indicator::open);
+    fake::fail(Some(Call::Visible));
+    let stops = Rc::new(Cell::new(0));
+    let n = stops.clone();
+    app_indicator::show(app_indicator::StripFor::Agent, Box::new(move || n.set(n.get() + 1))).expect("opened");
+    cx.run_until_parked();
+    assert_eq!(stops.get(), 1);
+    app_indicator::hide();
+}
+
+#[gpui::test]
+fn a_strip_whose_window_is_gone_is_an_error(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    native(false);
+    cx.update(indicator::prepare);
+    cx.run_until_parked();
+    app_indicator::use_opener(indicator::open);
+    fake::fail(Some(Call::Exists));
+    assert!(app_indicator::show(app_indicator::StripFor::Agent, Box::new(|| {})).is_err());
+    assert!(!app_indicator::is_shown());
 }
 
 #[test]

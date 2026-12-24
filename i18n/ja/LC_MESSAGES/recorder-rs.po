@@ -3595,6 +3595,10 @@ msgid "A phone can only start a recording where the recording strip is available
 msgstr "スマートフォンから録画を開始できるのは、録画インジケーターが使える環境だけです"
 
 msgctxt "rs"
+msgid "This PC is locked: a phone or an agent cannot record while its screen is hidden"
+msgstr "この PC はロックされています。画面が見えない間は、スマートフォンやエージェントは録画できません"
+
+msgctxt "rs"
 msgid "Recording, started from {0}"
 msgstr "録画中（{0} から開始）"
 

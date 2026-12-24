@@ -19,8 +19,8 @@ use recorder::meeting::win::Rect;
 use super::Call;
 use crate::theme;
 
-const W: f32 = 400.;
-const H: f32 = 40.;
+pub(super) const W: f32 = 400.;
+pub(super) const H: f32 = 40.;
 const TOP: i32 = 8;
 
 pub struct Strip {
@@ -28,7 +28,7 @@ pub struct Strip {
     pub elapsed: SharedString,
     pub on_stop: Option<Rc<dyn Fn()>>,
     /// The language's font; empty: the theme's.
-    font: SharedString,
+    pub(super) font: SharedString,
 }
 
 impl Strip {
@@ -163,14 +163,23 @@ pub fn open(_what: &StripFor, on_stop: Stop) -> Result<(Box<dyn Surface>, bool),
     let screen = recorder::platform::primary_size().map_or(0, |s| s.0 as i32);
     let rect = RectPx { x: (screen - w).max(0) / 2, y: TOP, w, h };
     let (hwnd, excluded) = (window.hwnd, window.excluded);
+    if !super::run(hwnd, Call::Exists) {
+        return Err("recording indicator: cannot create the window".into());
+    }
     let exec = window.cx.foreground_executor().clone();
     let live = Live { window, rect };
     let stop: Rc<dyn Fn()> = Rc::from(on_stop);
     let font = recorder::i18n::font_for(recorder::i18n::lang());
+    let on_fail = stop.clone();
     live.update(move |s| (s.on_stop, s.font) = (Some(stop), font.into()));
     super::defer(&exec, move || {
         super::run(hwnd, Call::Place(rect));
         super::run(hwnd, Call::ShowNoActivate);
+        // the show runs after `open` has answered, so a strip that is not there ends the recording
+        if !super::run(hwnd, Call::Visible) {
+            eprintln!("recording indicator: the window did not show; stopping the recording");
+            on_fail();
+        }
     });
     Ok((Box::new(live), excluded))
 }

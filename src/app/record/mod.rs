@@ -91,6 +91,10 @@ pub trait Host {
         true
     }
     fn hide_indicator(&self) {}
+    /// True when nobody can see this PC's screen (locked session): no phone or agent recording starts or goes on.
+    fn session_locked(&self) -> bool {
+        false
+    }
     /// Called before a recording a phone (`Origin::Remote`) or an agent starts: `Err` refuses the start. A front end
     /// that does not override it has no way to show a phone's start, so it refuses those.
     fn show_start_indicator(&self, origin: Origin, _ctx: &Ctx) -> Result<(), String> {
@@ -132,6 +136,7 @@ const CONTINUING: &str = "Game window changed — continuing in a new file"; // 
 /// Why a game window that no longer exists is not recorded.
 pub const WINDOW_GONE: &str = "The game window is gone"; // tr
 pub const NO_REMOTE_STRIP: &str = "A phone can only start a recording where the recording strip is available"; // tr
+pub const PC_LOCKED: &str = "This PC is locked: a phone or an agent cannot record while its screen is hidden"; // tr
 
 /// `busy` gates the UI (cleared on the UI thread); `working` marks a live worker so shutdown can wait for it.
 #[derive(Clone)]
@@ -566,6 +571,12 @@ fn start_with(h: &dyn Host, c: &Ctx, origin: Origin, max_seconds: Option<u32>, g
     if let Some(why) = gate().or_else(|| h.start_blocked()) {
         return Err(why.into());
     }
+    // the lock screen hides the strip
+    if matches!(origin, Origin::Remote | Origin::Agent) && h.session_locked() {
+        let e = crate::i18n::tr(PC_LOCKED).into_owned();
+        h.set_status(e.clone());
+        return Err(e);
+    }
     if c.busy.swap(true, SeqCst) {
         return Err(BUSY.into());
     }
@@ -895,6 +906,11 @@ pub fn tick(h: &dyn Host, c: &Ctx) {
         let _ = stop_inner(h, c, c.origin() == Some(Origin::Game));
         return;
     }
+    // the PC was locked under a phone's or an agent's recording: the strip cannot be seen, so it ends (and is saved)
+    if h.recording() && matches!(c.origin(), Some(Origin::Agent | Origin::Remote)) && h.session_locked() {
+        stop_when_ready(h, c);
+        return;
+    }
     // `max_seconds` reached: the normal stop path, as if the user pressed REC.
     if h.recording() && c.max_reached(Instant::now()) {
         let _ = stop_from(h, c);
@@ -1106,6 +1122,7 @@ pub(crate) mod host_tests {
         pub(crate) strip: bool,
         /// The front end has no strip at all (Linux).
         pub(crate) no_strip_here: bool,
+        pub(crate) locked: bool,
         finished: Vec<FinishedRec>,
     }
 
@@ -1166,6 +1183,9 @@ pub(crate) mod host_tests {
                 post(Box::new(move |h| stop_when_ready(h, &ctx)));
             });
             unattended_indicator(origin, c, self.strip_required(), stop, |title, _| NOTES.with(|n| n.borrow_mut().push(title.into())))
+        }
+        fn session_locked(&self) -> bool {
+            self.st.borrow().locked
         }
         fn indicator_shown(&self) -> bool {
             self.st.borrow().strip
@@ -1402,6 +1422,38 @@ pub(crate) mod host_tests {
             assert!(start_from(&h, &c, origin, None, None, None).is_err(), "{origin:?}");
             assert!(!c.is_busy() && !h.st.borrow().busy && counts.starts() == 0, "{origin:?}");
             assert!(NOTES.with(|n| n.borrow().is_empty()), "{origin:?}");
+        }
+    }
+
+    #[test]
+    fn a_locked_pc_refuses_a_phone_or_agent_start_but_not_the_users() {
+        let h = Mem::new();
+        let c = Ctx::with_engine(testkit::engine().0, testkit::no_persist);
+        h.st.borrow_mut().locked = true;
+        for origin in [Origin::Remote, Origin::Agent] {
+            assert_eq!(start_from(&h, &c, origin, None, None, None), Err(PC_LOCKED.into()));
+        }
+        assert!(indicator::fake::log().is_empty());
+        assert!(NOTES.with(|n| n.borrow().is_empty()));
+        start_from(&h, &c, Origin::User, None, None, None).expect("the user's own start");
+        h.pump(|s| s.recording);
+        tick(&h, &c);
+        assert!(h.st.borrow().recording, "the user's own recording goes on");
+    }
+
+    #[test]
+    fn locking_the_pc_stops_a_phone_or_agent_recording() {
+        for origin in [Origin::Remote, Origin::Agent] {
+            let h = Mem::new();
+            let c = Ctx::with_engine(testkit::engine().0, testkit::no_persist);
+            start_from(&h, &c, origin, None, None, None).expect("start");
+            h.pump(|s| s.recording);
+            tick(&h, &c);
+            assert!(h.st.borrow().recording);
+            h.st.borrow_mut().locked = true;
+            tick(&h, &c);
+            h.pump(|s| !s.recording);
+            assert!(!indicator::is_shown());
         }
     }
 

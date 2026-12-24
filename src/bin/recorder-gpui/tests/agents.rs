@@ -471,6 +471,8 @@ fn an_agents_settings_change_is_saved_and_capture_waits_for_the_click(cx: &mut T
 #[gpui::test]
 fn a_start_records_the_audio_the_question_showed(cx: &mut TestAppContext) {
     let mut a = agent(cx, "agent-audio", false);
+    // an agent start needs the strip; the real one exists only on Windows
+    a.ui.cx.update(|_, _| recorder::app::indicator::fake::install());
     let (start_engine, counts) = testkit::engine();
     let state = a.ui.fx.state.clone();
     a.ui.cx.update(|_, cx| {

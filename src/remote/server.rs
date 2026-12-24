@@ -7,11 +7,11 @@
 use crate::control::Gate;
 use crate::remote::guard::{host_ok, login_ok, origin_ok, read_headers, Headers};
 use crate::remote::limit::Limits;
-use crate::remote::store::{Kind, Pairing, Store};
+use crate::remote::store::{Device, Kind, Pairing, Store};
 use hyper::body::Bytes;
 use http_body_util::{combinators::BoxBody, BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Body, Incoming};
-use hyper::header::{HeaderValue, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_TYPE};
+use hyper::header::{HeaderValue, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, REFERRER_POLICY};
 use hyper::{server::conn::http1, service::service_fn, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::collections::HashMap;
@@ -28,13 +28,14 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{oneshot, Semaphore};
 
-const MAX_BODY: usize = 64 * 1024;
+const CSP: &str = "default-src 'self'; frame-ancestors 'none'";
+pub(super) const MAX_BODY: usize = 64 * 1024;
 const MAX_CONNECTIONS: usize = 16;
 /// Also how long an idle kept-alive connection lasts.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
-const BODY_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a request in flight is checked against the switch and the device list.
-const REVOKE_CHECK: Duration = Duration::from_millis(100);
+pub(super) const REVOKE_CHECK: Duration = Duration::from_millis(100);
 /// A response no byte of which the client takes for this long ends the connection.
 const WRITE_STALL: Duration = Duration::from_secs(10);
 /// A connection closes after this long: the request in flight is finished, within `CLOSE_GRACE`.
@@ -52,23 +53,21 @@ pub trait PairingUi: Send + Sync {
     fn confirm(&self, name: &str, code4: &str, gone: &Arc<AtomicBool>) -> bool;
 }
 
-struct Shared {
-    store: Arc<Mutex<Store>>,
-    file: PathBuf,
-    gate: Arc<dyn Gate>,
-    #[expect(dead_code, reason = "the pairing routes of the web API use it")]
-    ui: Arc<dyn PairingUi>,
-    #[expect(dead_code, reason = "the pairing routes of the web API use it")]
-    pairing: Arc<Mutex<Pairing>>,
-    limits: Mutex<Limits>,
+pub(super) struct Shared {
+    pub(super) store: Arc<Mutex<Store>>,
+    pub(super) file: PathBuf,
+    pub(super) gate: Arc<dyn Gate>,
+    pub(super) ui: Arc<dyn PairingUi>,
+    pub(super) pairing: Arc<Mutex<Pairing>>,
+    pub(super) limits: Mutex<Limits>,
     /// Device id -> the `last_used_unix` the file holds, as far as this server knows.
-    saved: Mutex<HashMap<u64, i64>>,
+    pub(super) saved: Mutex<HashMap<u64, i64>>,
     /// For 401 and 403 each: when the last refusal was reported, and how many were left out since.
     reported: Mutex<[(Option<Instant>, u64); 2]>,
     port: u16,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -86,7 +85,7 @@ impl Running {
     }
 
     /// The one live pairing code. The PC `begin`s it, and `cancel`s it when the QR is closed, the web page is switched
-    /// off and on Remove all; the pairing routes `take` it.
+    /// off and on Remove all (see `Pairing::cancel`); the pairing routes use it up.
     pub fn pairing(&self) -> Arc<Mutex<Pairing>> {
         self.pairing.clone()
     }
@@ -148,7 +147,9 @@ async fn accept(listener: std::net::TcpListener, shared: Arc<Shared>, mut stoppe
                 let shared = shared.clone();
                 async move {
                     let mut r = answer(shared, req).await;
-                    r.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                    for (name, value) in [(CACHE_CONTROL, "no-store"), (CONTENT_SECURITY_POLICY, CSP), (REFERRER_POLICY, "no-referrer")] {
+                        r.headers_mut().insert(name, HeaderValue::from_static(value));
+                    }
                     Ok::<_, Infallible>(r)
                 }
             });
@@ -158,7 +159,7 @@ async fn accept(listener: std::net::TcpListener, shared: Arc<Shared>, mut stoppe
     }
 }
 
-type Reply = Response<BoxBody<Bytes, Infallible>>;
+pub(super) type Reply = Response<BoxBody<Bytes, Infallible>>;
 
 /// One connection, never longer than `lifetime` plus `grace`, and dropped when its writes stall for `stall`.
 async fn serve_one<I, S>(io: I, service: S, lifetime: Duration, grace: Duration, stall: Duration)
@@ -218,7 +219,7 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Stall<I> {
     }
 }
 
-fn refuse(status: StatusCode) -> Reply {
+pub(super) fn refuse(status: StatusCode) -> Reply {
     let body = serde_json::json!({ "error": status.canonical_reason().unwrap_or("refused") }).to_string();
     let mut r = Response::new(Full::new(Bytes::from(body)).boxed());
     *r.status_mut() = status;
@@ -229,7 +230,7 @@ fn refuse(status: StatusCode) -> Reply {
 }
 
 /// `refuse` for a 401 or 403, reported to the app at most once every `REPORT_EVERY` per status.
-fn deny(shared: &Shared, status: StatusCode, why: &'static str) -> Reply {
+pub(super) fn deny(shared: &Shared, status: StatusCode, why: &'static str) -> Reply {
     let unlogged = {
         let mut reported = lock(&shared.reported);
         let (last, left_out) = &mut reported[usize::from(status == StatusCode::FORBIDDEN)];
@@ -272,17 +273,18 @@ async fn answer(shared: Arc<Shared>, req: Request<Incoming>) -> Reply {
     if !origin_ok(origin, host) {
         return deny(&shared, StatusCode::FORBIDDEN, "foreign origin");
     }
-    if parts.uri.path() != "/mcp" || !mcp_on {
+    if parts.uri.path() != "/mcp" {
+        return super::api::answer(shared.clone(), &parts, body, host, proxied, login).await;
+    }
+    if !mcp_on {
         return refuse(StatusCode::NOT_FOUND);
     }
     if body.size_hint().lower() > MAX_BODY as u64 {
         return refuse(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    let (id, token) = match authorize(&shared, host, proxied, login, bearer(&parts.headers)) {
-        Ok(found) => found,
-        Err(StatusCode::FORBIDDEN) => return deny(&shared, StatusCode::FORBIDDEN, "wrong Tailscale login"),
-        Err(StatusCode::UNAUTHORIZED) => return deny(&shared, StatusCode::UNAUTHORIZED, "no valid token"),
-        Err(status) => return refuse(status),
+    let (id, token) = match authorize(&shared, Kind::Mcp, host, proxied, login, bearer(&parts.headers)) {
+        Ok(device) => (device.id, device.name),
+        Err(status) => return unauthorized(&shared, status),
     };
     // rmcp checks the pair again: give it the page's own origin for this host
     let own = match origin {
@@ -318,21 +320,37 @@ async fn answer(shared: Arc<Shared>, req: Request<Incoming>) -> Reply {
     }
 }
 
-/// The device id and token name of an MCP request, or the status to refuse it with. One lock for the whole check.
-fn authorize(shared: &Shared, host: &str, proxied: bool, login: Option<&str>, token: Option<&str>) -> Result<(u64, String), StatusCode> {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+/// The answer to a request `authorize` turned down.
+pub(super) fn unauthorized(shared: &Shared, status: StatusCode) -> Reply {
+    match status {
+        StatusCode::FORBIDDEN => deny(shared, status, "wrong Tailscale login"),
+        StatusCode::UNAUTHORIZED => deny(shared, status, "no valid token"),
+        _ => refuse(status),
+    }
+}
+
+pub(super) fn now_unix() -> i64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The device a request comes from, or the status to refuse it with. One lock for the whole check.
+pub(super) fn authorize(shared: &Shared, kind: Kind, host: &str, proxied: bool, login: Option<&str>, token: Option<&str>) -> Result<Device, StatusCode> {
+    let now = now_unix();
     let at = Instant::now();
     let mut store = lock(&shared.store);
-    if !login_ok(true, host, proxied, login, store.owner_login.as_deref()) {
+    if !login_ok(kind == Kind::Mcp, host, proxied, login, store.owner_login.as_deref()) {
         return Err(StatusCode::FORBIDDEN);
     }
     let before: HashMap<u64, i64> = store.devices.iter().map(|d| (d.id, d.last_used_unix)).collect();
-    let device = token.and_then(|t| store.authenticate(Kind::Mcp, t, login, now));
+    let device = token.and_then(|t| store.authenticate(kind, t, login, now));
     let mut limits = lock(&shared.limits);
     let Some(device) = device else {
         // only strangers are ever answered 429 for failing, so nobody can lock out a valid token
         let blocked = limits.auth_blocked(at);
-        limits.auth_failed(at);
+        // a page without its cookie polls: that is no guess, and must not use up the pairing attempts
+        if kind == Kind::Mcp || token.is_some() {
+            limits.auth_failed(at);
+        }
         return Err(if blocked || !limits.request(at, false) { StatusCode::TOO_MANY_REQUESTS } else { StatusCode::UNAUTHORIZED });
     };
     drop(limits);
@@ -349,7 +367,7 @@ fn authorize(shared: &Shared, host: &str, proxied: bool, login: Option<&str>, to
             Err(e) => eprintln!("remote: cannot save the device list: {e}"),
         }
     }
-    Ok((device.id, device.name))
+    Ok(device)
 }
 
 #[cfg(test)]

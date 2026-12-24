@@ -12,6 +12,8 @@ pub(crate) mod audio;
 pub(crate) mod sck;
 #[cfg(target_os = "macos")]
 pub mod windows;
+#[cfg(target_os = "macos")]
+pub(crate) mod tap;
 
 /// What this process may capture now: (the screen and system sound, the microphone's `AVAuthorizationStatus`: 3 is
 /// allowed). Reading it never prompts.

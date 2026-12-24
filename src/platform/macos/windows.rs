@@ -1,11 +1,12 @@
 //! The windows on screen, from Quartz Window Services. Listing needs no permission; titles come only with Screen
 //! Recording permission.
-use super::pure::{window_row, CgWindow};
+use super::pure::{strip_unseen, window_row, CgWindow, Seen};
 use crate::capture::windows::RawWin;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption};
+use objc2_core_graphics::{CGDisplayIsAsleep, CGMainDisplayID, CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo, CGWindowListOption};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 
 type Entry = NSDictionary<NSString, AnyObject>;
 
@@ -56,4 +57,31 @@ pub fn list() -> Vec<RawWin> {
 /// The window `id` still exists, on screen or not.
 pub fn exists(id: u32) -> bool {
     query(CGWindowListOption::OptionIncludingWindow, id).iter().any(|c| c.number == id)
+}
+
+/// The window every display capture leaves out (the recording strip); 0: none. macOS 15 and later records a window
+/// whatever its `sharingType`, so the capture's filter has to name it.
+static LEFT_OUT: AtomicU32 = AtomicU32::new(0);
+
+pub fn leave_out(id: u32) {
+    LEFT_OUT.store(id, SeqCst);
+}
+
+pub(crate) fn left_out() -> u32 {
+    LEFT_OUT.load(SeqCst)
+}
+
+/// (the screen is locked, this session is on the console); `None` without a desktop session.
+fn session() -> Option<(bool, bool)> {
+    let d = CGSessionCopyCurrentDictionary()?;
+    // SAFETY: toll-free bridged: a CFDictionary with CFString keys, alive as long as `d`.
+    let d: &Entry = unsafe { &*(&raw const *d).cast() };
+    // the lock key is only there while the screen is locked
+    Some((number(d, "CGSSessionScreenIsLocked") != 0.0, number(d, "kCGSSessionOnConsoleKey") != 0.0))
+}
+
+/// Why the strip window `id`, just put up, cannot be counted on to be seen; `None`: it is on screen.
+pub fn unseen(id: u32) -> Option<&'static str> {
+    let on_screen = query(CGWindowListOption::OptionOnScreenOnly, 0).iter().any(|c| c.number == id && c.alpha > 0.0);
+    strip_unseen(Seen { session: session(), asleep: CGDisplayIsAsleep(CGMainDisplayID()), on_screen })
 }

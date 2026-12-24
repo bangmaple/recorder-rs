@@ -57,6 +57,8 @@ fn override_or(_var: &str, real: PathBuf) -> PathBuf {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
     use rmcp::ServiceExt;
+    // first: the pipe, token file and settings below are the GPUI app's, not the Slint app's
+    recorder::platform::paths::use_gpui_app_name();
     let pipe = match pipe::pipe_name() {
         Ok(p) => PathBuf::from(p),
         Err(e) => {

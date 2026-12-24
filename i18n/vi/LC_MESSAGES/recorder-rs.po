@@ -3595,6 +3595,10 @@ msgid "A phone can only start a recording where the recording strip is available
 msgstr "Điện thoại chỉ có thể bắt đầu ghi ở nơi có thanh báo đang ghi"
 
 msgctxt "rs"
+msgid "This PC is locked: a phone or an agent cannot record while its screen is hidden"
+msgstr "PC này đang khóa: điện thoại hoặc tác nhân không thể ghi khi màn hình bị che"
+
+msgctxt "rs"
 msgid "Recording, started from {0}"
 msgstr "Đang ghi, bắt đầu từ {0}"
 

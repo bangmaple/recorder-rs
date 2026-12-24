@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 const READ_TIMEOUT: Duration = Duration::from_millis(100);
 const PACTL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Never shown: `AudioPipeline` turns any failed `Device::Process` open into `FALLBACK_NOTE` and captures all system sound.
+/// `plan` picks sources only; one app's sound is `pulse_app`. Never shown (`AudioPipeline` turns a failed
+/// `Device::Process` open into `FALLBACK_NOTE` and captures all system sound).
 pub const PER_APP_UNAVAILABLE: &str = "per-app audio capture is not available through the PulseAudio protocol";
 pub const PACTL_MISSING: &str = "pactl was not found: install the PulseAudio utilities (pulseaudio-utils or pipewire-pulse)"; // tr
 pub const PAREC_MISSING: &str = "parec was not found: install the PulseAudio utilities (pulseaudio-utils or pipewire-pulse)"; // tr
@@ -72,9 +73,13 @@ pub struct ParecStream {
 
 impl ParecStream {
     pub fn spawn(program: &str, source: &str) -> Result<ParecStream, String> {
+        ParecStream::spawn_args(program, &[&format!("--device={source}")])
+    }
+
+    pub(crate) fn spawn_args(program: &str, args: &[&str]) -> Result<ParecStream, String> {
         let mut cmd = Command::new(crate::platform::tools::program(program));
-        cmd.args([
-            &format!("--device={source}"),
+        cmd.args(args)
+        .args([
             "--format=float32le",
             "--rate=48000",
             "--channels=2",
@@ -140,15 +145,19 @@ impl Stream for ParecStream {
     }
 }
 
-/// Runs `pactl` with a deadline; stdout as text.
 pub(crate) fn pactl(args: &[&str]) -> Result<String, String> {
-    let mut cmd = Command::new(crate::platform::tools::program("pactl"));
+    run("pactl", args)
+}
+
+/// Runs a sound server tool with a deadline; stdout as text.
+pub(crate) fn run(tool: &str, args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new(crate::platform::tools::program(tool));
     // a decimal-comma locale would break the JSON numbers
     cmd.env("LC_NUMERIC", "C").args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = spawn(cmd).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound { PACTL_MISSING.to_string() } else { format!("cannot start pactl: {e}") }
+        if e.kind() == std::io::ErrorKind::NotFound && tool == "pactl" { PACTL_MISSING.to_string() } else { format!("cannot start {tool}: {e}") }
     })?;
-    let mut out = child.stdout.take().ok_or("pactl gave no output pipe")?;
+    let mut out = child.stdout.take().ok_or_else(|| format!("{tool} gave no output pipe"))?;
     let reader = std::thread::spawn(move || {
         let mut s = String::new();
         let _ = out.read_to_string(&mut s);
@@ -162,13 +171,13 @@ pub(crate) fn pactl(args: &[&str]) -> Result<String, String> {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("pactl did not answer: is the sound server running?".to_string());
+                return Err(format!("{tool} did not answer: is the sound server running?"));
             }
-            Err(e) => return Err(format!("pactl failed: {e}")),
+            Err(e) => return Err(format!("{tool} failed: {e}")),
         }
     };
-    let text = reader.join().map_err(|_| "pactl reader panicked".to_string())?;
-    if status.success() { Ok(text) } else { Err(format!("pactl {} failed ({status})", args.join(" "))) }
+    let text = reader.join().map_err(|_| format!("{tool} reader panicked"))?;
+    if status.success() { Ok(text) } else { Err(format!("{tool} {} failed ({status})", args.join(" "))) }
 }
 
 pub(crate) struct PulseOpener;
@@ -179,8 +188,8 @@ pub(crate) fn real_opener() -> Box<dyn Opener> {
 
 impl Opener for PulseOpener {
     fn open(&self, d: Device) -> Result<Box<dyn Stream>, String> {
-        if let Device::Process(_) = d {
-            return Err(PER_APP_UNAVAILABLE.to_string()); // no pactl round trip for a request that is refused anyway
+        if let Device::Process(pid) = d {
+            return super::pulse_app::open(pid);
         }
         let sources = parse_sources(&pactl(&["--format=json", "list", "sources"])?)?;
         let sink = pactl(&["get-default-sink"])?;
