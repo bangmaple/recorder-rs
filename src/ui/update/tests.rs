@@ -217,7 +217,7 @@ fn disabled_makes_no_calls() {
     assert_eq!((t.src.calls.load(SeqCst), t.dl.calls.load(SeqCst), SPAWNS.with(Cell::get), PERSISTS.with(Cell::get)), (0, 0, 0, 0));
     assert!(t.ui.get_update_disabled());
     assert_eq!((t.ui.get_update_text().as_str(), t.ui.get_update_action()), ("Updates: no update source configured", 0));
-    // the shipped constants are empty: disabled, and no temp folder is made
+    // the Slint app is never wired to the release: disabled, and no temp folder is made
     let d = real_deps();
     assert!(!d.enabled && d.tmp.is_none());
 }

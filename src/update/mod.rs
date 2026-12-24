@@ -15,8 +15,9 @@ pub mod flow;
 pub mod card;
 pub use install::{cleanup_stale, DetachedRelauncher, FileInstaller, Installer, Relauncher};
 
-pub const UPDATE_REPO: &str = "";
-pub const UPDATE_PUBKEY: &str = "";
+pub const UPDATE_REPO: &str = "bangmaple/recorder-rs";
+/// The minisign (Ed25519) public key every release is signed with.
+pub const UPDATE_PUBKEY: &str = "RWSytdmWjwqJ9L4koy26M34EvnQZNKVgSrvrfZH9417Dv0bKPasml8jA";
 #[cfg(target_os = "linux")]
 pub const EXE_ASSET: &str = "recorder-rs-x86_64.AppImage";
 #[cfg(target_os = "linux")]
@@ -95,6 +96,7 @@ mod tests {
         assert!(!enabled("", "RWx"));
         assert!(!enabled("o/r", ""));
         assert!(enabled("o/r", "RWx"));
-        assert!(!enabled(UPDATE_REPO, UPDATE_PUBKEY), "ships disabled");
+        assert_eq!(UPDATE_REPO, "bangmaple/recorder-rs");
+        assert!(UPDATE_PUBKEY.starts_with("RW") && enabled(UPDATE_REPO, UPDATE_PUBKEY));
     }
 }

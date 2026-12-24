@@ -599,7 +599,6 @@ fn disabled_makes_no_calls() {
     assert!(!h.auto_check_due(Utc::now()));
     let v = h.view("0.1.0");
     assert_eq!((v.text.as_str(), v.action), ("Updates: no update source configured", 0));
-    assert!(!crate::update::enabled(crate::update::UPDATE_REPO, crate::update::UPDATE_PUBKEY));
     std::fs::remove_dir_all(d).unwrap();
 }
 

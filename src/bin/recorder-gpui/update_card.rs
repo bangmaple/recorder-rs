@@ -41,9 +41,13 @@ pub struct UpdateUi {
     timers: Vec<Task<()>>,
 }
 
-/// Disabled until the cutover: an empty repository and key.
+/// The released repository and key; tests get the disabled updater so they never reach the network.
 pub fn production_deps() -> Deps {
-    deps_for("", "")
+    if cfg!(test) {
+        deps_for("", "")
+    } else {
+        deps_for(recorder::update::UPDATE_REPO, recorder::update::UPDATE_PUBKEY)
+    }
 }
 
 fn open_notes(url: &str) {
