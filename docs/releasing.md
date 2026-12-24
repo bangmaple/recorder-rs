@@ -20,18 +20,23 @@ The public repository is an export of the development branch, so commit there, e
 
 1. Set `version` in `Cargo.toml` to `X.Y.Z` and commit.
 2. Tag `vX.Y.Z` in the public repository and push the tag. The workflow fails if the tag and `Cargo.toml` differ, or if the `MINISIGN_KEY` secret does not match `UPDATE_PUBKEY`.
-3. The workflow builds the GPUI app (as `recorder-rs.exe`) and `recorder-mcp.exe`, signs (trusted comment `recorder-rs X.Y.Z`) and creates a **draft** release. The Slint app is never published.
+3. The workflow builds the GPUI app (as `recorder-rs.exe`) and `recorder-mcp.exe`, signs both (trusted comments `recorder-rs X.Y.Z` and `recorder-mcp X.Y.Z`) in a second job that runs no build code, and creates a **draft** release. The Slint app is never published.
 4. Add the Linux AppImage (below) and its `SHA256SUMS`.
-5. Attach the ffmpeg source archives ([releasing/ffmpeg-source.md](releasing/ffmpeg-source.md)) and the Ubuntu source packages of the AppImage. Publishing a binary without them breaks the GPL.
-6. Publish as a full release, not a pre-release: the updater reads `releases/latest`, which skips drafts and pre-releases.
+5. Attach the ffmpeg source archives ([releasing/ffmpeg-source.md](releasing/ffmpeg-source.md)) and the Ubuntu source packages of the AppImage ([below](#sources-to-attach)). Publishing a binary without them breaks the GPL.
+6. Run the pre-publish check ([below](#pre-publish-check)).
+7. Publish as a full release, not a pre-release: the updater reads `releases/latest`, which skips drafts and pre-releases.
 
 ### AppImage
 
 CI does not build it. Build and sign it on the Linux build machine from the tagged commit.
 
-`DL` is the pinned downloads folder (ffmpeg, appimagetool, runtime, fonts; checked against `packaging/linux/SHA256SUMS`). The pinned Linux ffmpeg is a BtbN daily build that is deleted upstream after about two weeks, so keep this folder: without it, pin a month-end build and collect its sources again. `K` holds `recorder-rs.key` and a `password` file; neither is ever committed or printed.
+`DL` is the pinned downloads folder (ffmpeg, appimagetool, runtime, fonts; checked against `packaging/linux/SHA256SUMS`). The pinned Linux ffmpeg is a BtbN daily build that is deleted upstream after about two weeks, so keep this folder: without it, pin a month-end build and collect its sources again. `K` holds `recorder-rs.key` and a `password` file; neither is ever committed or printed. Run from the root of the checkout, as a script (it must stop at the first failure).
 
 ```sh
+set -euo pipefail
+PUB=$(sed -n 's/^pub const UPDATE_PUBKEY: &str = "\(.*\)";.*/\1/p' src/update/mod.rs)
+# check FILE COMMENT: FILE.minisig is by our key and carries exactly this trusted comment
+check() { [ "$(minisign -V -Q -P "$PUB" -m "$1")" = "$2" ] || { echo "bad signature: $1" >&2; exit 1; }; }
 FF=$DL/linux-x64/extracted/ffmpeg-n9.1-55-g7b14643730-linux64-gpl-9.1
 python3 packaging/notices.py --target x86_64-unknown-linux-gnu --features gpui-ui,mcp,remote --ffmpeg-dir "$FF" \
   --fonts-dir "$DL/fonts" --out notices.txt
@@ -39,7 +44,10 @@ packaging/linux/container-build.sh WORK "$DL" notices.txt out
 cd out
 cp ../notices.txt THIRD-PARTY-NOTICES-appimage.txt
 minisign -S -s "$K/recorder-rs.key" -m recorder-rs-x86_64.AppImage -t "recorder-rs X.Y.Z" < "$K/password"
-gh release download vX.Y.Z -p recorder-rs.exe -p recorder-mcp.exe
+check recorder-rs-x86_64.AppImage "recorder-rs X.Y.Z"
+gh release download vX.Y.Z -p 'recorder-rs.exe*' -p 'recorder-mcp.exe*' --clobber
+check recorder-rs.exe "recorder-rs X.Y.Z"
+check recorder-mcp.exe "recorder-mcp X.Y.Z"
 sha256sum recorder-rs.exe recorder-mcp.exe recorder-rs-x86_64.AppImage > SHA256SUMS
 gh release upload vX.Y.Z recorder-rs-x86_64.AppImage recorder-rs-x86_64.AppImage.minisig THIRD-PARTY-NOTICES-appimage.txt SHA256SUMS --clobber
 ```
@@ -50,6 +58,35 @@ Outside a clone of the public repository, give `gh` `-R <owner>/<repo>`.
 
 - Every file listed in [releasing/ffmpeg-source.SHA256SUMS](releasing/ffmpeg-source.SHA256SUMS). The build machine keeps them in `/home/claude-tmp/recorder-rs-gpui/ffsrc/assets/`; the `v0.1.0` release carries the same files (`gh release download v0.1.0`).
 - `ubuntu-22.04-sources-for-appimage.tar`: the source packages of the libraries the AppImage copies from its build image (named in its notices). Rebuild it if the image changed.
+
+From the root of the checkout (`UBUNTU_TAR` is the path of that tar):
+
+```sh
+set -euo pipefail
+SUMS=$PWD/docs/releasing/ffmpeg-source.SHA256SUMS
+A=/home/claude-tmp/recorder-rs-gpui/ffsrc/assets
+(cd "$A" && sha256sum -c "$SUMS")
+(cd "$A" && gh release upload vX.Y.Z $(awk '{print $2}' "$SUMS") -R <owner>/<repo>)
+gh release upload vX.Y.Z "$UBUNTU_TAR" -R <owner>/<repo>
+```
+
+### Pre-publish check
+
+Compares the digests GitHub reports for the draft's assets with the source list and the draft's `SHA256SUMS`. It must print `ok`.
+
+```sh
+set -euo pipefail
+T=$(mktemp -d)
+gh release download vX.Y.Z -p SHA256SUMS -D "$T" -R <owner>/<repo>
+gh release view vX.Y.Z -R <owner>/<repo> --json assets --jq '.assets[] | (.digest | ltrimstr("sha256:")) + "  " + .name' > "$T/have"
+# every wanted "hash  name" line must be among the assets
+if cat docs/releasing/ffmpeg-source.SHA256SUMS "$T/SHA256SUMS" | grep -vxFf "$T/have"; then echo "missing or different: the lines above" >&2; exit 1; fi
+for n in recorder-rs.exe recorder-mcp.exe recorder-rs-x86_64.AppImage; do grep -q "  $n\$" "$T/SHA256SUMS" || { echo "$n is not in SHA256SUMS" >&2; exit 1; }; done
+for n in recorder-rs.exe.minisig recorder-mcp.exe.minisig recorder-rs-x86_64.AppImage.minisig ubuntu-22.04-sources-for-appimage.tar; do
+  grep -q "  $n\$" "$T/have" || { echo "$n is not attached" >&2; exit 1; }
+done
+echo ok
+```
 
 ## Other packages
 

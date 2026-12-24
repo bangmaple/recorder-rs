@@ -2,12 +2,14 @@
 # built: do not add a plain `cargo build`, it would ship it. Asset names must match EXE_ASSET / SIG_ASSET in
 # src/update/mod.rs and SUMS_ASSET in src/update/flow.rs. The release is created as a DRAFT: add the Linux AppImage and the
 # ffmpeg source archives (docs/releasing.md) before publishing it.
+# Two jobs on purpose: build runs the dependencies' build scripts and gets no secret and a read-only token; sign holds the
+# secrets and the write token and must never run code from the repository or from the build.
 name: release
 on:
   push:
     tags: ["v*"]
 permissions:
-  contents: write
+  contents: read
 jobs:
   build:
     runs-on: windows-latest
@@ -24,6 +26,8 @@ jobs:
       # the runner's Git defaults to CRLF checkouts, which breaks the shell scripts and SHA256SUMS files
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - name: Version and ffmpeg check
         run: |
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -47,24 +51,55 @@ jobs:
           cp "$out/recorder-gpui.exe" recorder-rs.exe
           cp "$out/recorder-mcp.exe" .
           cp notices.txt THIRD-PARTY-NOTICES-windows.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows
+          path: |
+            recorder-rs.exe
+            recorder-mcp.exe
+            THIRD-PARTY-NOTICES-windows.txt
+          if-no-files-found: error
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # read only: the version, UPDATE_PUBKEY and LICENSE come from the tag, never from the build job
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      # into its own folder, so the build job's files cannot replace anything checked out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows
+          path: dist
       - name: Sign
         env:
           MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
         run: |
-          curl -fsSL --proto =https -o ms.zip https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-win64.zip
-          # checked against minisign-0.12-win64.zip.minisig and the public key in minisign's README
-          echo "37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479 *ms.zip" | sha256sum -c -
-          unzip -q ms.zip -d ms
-          minisign=ms/minisign-win64/x86_64/minisign.exe
-          trap 'rm -f key.txt' EXIT
-          printf '%s' "$MINISIGN_KEY" > key.txt
-          printf '%s\n' "$MINISIGN_PASSWORD" | "$minisign" -S -s key.txt -m recorder-rs.exe -t "recorder-rs $VER"
-          # installed apps refuse a signature from any other key: fail here, not on their machines
+          curl -fsSL --proto =https -o "$RUNNER_TEMP/ms.tar.gz" https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
+          # checked against minisign-0.12-linux.tar.gz.minisig and the public key in minisign's README
+          echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73 *$RUNNER_TEMP/ms.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/ms.tar.gz" -C "$RUNNER_TEMP"
+          minisign=$RUNNER_TEMP/minisign-linux/x86_64/minisign
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           pub=$(sed -n 's/^pub const UPDATE_PUBKEY: &str = "\(.*\)";.*/\1/p' src/update/mod.rs)
-          "$minisign" -V -P "$pub" -m recorder-rs.exe
-          sha256sum recorder-rs.exe recorder-mcp.exe | sed 's/ \*/  /' > SHA256SUMS
+          key=$RUNNER_TEMP/key.txt
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$MINISIGN_KEY" > "$key"
+          # the comments differ so that a signed recorder-mcp.exe is never accepted as an update of the app
+          for p in recorder-rs recorder-mcp; do
+            printf '%s\n' "$MINISIGN_PASSWORD" | "$minisign" -S -s "$key" -m "dist/$p.exe" -t "$p $v"
+            # installed apps refuse a signature from any other key: fail here, not on their machines
+            "$minisign" -V -P "$pub" -m "dist/$p.exe"
+          done
+          (cd dist && sha256sum recorder-rs.exe recorder-mcp.exe > SHA256SUMS)
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" recorder-rs.exe recorder-rs.exe.minisig recorder-mcp.exe SHA256SUMS LICENSE THIRD-PARTY-NOTICES-windows.txt --draft --title "$GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/recorder-rs.exe dist/recorder-rs.exe.minisig dist/recorder-mcp.exe dist/recorder-mcp.exe.minisig dist/SHA256SUMS LICENSE dist/THIRD-PARTY-NOTICES-windows.txt --draft --title "$GITHUB_REF_NAME" --generate-notes
