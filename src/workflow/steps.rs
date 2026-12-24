@@ -61,7 +61,7 @@ impl Steps {
         Steps { deps, fallback }
     }
 
-    fn transcribe(&self, mut run: Run, cancel: &AtomicBool) -> Result<Run, String> {
+    fn transcribe(&self, mut run: Run, cancel: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Result<Run, String> {
         let existing = run.media.with_extension("srt");
         // an empty file is a name another job has claimed, not a transcript
         if std::fs::metadata(&existing).is_ok_and(|m| m.len() > 0) {
@@ -73,7 +73,7 @@ impl Steps {
         } else if self.deps.model().is_none() {
             tr("No transcript: the model is not downloaded")
         } else {
-            match transcript::transcribe_sidecar(&*self.deps, &run.media, cancel) {
+            match transcript::transcribe_sidecar_with_progress(&*self.deps, &run.media, cancel, progress) {
                 Outcome::Saved(name) => {
                     run.srt = Some(run.media.with_file_name(name));
                     return Ok(run);
@@ -260,7 +260,7 @@ impl Exec for Steps {
                 }
                 Ok(run)
             }
-            Job::Transcribe => self.transcribe(run, cancel),
+            Job::Transcribe => self.transcribe(run, cancel, progress),
             Job::Encode { limit_mb, title } => self.encode(run, limit_mb, title, cancel, progress),
             Job::Narrate { voice, ref command, limit_mb } => {
                 self.narrate(run, voice, command, limit_mb, cancel, progress)
@@ -308,6 +308,10 @@ mod tests {
         fn claim_srt(&self, v: &Path) -> Result<PathBuf, String> {
             claim_srt(v)
         }
+        fn transcribe_with_progress(&self, v: &Path, m: &Path, l: &str, g: bool, srt: &Path, c: &AtomicBool, p: &mut dyn FnMut(f64)) -> Result<(), String> {
+            p(0.25);
+            self.transcribe(v, m, l, g, srt, c)
+        }
         fn transcribe(&self, _v: &Path, _m: &Path, _l: &str, _g: bool, srt: &Path, _c: &AtomicBool) -> Result<(), String> {
             std::fs::write(srt, "1\n00:00:00,000 --> 00:00:01,000\nhi\n").map_err(|e| e.to_string())
         }
@@ -327,6 +331,16 @@ mod tests {
             confirmed: true,
         };
         s.exec(&job, run, &AtomicBool::new(false), &mut |_| {}).unwrap()
+    }
+
+    #[test]
+    fn the_transcribe_step_reports_its_progress() {
+        let d = JobDir::new().unwrap();
+        let video = d.0.join("a.mp4");
+        let run = Run { source: video.clone(), media: video, srt: None, meta: Meta::default(), notes: Vec::new(), confirmed: true };
+        let mut seen = Vec::new();
+        steps(true, true).exec(&Job::Transcribe, run, &AtomicBool::new(false), &mut |p| seen.push(p)).unwrap();
+        assert_eq!(seen, [0.25]);
     }
 
     #[test]
