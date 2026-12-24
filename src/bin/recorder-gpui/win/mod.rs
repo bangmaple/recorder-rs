@@ -103,9 +103,13 @@ pub enum Call {
     ShowNoActivate,
     ShowAndFocus,
     Hide,
+    /// Asks whether the window still exists.
+    Exists,
+    /// Asks whether the window is shown.
+    Visible,
 }
 
-/// Makes the call; false only when the OS refuses `Exclude`.
+/// Makes the call; false only when the OS refuses `Exclude`, or the answer to `Exists`/`Visible` is no.
 #[cfg(windows)]
 pub fn run(h: isize, call: Call) -> bool {
     use recorder::platform::win_overlay as os;
@@ -125,6 +129,8 @@ pub fn run(h: isize, call: Call) -> bool {
         Call::ShowNoActivate => os::show_no_activate(h),
         Call::ShowAndFocus => os::show_and_focus(h),
         Call::Hide => os::hide(h),
+        Call::Exists => return os::is_window(h),
+        Call::Visible => return os::is_visible(h),
     }
     true
 }
@@ -151,11 +157,12 @@ pub mod fake {
     thread_local! {
         static LOG: RefCell<Vec<(isize, Call)>> = const { RefCell::new(Vec::new()) };
         static REFUSE: Cell<bool> = const { Cell::new(false) };
+        static FAIL: Cell<Option<Call>> = const { Cell::new(None) };
     }
 
     pub fn run(h: isize, call: Call) -> bool {
         LOG.with(|l| l.borrow_mut().push((h, call)));
-        !(call == Call::Exclude && REFUSE.with(Cell::get))
+        !(call == Call::Exclude && REFUSE.with(Cell::get) || FAIL.with(Cell::get) == Some(call))
     }
 
     pub fn dpi(_h: isize) -> u32 {
@@ -170,6 +177,12 @@ pub mod fake {
     pub fn reset(refuse: bool) {
         LOG.with(|l| l.borrow_mut().clear());
         REFUSE.with(|r| r.set(refuse));
+        FAIL.with(|f| f.set(None));
+    }
+
+    /// This call answers no from now on.
+    pub fn fail(call: Option<Call>) {
+        FAIL.with(|f| f.set(call));
     }
 
     pub fn log() -> Vec<(isize, Call)> {
