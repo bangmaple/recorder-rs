@@ -5,7 +5,8 @@ The in-app updater downloads the program (`recorder-rs.exe`, or `recorder-rs-x86
 ## One-time setup
 
 1. Generate the key pair (minisign 0.12, `winget install jedisct1.minisign`):
-   `minisign -G -p recorder-rs.pub -s recorder-rs.key` (set a password).
+   `minisign -G -E -p recorder-rs.pub -s recorder-rs.key` (set a password). `-E` asks for an Ed25519 key: Fedora's minisign
+   defaults to a key type the app cannot verify. A minisign that rejects `-E` only makes Ed25519 keys: leave it out there.
 2. Put line 2 of `recorder-rs.pub` (starts `RW`) into `UPDATE_PUBKEY`, and `<owner>/<repo>` into `UPDATE_REPO`.
 3. In the repo secrets add `MINISIGN_KEY` (the full contents of `recorder-rs.key`) and `MINISIGN_PASSWORD`.
 4. Back up `recorder-rs.key` and its password offline. Losing them means shipping a new build by hand.
@@ -46,6 +47,7 @@ cp ../notices.txt THIRD-PARTY-NOTICES-appimage.txt
 minisign -S -s "$K/recorder-rs.key" -m recorder-rs-x86_64.AppImage -t "recorder-rs X.Y.Z" < "$K/password"
 check recorder-rs-x86_64.AppImage "recorder-rs X.Y.Z"
 gh release download vX.Y.Z -p 'recorder-rs.exe*' -p 'recorder-mcp.exe*' --clobber
+for f in recorder-rs.exe recorder-rs.exe.minisig recorder-mcp.exe recorder-mcp.exe.minisig; do test -s "$f"; done
 check recorder-rs.exe "recorder-rs X.Y.Z"
 check recorder-mcp.exe "recorder-mcp X.Y.Z"
 sha256sum recorder-rs.exe recorder-mcp.exe recorder-rs-x86_64.AppImage > SHA256SUMS
@@ -79,6 +81,7 @@ set -euo pipefail
 T=$(mktemp -d)
 gh release download vX.Y.Z -p SHA256SUMS -D "$T" -R <owner>/<repo>
 gh release view vX.Y.Z -R <owner>/<repo> --json assets --jq '.assets[] | (.digest | ltrimstr("sha256:")) + "  " + .name' > "$T/have"
+test -s "$T/SHA256SUMS"; test -s "$T/have"; test -s docs/releasing/ffmpeg-source.SHA256SUMS
 # every wanted "hash  name" line must be among the assets
 if cat docs/releasing/ffmpeg-source.SHA256SUMS "$T/SHA256SUMS" | grep -vxFf "$T/have"; then echo "missing or different: the lines above" >&2; exit 1; fi
 for n in recorder-rs.exe recorder-mcp.exe recorder-rs-x86_64.AppImage; do grep -q "  $n\$" "$T/SHA256SUMS" || { echo "$n is not in SHA256SUMS" >&2; exit 1; }; done
