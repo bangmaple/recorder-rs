@@ -26,6 +26,7 @@ use crate::editor::flow::{Real, Steps};
 use crate::editor::output_ui::model_present_in;
 use crate::editor::subtitles::model_dir;
 use std::path::{Path, PathBuf};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -545,6 +546,11 @@ fn ask_ui(post: &AgentPost, closing: &Arc<AtomicBool>, gone: Arc<AtomicBool>, le
     }
 }
 
+/// The request's wire name.
+fn op(req: &Request) -> String {
+    serde_json::to_value(req).ok().and_then(|v| Some(v.get("op")?.as_str()?.to_owned())).unwrap_or_default()
+}
+
 /// What every transport shares: the log, the Agents page and the way to the UI thread.
 #[derive(Clone)]
 struct Line {
@@ -552,7 +558,13 @@ struct Line {
     log: Arc<ActivityLog>,
     gen: Arc<AtomicU64>,
     closing: Arc<AtomicBool>,
+    /// When each kind of repeatable line was last written (`quiet`).
+    said: Arc<Mutex<HashMap<String, Instant>>>,
 }
+
+/// How often one client can repeat the same kind of line: the log is short, and a stolen token must not push the
+/// pairing and start lines out of it.
+const REPEAT: Duration = Duration::from_secs(60);
 
 impl Line {
     /// Rate check, then the UI step, then the log line. A phone's Stop is never limited, and its reads are not logged
@@ -568,11 +580,26 @@ impl Line {
         // a poll that finds the job still running is not worth a line: agents poll every few seconds
         let polling = matches!((&req, &reply), (Request::JobStatus { .. }, Ok(Response::JobState { done: false, .. })));
         let phone_read = phone && matches!(req, Request::Status | Request::ListRecordings { .. } | Request::GetSettings);
-        if !polling && !phone_read {
+        // a phone's refused calls (a Stop with nothing to stop is never rate limited)
+        let repeat = match caller {
+            Caller::Remote { device, .. } if reply.is_err() => self.quiet(format!("phone {device} {}", op(&req))),
+            _ => false,
+        };
+        if !polling && !phone_read && !repeat {
             let line = entry_for(chrono::Local::now(), caller, &req, &reply);
             self.append(&network.map_or(line.clone(), |token| tagged(&line, "agent", token)));
         }
         reply
+    }
+
+    /// True when a line of this kind was written less than `REPEAT` ago; otherwise the caller writes it now.
+    fn quiet(&self, kind: String) -> bool {
+        let now = Instant::now();
+        let mut said = lock(&self.said);
+        said.retain(|_, at| now.duration_since(*at) < REPEAT);
+        let quiet = said.contains_key(&kind);
+        said.entry(kind).or_insert(now);
+        quiet
     }
 
     /// One line into the log and onto the Agents page.
@@ -606,7 +633,7 @@ pub struct UiGate {
 impl UiGate {
     /// `log` and `gen` are the Agents page's own (`Mcp::log`, `Mcp::gen`); `settings_file` is the app's `settings.json`.
     pub fn new(post: AgentPost, log: Arc<ActivityLog>, gen: Arc<AtomicU64>, settings_file: PathBuf) -> Self {
-        UiGate { line: Line { post, log, gen, closing: Default::default() }, agents: Default::default(), phones: Default::default(), settings_file }
+        UiGate { line: Line { post, log, gen, closing: Default::default(), said: Default::default() }, agents: Default::default(), phones: Default::default(), settings_file }
     }
 
     /// Calls in flight answer `NOT_RUNNING` and an open question is taken down; never waits for the UI thread.
@@ -637,6 +664,12 @@ impl Gate for UiGate {
             return Err(NOT_RUNNING.into());
         }
         self.line.serve(&self.agents, &Caller::Agent, Some(token), req, gone.clone(), || false)
+    }
+    fn read(&self, token: &str, req: &Request) {
+        if !self.line.quiet(format!("network {token} {}", op(req))) {
+            let line = entry_for(chrono::Local::now(), &Caller::Agent, req, &Ok(Response::Opened));
+            self.line.append(&tagged(&line, "agent", token));
+        }
     }
     fn refused(&self, status: u16, why: &'static str, unlogged: u64) {
         self.line.append(&refusal(chrono::Local::now(), status, why, unlogged));
@@ -764,7 +797,7 @@ impl Mcp {
         }
         *lock(&self.token) = token.clone();
         let closing = Arc::new(AtomicBool::new(false));
-        let line = Line { post: self.post.clone(), log: self.log.clone(), gen: self.gen.clone(), closing: closing.clone() };
+        let line = Line { post: self.post.clone(), log: self.log.clone(), gen: self.gen.clone(), closing: closing.clone(), said: Default::default() };
         let handler = handler(line, self.rate.clone());
         match pipe::serve_with(&name, self.token.clone(), handler, Config::default(), closing.clone()) {
             // the token file only after the pipe is ours: a second window must not overwrite the first's token
@@ -1029,6 +1062,38 @@ mod tests {
         // Stop right after that change: never rate limited
         assert_eq!(w.call(phone(false), Request::StopRecording), Ok(Response::Stopped { name }));
         assert_eq!((w.counts.starts(), w.counts.stops()), (1, 1));
+    }
+
+    #[test]
+    fn repeated_stops_and_refusals_from_a_phone_take_one_line_each() {
+        let w = world();
+        for _ in 0..5 {
+            let _ = w.call(phone(false), Request::StopRecording);
+            let _ = w.call(phone(false), start());
+        }
+        assert_eq!(w.lines().len(), 2, "{:?}", w.lines());
+        // a real recording in between: its stop is a line again
+        std::thread::sleep(Duration::from_millis(1100));
+        let Ok(Response::Started { .. }) = w.call(phone(true), start()) else { panic!("not started") };
+        w.call(phone(true), Request::StopRecording).unwrap();
+        assert_eq!(w.lines().len(), 4, "{:?}", w.lines());
+    }
+
+    #[test]
+    fn a_network_read_is_logged_once_a_minute_per_token_and_kind() {
+        let w = world();
+        let info = |n: &str| Request::GetRecordingInfo { name: n.into() };
+        for _ in 0..3 {
+            w.gate.read("ci", &Request::ListRecordings { limit: None });
+        }
+        w.gate.read("ci", &info("a.mp4"));
+        w.gate.read("ci", &info("b.mp4"));
+        w.gate.read("laptop", &Request::ListRecordings { limit: None });
+        let l = w.lines();
+        assert_eq!(l.len(), 3, "{l:?}");
+        assert!(l[0].ends_with(r#"  agent:ci  list_recordings  {"limit":null}  ok"#), "{l:?}");
+        assert!(l[1].ends_with(r#"  agent:ci  get_recording_info  {"name":"a.mp4"}  ok"#), "{l:?}");
+        assert!(l[2].contains("agent:laptop"), "{l:?}");
     }
 
     #[test]

@@ -161,6 +161,8 @@ pub trait Gate: Send + Sync + 'static {
     fn call_network(&self, _token: &str, req: Request, gone: &Arc<AtomicBool>) -> Reply {
         self.call(&Caller::Agent, req, gone)
     }
+    /// An agent on the network read the Videos folder or the settings (those do not go through `call_network`).
+    fn read(&self, _token: &str, _req: &Request) {}
     /// The server turned a request away (401/403). `why` is fixed text, never anything the client sent; `unlogged`
     /// counts the refusals left out since the last one reported.
     fn refused(&self, _status: u16, _why: &'static str, _unlogged: u64) {}

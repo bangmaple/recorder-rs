@@ -7,6 +7,7 @@ use super::session_hooks;
 use super::source;
 use super::videos::{refresh_videos, set_active, shell_off_ui, shell_open_worker};
 use crate::App;
+use recorder::app::record::unattended_indicator;
 use recorder::app::record::{effective_after, Job, Post};
 pub use recorder::app::record::{pause_toggle, start_from, stop_when_ready, sweep_on_start, tick, toggle, Ctx, Host, Origin};
 #[cfg(test)]
@@ -126,6 +127,20 @@ impl Host for App {
     fn strip_required(&self) -> bool {
         use recorder::platform::caps::{support, Capability, Support};
         cfg!(test) || support(Capability::RecIndicator) == Support::Yes
+    }
+    fn session_locked(&self) -> bool {
+        // tests must not depend on whether this desktop is locked right now
+        !cfg!(test) && recorder::platform::session_locked()
+    }
+    fn show_start_indicator(&self, origin: Origin, ctx: &Ctx) -> Result<(), String> {
+        let (weak, c) = (self.as_weak(), ctx.clone());
+        let stop = Box::new(move || {
+            if let Some(ui) = weak.upgrade() {
+                stop_when_ready(&ui, &c);
+            }
+        });
+        let notify = if cfg!(test) { |_: &str, _: &str| {} } else { recorder::platform::notify::notify };
+        unattended_indicator(origin, ctx, self.strip_required(), stop, notify)
     }
     fn indicator_shown(&self) -> bool {
         indicator::is_shown()
@@ -343,6 +358,7 @@ pub(in crate::ui) mod fake {
         let dir = TempDir::new("fake");
         ui.set_out_dir(dir.0.to_string_lossy().as_ref().into());
         ui.set_after_record_index(2); // Nothing
+        recorder::app::indicator::fake::install(); // a phone's or an agent's start puts the strip up
         let (ctx, mut c) = ctx();
         c.dir = Some(Arc::new(dir));
         (ui, ctx, c)

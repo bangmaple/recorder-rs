@@ -563,6 +563,12 @@ pub fn start_game(host: &dyn Host, c: &Ctx, g: GameStart) -> Result<(), String> 
     )
 }
 
+/// Started by someone or something other than the user at this PC, so it must stay visible here. A meeting counts even
+/// when its prompt was clicked: it is shown only by the strip.
+fn unattended(origin: Origin) -> bool {
+    matches!(origin, Origin::Remote | Origin::Agent | Origin::Meeting)
+}
+
 /// Makes the settings of one recording and returns its path and a note for the status line.
 type Prepare = Box<dyn FnOnce(&mut Settings) -> Result<(PathBuf, Option<String>), String> + Send>;
 
@@ -572,7 +578,7 @@ fn start_with(h: &dyn Host, c: &Ctx, origin: Origin, max_seconds: Option<u32>, g
         return Err(why.into());
     }
     // the lock screen hides the strip
-    if matches!(origin, Origin::Remote | Origin::Agent) && h.session_locked() {
+    if unattended(origin) && h.session_locked() {
         let e = crate::i18n::tr(PC_LOCKED).into_owned();
         h.set_status(e.clone());
         return Err(e);
@@ -681,20 +687,17 @@ fn start_with(h: &dyn Host, c: &Ctx, origin: Origin, max_seconds: Option<u32>, g
 }
 
 /// The `show_start_indicator` of a front end with a strip window: puts the strip up (`on_stop` is its Stop button) and
-/// notifies. `has_strip` false: a phone is refused, an agent (whose start was allowed by a click) gets the notification,
-/// except on Linux, where it is refused too.
+/// notifies. `has_strip` false: a phone and an agent are both refused, nothing they record may be invisible here.
 pub fn unattended_indicator(origin: Origin, c: &Ctx, has_strip: bool, on_stop: indicator::Stop, notify: fn(&str, &str)) -> Result<(), String> {
     let what = match origin {
         Origin::Remote => StripFor::Remote(lock(&c.strip_name).clone()),
         Origin::Agent => StripFor::Agent,
         _ => return Ok(()),
     };
-    if has_strip {
-        indicator::show(what.clone(), on_stop)?;
-    } else if origin == Origin::Remote || cfg!(target_os = "linux") {
-        // on Linux an agent's recording must not be invisible either
+    if !has_strip {
         return Err(crate::i18n::tr(NO_REMOTE_STRIP).into_owned());
     }
+    indicator::show(what.clone(), on_stop)?;
     notify(&indicator::indicator_text(0, &what, false).0, "");
     Ok(())
 }
@@ -908,8 +911,8 @@ pub fn tick(h: &dyn Host, c: &Ctx) {
         let _ = stop_inner(h, c, c.origin() == Some(Origin::Game));
         return;
     }
-    // the PC was locked under a phone's or an agent's recording: the strip cannot be seen, so it ends (and is saved)
-    if h.recording() && matches!(c.origin(), Some(Origin::Agent | Origin::Remote)) && h.session_locked() {
+    // the PC was locked under an unattended recording: the strip cannot be seen, so it ends (and is saved)
+    if h.recording() && c.origin().is_some_and(unattended) && h.session_locked() {
         stop_when_ready(h, c);
         return;
     }
@@ -1428,11 +1431,12 @@ pub(crate) mod host_tests {
     }
 
     #[test]
-    fn a_locked_pc_refuses_a_phone_or_agent_start_but_not_the_users() {
+    fn a_locked_pc_refuses_every_start_but_the_users() {
         let h = Mem::new();
         let c = Ctx::with_engine(testkit::engine().0, testkit::no_persist);
         h.st.borrow_mut().locked = true;
-        for origin in [Origin::Remote, Origin::Agent] {
+        h.st.borrow_mut().strip = true; // a meeting's strip is up before its start is asked
+        for origin in [Origin::Remote, Origin::Agent, Origin::Meeting] {
             assert_eq!(start_from(&h, &c, origin, None, None, None), Err(PC_LOCKED.into()));
         }
         assert!(indicator::fake::log().is_empty());
@@ -1444,10 +1448,11 @@ pub(crate) mod host_tests {
     }
 
     #[test]
-    fn locking_the_pc_stops_a_phone_or_agent_recording() {
-        for origin in [Origin::Remote, Origin::Agent] {
+    fn locking_the_pc_stops_every_recording_but_the_users() {
+        for origin in [Origin::Remote, Origin::Agent, Origin::Meeting] {
             let h = Mem::new();
             let c = Ctx::with_engine(testkit::engine().0, testkit::no_persist);
+            h.st.borrow_mut().strip = true;
             start_from(&h, &c, origin, None, None, None).expect("start");
             h.pump(|s| s.recording);
             tick(&h, &c);
@@ -1460,23 +1465,16 @@ pub(crate) mod host_tests {
     }
 
     #[test]
-    fn without_a_strip_on_this_system_a_phone_is_refused_and_an_agent_only_off_linux() {
+    fn without_a_strip_on_this_system_a_phone_and_an_agent_are_refused() {
         let h = Mem::new();
         h.st.borrow_mut().no_strip_here = true;
         let (engine, counts) = testkit::engine();
         let c = Ctx::with_engine(engine, testkit::no_persist);
-        assert_eq!(start_from(&h, &c, Origin::Remote, None, None, None), Err(NO_REMOTE_STRIP.into()));
-        assert_eq!((counts.starts(), c.is_busy()), (0, false));
-        if cfg!(target_os = "linux") {
-            assert_eq!(start_from(&h, &c, Origin::Agent, None, None, None), Err(NO_REMOTE_STRIP.into()));
+        for origin in [Origin::Remote, Origin::Agent] {
+            assert_eq!(start_from(&h, &c, origin, None, None, None), Err(NO_REMOTE_STRIP.into()));
             assert_eq!((counts.starts(), c.is_busy()), (0, false));
-            assert!(NOTES.with(|n| n.borrow().is_empty()));
-            return;
         }
-        start_from(&h, &c, Origin::Agent, None, None, None).unwrap();
-        h.pump(|s| !s.busy);
-        assert!(h.st.borrow().recording && indicator::fake::log().is_empty());
-        assert_eq!(NOTES.with(|n| n.borrow().clone()), ["Recording, started by an agent"]);
+        assert!(NOTES.with(|n| n.borrow().is_empty()));
     }
 
     #[test]
