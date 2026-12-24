@@ -105,6 +105,8 @@ impl ShutdownSteps for Exit<'_> {
         self.0.transcriber.join_bounded(TRANSCRIPT_LIMIT);
     }
     fn refuse_agents(&mut self) {
+        #[cfg(feature = "remote")]
+        crate::remote::stop(self.0);
         let (Some(mcp), d) = (self.0.agents.mcp.clone(), self.0.agents.dispatcher.clone()) else { return };
         mcp.borrow_mut().shutdown(d.as_deref(), Some(&UiHost::new(self.0)));
     }

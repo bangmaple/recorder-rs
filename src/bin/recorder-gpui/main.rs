@@ -21,6 +21,8 @@ mod local_ctl;
 mod modal;
 mod nav;
 mod pages;
+#[cfg(feature = "remote")]
+mod remote;
 mod shell;
 mod shortcuts;
 mod shutter;
@@ -88,6 +90,8 @@ fn main() {
         meetings::start(&state, cx);
         update_card::start(&state, cx);
         agents::start(&state, agents::Setup::real(), cx);
+        #[cfg(feature = "remote")]
+        remote::start(&state, remote::Setup::real(), cx);
         host::start_loops(state.clone(), cx);
         shortcuts::wire(&state, cx);
         // the tray starts before the window

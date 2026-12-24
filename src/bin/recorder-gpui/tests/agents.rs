@@ -73,7 +73,7 @@ pub(super) fn agent<'a>(cx: &'a mut TestAppContext, tag: &str, on: bool) -> Agen
 
 impl Agent<'_> {
     /// The workers and the server are real threads: give them time while the fake clock runs the UI's timers.
-    fn pump(&mut self, mut done: impl FnMut(&mut Ui) -> bool) {
+    pub(super) fn pump(&mut self, mut done: impl FnMut(&mut Ui) -> bool) {
         for _ in 0..500 {
             if done(&mut self.ui) {
                 return;
@@ -107,12 +107,12 @@ impl Agent<'_> {
         self.ui.get(|s| s.agents.consent.is_open())
     }
 
-    fn wait(&mut self, time: Duration) {
+    pub(super) fn wait(&mut self, time: Duration) {
         self.ui.cx.executor().advance_clock(time);
         self.ui.cx.run_until_parked();
     }
 
-    fn arm(&mut self) {
+    pub(super) fn arm(&mut self) {
         self.wait(ARM_AFTER);
         self.wait(ARM_AFTER);
         assert!(self.ui.get(|s| s.agents.consent.armed.get()));

@@ -173,6 +173,8 @@ pub struct AppState {
     /// What the runner left for the UI thread; `with_host` does it.
     pub workflow_events: Vec<Event>,
     pub agents: Agents,
+    #[cfg(feature = "remote")]
+    pub remote: crate::remote::Remote,
     pub games: Games,
     pub update: UpdateUi,
     pub ffmpeg: crate::ffmpeg_card::FfmpegUi,
@@ -279,6 +281,8 @@ impl AppState {
             runner: Runner::new(Arc::new(steps)),
             workflow_events: Vec::new(),
             agents: Agents::default(),
+            #[cfg(feature = "remote")]
+            remote: Default::default(),
             games: Games::default(),
             update: UpdateUi::default(),
             ffmpeg: Default::default(),

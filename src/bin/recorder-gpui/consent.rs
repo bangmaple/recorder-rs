@@ -33,6 +33,8 @@ pub struct ConsentUi {
     shown: Cell<Option<(WindowId, Instant)>>,
     pub armed: Cell<bool>,
     pub seconds_left: Cell<i32>,
+    /// The open question is a phone's pairing, not an agent's request.
+    pub pairing: Cell<bool>,
     /// A question was just opened: bring the window forward.
     pub activate: Cell<bool>,
     pub now: RefCell<Box<dyn Fn() -> Instant>>,
@@ -45,6 +47,7 @@ impl Default for ConsentUi {
             texts: Default::default(),
             shown: Cell::new(None),
             armed: Cell::new(false),
+            pairing: Cell::new(false),
             seconds_left: Cell::new(0),
             activate: Cell::new(false),
             now: RefCell::new(Box::new(Instant::now)),
@@ -59,6 +62,28 @@ impl ConsentUi {
 
     pub fn is_open(&self) -> bool {
         self.core.borrow().is_open()
+    }
+
+    /// Puts the question just asked on screen.
+    fn show(&self, texts: Texts, pairing: bool) {
+        *self.texts.borrow_mut() = Some(texts);
+        self.seconds_left.set(TIMEOUT.as_secs() as i32);
+        self.armed.set(false);
+        self.pairing.set(pairing);
+        self.shown.set(None);
+        self.activate.set(true);
+    }
+
+    /// "Pair *name*? code". The answer comes straight back with `BUSY` while another question is open.
+    #[cfg(feature = "remote")]
+    pub fn ask_pairing(&self, h: &dyn AgentHost, name: &str, code4: &str, answer: Answer, withdrawn: Rc<dyn Fn() -> bool>) {
+        let texts = recorder::app::consent::pairing_texts(name, code4);
+        let now = self.now();
+        let asked = self.core.borrow_mut().ask_texts(texts, answer, withdrawn, now);
+        match asked {
+            Ok(texts) => self.show(texts, true),
+            Err(answer) => answer(h, Err(BUSY)),
+        }
     }
 
     fn close(&self) {
@@ -81,13 +106,7 @@ impl Consent for Asker {
         let now = ui.now();
         let asked = ui.core.borrow_mut().ask(req, network, audio, editor_name.as_deref(), answer, withdrawn, now);
         match asked {
-            Ok(texts) => {
-                *ui.texts.borrow_mut() = Some(texts);
-                ui.seconds_left.set(TIMEOUT.as_secs() as i32);
-                ui.armed.set(false);
-                ui.shown.set(None);
-                ui.activate.set(true);
-            }
+            Ok(texts) => ui.show(texts, false),
             Err(answer) => answer(h, Err(BUSY)),
         }
     }
@@ -132,9 +151,10 @@ pub fn tick(state: &Entity<AppState>, cx: &mut App) {
         }
         Tick::Withdrawn(answer) => {
             ui.close();
+            let line = if ui.pairing.get() { tr("The phone stopped waiting") } else { WITHDREW.into() };
             host::with_host(state, cx, |h, _| {
                 answer(h, Err(WITHDREW));
-                recorder::app::record::Host::set_status(h, WITHDREW.into());
+                recorder::app::record::Host::set_status(h, line.into_owned());
             });
         }
         Tick::TimedOut(answer) => {

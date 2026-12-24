@@ -3609,3 +3609,123 @@ msgstr "录制中，由代理发起"
 msgctxt "rs"
 msgid "This request comes over the network."
 msgstr "此请求来自网络。"
+
+msgctxt "rs"
+msgid "Allow only if the phone shows the same code: {0}."
+msgstr "仅当手机显示相同的代码时才允许：{0}。"
+
+msgctxt "rs"
+msgid "Copied"
+msgstr "已复制"
+
+msgctxt "rs"
+msgid "Could not save the remote settings: {0}"
+msgstr "无法保存远程访问设置：{0}"
+
+msgctxt "rs"
+msgid "Enter this PC's Tailscale name first."
+msgstr "请先输入本机的 Tailscale 名称。"
+
+msgctxt "rs"
+msgid "Enter this PC's Tailscale name, ending in .ts.net."
+msgstr "请输入本机的 Tailscale 名称，以 .ts.net 结尾。"
+
+msgctxt "rs"
+msgid "Listening on {0}"
+msgstr "正在监听 {0}"
+
+msgctxt "rs"
+msgid "MCP client"
+msgstr "MCP 客户端"
+
+msgctxt "rs"
+msgid "MCP over network"
+msgstr "通过网络使用 MCP"
+
+msgctxt "rs"
+msgid "MCP"
+msgstr "MCP"
+
+msgctxt "rs"
+msgid "May start recording"
+msgstr "可以开始录制"
+
+msgctxt "rs"
+msgid "New MCP token"
+msgstr "新建 MCP 令牌"
+
+msgctxt "rs"
+msgid "No paired devices."
+msgstr "没有已配对的设备。"
+
+msgctxt "rs"
+msgid "Pair \"{0}\"? Code {1}"
+msgstr "配对 \"{0}\"？代码 {1}"
+
+msgctxt "rs"
+msgid "Pair a phone"
+msgstr "配对手机"
+
+msgctxt "rs"
+msgid "Paired devices"
+msgstr "已配对的设备"
+
+msgctxt "rs"
+msgid "Phone access on"
+msgstr "手机访问已开启"
+
+msgctxt "rs"
+msgid "Phone web page"
+msgstr "手机网页"
+
+msgctxt "rs"
+msgid "Phone"
+msgstr "手机"
+
+msgctxt "rs"
+msgid "Port"
+msgstr "端口"
+
+msgctxt "rs"
+msgid "Remote access is off: {0}"
+msgstr "远程访问已关闭：{0}"
+
+msgctxt "rs"
+msgid "Remote access"
+msgstr "远程访问"
+
+msgctxt "rs"
+msgid "Remove all"
+msgstr "全部移除"
+
+msgctxt "rs"
+msgid "Scan this with the phone. It works once, for 2 minutes."
+msgstr "用手机扫描。仅可使用一次，2 分钟内有效。"
+
+msgctxt "rs"
+msgid "Shown once: copy it now."
+msgstr "仅显示一次：请立即复制。"
+
+msgctxt "rs"
+msgid "Tailscale name of this PC"
+msgstr "本机的 Tailscale 名称"
+
+msgctxt "rs"
+msgid "Tailscale's HTTPS certificates put this PC's name and your tailnet name in a public log."
+msgstr "Tailscale 的 HTTPS 证书会将本机名称和你的 tailnet 名称写入公开日志。"
+
+msgctxt "rs"
+msgid "The phone chose this name. Anyone who saw the QR code can ask."
+msgstr "此名称由手机自行填写。任何看到二维码的人都可以发起请求。"
+
+msgctxt "rs"
+msgid "The phone stopped waiting"
+msgstr "手机已停止等待"
+
+msgctxt "rs"
+msgid "The port is a number from 1024 to 65535."
+msgstr "端口是 1024 到 65535 之间的数字。"
+
+msgctxt "rs"
+msgid "Use the recorder from your phone or another computer through Tailscale. It listens on this PC only until Tailscale serves it."
+msgstr "通过 Tailscale 在手机或其他电脑上使用录屏工具。在 Tailscale 转发之前，它只在本机监听。"

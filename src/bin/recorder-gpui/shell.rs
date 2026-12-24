@@ -33,6 +33,8 @@ pub struct Shell {
     games: Entity<GamesPage>,
     devices: Entity<DeviceViews>,
     meetings: Entity<MeetingsPage>,
+    #[cfg(feature = "remote")]
+    remote: Entity<crate::remote::RemoteView>,
     finished: Fields,
     workflows: Entity<WorkflowViews>,
     notice_ok: FocusHandle,
@@ -57,6 +59,8 @@ impl Shell {
         let audio = cx.new(|cx| AudioPage::new(state.clone(), window, cx));
         let editor = cx.new(|cx| EditorPage::new(state.clone(), window, cx));
         let meetings = cx.new(|cx| MeetingsPage::new(state.clone(), window, cx));
+        #[cfg(feature = "remote")]
+        let remote = cx.new(|cx| crate::remote::RemoteView::new(state.clone(), window, cx));
         let (prompt_not_now, prompt_group) = (cx.focus_handle(), cx.focus_handle());
         // the prompt never takes the focus by itself; the first Tab lands on "Not now", then Tab cycles inside it
         let tab = {
@@ -133,6 +137,8 @@ impl Shell {
             games,
             devices,
             meetings,
+            #[cfg(feature = "remote")]
+            remote,
             finished,
             workflows,
             notice_ok: cx.focus_handle(),
@@ -150,6 +156,14 @@ impl Shell {
             _tab: tab,
         }
     }
+    /// The Agents page, with the Remote block under it in a build that has it.
+    fn agents_page(&self, s: &AppState, t: &theme::Tokens) -> AnyElement {
+        let page = crate::agents::page(&self.state, s, t);
+        #[cfg(feature = "remote")]
+        let page = div().flex().flex_col().gap(px(16.)).child(page).child(self.remote.clone()).into_any_element();
+        page
+    }
+
     /// Today's layout: toolbar, status row, page column and page area.
     fn advanced(&mut self, banner: Option<AnyElement>, window: &mut Window, cx: &mut Context<Self>, t: &Tokens) -> Vec<AnyElement> {
         let family = cx.theme().font_family.clone();
@@ -201,7 +215,7 @@ impl Shell {
                                     Page::Video => Some(self.video.clone().into_any_element()),
                                     Page::Audio => Some(self.audio.clone().into_any_element()),
                                     Page::About => Some(about(&self.state, s, t).into_any_element()),
-                                    Page::Agents => Some(crate::agents::page(&self.state, s, t)),
+                                    Page::Agents => Some(self.agents_page(s, t)),
                                     Page::Meetings => Some(self.meetings.clone().into_any_element()),
                                     Page::Games => Some(self.games.clone().into_any_element()),
                                     _ => None,
@@ -235,6 +249,11 @@ impl Render for Shell {
         let simple = self.state.read(cx).simple_shown();
         // macOS: above whatever is shown, in both layouts
         let access = crate::access::strip(&self.state, self.state.read(cx), &t);
+        // on for as long as the server listens, in both layouts
+        #[cfg(feature = "remote")]
+        let listening = crate::remote::indicator(self.state.read(cx), &t);
+        #[cfg(not(feature = "remote"))]
+        let listening: Option<AnyElement> = None;
         let body = if simple && self.state.read(cx).card_shown() {
             let s = self.state.read(cx);
             // the card has the window; "Done" brings the panel back
@@ -276,6 +295,7 @@ impl Render for Shell {
                     .border_color(t.border_hairline),
             )
             .children(access)
+            .children(listening)
             .children(body)
             .children(crate::finished::waiting(&self.state, s, &t))
             .children((!simple).then(|| crate::finished::card(&self.state, s, &self.finished, &t)).flatten())
