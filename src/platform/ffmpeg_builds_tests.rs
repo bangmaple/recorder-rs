@@ -212,7 +212,7 @@ fn every_pin_in_every_table_is_fixed_https_on_a_known_host() {
     let pins = src.split("// ---- the pins").nth(1).unwrap();
     let values = |key: &str| pins.split(&format!("{key}: \"")).skip(1).map(|s| s.split('"').next().unwrap()).collect::<Vec<_>>();
     let urls = values("url");
-    assert_eq!(urls.len(), 8);
+    assert_eq!(urls.len(), 7);
     for u in urls {
         assert!(host_allowed(u, HOSTS) && !u.contains("latest"), "{u}");
         assert!(u.contains("autobuild-2026-11-30-") || u.contains("-9.1-") || u.contains("_9.1/"), "{u}");
@@ -231,9 +231,11 @@ fn the_download_allows_exactly_the_build_hosts() {
     d.program = "/nonexistent/curl".into();
     let dest = scratch("dl").join("a");
     let fetch = |url| d.fetch(url, 10, &dest, &AtomicBool::new(false), &|_| {});
-    assert!(matches!(fetch("https://www.gyan.dev/x"), Err(UpdateError::Network(_))));
+    assert!(matches!(fetch("https://github.com/x"), Err(UpdateError::Network(_))));
     assert!(matches!(fetch("https://evil.example/x"), Err(UpdateError::BadHost(_))));
-    assert!(matches!(fetch("http://www.gyan.dev/x"), Err(UpdateError::BadHost(_))));
+    // no build comes from gyan.dev any more (its GPL source cannot be assembled)
+    assert!(matches!(fetch("https://www.gyan.dev/x"), Err(UpdateError::BadHost(_))));
+    assert!(matches!(fetch("http://github.com/x"), Err(UpdateError::BadHost(_))));
 }
 
 /// A download during which something else drops a file beside what is being installed.

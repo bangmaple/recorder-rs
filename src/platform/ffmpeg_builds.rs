@@ -21,7 +21,6 @@ pub const HOSTS: &[&str] = &[
     "github.com",
     "release-assets.githubusercontent.com",
     "objects.githubusercontent.com",
-    "www.gyan.dev",
     "ffmpeg.martin-riedl.de",
 ];
 const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
@@ -443,21 +442,6 @@ pub fn release() {
 // and the program hashes are ours, from the verified archives; no publisher lists those.
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub const BUILDS: &[Build] = &[
-    Build {
-        id: "gyan-essentials-9.1",
-        name: "gyan.dev 9.1 essentials",
-        licence: "GPL v3",
-        contents: "Smaller than the full build; no transcription (whisper)", // tr
-        parts: &[
-            // https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip.sha256
-            //   b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
-            Part { url: "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip", size: 119467219, sha256: "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd" },
-        ],
-        programs: &[
-            Program { name: "ffmpeg", part: 0, member: "ffmpeg-9.1-essentials_build/bin/ffmpeg.exe", size: 110590976, sha256: "ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07" },
-            Program { name: "ffprobe", part: 0, member: "ffmpeg-9.1-essentials_build/bin/ffprobe.exe", size: 110374912, sha256: "df0199f606faa88e9ad192732a7c3987acfb647663534c297772e17730611a08" },
-        ],
-    },
     Build {
         id: "btbn-lgpl-9.1",
         name: "BtbN 9.1 LGPL",

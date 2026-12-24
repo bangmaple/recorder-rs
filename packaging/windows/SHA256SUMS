@@ -1,11 +1,12 @@
 # SHA-256 of every file in the ffmpeg payload folder ("<hash>  <name>"). build.sh refuses any file not matching.
-# From bin/ of gyan.dev ffmpeg-9.1-full_build-shared.7z (archive SHA-256 6bc6f09cd4379ed914489728044c1e0115861a9d47f7a1c07d71b8bec02708d7), without ffplay.exe.
-d412d9e0370b8555f4a706442108761c11d9c874ab2881f35b27e653fd1c607e  ffmpeg.exe
-c7732950f4a99f15e42e076a5490d5e0a2874c0648ee4ab95336cd378c03f86f  ffprobe.exe
-681867c13355a458bfed0cd0308811947dbf7c0966980da8bf6fc1d8e3bb3c12  avcodec-63.dll
-37b6e1e1d24644c161cfb3f4fa960ee83f04d826403edfd3905a5dc8b76daa16  avdevice-63.dll
-d7a6efc95a3299dad4b1c1f46f45cf0a411864df1c77f9e5845601b5835eda10  avfilter-12.dll
-cb0b375e21ac951f459ab6a537e9650c8f564c6ca2800604b954a8d33a3092a8  avformat-63.dll
-9f1310551040599ff02ffac0bfb8dfd64c39a418bf88fb4a023605169da9a36a  avutil-61.dll
-cb84faa87156cb6bed9eaf808057f26bfa075728488af498876ecc1d6a861847  swresample-7.dll
-65fdc78731a5f1cc3eeaac2aa16623ca4bc922731c0add73b95aee23a57d2b5c  swscale-10.dll
+# From bin/ of BtbN ffmpeg-n9.1-7-gb19b76de55-win64-gpl-shared-9.1.zip, without ffplay.exe (release autobuild-2026-11-30-12-45; archive SHA-256
+# 65b78c3dd8e2885e1ac98f8ff39ae04fde4d88e9373fe30f24b87a4644ff3df4, equal to that release's checksums.sha256).
+eb04ccd17722e93b97c55f0ef3aba3bc2c099e6763f235b784f3fc7aec4d74c5  ffmpeg.exe
+04897dff7f28848751cd4a4064d1ed2c1b55ecd377c42770da78d72abc2092a8  ffprobe.exe
+4f26d2dc3f23bbc0c8d2b569d3e86e0f44a476e6582b483b679ab31b6a8d4cbd  avcodec-63.dll
+76d2b43e8062a00d7e4301a61e0c4348bcf5290d6bea93895e7871d1fa8ec6eb  avdevice-63.dll
+c21b5fa6f8831c5f5be86be22fdb42e23be9d1923c7f6eb37f744d65403e0b38  avfilter-12.dll
+fc4a98de8ac3a201acf0e6e49d8685123f7813270ff3aa8fdcd61846d2aebdeb  avformat-63.dll
+c338e2d030d19b166eb7b12b1813fe0560f955148fc6d0fba1152e438bfa700a  avutil-61.dll
+875da76366f7b13cdd60431837620300d9a3544ee29668af028b04efba284690  swresample-7.dll
+98a3e4ee2e651d235ad47bc61579412396955afd0704bc8b3433890cce77ca26  swscale-10.dll
