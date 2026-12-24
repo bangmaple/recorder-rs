@@ -10,7 +10,7 @@ pub mod project;
 pub mod session;
 pub(crate) mod cmd;
 pub mod subtitles;
-#[cfg(all(feature = "whisper", not(windows)))]
+#[cfg(feature = "whisper")]
 mod whisper_native;
 pub mod open;
 pub mod view;

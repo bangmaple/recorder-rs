@@ -24,7 +24,7 @@ The three `ffmpeg-libraries` tars hold one archive per BtbN download stage (the 
 
 **Before the first release:**
 
-- Windows: `packaging/windows/SHA256SUMS` on the main branch still pins the gyan.dev build, so the release workflow stops. Switch it to the BtbN build above (branch `bang/gpui-btbn`; it has no whisper filter, so Windows loses transcription until that is solved).
+- Windows: `packaging/windows/SHA256SUMS` pins the BtbN build above. It has no whisper filter; transcription uses the whisper.cpp inside the app.
 - Linux: BtbN removes the daily tag `autobuild-2026-12-22-12-44` after about 14 days. Keep the downloaded archive (SHA-256 `277bb718f3ce204f97609c134aa19b67a1f281459f51c2ccdfb79bb82c6e24a8`), or re-pin a month-end build and collect its sources again.
 
 A release must not bundle any other ffmpeg build (in particular not the gyan.dev builds, whose complete source is not available) until its sources are collected the same way and this page, the checksums and the pins in `packaging/*/SHA256SUMS` are updated together.

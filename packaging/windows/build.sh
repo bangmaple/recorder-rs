@@ -5,8 +5,9 @@
 # PAYLOAD_DIR holds ffmpeg.exe, ffprobe.exe and, for a shared ffmpeg build, its DLLs: every file in it is embedded, so each must
 # be an ffmpeg file name and match SHA256SUMS beside this script.
 # Runs in Git Bash on Windows, or cross builds from Linux (TARGET=x86_64-pc-windows-gnu).
+# Needs cmake and libclang for whisper.cpp: on Windows the copies of Visual Studio and LLVM are found if not set.
 set -euo pipefail
-[ $# -eq 1 ] || { sed -n '2,7p' "$0" >&2; exit 2; }
+[ $# -eq 1 ] || { sed -n '2,8p' "$0" >&2; exit 2; }
 payload=$(cd "$1" && pwd)
 for f in ffmpeg.exe ffprobe.exe; do [ -f "$payload/$f" ] || { echo "$payload/$f is missing" >&2; exit 2; }; done
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,6 +29,16 @@ bin=${BIN:-recorder-gpui}
 features=embed-ffmpeg
 [ "$bin" != recorder-gpui ] || features=gpui-ui,embed-ffmpeg
 cd "$here/../.."
+case "$(uname -s)" in MINGW*|MSYS*)
+  # whisper-rs-sys: without libclang it falls back to bindings made for another target
+  export LIBCLANG_PATH=${LIBCLANG_PATH:-'C:\Program Files\LLVM\bin'}
+  [ -f "$(cygpath -u "$LIBCLANG_PATH")/libclang.dll" ] || { echo "libclang.dll not found: install LLVM or set LIBCLANG_PATH" >&2; exit 2; }
+  if ! command -v cmake >/dev/null; then
+    vs=$("$(cygpath -u 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe')" -latest -products '*' -property installationPath | tr -d '\r')
+    PATH="$PATH:$(cygpath -u "$vs")/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin"
+    command -v cmake >/dev/null || { echo "cmake not found" >&2; exit 2; }
+  fi ;;
+esac
 . "$here/../remap.sh"
 RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
 remap_paths "$(pwd)"

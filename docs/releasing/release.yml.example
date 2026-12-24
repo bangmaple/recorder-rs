@@ -38,6 +38,7 @@ jobs:
       - name: Build
         run: |
           cargo fetch --locked
+          # whisper.cpp needs cmake and libclang; both are preinstalled on windows-latest
           python packaging/notices.py --target x86_64-pc-windows-msvc --features gpui-ui,mcp,embed-ffmpeg --ffmpeg-dir "dl/$FFMPEG_DIR" --out notices.txt
           NOTICES=notices.txt packaging/windows/build.sh payload
           out=target/x86_64-pc-windows-msvc/release

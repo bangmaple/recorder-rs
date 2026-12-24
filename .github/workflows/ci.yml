@@ -70,7 +70,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libpipewire-0.3-dev libasound2-dev libfontconfig-dev libfreetype-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev gcc-mingw-w64-x86-64 xvfb ffmpeg
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 xvfb ffmpeg
       - uses: actions/cache@v4
         with:
           path: |
@@ -113,7 +113,7 @@ jobs:
       - name: Install mingw
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64
+          sudo apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
       - uses: actions/cache@v4
         with:
           path: |
