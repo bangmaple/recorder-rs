@@ -3,8 +3,9 @@
 // macOS uses the selector and its own outline (AppKit calls): the Win32-call helpers stay unused there
 #![cfg_attr(target_os = "macos", allow(dead_code, unused_imports))]
 
-#[cfg(not(target_os = "macos"))]
 pub mod indicator;
+#[cfg(target_os = "macos")]
+pub mod indicator_mac;
 #[cfg_attr(target_os = "macos", path = "outline_mac.rs")]
 pub mod outline;
 pub mod select;
@@ -23,11 +24,13 @@ pub fn install(cx: &mut App) {
     recorder::app::area_select::use_opener(select::open);
 }
 
-/// Startup (macOS): the area selector and the outline. No recording strip there: the screen capture would record it.
+/// Startup (macOS): the recording strip, the area selector and the outline.
 #[cfg(target_os = "macos")]
 pub fn install(cx: &mut App) {
+    indicator_mac::prepare(cx);
     outline::prepare(cx);
     select::install(cx);
+    recorder::app::indicator::use_opener(indicator_mac::open);
     recorder::app::area_select::use_outline(outline::open);
     recorder::app::area_select::use_opener(select::open);
 }
