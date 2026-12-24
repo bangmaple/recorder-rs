@@ -196,10 +196,10 @@ fn manual(act: Act) -> T {
 fn to_ready(t: &T) {
     t.ui.invoke_update_check();
     pump();
-    assert_eq!((t.ui.get_update_action(), t.ui.get_update_text().as_str()), (2, "Version 0.2.0 available"));
+    assert_eq!((t.ui.get_update_action(), t.ui.get_update_text().as_str()), (2, "Version 98.0.0 available"));
     t.ui.invoke_update_download();
     pump();
-    assert_eq!((t.ui.get_update_action(), t.ui.get_update_text().as_str()), (3, "Version 0.2.0 ready"));
+    assert_eq!((t.ui.get_update_action(), t.ui.get_update_text().as_str()), (3, "Version 98.0.0 ready"));
 }
 
 fn now() -> i64 {
@@ -209,7 +209,7 @@ fn now() -> i64 {
 #[test]
 fn disabled_makes_no_calls() {
     let _g = pump_lock();
-    let t = setup(Act::Give(release((0, 2, 0))), false, true, 0, inline);
+    let t = setup(Act::Give(release((98, 0, 0))), false, true, 0, inline);
     for f in [App::invoke_update_check, App::invoke_update_download, App::invoke_update_install, App::invoke_update_later, App::invoke_open_notes] {
         f(&t.ui);
     }
@@ -226,7 +226,7 @@ fn disabled_makes_no_calls() {
 fn startup_auto_check_only_when_due() {
     let _g = pump_lock();
     let calls = |auto: bool, last: i64| {
-        let t = setup(Act::Give(release((0, 2, 0))), true, auto, last, inline);
+        let t = setup(Act::Give(release((98, 0, 0))), true, auto, last, inline);
         pump();
         (t.src.calls.load(SeqCst), t)
     };
@@ -243,7 +243,7 @@ fn startup_auto_check_only_when_due() {
 #[test]
 fn auto_check_waits_out_a_saved_backoff_and_a_busy_app() {
     let _g = pump_lock();
-    let t = setup(Act::Give(release((0, 2, 0))), true, false, 0, inline);
+    let t = setup(Act::Give(release((98, 0, 0))), true, false, 0, inline);
     t.ui.set_auto_check_updates(true);
     let start = |backoff: i64, recording: bool| {
         set_update_keys(|k| {
@@ -273,7 +273,7 @@ fn a_rate_limit_is_saved_as_backoff() {
 #[test]
 fn manual_check_to_ready_drives_properties() {
     let _g = pump_lock();
-    let t = manual(Act::Give(release((0, 2, 0))));
+    let t = manual(Act::Give(release((98, 0, 0))));
     assert_eq!((t.ui.get_update_action(), t.ui.get_update_text().to_string()), (1, format!("Version {}", current())));
     to_ready(&t);
     assert_eq!(std::fs::read(new_path(&t.exe)).unwrap(), BLOB);
@@ -283,7 +283,7 @@ fn manual_check_to_ready_drives_properties() {
 #[test]
 fn install_refused_when_busy_even_if_button_enabled() {
     let _g = pump_lock();
-    let t = manual(Act::Give(release((0, 2, 0))));
+    let t = manual(Act::Give(release((98, 0, 0))));
     to_ready(&t);
     t.ui.set_recording(true);
     t.ui.invoke_update_install();
@@ -297,7 +297,7 @@ fn install_refused_when_busy_even_if_button_enabled() {
 #[test]
 fn install_success_sets_relaunch() {
     let _g = pump_lock();
-    let t = manual(Act::Give(release((0, 2, 0))));
+    let t = manual(Act::Give(release((98, 0, 0))));
     to_ready(&t);
     t.ui.invoke_update_install();
     assert_eq!(start_blocked(), Some(UPDATING));
@@ -323,7 +323,7 @@ fn install_success_sets_relaunch() {
 #[test]
 fn a_failed_relaunch_is_kept_for_the_next_start() {
     let _g = pump_lock();
-    let t = manual(Act::Give(release((0, 2, 0))));
+    let t = manual(Act::Give(release((98, 0, 0))));
     to_ready(&t);
     t.ui.invoke_update_install();
     pump();
@@ -341,7 +341,7 @@ fn a_failed_relaunch_is_kept_for_the_next_start() {
 #[test]
 fn no_relaunch_when_restore_failed() {
     let _g = pump_lock();
-    let t = manual(Act::Give(release((0, 2, 0))));
+    let t = manual(Act::Give(release((98, 0, 0))));
     to_ready(&t);
     *lock(&t.inst.fail) = Some(UpdateError::RestoreFailed { backup: "/secret/recorder-rs.exe.old".into(), target: "/secret/recorder-rs.exe".into(), why: "secret".into() });
     t.ui.invoke_update_install();
@@ -365,7 +365,7 @@ fn no_relaunch_when_restore_failed() {
 #[test]
 fn install_error_text_never_shows_the_path() {
     let _g = pump_lock();
-    let t = manual(Act::Give(release((0, 2, 0))));
+    let t = manual(Act::Give(release((98, 0, 0))));
     to_ready(&t);
     *lock(&t.inst.fail) = Some(UpdateError::Install("C:\\secret\\dir locked".into()));
     t.ui.invoke_update_install();
@@ -376,20 +376,20 @@ fn install_error_text_never_shows_the_path() {
 #[test]
 fn stale_result_dropped() {
     let _g = pump_lock();
-    let t = setup(Act::Give(release((0, 2, 0))), true, false, 0, threaded);
+    let t = setup(Act::Give(release((98, 0, 0))), true, false, 0, threaded);
     let (tx, rx) = channel();
     *lock(&t.src.gate) = Some(rx);
     t.ui.invoke_update_check();
     pump_until(|| t.src.calls.load(SeqCst) == 1);
     // the second click while the first check runs starts nothing; only the first result lands
-    *lock(&t.src.act) = Act::Give(release((0, 3, 0)));
+    *lock(&t.src.act) = Act::Give(release((99, 0, 0)));
     t.ui.invoke_update_check();
     std::thread::sleep(Duration::from_millis(50));
-    *lock(&t.src.act) = Act::Give(release((0, 2, 0)));
+    *lock(&t.src.act) = Act::Give(release((98, 0, 0)));
     tx.send(()).unwrap();
     pump_until(|| t.ui.get_update_action() == 2);
     pump();
-    assert_eq!(t.ui.get_update_text().as_str(), "Version 0.2.0 available");
+    assert_eq!(t.ui.get_update_text().as_str(), "Version 98.0.0 available");
     assert_eq!((t.src.calls.load(SeqCst), SPAWNS.with(Cell::get)), (1, 2));
 }
 
@@ -400,7 +400,7 @@ fn a_panicking_worker_shows_an_error_and_frees_the_updater() {
     t.ui.invoke_update_check();
     pump();
     assert_eq!((t.ui.get_update_text().as_str(), t.ui.get_update_action()), ("Update failed unexpectedly", 1));
-    *lock(&t.src.act) = Act::Give(release((0, 2, 0)));
+    *lock(&t.src.act) = Act::Give(release((98, 0, 0)));
     t.ui.invoke_update_check();
     pump();
     assert_eq!(t.ui.get_update_action(), 2, "the next check runs");
@@ -409,7 +409,7 @@ fn a_panicking_worker_shows_an_error_and_frees_the_updater() {
 #[test]
 fn busy_mirror_follows_recording_mid_download() {
     let _g = pump_lock();
-    let t = setup(Act::Give(release((0, 2, 0))), true, false, 0, threaded);
+    let t = setup(Act::Give(release((98, 0, 0))), true, false, 0, threaded);
     t.ui.invoke_update_check();
     pump_until(|| t.ui.get_update_action() == 2);
     let (tx, rx) = channel();
@@ -432,7 +432,7 @@ fn busy_mirror_follows_recording_mid_download() {
 #[test]
 fn shutdown_while_downloading_cancels_in_time_and_removes_the_part() {
     let _g = pump_lock();
-    let t = setup(Act::Give(release((0, 2, 0))), true, false, 0, threaded);
+    let t = setup(Act::Give(release((98, 0, 0))), true, false, 0, threaded);
     t.ui.invoke_update_check();
     pump_until(|| t.ui.get_update_action() == 2);
     t.dl.slow.store(true, SeqCst);
@@ -455,7 +455,7 @@ fn shutdown_while_downloading_cancels_in_time_and_removes_the_part() {
 #[test]
 fn cleanup_of_stale_files_is_delayed_and_spares_a_staged_update() {
     let _g = pump_lock();
-    let t = manual(Act::Give(release((0, 2, 0))));
+    let t = manual(Act::Give(release((98, 0, 0))));
     let suffix = if cfg!(target_os = "linux") { ".recorder-update-old" } else { ".old" };
     let old = PathBuf::from(format!("{}{suffix}", t.exe.display()));
     std::fs::write(&old, b"MZprev").unwrap();
@@ -477,30 +477,30 @@ fn cleanup_of_stale_files_is_delayed_and_spares_a_staged_update() {
 #[test]
 fn later_hides_the_version_until_a_newer_one_or_a_manual_check() {
     let _g = pump_lock();
-    let t = setup(Act::Give(release((0, 2, 0))), true, true, 0, inline);
+    let t = setup(Act::Give(release((98, 0, 0))), true, true, 0, inline);
     pump();
     assert_eq!(t.ui.get_update_action(), 2);
     let before = PERSISTS.with(Cell::get);
     t.ui.invoke_update_later();
-    assert_eq!(update_keys().update_dismissed_version, "0.2.0");
+    assert_eq!(update_keys().update_dismissed_version, "98.0.0");
     assert!(PERSISTS.with(Cell::get) > before);
     assert_eq!((t.ui.get_update_action(), t.ui.get_update_text().to_string()), (1, format!("Version {}", current())));
     // next start: the auto-check finds the same version and stays quiet
-    let t2 = setup(Act::Give(release((0, 2, 0))), true, true, 0, inline);
+    let t2 = setup(Act::Give(release((98, 0, 0))), true, true, 0, inline);
     pump();
     assert_eq!(t2.ui.get_update_action(), 1);
     t2.ui.invoke_update_check();
     pump();
     assert_eq!(t2.ui.get_update_action(), 2, "the user asked: show it");
-    let t3 = setup(Act::Give(release((0, 3, 0))), true, true, 0, inline);
+    let t3 = setup(Act::Give(release((99, 0, 0))), true, true, 0, inline);
     pump();
-    assert_eq!((t3.ui.get_update_action(), t3.ui.get_update_text().as_str()), (2, "Version 0.3.0 available"));
+    assert_eq!((t3.ui.get_update_action(), t3.ui.get_update_text().as_str()), (2, "Version 99.0.0 available"));
 }
 
 #[test]
 fn notes_link_opens_only_github_https() {
     let _g = pump_lock();
-    let t = manual(Act::Give(release((0, 2, 0))));
+    let t = manual(Act::Give(release((98, 0, 0))));
     for bad in ["https://evil.example/x", "http://github.com/o/r", "file:///C:/Windows/System32/calc.exe", ""] {
         t.ui.set_update_notes_url(bad.into());
         t.ui.invoke_open_notes();
@@ -509,5 +509,5 @@ fn notes_link_opens_only_github_https() {
     t.ui.invoke_update_check();
     pump();
     t.ui.invoke_open_notes();
-    assert_eq!(OPENED.with(|o| o.borrow().clone()), ["https://github.com/o/r/releases/tag/v0.2.0"]);
+    assert_eq!(OPENED.with(|o| o.borrow().clone()), ["https://github.com/o/r/releases/tag/v98.0.0"]);
 }

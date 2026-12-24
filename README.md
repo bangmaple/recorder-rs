@@ -38,7 +38,7 @@ Interface languages: English, Tiếng Việt, Français, 日本語, 简体中文
 
 ### What has and has not been verified
 
-This is early software (version 0.1.0). "yes" above means the code is there, not that every case was tried.
+This is early software (version 0.2). "yes" above means the code is there, not that every case was tried.
 
 - **Linux**: a packaged build was run on Fedora in a virtual machine: recording with sound, the saved file, notifications and copy. Other distributions and desktops are untested. Stock GNOME has no tray.
 - **Windows**: a build was run in a Windows 11 virtual machine and recorded video. **System sound capture was not verified** there. Real hardware encoders, webcams, HDMI devices and games have had little or no testing.
@@ -53,8 +53,8 @@ Downloads are on the [releases page](https://github.com/bangmaple/recorder-rs/re
 
 - **Windows**: `recorder-rs.exe` (ffmpeg is inside). For AI agents also download `recorder-mcp.exe` from the same release.
 - **Linux**: `recorder-rs-x86_64.AppImage` (ffmpeg and the MCP server are inside). `chmod +x` it and run it.
-- **Linux (RPM)**: `recorder-rs-0.1.0-1.fc45.x86_64.rpm` for Fedora.
-- **macOS** (Intel, not signed): `recorder-rs-macos-x86_64.zip`. ffmpeg is not inside: download it from the About page in the app.
+- **Linux (RPM)**: `recorder-rs-0.1.0-1.fc45.x86_64.rpm` for Fedora, from the [v0.1.0 release](https://github.com/bangmaple/recorder-rs/releases/tag/v0.1.0) (no newer RPM yet).
+- **macOS** (Intel, not signed): `recorder-rs-macos-x86_64.zip` from the [v0.1.0 release](https://github.com/bangmaple/recorder-rs/releases/tag/v0.1.0). ffmpeg is not inside: download it from the About page in the app.
 
 ## Build from source
 
