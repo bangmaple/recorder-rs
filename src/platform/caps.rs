@@ -103,10 +103,13 @@ fn linux_has(c: Capability) -> bool {
 }
 
 /// macOS records one window and, with the GPUI selector, an area, and the GPUI app has the recording strip; the Slint
-/// app has no selector there and was never tried with any of them, so only a build with the GPUI UI says so. One app's sound needs only macOS 14.2 (process taps),
-/// in either UI.
+/// app has no selector there and was never tried with any of them, so only a build with the GPUI UI says so. Meeting
+/// recording needs that strip and macOS 14.2 (who uses the microphone is read from CoreAudio's process objects); one
+/// app's sound needs only macOS 14.2 (process taps), in either UI.
 fn mac_has(c: Capability) -> bool {
-    cfg!(all(target_os = "macos", feature = "gpui-ui")) && matches!(c, Capability::AreaCapture | Capability::WindowCapture | Capability::RecIndicator)
+    let gpui = cfg!(all(target_os = "macos", feature = "gpui-ui"));
+    gpui && matches!(c, Capability::AreaCapture | Capability::WindowCapture | Capability::RecIndicator)
+        || gpui && c == Capability::MeetingCapture && mac_taps()
         || c == Capability::PerAppAudio && mac_taps()
 }
 
@@ -126,8 +129,9 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn meeting_capture_works_on_linux_but_not_on_macos() {
-        assert_eq!(support(Capability::MeetingCapture) == Support::Yes, !cfg!(target_os = "macos"));
+    fn meeting_capture_on_macos_needs_the_strip_and_process_objects() {
+        let mac = cfg!(all(target_os = "macos", feature = "gpui-ui")) && mac_taps();
+        assert_eq!(support(Capability::MeetingCapture) == Support::Yes, !cfg!(target_os = "macos") || mac);
         // no strip there, and the page says what that and a browser call mean
         if cfg!(target_os = "linux") && !strip_here() {
             let Support::No(why) = support(Capability::RecIndicator) else { panic!("no strip on Linux") };
