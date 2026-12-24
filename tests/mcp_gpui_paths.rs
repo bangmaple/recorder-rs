@@ -38,7 +38,7 @@ fn the_binary_reaches_the_gpui_app_over_stdio() {
     mkdir(token_file.parent().unwrap());
     wire::write_token(&token_file, TOKEN).unwrap();
     let handler: pipe::Handler = Arc::new(|_| {
-        Ok(Response::Status(Status { gui_running: true, recording: false, elapsed_s: 0, engine: "ffmpeg".into(), output_name: None, started_by_agent: false, game: None, recording_game: false }))
+        Ok(Response::Status(Status { gui_running: true, recording: false, elapsed_s: 0, engine: "ffmpeg".into(), output_name: None, started_by_agent: false, game: None, recording_game: false, busy: false }))
     });
     let name = pipe::pipe_name().unwrap();
     let server = pipe::serve_with(&name, Arc::new(Mutex::new(TOKEN.to_string())), handler, pipe::Config::default(), Arc::new(AtomicBool::new(false))).unwrap();

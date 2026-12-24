@@ -21,7 +21,8 @@
 | Record a window or an area | yes | no (the Wayland share dialog decides what is shared) | yes |
 | Webcam bubble, camera and HDMI capture | yes | no | no |
 | Mouse highlights and text overlays | yes | no | no |
-| Region screenshot, per-app audio, game library | yes | no | no |
+| Region screenshot, game library | yes | no | no |
+| Record only one app's sound | yes | yes | yes, new and little tested |
 | Meeting detection and recording | yes | yes (always asks first) | no |
 | Global shortcuts (F12 family) | yes | through the desktop's shortcut portal | no |
 | Editor: cuts, join, scale, frame rate, subtitles export | yes | yes | yes |
@@ -63,14 +64,23 @@ cargo build --release --locked --features gpui-ui,mcp --bin recorder-gpui --bin 
 ./target/release/recorder-gpui
 ```
 
-On Windows use the MSVC toolchain with the Windows SDK; on macOS install Xcode. Only build the two binaries named above: a plain `cargo build` builds the older interface, which is kept in the source but not released.
+On Windows use the MSVC toolchain with the Windows SDK.
+
+On macOS you need `cmake` and either Xcode or the Command Line Tools. The Command Line Tools have no `metal` shader compiler, so add the `mac-runtime-shaders` feature (the shaders are then compiled when the app starts):
+
+```sh
+brew install cmake ffmpeg
+cargo build --release --locked --features gpui-ui,mcp,mac-runtime-shaders --bin recorder-gpui --bin recorder-mcp
+```
+
+Only build the two binaries named above: a plain `cargo build` builds the older interface, which is kept in the source but not released.
 
 ## Permissions
 
 The app asks your system only for what a recording needs.
 
 - **Linux (Wayland)**: the screen-sharing dialog of your desktop (XDG desktop portal), and the shortcuts and screenshot portals when you use them.
-- **macOS**: Screen Recording and, if you record your voice, Microphone (System Settings > Privacy & Security).
+- **macOS**: Screen Recording and, if you record your voice, Microphone; recording one app's sound also asks for System Audio Recording (System Settings > Privacy & Security).
 - **Windows**: no prompt for screen capture; microphone access follows Windows privacy settings.
 
 ## Use it with any AI agent
@@ -79,7 +89,7 @@ The app asks your system only for what a recording needs.
 
 **1.** Open the recorder, go to **Agents** and turn on **Allow AI agents control recorder** (it is off by default).
 
-**2.** Add this to your client's MCP configuration, with the real path.
+**2.** Add this to your client's MCP configuration, with the real path. (For Claude Code, **Copy setup command** on the Agents page gives the whole command.)
 
 Linux AppImage:
 

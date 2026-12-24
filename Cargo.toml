@@ -26,6 +26,8 @@ update-mock = []
 embed-ffmpeg = []
 # The GPUI UI, built next to the Slint app; neither is part of the default build.
 gpui-ui = ["dep:gpui", "dep:gpui_platform", "dep:gpui-component"]
+# macOS with only the Command Line Tools (no Xcode, so no `metal` compiler): compile the shaders when the app starts.
+mac-runtime-shaders = ["gpui-ui", "gpui_platform/runtime_shaders"]
 # Headless GPUI harness for its tests (kept out of [dev-dependencies] so Slint test builds never compile gpui).
 gpui-test = ["gpui-ui", "gpui/test-support", "gpui_platform/test-support"]
 

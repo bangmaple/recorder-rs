@@ -26,7 +26,8 @@ The in-app updater downloads `recorder-rs.exe`, `recorder-rs.exe.minisig` and `S
 Built by hand; each carries `THIRD-PARTY-NOTICES.txt` from `packaging/notices.py` and `recorder-mcp`. Release builds keep the builder's folders out of the binary with `packaging/remap.sh` (the Windows and container scripts do it; for another `cargo build --release` run `. packaging/remap.sh; remap_paths "$PWD"` first).
 
 - AppImage: `packaging/linux/container-build.sh` (or `appimage.sh`, see its header).
-- macOS: `packaging/macos/app.sh`. Not ready to publish: unsigned, not notarised, little testing.
+- macOS: build as in the README (`--features gpui-ui,mcp,mac-runtime-shaders` without Xcode, after `. packaging/remap.sh; remap_paths "$PWD"`), then `MCP=target/release/recorder-mcp NOTICES=notices.txt packaging/macos/app.sh target/release/recorder-gpui FFMPEG FFPROBE OUT_DIR` with static ffmpeg builds.
+- macOS is not ready to publish: unsigned, not notarised, little testing.
 
 ## Key rotation
 
